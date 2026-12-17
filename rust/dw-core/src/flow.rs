@@ -1,0 +1,859 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+use crate::{
+    linear::{fgmres, Hierarchy, Solution},
+    routing::{Network, Route},
+    Result,
+};
+use std::collections::HashMap;
+
+pub type Field = Vec<f64>;
+#[derive(Clone)]
+pub struct Grid {
+    pub shape: [usize; 3],
+    pub dx: Field,
+    pub dy: Field,
+    pub interfaces: Field,
+    /// 0 inactive, 1 unknown, 2 prescribed, -1 pass-through.
+    pub status: Vec<i32>,
+    pub barriers: Vec<(usize, usize, f64)>,
+}
+#[derive(Clone)]
+pub struct Step {
+    pub initial: Field,
+    pub fixed: Field,
+    pub source: Field,
+    pub ghb: Field,
+    pub ghb_head: Field,
+    pub convertible: Vec<i32>,
+    pub previous: Field,
+    pub ss: Field,
+    pub sy: Field,
+    pub dt: f64,
+    pub stresses: Vec<Stress>,
+    pub streams: Network,
+}
+#[derive(Clone)]
+pub struct Stress {
+    pub cell: usize,
+    pub kind: usize,
+    pub values: [f64; 4],
+    pub knots: Vec<(f64, f64)>,
+}
+impl Stress {
+    // Returns outward flow, head tangent and direct parameter partials.
+    pub fn eval(&self, h: f64) -> (f64, f64, [f64; 4]) {
+        let [c, a, b, f] = self.values;
+        let mut p = [0.; 4];
+        let slope = match self.kind {
+            0 => {
+                p[0] = (h - a).max(0.);
+                p[1] = if h > a { -c } else { 0. };
+                -p[1]
+            }
+            1 => {
+                p[0] = h.max(b) - a;
+                p[1] = -c;
+                p[2] = if h > b { 0. } else { c };
+                c - p[2]
+            }
+            2 => {
+                let t = ((h - a) / (b - a)).clamp(0., 1.);
+                p[0] = t * t * (3. - 2. * t);
+                let s = c * 6. * t * (1. - t) / (b - a);
+                p[1] = -s * (1. - t);
+                p[2] = -s * t;
+                s
+            }
+            _ => {
+                let t = (a - h) / b;
+                let (mut left, mut right) = ((0., f), (1., 0.));
+                for &k in &self.knots {
+                    if t < k.0 {
+                        right = k;
+                        break;
+                    }
+                    left = k;
+                }
+                let m = (right.1 - left.1) / (right.0 - left.0);
+                p[0] = if t <= 0. {
+                    f
+                } else if t >= 1. {
+                    0.
+                } else {
+                    left.1 + (t - left.0) * m
+                };
+                let s = if t > 0. && t < 1. { -c * m / b } else { 0. };
+                p[1] = -s;
+                p[2] = s * t;
+                if left.0 == 0. {
+                    p[3] = c * (1. - t.max(0.) / right.0).max(0.);
+                }
+                s
+            }
+        };
+        (c * p[0], slope, p)
+    }
+}
+#[derive(Clone, Copy)]
+pub struct Controls {
+    pub max_outer: usize,
+    pub max_linear: usize,
+    pub restart: usize,
+    pub relative: f64,
+    pub absolute: f64,
+    pub head_tol: f64,
+    pub linear_tol: f64,
+    pub force_gmres: bool,
+}
+impl Default for Controls {
+    fn default() -> Self {
+        Self {
+            max_outer: 80,
+            max_linear: 400,
+            restart: 24,
+            relative: 1e-10,
+            absolute: 1e-12,
+            head_tol: 1e-8,
+            linear_tol: 1e-10,
+            force_gmres: false,
+        }
+    }
+}
+#[derive(Clone)]
+pub(crate) struct Face {
+    pub i: usize,
+    pub j: usize,
+    pub d: usize,
+    pub long: bool,
+    pub c: f64,
+    pub dk: [f64; 2],
+    pub wall: Option<(usize, f64)>,
+}
+pub struct Model {
+    pub(crate) grid: Grid,
+    pub(crate) ids: Vec<usize>,
+    pub(crate) slots: Vec<usize>,
+    pub(crate) faces: Vec<Face>,
+    pub(crate) height: Field,
+    pub(crate) area: Field,
+    pub(crate) mg: Hierarchy,
+    pub(crate) accepted: Option<State>,
+    pub(crate) step: Option<Step>,
+    pub(crate) opts: Controls,
+    pub(crate) symmetric: bool,
+    k: Field,
+    pub(crate) pool: crate::ThreadPool,
+    revision: u64,
+}
+pub struct State {
+    pub head: Field,
+    pub residual: Field,
+    pub storage: Field,
+    pub flux: Field,
+    pub route: Route,
+    pub stress: Field,
+    pub physical: f64,
+    pub relative: f64,
+    pub head_rms: f64,
+    pub worst: f64,
+    pub signed: f64,
+    pub(crate) sat: Vec<(f64, f64)>,
+    pub(crate) diag: Field,
+    pub(crate) slopes: Vec<[f64; 2]>,
+    pub(crate) dstorage: Vec<[f64; 3]>,
+    pub(crate) scale: Field,
+}
+#[derive(Debug)]
+pub struct Report {
+    pub outer: usize,
+    pub iterations: usize,
+    pub relative: f64,
+    pub pcg: bool,
+    pub trials: usize,
+    pub revision: u64,
+}
+
+fn sat(t: f64, b: f64, h: f64, convert: bool) -> (f64, f64) {
+    if !convert {
+        return (1., 0.);
+    }
+    let r = ((h - b) / t).clamp(0., 1.);
+    let eps = 1e-6;
+    let s = 1. / (1. - eps);
+    if r < eps {
+        (0.5 * s * r * r / eps, s * r / (eps * t))
+    } else if r < 1. - eps {
+        (s * r + 0.5 * (1. - s), s / t)
+    } else {
+        (
+            1. - 0.5 * s * (1. - r).powi(2) / eps,
+            s * (1. - r) / (eps * t),
+        )
+    }
+}
+impl Model {
+    pub fn new(grid: Grid, k: Field, threads: usize) -> Result<Self> {
+        let [nz, ny, nx] = grid.shape;
+        let n = nx
+            .checked_mul(ny)
+            .and_then(|v| v.checked_mul(nz))
+            .ok_or("grid overflow")?;
+        ensure!(
+            n > 0
+                && n <= i32::MAX as usize
+                && grid.status.len() == n
+                && grid.dx.len() == nx
+                && grid.dy.len() == ny
+                && grid.interfaces.len() == n + nx * ny,
+            "invalid grid dimensions"
+        );
+        ensure!(threads > 0 && threads <= 1024, "invalid thread count");
+        ensure!(
+            grid.dx
+                .iter()
+                .chain(&grid.dy)
+                .all(|v| *v > 0. && v.is_finite())
+                && grid.interfaces.iter().all(|v| v.is_finite()),
+            "invalid grid geometry"
+        );
+        let mut slots = vec![usize::MAX; n];
+        let mut ids = Vec::new();
+        let mut height = vec![0.; n];
+        let mut area = vec![0.; n];
+        let mut faces = Vec::new();
+        for i in 0..n {
+            ensure!((-1..=2).contains(&grid.status[i]), "invalid status");
+            if grid.status[i] <= 0 {
+                continue;
+            }
+            if grid.status[i] == 1 {
+                slots[i] = ids.len();
+                ids.push(i);
+            }
+            height[i] = grid.interfaces[i] - grid.interfaces[i + nx * ny];
+            area[i] = grid.dx[i % nx] * grid.dy[i / nx % ny];
+            ensure!(height[i] > 0. && area[i].is_finite(), "invalid active cell");
+            for (d, stride) in [1, nx, nx * ny].into_iter().enumerate() {
+                if (d == 0 && i % nx == nx - 1) || (d == 1 && i / nx % ny == ny - 1) {
+                    continue;
+                }
+                let mut j = i + stride;
+                if d == 2 {
+                    while j < n && grid.status[j] == -1 {
+                        j += stride;
+                    }
+                }
+                if j < n && grid.status[j] > 0 {
+                    faces.push(Face {
+                        i,
+                        j,
+                        d,
+                        long: j != i + stride,
+                        c: 0.,
+                        dk: [0.; 2],
+                        wall: None,
+                    });
+                }
+            }
+        }
+        ensure!(grid.status.iter().any(|&v| v > 0), "empty domain");
+        if !grid.barriers.is_empty() {
+            let mut map = HashMap::new();
+            for (id, &(i, j, a)) in grid.barriers.iter().enumerate() {
+                ensure!(
+                    a.is_finite() && a != 0. && map.insert((i.min(j), j.max(i)), id).is_none(),
+                    "invalid barrier"
+                );
+            }
+            for f in &mut faces {
+                if f.d < 2 {
+                    f.wall = map.remove(&(f.i, f.j)).map(|id| (id, 0.));
+                }
+            }
+            ensure!(map.is_empty(), "HFB requires active horizontal neighbours");
+        }
+        let mg = Hierarchy::new(ids.clone(), grid.shape);
+        let pool = crate::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .map_err(|e| e.to_string())?;
+        let mut model = Self {
+            grid,
+            ids,
+            slots,
+            faces,
+            height,
+            area,
+            mg,
+            accepted: None,
+            step: None,
+            opts: Controls::default(),
+            symmetric: false,
+            k: vec![],
+            pool,
+            revision: 0,
+        };
+        model.update_k(k)?;
+        Ok(model)
+    }
+    pub fn state(&self) -> Result<&State> {
+        self.accepted.as_ref().ok_or("no accepted state".into())
+    }
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+    pub fn rows(&self) -> usize {
+        self.ids.len()
+    }
+    pub fn size(&self) -> usize {
+        self.grid.status.len()
+    }
+    pub fn update_k(&mut self, k: Field) -> Result<()> {
+        ensure!(
+            k.len() == self.size() * 3
+                && k.as_chunks::<3>()
+                    .0
+                    .iter()
+                    .zip(&self.grid.status)
+                    .all(|(v, &s)| s <= 0 || v.iter().all(|&a| a > 0. && a.is_finite())),
+            "invalid conductivity"
+        );
+        let [_, ny, nx] = self.grid.shape;
+        let mut values = Vec::with_capacity(self.faces.len());
+        for f in &self.faces {
+            let (i, j, d) = (f.i, f.j, f.d);
+            let half=|p:usize|match d{
+                0=>self.grid.dx[p%nx]/self.height[p],
+                1=>self.grid.dy[p/nx%ny]/self.height[p],
+                _=>self.height[p]
+            }*0.5/k[3*p+d];
+            let (a, b) = (half(i), half(j));
+            let width = match d {
+                0 => self.grid.dy[i / nx % ny],
+                1 => self.grid.dx[i % nx],
+                _ => self.area[i],
+            };
+            let mut r = a + b;
+            let mut m = 1.;
+            let mut dw = 0.;
+            if let Some((id, _)) = f.wall {
+                let v = self.grid.barriers[id].2;
+                if v > 0. {
+                    let w = 2. / (v * (self.height[i] + self.height[j]));
+                    r += w;
+                    dw = w / r / v;
+                } else {
+                    m = -v;
+                    dw = 1. / v;
+                }
+            }
+            let c = m * width / r;
+            ensure!(c > 0. && c.is_finite(), "invalid conductivity on face");
+            values.push((
+                c,
+                [c * (a / r) / k[3 * i + d], c * (b / r) / k[3 * j + d]],
+                c * dw,
+            ));
+        }
+        for (f, (c, dk, dw)) in self.faces.iter_mut().zip(values) {
+            f.c = c;
+            f.dk = dk;
+            if let Some(w) = &mut f.wall {
+                w.1 = dw;
+            }
+        }
+        self.k = k;
+        self.accepted = None;
+        self.step = None;
+        self.revision += 1;
+        Ok(())
+    }
+    fn validate(&self, s: &Step, o: Controls) -> Result<()> {
+        let n = self.size();
+        ensure!(
+            s.dt >= 0. && s.dt.is_finite() && s.convertible.len() == n,
+            "invalid step"
+        );
+        ensure!(
+            o.max_outer > 0
+                && o.max_linear > 0
+                && o.restart > 0
+                && o.restart <= 256
+                && [o.relative, o.absolute, o.head_tol, o.linear_tol]
+                    .iter()
+                    .all(|v| *v > 0. && v.is_finite())
+                && o.linear_tol < 1.,
+            "invalid tolerances or iteration limits"
+        );
+        for x in [
+            &s.initial,
+            &s.fixed,
+            &s.source,
+            &s.ghb,
+            &s.ghb_head,
+            &s.previous,
+            &s.ss,
+            &s.sy,
+        ] {
+            ensure!(
+                x.len() == n && x.iter().all(|v| v.is_finite()),
+                "invalid step field"
+            );
+        }
+        for i in 0..n {
+            let bot = self.grid.interfaces[i + self.grid.shape[1] * self.grid.shape[2]];
+            let status = self.grid.status[i];
+            ensure!(
+                s.ghb[i] >= 0.
+                    && s.ss[i] >= 0.
+                    && (0.0..=1.).contains(&s.sy[i])
+                    && (0..=1).contains(&s.convertible[i]),
+                "invalid storage or boundary"
+            );
+            ensure!(status > 0 || s.source[i] == 0., "inactive source");
+            ensure!(status == 1 || s.ghb[i] == 0., "invalid GHB cell");
+            ensure!(
+                s.convertible[i] == 0
+                    || ((status != 2 || s.fixed[i] >= bot)
+                        && (s.ghb[i] == 0. || s.ghb_head[i] >= bot)),
+                "convertible boundary below bottom"
+            );
+        }
+        for t in &s.stresses {
+            let [c, a, b, f] = t.values;
+            ensure!(
+                t.cell < n
+                    && self.grid.status[t.cell] == 1
+                    && t.kind < 4
+                    && t.values.iter().all(|v| v.is_finite())
+                    && c >= 0.,
+                "invalid stress"
+            );
+            ensure!(
+                match t.kind {
+                    1 => a >= b,
+                    2 => b > a,
+                    3 => b > 0. && (0.0..=1.).contains(&f),
+                    _ => true,
+                },
+                "invalid stress thresholds"
+            );
+        }
+        s.streams.validate(&self.grid.status)
+    }
+
+    fn evaluate(&self, s: &Step, h: Field) -> Result<State> {
+        let n = self.size();
+        ensure!(
+            h.iter().all(|v| v.is_finite() && v.abs() < 1e20),
+            "invalid head"
+        );
+        let mut a = State {
+            head: h,
+            residual: vec![0.; n],
+            storage: vec![0.; n],
+            flux: vec![0.; self.faces.len()],
+            route: Route::default(),
+            stress: vec![],
+            physical: 0.,
+            relative: 0.,
+            head_rms: 0.,
+            worst: 0.,
+            signed: 0.,
+            sat: vec![(1., 0.); n],
+            diag: vec![0.; n],
+            slopes: vec![[0.; 2]; self.faces.len()],
+            dstorage: vec![[0.; 3]; n],
+            scale: vec![0.; n],
+        };
+        let mut throughput = 0.;
+        for i in 0..n {
+            let status = self.grid.status[i];
+            if status <= 0 {
+                continue;
+            }
+            let h = a.head[i];
+            let t = self.height[i];
+            let bot = self.grid.interfaces[i + self.grid.shape[1] * self.grid.shape[2]];
+            let cv = s.convertible[i] != 0;
+            let (v, d) = sat(t, bot, h, cv);
+            a.sat[i] = (v, d);
+            a.residual[i] = -s.source[i];
+            if status == 2 {
+                continue;
+            }
+            let q = s.ghb[i] * (h - s.ghb_head[i]);
+            a.diag[i] = s.ghb[i];
+            a.residual[i] += q;
+            throughput += s.source[i].abs() + q.abs();
+            if s.dt > 0. {
+                let prev = s.previous[i];
+                let (old, ds) = sat(t, bot, prev, cv);
+                let fac = self.area[i] * t / s.dt;
+                let elastic =
+                    fac * (v * (h - prev) + (v - old) * (prev - bot - 0.5 * t * (v + old)));
+                let gravity = fac * (v - old);
+                let slope = |x: f64, w: f64, g: f64| {
+                    fac * (s.ss[i] * (w + g * (x - bot - t * w)) + s.sy[i] * g)
+                };
+                let uptake = elastic * s.ss[i] + gravity * s.sy[i];
+                a.dstorage[i] = [-slope(prev, old, ds), elastic, gravity];
+                a.storage[i] = uptake;
+                a.residual[i] += uptake;
+                a.diag[i] += slope(h, v, d);
+                throughput += uptake.abs();
+            }
+        }
+        for t in &s.stresses {
+            let i = t.cell;
+            let (q, d, _) = t.eval(a.head[i]);
+            a.stress.push(q);
+            a.residual[i] += q;
+            a.diag[i] += d;
+            throughput += q.abs();
+        }
+        a.route = s.streams.route(&a.head)?;
+        for r in &a.route.reaches {
+            if let Some(i) = r.cell {
+                a.residual[i] += r.gain;
+                throughput += r.gain.abs();
+            }
+        }
+        a.scale.copy_from_slice(&a.diag);
+        for r in &a.route.reaches {
+            if let Some(i) = r.cell {
+                a.scale[i] += r.dgain[0];
+            }
+        }
+        for (e, f) in self.faces.iter().enumerate() {
+            let (i, j) = (f.i, f.j);
+            let diff = a.head[i] - a.head[j];
+            let left = diff > 0. || (diff == 0. && f.d == 1);
+            let (v, d) = if f.d == 2 {
+                (1., 0.)
+            } else {
+                a.sat[if left { i } else { j }]
+            };
+            let c = f.c * v;
+            let q = c * diff;
+            let extra = f.c * d * diff;
+            a.slopes[e] = [
+                c + if left { extra } else { 0. },
+                -c + if left { 0. } else { extra },
+            ];
+            a.flux[e] = q;
+            a.residual[i] += q;
+            a.residual[j] -= q;
+            a.scale[i] += c;
+            a.scale[j] += c;
+            if self.grid.status[i] != self.grid.status[j] {
+                throughput += q.abs();
+            }
+        }
+        let count = self.rows().max(1) as f64;
+        for &i in &self.ids {
+            let r = a.residual[i];
+            a.signed += r;
+            a.relative += r.abs();
+            a.physical += r * r;
+            a.worst = a.worst.max(r.abs());
+            if r != 0. {
+                a.head_rms += (r / a.scale[i].max(1e-25)).powi(2);
+            }
+        }
+        a.physical = (a.physical / count).sqrt();
+        a.head_rms = (a.head_rms / count).sqrt();
+        a.relative /= throughput.max(f64::MIN_POSITIVE);
+        ensure!(
+            a.physical.is_finite() && throughput.is_finite(),
+            "non-finite water balance"
+        );
+        Ok(a)
+    }
+    fn prepare(&mut self, a: &State, check: bool) -> Result<()> {
+        let n = self.rows();
+        let mut anchors: Field = self.ids.iter().map(|&i| a.diag[i].max(0.)).collect();
+        for r in &a.route.reaches {
+            if let Some(i) = r.cell {
+                anchors[self.slots[i]] += r.dgain[0].max(0.);
+            }
+        }
+        self.mg.clear(&anchors);
+        let mut labels: Vec<usize> = if check { (0..n).collect() } else { vec![] };
+        fn root(p: &mut [usize], mut i: usize) -> usize {
+            while i != p[i] {
+                p[i] = p[p[i]];
+                i = p[i];
+            }
+            i
+        }
+        for (e, f) in self.faces.iter().enumerate() {
+            let (i, j) = (self.slots[f.i], self.slots[f.j]);
+            self.mg.edge(i, j, f.d, f.c, f.long);
+            if check && a.slopes[e][0].min(-a.slopes[e][1]) > 0. {
+                if i < n && j < n {
+                    let l = root(&mut labels, i);
+                    let r = root(&mut labels, j);
+                    labels[l] = r;
+                } else if i.min(j) < n {
+                    anchors[i.min(j)] += f.c;
+                }
+            }
+        }
+        if check {
+            let mut ok = vec![false; n];
+            for (i, &v) in anchors.iter().enumerate() {
+                if v > 0. {
+                    ok[root(&mut labels, i)] = true;
+                }
+            }
+            for i in 0..n {
+                ensure!(
+                    ok[root(&mut labels, i)],
+                    "ungrounded or dry singular component"
+                );
+            }
+        }
+        self.mg.finish()
+    }
+    pub(crate) fn linear(
+        &mut self,
+        a: &State,
+        b: &[f64],
+        transpose: bool,
+        tol: f64,
+    ) -> Result<Solution> {
+        let opts = self.opts;
+        let mg = &mut self.mg;
+        if self.symmetric {
+            return self.pool.install(|| mg.pcg(b, tol, opts.max_linear));
+        }
+        let (ids, slots, faces) = (&self.ids, &self.slots, &self.faces);
+        self.pool.install(|| {
+            fgmres(mg, b, tol, opts.max_linear, opts.restart, |x, y| {
+                for (p, &i) in ids.iter().enumerate() {
+                    y[p] = a.diag[i] * x[p];
+                }
+                for (f, sl) in faces.iter().zip(&a.slopes) {
+                    let (i, j) = (slots[f.i], slots[f.j]);
+                    let xi = x.get(i).copied().unwrap_or_default();
+                    let xj = x.get(j).copied().unwrap_or_default();
+                    if transpose {
+                        if i < y.len() {
+                            y[i] += sl[0] * (xi - xj);
+                        }
+                        if j < y.len() {
+                            y[j] += sl[1] * (xi - xj);
+                        }
+                    } else {
+                        let q = sl[0] * xi + sl[1] * xj;
+                        if i < y.len() {
+                            y[i] += q;
+                        }
+                        if j < y.len() {
+                            y[j] -= q;
+                        }
+                    }
+                }
+                a.route.action(slots, x, y, transpose);
+            })
+        })
+    }
+    fn trial(&mut self, s: &Step) -> Result<(State, Report)> {
+        let mut h = s.initial.clone();
+        let offset = self.grid.shape[1] * self.grid.shape[2];
+        for i in 0..h.len() {
+            match self.grid.status[i] {
+                2 => h[i] = s.fixed[i],
+                1 if s.convertible[i] != 0
+                    && h[i] <= self.grid.interfaces[i + offset]
+                    && s.source[i] > 0. =>
+                {
+                    h[i] = self.grid.interfaces[i + offset] + 0.01 * self.height[i];
+                }
+                1 => {}
+                _ => h[i] = 0.,
+            }
+        }
+        let opts = self.opts;
+        let mut a = self.evaluate(s, h)?;
+        let mut report = Report {
+            outer: 0,
+            iterations: 0,
+            relative: 0.,
+            pcg: self.symmetric,
+            trials: 0,
+            revision: self.revision + 1,
+        };
+        for outer in 0..=opts.max_outer {
+            let done = (a.physical <= opts.absolute || a.relative <= opts.relative)
+                && a.head_rms <= opts.head_tol;
+            self.prepare(&a, done || outer == 0)?;
+            // A global RMS can hide a locally unbalanced row. Polish before
+            // the independent audit, unless floating point has stalled.
+            if done
+                && (a.relative <= opts.relative * 0.9
+                    || a.worst <= opts.absolute
+                    || outer == opts.max_outer)
+            {
+                return Ok((a, report));
+            }
+            if outer == opts.max_outer {
+                break;
+            }
+            let b: Field = self.ids.iter().map(|&i| -a.residual[i]).collect();
+            let tol = if self.symmetric {
+                opts.linear_tol.max(1e-8)
+            } else {
+                opts.linear_tol.max(1e-6)
+            };
+            let dx = self.linear(&a, &b, false, tol)?;
+            report.relative = dx.relative;
+            report.iterations += dx.it;
+            report.outer += 1;
+            let mut length = 1.;
+            let mut found = false;
+            for _ in 0..28 {
+                let mut trial = a.head.clone();
+                for (&i, &x) in self.ids.iter().zip(&dx.x) {
+                    trial[i] += length * x;
+                }
+                report.trials += 1;
+                if let Ok(candidate) = self.evaluate(s, trial) {
+                    if candidate.physical < a.physical {
+                        a = candidate;
+                        found = true;
+                        break;
+                    }
+                }
+                length *= 0.5;
+            }
+            if !found {
+                if done {
+                    return Ok((a, report));
+                }
+                return Err(format!(
+                    "Newton line search stalled at RMS {:.4e}, relative {:.4e}",
+                    a.physical, a.relative
+                ));
+            }
+        }
+        Err(format!(
+            "outer iteration limit, physical RMS {:.4e}",
+            a.physical
+        ))
+    }
+    pub fn solve(&mut self, s: Step, opts: Controls) -> Result<Report> {
+        self.validate(&s, opts)?;
+        let old = (self.opts, self.symmetric);
+        self.opts = opts;
+        self.symmetric = !opts.force_gmres
+            && !s.convertible.contains(&1)
+            && !self.faces.iter().any(|f| f.long)
+            && s.streams.reaches.is_empty()
+            && s.stresses.is_empty();
+        match self.trial(&s) {
+            Ok((a, report)) => {
+                self.accepted = Some(a);
+                self.step = Some(s);
+                self.revision = report.revision;
+                Ok(report)
+            }
+            Err(e) => {
+                (self.opts, self.symmetric) = old;
+                if let Some(a) = self.accepted.take() {
+                    let outcome = self.prepare(&a, false);
+                    self.accepted = Some(a);
+                    outcome?;
+                }
+                Err(e)
+            }
+        }
+    }
+    pub fn faces(&self) -> impl Iterator<Item = (usize, usize, usize)> + '_ {
+        self.faces.iter().map(|f| (f.i, f.j, f.d))
+    }
+}
+
+pub struct Snapshot {
+    step: Step,
+    head: Field,
+    opts: Controls,
+    symmetric: bool,
+}
+impl Snapshot {
+    pub fn memory_bytes(&self) -> usize {
+        self.head.len() * (9 * 8 + 4)
+            + self.step.stresses.len() * std::mem::size_of::<Stress>()
+            + self.step.streams.reaches.len() * std::mem::size_of::<crate::routing::Reach>()
+    }
+}
+impl Model {
+    pub fn checkpoint(&self) -> Result<Snapshot> {
+        Ok(Snapshot {
+            head: self.state()?.head.clone(),
+            step: self.step.clone().unwrap(),
+            opts: self.opts,
+            symmetric: self.symmetric,
+        })
+    }
+    pub fn restore(&mut self, s: &Snapshot) -> Result<()> {
+        self.validate(&s.step, s.opts)?;
+        ensure!(s.head.len() == self.size(), "checkpoint mismatch");
+        let a = self.evaluate(&s.step, s.head.clone())?;
+        ensure!(
+            (a.physical <= s.opts.absolute || a.relative <= s.opts.relative)
+                && a.head_rms <= s.opts.head_tol,
+            "invalid checkpoint residual"
+        );
+        self.prepare(&a, true)?;
+        self.accepted = Some(a);
+        self.step = Some(s.step.clone());
+        self.opts = s.opts;
+        self.symmetric = s.symmetric;
+        self.revision += 1;
+        Ok(())
+    }
+    pub fn log_k_gradient(&mut self, observations: &[(usize, f64, f64)]) -> Result<(f64, Field)> {
+        let a = self.state()?;
+        let mut seed = vec![0.; self.size()];
+        let mut cost = 0.;
+        for &(i, target, weight) in observations {
+            ensure!(
+                i < self.size()
+                    && self.grid.status[i] > 0
+                    && target.is_finite()
+                    && weight.is_finite()
+                    && weight >= 0.,
+                "invalid observation"
+            );
+            let r = (a.head[i] - target) * weight;
+            seed[i] += r * weight;
+            cost += 0.5 * r * r;
+        }
+        let action = self.action(
+            &HashMap::from([("head".into(), seed)]),
+            &["conductivity".into()],
+            true,
+        )?;
+        let g = action.values["conductivity"]
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(self.k.as_chunks::<3>().0.iter())
+            .map(|(v, k)| v[0] * k[0] + v[1] * k[1] + v[2] * k[2])
+            .collect();
+        Ok((cost, g))
+    }
+}
+
+impl Model {
+    /// New workspace for replay. Forward receipts and solver state stay intact.
+    pub fn workspace(&self) -> Result<Self> {
+        Self::new(
+            self.grid.clone(),
+            self.k.clone(),
+            self.pool.current_num_threads(),
+        )
+    }
+}

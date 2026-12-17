@@ -18,7 +18,7 @@ from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662NewtonControls
 from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
 
 
-def build(shape, fraction, device):
+def build(shape, fraction, device, *, solver_class=WarpDarcySolver3D):
     nz, ny, nx = shape
     z, y, x = np.indices(shape)
     k = np.exp(.6*np.sin(x*.14)*np.cos(y*.09) + .25*z)
@@ -34,7 +34,7 @@ def build(shape, fraction, device):
     free = active & ~fixed
     h = 13.2 - 1.4*x/(nx-1)
     conductance = np.where(free & (x % 23 == 5) & (y % 7 == 0), .8, 0.)
-    s = WarpDarcySolver3D(nx=nx, ny=ny, nz=nz, dx=5., dy=5., device=device,
+    s = solver_class(nx=nx, ny=ny, nz=nz, dx=5., dy=5., device=device,
                           formulation="mf6_6_6_2_npf", implementation="fast", solver="kcycle")
     s.build_from_layers(z_interfaces=interfaces, kx_field=k, ky_field=k*.7, kz_field=k*.15,
                         active=active, bc_mask=fixed, bc_values=h, initial_head=np.broadcast_to(top, shape).copy(),

@@ -36,7 +36,10 @@ class ForwardFailure(RuntimeError):
 
 
 class Inverse:
-    def __init__(self, *, regional=False, fast=False):
+    def __init__(self, *, regional=False, fast=False, backend="warp", threads=1):
+        if backend not in ("warp", "rust") or (backend == "rust" and fast):
+            raise ValueError("Choose warp or rust. The fast preset is Warp-specific.")
+        self.backend, self.threads = backend, threads
         self.regional = regional
         self.fallbacks = 0
         self.options = (
@@ -137,7 +140,12 @@ class Inverse:
         history = []
         head = m.initial.copy()
         op = None
-        with WarpDarcySolver3D(
+        cls, linearization, extra = WarpDarcySolver3D, NPFLinearization, {}
+        if self.backend == "rust":
+            from DARCY_WARP_PACKAGE.solvers.rust_cpu import RustDarcySolver3D, RustLinearization
+            cls, linearization, extra = RustDarcySolver3D, RustLinearization, {"threads": self.threads}
+        with cls(
+            **extra,
             nx=nx,
             ny=ny,
             nz=nz,
@@ -179,7 +187,7 @@ class Inverse:
                         unconfined=True,
                         npf_cell_type=m.cell_type,
                         transient=transient,
-                        npf_layout="dense",
+                        npf_layout="packed" if self.backend == "rust" else "dense",
                         npf_final_relative_tolerance=1.0e-10,
                         acceptance_mode="independent",
                         return_info=True,
@@ -193,7 +201,7 @@ class Inverse:
                     history.append(head[a])
                     if targets is not None:
                         if op is None:
-                            op = NPFLinearization(solver)
+                            op = linearization(solver)
                         else:
                             op.refresh(conductivity_changed=False)
                         states.append(op.checkpoint())

@@ -20,6 +20,7 @@ def create_solver(
     dx: float | Sequence[float],
     dy: float | Sequence[float] | None = None,
     device: str = "cuda:0",
+    backend: str = "warp",
     **kwargs: Any,
 ):
     """
@@ -49,6 +50,8 @@ def create_solver(
         this defaults to scalar ``dx``. Layered NPF accepts ny row widths.
     device
         Warp device string, e.g. ``'cuda:0'``.
+    backend
+        Select ``'rust'`` explicitly for the optional layered FP64 CPU solver.
     **kwargs
         Extra arguments forwarded to the solver constructor. For 3D, supply
         ``nz`` and ``dz`` here.
@@ -58,6 +61,13 @@ def create_solver(
     WarpDarcySolver or WarpDarcySolver3D
         A solver instance exposing ``build_*`` and ``solve`` methods.
     """
+    if backend == "rust":
+        if dim != 3 or device != "cpu":
+            raise ValueError("Rust requires dim=3 and device='cpu'")
+        from .solvers.rust_cpu import RustDarcySolver3D
+        return RustDarcySolver3D(nx=nx, ny=ny, dx=dx, dy=dy, device=device, solver=solver, **kwargs)
+    if backend != "warp":
+        raise ValueError("Unknown solver backend")
     if dim == 3:
         solver_norm = str(solver).strip().lower()
         if solver_norm not in {"kcycle", "chebyshev"}:
