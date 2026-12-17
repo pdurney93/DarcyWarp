@@ -15,6 +15,10 @@ and repeated solves with changing recharge or aquifer properties. The repository
 includes the solver, small reproducible examples, MODFLOW 6 comparisons and
 ensemble benchmarks.
 
+**Personal fork proposal** · [Rust CPU backend for adjoint calibration](docs/rust_cpu_plan.md)
+sets out the implementation sequence, numerical checks and performance
+targets. This branch contains the plan only. The existing solvers are unchanged.
+
 The experimental [integrated hydrology driver](docs/integrated_hydrology.md)
 routes surface runoff and run-on, computes irrigation from soil moisture,
 and passes delayed recharge, withdrawals and reach inflows to the 3D solver.
