@@ -98,3 +98,32 @@ def test_storage_retains_small_head_change_near_top():
     _, _, ss = exact_unconfined_storage_terms(head_new=new, head_old=old,
         bottom=old * 0., top=np.full(2, 100000.), specific_yield=.2, specific_storage=1.e-4, dt=2.)
     np.testing.assert_allclose(ss / (new - old), [4.999995, 5.], rtol=2.e-15)
+
+
+def test_device_diagonal_skips_host_build_and_can_switch_back(monkeypatch):
+    from DARCY_WARP_PACKAGE import warped_darcy as wd
+    original = wd.build_diag_preconditioner
+    shape = (15, 17)
+    active = np.ones(shape, dtype=np.int32)
+    fixed = np.zeros_like(active)
+    fixed[:, 0] = 1
+    t = np.arange(active.size, dtype=float).reshape(shape) + 1.
+    calls = []
+
+    def count(**kwargs):
+        calls.append(kwargs["T_field"].shape)
+        return original(**kwargs)
+
+    monkeypatch.setattr(wd, "build_diag_preconditioner", count)
+    monkeypatch.setenv("DARCY_VALIDATE_DEVICE_M_INV", "0")
+    with create_solver(dim=2, nx=17, ny=15, dx=2., device="cpu", solver="kcycle",
+                       diag_preconditioner_backend="device") as model:
+        model.build_from_fields(T_field=t, R_field=0., active=active, bc_mask=fixed, bc_values=t)
+        assert shape not in calls
+        np.testing.assert_allclose(model.M_inv_wp.numpy(),
+                                   original(T_field=t, active=active, bc_mask=fixed))
+        model.diag_preconditioner_backend = "host"
+        model.update_T_in_place(2. * t)
+        assert shape in calls
+        np.testing.assert_allclose(model.M_inv_wp.numpy(),
+                                   original(T_field=2. * t, active=active, bc_mask=fixed))
