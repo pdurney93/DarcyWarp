@@ -103,7 +103,7 @@ struct Level {
     parent: Vec<usize>,
     red: usize,
     x: Vec<f64>,
-    b: Vec<f64>,
+    coarse_rhs: Vec<f64>,
     inverse: Vec<f64>,
     ops: Ops,
 }
@@ -121,7 +121,7 @@ impl Level {
             parent: vec![],
             red,
             x: vec![0.; n],
-            b: vec![0.; n],
+            coarse_rhs: vec![],
             inverse: vec![0.; n],
             ops,
         }
@@ -150,7 +150,7 @@ impl Level {
         self.rows[j].w[d + 3] += w;
     }
 
-    fn sweep(&mut self, red: bool) {
+    fn sweep(&mut self, b: &[f64], red: bool) {
         let (first, second) = self.x.split_at_mut(self.red);
         let (x, other, p) = if red {
             (first, second, 0)
@@ -158,44 +158,56 @@ impl Level {
             (second, first, self.red)
         };
         match &self.ops {
-            Ops::Plane(rows) => relax(x, other, &self.b[p..], &rows[p..]),
-            Ops::Volume(rows) => relax(x, other, &self.b[p..], &rows[p..]),
+            Ops::Plane(rows) => relax(x, other, &b[p..], &rows[p..]),
+            Ops::Volume(rows) => relax(x, other, &b[p..], &rows[p..]),
         }
     }
-    fn restrict<const D: usize>(&self, coarse: &mut Self, rows: &[Stencil<D>]) {
-        coarse.b.fill(0.);
-        let (x, other) = self.x.split_at(self.red);
-        if other.is_empty() {
+    fn restrict<const D: usize>(
+        coarse: &mut [f64],
+        parent: &[usize],
+        b: &[f64],
+        red: &[f64],
+        black: &[f64],
+        rows: &[Stencil<D>],
+    ) {
+        coarse.fill(0.);
+        if black.is_empty() {
             return;
         }
-        for i in 0..self.red {
-            coarse.b[self.parent[i]] += self.b[i] - rows[i].diag * x[i] + rows[i].sum(other);
+        // Black has just been overwritten. Only red has a residual.
+        for i in 0..red.len() {
+            coarse[parent[i]] += b[i] - rows[i].diag * red[i] + rows[i].sum(black);
         }
     }
-    fn cycle(levels: &mut [Self]) {
+    fn cycle(levels: &mut [Self], b: &[f64]) {
         let (lev, rest) = levels.split_first_mut().unwrap();
-        for i in 0..lev.red {
-            lev.x[i] = lev.b[i] * lev.inverse[i];
+        for ((x, &rhs), &inv) in lev.x[..lev.red].iter_mut().zip(b).zip(&lev.inverse) {
+            *x = rhs * inv;
         }
-        lev.sweep(false);
-        if let Some(coarse) = rest.first_mut() {
+        lev.sweep(b, false);
+        if !rest.is_empty() {
+            let (red, black) = lev.x.split_at(lev.red);
             match &lev.ops {
-                Ops::Plane(rows) => lev.restrict(coarse, rows),
-                Ops::Volume(rows) => lev.restrict(coarse, rows),
+                Ops::Plane(rows) => {
+                    Self::restrict(&mut lev.coarse_rhs, &lev.parent, b, red, black, rows)
+                }
+                Ops::Volume(rows) => {
+                    Self::restrict(&mut lev.coarse_rhs, &lev.parent, b, red, black, rows)
+                }
             }
-            Self::cycle(rest);
+            Self::cycle(rest, &lev.coarse_rhs);
             // The reverse sweep overwrites black entries before reading them.
             for i in 0..lev.red {
                 lev.x[i] += 1.7 * rest[0].x[lev.parent[i]];
             }
-            lev.sweep(false);
+            lev.sweep(b, false);
         } else {
             for _ in 0..3 {
-                lev.sweep(true);
-                lev.sweep(false);
+                lev.sweep(b, true);
+                lev.sweep(b, false);
             }
         }
-        lev.sweep(true);
+        lev.sweep(b, true);
     }
 }
 
@@ -229,6 +241,7 @@ impl Hierarchy {
             for p in &mut lev.parent {
                 *p = map[*p];
             }
+            lev.coarse_rhs = vec![0.; coarse.len()];
             levels.push(lev);
             ids = coarse;
             (nx, ny, nz) = (cx, cy, cz);
@@ -284,10 +297,11 @@ impl Hierarchy {
         }
         Ok(())
     }
-    fn apply(&mut self, b: &[f64], y: &mut [f64]) {
-        self.levels[0].b.copy_from_slice(b);
-        Level::cycle(&mut self.levels);
-        y.copy_from_slice(&self.levels[0].x);
+    // The finest RHS belongs to the Krylov solver. Borrow it directly
+    // and let PCG consume the correction before the next hierarchy call.
+    fn apply(&mut self, b: &[f64]) -> &[f64] {
+        Level::cycle(&mut self.levels, b);
+        &self.levels[0].x
     }
 
     fn multiply(&self, x: &[f64], out: &mut [f64]) {
@@ -322,7 +336,6 @@ impl Hierarchy {
         let mut x = vec![0.; n];
         let mut r = b.to_vec();
         let mut p = vec![0.; n];
-        let mut z = vec![0.; n];
         let mut a = vec![0.; n];
         let initial = self.scaled(b);
         ensure!(initial.is_finite(), "invalid initial residual");
@@ -335,14 +348,14 @@ impl Hierarchy {
         }
         let mut rho = 0.;
         for it in 1..=max {
-            self.apply(&r, &mut z);
-            let next = dot(&r, &z);
+            let z = self.apply(&r);
+            let next = dot(&r, z);
             ensure!(
                 next > 0. && next.is_finite(),
                 "PCG nonpositive preconditioner"
             );
             if rho == 0. {
-                p.copy_from_slice(&z);
+                p.copy_from_slice(z);
             } else {
                 let beta = next / rho;
                 for i in 0..n {
@@ -404,8 +417,11 @@ pub(crate) fn fgmres(
         });
     }
     let m = restart.min(max).min(n);
-    let mut v = vec![vec![0.; n]; m + 1];
-    let mut z = vec![vec![0.; n]; m];
+    // Retain only Krylov vectors actually reached. In particular short
+    // solves no longer allocate two complete restart windows.
+    let mut v = Vec::with_capacity(m);
+    v.push(vec![0.; n]);
+    let mut z: Vec<Vec<f64>> = Vec::with_capacity(m);
     let mut h = vec![vec![0.; m]; m + 1];
     let mut cs = vec![(0., 0.); m];
     let mut g = vec![0.; m + 1];
@@ -418,7 +434,12 @@ pub(crate) fn fgmres(
         }
         let mut k = 0;
         for j in 0..m {
-            mg.apply(&v[j], &mut z[j]);
+            let correction = mg.apply(&v[j]);
+            if j == z.len() {
+                z.push(correction.to_vec());
+            } else {
+                z[j].copy_from_slice(correction);
+            }
             action(&z[j], &mut r);
             for a in 0..=j {
                 h[a][j] = 0.;
@@ -427,8 +448,8 @@ pub(crate) fn fgmres(
                 for a in 0..=j {
                     let alpha = dot(&v[a], &r);
                     h[a][j] += alpha;
-                    for i in 0..n {
-                        r[i] -= alpha * v[a][i];
+                    for (x, &basis) in r.iter_mut().zip(&v[a]) {
+                        *x -= alpha * basis;
                     }
                 }
             }
@@ -452,8 +473,13 @@ pub(crate) fn fgmres(
             if g[j + 1].abs() <= target || beta == 0. || it == max {
                 break;
             }
-            for i in 0..n {
-                v[j + 1][i] = r[i] / beta;
+            if j + 1 < m {
+                if v.len() == j + 1 {
+                    v.push(vec![0.; n]);
+                }
+                for (next, &x) in v[j + 1].iter_mut().zip(&r) {
+                    *next = x / beta;
+                }
             }
         }
         for i in (0..k).rev() {
@@ -546,8 +572,8 @@ mod tests {
                     assert!((a - b).abs() < 1e-11);
                 }
             }
-            mg.apply(&x, &mut u);
-            mg.apply(&y, &mut v);
+            u.copy_from_slice(mg.apply(&x));
+            v.copy_from_slice(mg.apply(&y));
             assert!(dot(&x, &u) > 0. && dot(&y, &v) > 0.);
             assert!((dot(&y, &u) - dot(&x, &v)).abs() < 1e-11);
         }
