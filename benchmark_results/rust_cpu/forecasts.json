@@ -1,0 +1,60 @@
+{
+  "percent": 10,
+  "sites": 212,
+  "observations": 636,
+  "train_mm": 1.1117963302371099,
+  "spatial_mm": 1.3682810356714954,
+  "future_mm": 2.0027084453250947,
+  "future_sd_mm": 4.5799106494591975,
+  "future_range_coverage_pct": 100.0,
+  "future_crps_mm": 1.419729025027642,
+  "hk_median_abs_pct": 21.863676340468714,
+  "hk_member_median_abs_pct": 22.514664934966746,
+  "hk_range_coverage_pct": 100.0,
+  "ratio_median_abs_pct": 40.60854525047461,
+  "ratio_member_median_abs_pct": 41.13265206436931,
+  "ratio_range_coverage_pct": 99.57507082152975,
+  "storage_median_abs_pct": 41.60318349470622,
+  "storage_member_median_abs_pct": 31.064055275509737,
+  "storage_range_coverage_pct": 99.57507082152975,
+  "coverage80_pct": 99.0111216031896,
+  "width80_mm": 11.092056048765114,
+  "fair_crps_mm": 1.3383634219770146,
+  "archive": {
+    "max_mean_difference_m": 4.913961248576015e-06,
+    "max_interval_difference_m": 9.906144007487683e-05,
+    "max_initial_interval_difference_m": 9.906144007487683e-05,
+    "max_held_out_interval_difference_m": 3.120971041425946e-05,
+    "all_periods_pass": true,
+    "held_out_pass": true
+  },
+  "max_fit_relative_norm": 7.066518365997788e-09,
+  "max_relative_cost": 1.961776816487791e-09,
+  "same_evaluations": true,
+  "paired_default": {
+    "max_mean_difference_m": 2.1193209462921914e-06,
+    "max_interval_difference_m": 0.00015234214497183984,
+    "max_initial_interval_difference_m": 0.00015234214497183984,
+    "max_held_out_interval_difference_m": 4.956548452383913e-05,
+    "all_periods_pass": false,
+    "held_out_pass": true
+  },
+  "paired_depth_1e-10": {
+    "max_mean_difference_m": 1.141016613814827e-05,
+    "max_interval_difference_m": 0.00015107432032834822,
+    "max_initial_interval_difference_m": 0.00015107432032834822,
+    "max_held_out_interval_difference_m": 4.384975193971741e-05,
+    "all_periods_pass": false,
+    "held_out_pass": true,
+    "max_draw_difference_m": 0.0001641006230741482
+  },
+  "paired_tight": {
+    "max_mean_difference_m": 2.87904811102635e-10,
+    "max_interval_difference_m": 1.8853754113479226e-09,
+    "max_initial_interval_difference_m": 1.6675087977091607e-09,
+    "max_held_out_interval_difference_m": 1.8853754113479226e-09,
+    "all_periods_pass": true,
+    "held_out_pass": true,
+    "max_draw_difference_m": 3.1600322358826816e-09
+  }
+}

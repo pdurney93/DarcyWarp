@@ -8,8 +8,9 @@ measurable speedup.
 
 This plan lives in `pdurney93/DarcyWarp` on `plan/rust-cpu`. The base is
 [Lincoln-Environmental/DarcyWarp at 4c89380](https://github.com/Lincoln-Environmental/DarcyWarp/tree/4c89380aca3132c50921b1f7670992d6401bfeb6)
-from `feature/integrated-hydrology`. This is a proposal. No Rust code or Rust
-performance results exist on this branch.
+from `feature/integrated-hydrology`. This document preserves the original
+proposal. See the [implementation and qualification results](rust_cpu.md)
+for current coverage, measurements and limitations on `feature/rust-cpu`.
 
 ## What would justify the port?
 

@@ -15,9 +15,13 @@ and repeated solves with changing recharge or aquifer properties. The repository
 includes the solver, small reproducible examples, MODFLOW 6 comparisons and
 ensemble benchmarks.
 
-**Personal fork proposal** · [Rust CPU backend for adjoint calibration](docs/rust_cpu_plan.md)
-sets out the implementation sequence, numerical checks and performance
-targets. This branch contains the plan only. The existing solvers are unchanged.
+**Rust CPU backend** · [Install, run and verify](docs/rust_cpu.md) · [Benchmark records](benchmark_results/rust_cpu/)
+
+This fork adds an opt-in FP64 Rust solver for layered groundwater, stream
+routing and adjoint calibration. It also runs the integrated runoff, soil,
+irrigation and delayed recharge calculations in Rust. Existing Warp and
+CUDA calls keep their defaults. The [five-cell example](rust/dw-core/examples/five_cells.rs)
+runs directly with Cargo.
 
 The experimental [integrated hydrology driver](docs/integrated_hydrology.md)
 routes surface runoff and run-on, computes irrigation from soil moisture,

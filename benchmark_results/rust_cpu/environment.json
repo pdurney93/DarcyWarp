@@ -1,0 +1,58 @@
+{
+  "base": "4c89380aca3132c50921b1f7670992d6401bfeb6",
+  "implementation": "9620ce7ee1c8a8047e7501018b26b0f0f5ee4d61",
+  "cpu": "AMD EPYC 9V74",
+  "logical_affinity": [
+    0,
+    1,
+    2,
+    3,
+    4
+  ],
+  "cpu_quota": 4,
+  "memory_gib": 16,
+  "rustc": "1.100.1",
+  "profile": "Cargo release, thin LTO, codegen-units=1",
+  "cuda_available": false,
+  "openblas_threads": 1,
+  "precision": "float64",
+  "python": "3.12.14",
+  "packages": {
+    "numpy": "2.3.1",
+    "scipy": "1.17.0",
+    "warp-lang": "1.17.0",
+    "pandas": "2.3.3",
+    "flopy": "3.12.0",
+    "pyemu": "1.7.0",
+    "maturin": "1.16.0",
+    "pytest": "9.2.0"
+  },
+  "mf6": "6.6.2",
+  "sha256": {
+    "mf6": "9acdb07cae589555355b5d25b5ec1a7af7a0127ff95339ee14971ec7df6641ab",
+    "freyberg.dw": "cf6d8a50891b78d400100c210c1d82164b04993eaa4ac1f3cb9e6a14b74b3528",
+    "Cargo.lock": "57f93388946095a9c04c4dcefaec91e53bdae3d071a97756419ba93a6234dc0b"
+  },
+  "integrated_regression_build": "51c80e00fa3bff2a550974dc9ef7f829645af159",
+  "tests": {
+    "native": {
+      "passed": 7,
+      "failed": 0
+    },
+    "focused": {
+      "command": "./rust/check.sh",
+      "passed": 51,
+      "subtests_passed": 116,
+      "skipped_cuda": 3,
+      "failed": 0
+    },
+    "repository": {
+      "command": "python -m pytest -q -ra tests -m 'not regional_parity'",
+      "passed": 179,
+      "subtests_passed": 745,
+      "skipped_cuda": 30,
+      "deselected": 5,
+      "failed": 0
+    }
+  }
+}
