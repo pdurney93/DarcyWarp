@@ -39,6 +39,20 @@ def test_strip_boundary_flux(transpose, width):
     np.testing.assert_allclose(h[:, 500], 100.0012499922, atol=1.e-8, rtol=0.)
 
 
+def test_single_cell_general_head():
+    a = np.ones((1, 1))
+    with create_solver(dim=2, nx=1, ny=1, dx=1., device="cpu", solver="kcycle",
+                       use_ghb=True) as model:
+        model.build_from_fields(T_field=5. * a, R_field=0., active=a, bc_mask=0. * a,
+                                bc_values=a, gh_mask=a, gh_head=5. * a, gh_width=a,
+                                aq_thickness=10. * a)
+        head, info = model.solve(formulation="unconfined", K_field=a, initial_head=4. * a,
+                                 zbot_field=0. * a, ztop_field=10. * a,
+                                 hclose=1.e-10, max_outer_iterations=60)
+    assert info["converged"] and info["physical_period_balance"]["accepted"]
+    np.testing.assert_allclose(head, 5., atol=1.e-8, rtol=0.)
+
+
 def test_head_change_cannot_bypass_budget():
     with_model, opts = strip(width=8, length=51)
     with with_model as model:

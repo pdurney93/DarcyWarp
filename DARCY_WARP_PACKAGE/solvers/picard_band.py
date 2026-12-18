@@ -39,7 +39,14 @@ def solve_strip(*, model, head, previous, storage, dt):
     band[width].reshape(free.shape)[:-1] = -np.where(free[:-1] & free[1:], south, 0.)
     rhs[~free] = 0.
     try:
-        delta = solveh_banded(band, rhs.ravel(), lower=True, overwrite_ab=True)
+        if h.size == 1:
+            # LAPACK's tridiagonal wrapper requires a nonempty off-diagonal.
+            pivot = band[0, 0]
+            if not np.isfinite(pivot) or pivot <= 0.:
+                raise np.linalg.LinAlgError("Invalid scalar Picard diagonal")
+            delta = rhs.ravel() / pivot
+        else:
+            delta = solveh_banded(band, rhs.ravel(), lower=True, overwrite_ab=True)
     except np.linalg.LinAlgError as exc:
         raise ValueError("Ungrounded or singular Picard strip. Check prescribed heads and storage.") from exc
     delta = delta.reshape(free.shape)
