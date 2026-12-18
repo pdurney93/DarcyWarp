@@ -1,5 +1,6 @@
 """Conventional DIS geometry and production faces; no terrain metrics/oracle."""
 import numpy as np
+from DARCY_WARP_PACKAGE._rust import prepare as _prepare
 from DARCY_WARP_PACKAGE.grid import spacing, cell_area, face_metrics
 from DARCY_WARP_PACKAGE.physics.inputs_3d import binary_mask
 
@@ -88,6 +89,11 @@ def build_layered_dis_faces(*, z_interfaces, kx, ky, kz, active, dx, dy, pass_th
     shape = active.shape
     geometry = layered_geometry(z_interfaces=z_interfaces, shape=shape, dx=dx, dy=dy,
                                 active=active if pass_through is not None else None)
+    upper, lower = vertical_pass_through_links(active=active, pass_through=pass_through)
+    prepared = _prepare.layered(active, geometry['thickness'], (kx, ky, kz), dx, dy, (upper, lower))
+    if prepared is not None:
+        geometry['vertical_links'] = (upper, lower)
+        return prepared, geometry
     thickness = geometry['thickness'].astype(np.longdouble)
     faces = [np.zeros(shape, dtype=float) for unused in range(6)]
     for axis, field, p in ((2, kx, 0), (1, ky, 2), (0, kz, 4)):
@@ -110,7 +116,6 @@ def build_layered_dis_faces(*, z_interfaces, kx, ky, kz, active, dx, dy, pass_th
             raise ValueError('Unrepresentable layered face conductance')
         faces[p][l][connected] = coefficient
         faces[p+1][u][connected] = coefficient
-    upper, lower = vertical_pass_through_links(active=active, pass_through=pass_through)
     if upper.size:
         kv = np.asarray(kz, dtype=np.longdouble).ravel()
         height = thickness.ravel()

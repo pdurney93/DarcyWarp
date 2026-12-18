@@ -8,6 +8,16 @@ use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
 pub type Field = Vec<f64>;
+
+#[inline]
+pub(crate) fn half_resistance(d: usize, dx: f64, dy: f64, height: f64, k: f64) -> f64 {
+    let length = match d {
+        0 => dx / height,
+        1 => dy / height,
+        _ => height,
+    };
+    length * 0.5 / k
+}
 #[derive(Clone)]
 pub struct Grid {
     pub shape: [usize; 3],
@@ -392,11 +402,15 @@ impl Model {
         let faces = Arc::make_mut(&mut self.faces);
         for f in faces.iter_mut() {
             let (i, j, d) = (f.i, f.j, f.d);
-            let half=|p:usize|match d{
-                0=>self.grid.dx[p%nx]/self.height[p],
-                1=>self.grid.dy[p/nx%ny]/self.height[p],
-                _=>self.height[p]
-            }*0.5/k[3*p+d];
+            let half = |p: usize| {
+                half_resistance(
+                    d,
+                    self.grid.dx[p % nx],
+                    self.grid.dy[p / nx % ny],
+                    self.height[p],
+                    k[3 * p + d],
+                )
+            };
             let (a, b) = (half(i), half(j));
             let width = match d {
                 0 => self.grid.dy[i / nx % ny],

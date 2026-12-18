@@ -22,6 +22,7 @@ pub mod routing;
 pub mod sequence;
 pub mod setup;
 pub mod terrain;
+pub mod warp_setup;
 pub use derivatives::*;
 pub use flow::*;
 pub use linear::Solution;

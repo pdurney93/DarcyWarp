@@ -1,5 +1,6 @@
 from __future__ import annotations
 from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
+from DARCY_WARP_PACKAGE._rust import prepare as _prepare
 import warp as wp
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
@@ -481,6 +482,11 @@ def _coarsen_level_host_2x2(
     storage_diag_f: np.ndarray | None = None,
 ):
     del bc_values_f, gh_head_f
+    if NP_FLOAT == np.float64:
+        prepared = _prepare.planar(T_f, active_f, bc_mask_f, gh_mask_f, ghb_factor_f,
+                                   storage_diag_f, recharge=R_f, width=gh_width_f)
+        if prepared is not None:
+            return prepared
 
     ny_f, nx_f = np.asarray(T_f).shape
     nx_c = (int(nx_f) + 1) // 2
@@ -2400,6 +2406,12 @@ def build_diag_preconditioner(
         thickness_f = 1.0
 
     ny, nx = T_field.shape
+
+    if NP_FLOAT == np.float64 and (not use_ghb or ghb_factor_arr is not None):
+        prepared = _prepare.planar(T_field, active, bc_mask, gh_mask_arr,
+                                   ghb_factor_arr, storage_diag)
+        if prepared is not None:
+            return prepared
 
     if assume_finite_T:
         T_pos = T_field > NP_FLOAT(0.0)

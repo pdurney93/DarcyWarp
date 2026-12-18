@@ -2,6 +2,7 @@
 //! The boundary always takes an owned copy before releasing the GIL.
 mod cycle;
 mod kernels;
+mod prepare;
 use dw_core::{
     sequence::{Diagnostics, Schedule},
     setup::{conductivity, Barrier, Columns, Layers, Package, Prior, StressTable},
@@ -568,6 +569,7 @@ impl Engine {
 }
 #[pymodule]
 fn darcywarp_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    prepare::register(m)?;
     m.add_class::<Engine>()?;
     m.add_class::<kernels::KernelPool>()?;
     m.add_class::<cycle::KCycle2D>()?;

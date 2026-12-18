@@ -7,6 +7,7 @@ from time import perf_counter
 from warnings import warn
 import numpy as np
 from DARCY_WARP_PACKAGE.grid import cell_area
+from DARCY_WARP_PACKAGE._rust import prepare as _prepare
 import warp as wp
 from warp.optim.linear import LinearOperator
 from DARCY_WARP_PACKAGE.solvers.terrain_gmres_3d import TerrainGMRES3D
@@ -115,13 +116,18 @@ class NPF662Workspace:
             setattr(self,name,wp.zeros(shape=(self.n,3),dtype=wp.float64,device=self.device))
         for name in ('free','fixed','types'):
             setattr(self,name,wp.zeros(shape=self.n,dtype=wp.int32,device=self.device))
-        ids=np.arange(self.n).reshape(self.shape)
-        left=np.full((self.n,3),-1,dtype=np.int32);right=left.copy()
-        for a,axis in enumerate((2,1,0)):
-            l,u=[slice(None)]*3,[slice(None)]*3;l[axis],u[axis]=slice(None,-1),slice(1,None);l,u=tuple(l),tuple(u)
-            mask=(case.active[l]!=0)&(case.active[u]!=0)
-            i,j=ids[l][mask],ids[u][mask]
-            right[i,a]=j;left[j,a]=i
+        native = _prepare.backend()
+        if native is not None:
+            left, right = (a.reshape(self.n, 3) for a in
+                           native.warp_links(self.shape, _prepare.flat(case.active, np.int32)))
+        else:
+            ids=np.arange(self.n).reshape(self.shape)
+            left=np.full((self.n,3),-1,dtype=np.int32);right=left.copy()
+            for a,axis in enumerate((2,1,0)):
+                l,u=[slice(None)]*3,[slice(None)]*3;l[axis],u[axis]=slice(None,-1),slice(1,None);l,u=tuple(l),tuple(u)
+                mask=(case.active[l]!=0)&(case.active[u]!=0)
+                i,j=ids[l][mask],ids[u][mask]
+                right[i,a]=j;left[j,a]=i
         links = model._session.vertical_links
         self.has_vertical_links = links is not None and links[0].size > 0
         if self.has_vertical_links:
@@ -219,7 +225,7 @@ class NPF662Workspace:
         self.component_anchor = None
         component_links = {}
         if self.has_vertical_links:
-            component_links = dict(left=np.broadcast_to(ids.reshape(-1, 1), right.shape).ravel(),
+            component_links = dict(left=np.broadcast_to(np.arange(self.n)[:, None], right.shape).ravel(),
                                    right=right.ravel(), face_conductance=(right.ravel() >= 0))
         unused_anchor, labels, weights = npf_ghb_component_anchor(
             conductance=None, active=case.active, fixed=case.fixed,

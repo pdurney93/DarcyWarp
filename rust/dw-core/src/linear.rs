@@ -255,6 +255,11 @@ impl Level {
     }
 }
 
+#[inline]
+pub(crate) fn parent_cell(i: usize, nx: usize, ny: usize, cx: usize, cy: usize) -> usize {
+    i % nx / 2 + cx * (i / nx % ny / 2 + cy * (i / (nx * ny) / 2))
+}
+
 pub(crate) struct Hierarchy {
     levels: Vec<Level>,
 }
@@ -271,7 +276,7 @@ impl Hierarchy {
             let mut map = vec![usize::MAX; cx * cy * cz];
             let mut coarse = Vec::new();
             for i in ids.iter().copied() {
-                let p = i % nx / 2 + cx * (i / nx % ny / 2 + cy * (i / (nx * ny) / 2));
+                let p = parent_cell(i, nx, ny, cx, cy);
                 if map[p] == usize::MAX {
                     map[p] = coarse.len();
                     coarse.push(p);

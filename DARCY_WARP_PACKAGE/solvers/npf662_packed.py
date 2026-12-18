@@ -12,6 +12,7 @@ import numpy as np
 import warp as wp
 
 from .npf662_fgmres import scatter_vector
+from DARCY_WARP_PACKAGE._rust import prepare as _prepare
 
 
 I = wp.array(dtype=wp.int32)
@@ -141,7 +142,7 @@ def _indices(values, device):
     return wp.array(np.ascontiguousarray(values, dtype=np.int32), dtype=wp.int32, device=device)
 
 
-def _level(shape, rows, slots, device, direction_major):
+def _level(shape, rows, slots, device, direction_major, *, prepared=None):
     """Row-major, four or six neighbours. A missing face points at its own row.
 
     A common zero index would read another thread's update during relaxation,
@@ -149,19 +150,24 @@ def _level(shape, rows, slots, device, direction_major):
     """
     axes = 2 if shape[0] == 1 else 3
     n = rows.size
-    local = np.arange(n, dtype=np.int32)
-    adj = np.broadcast_to(local[:, None], (n, 2*axes)).copy()
-    coords = np.unravel_index(rows, shape)
-    stride = 1
-    for a in range(axes):
-        inside = coords[2-a] + 1 < shape[2-a]
-        i = local[inside]
-        j = slots[rows[inside] + stride]
-        valid = j >= 0
-        adj[i[valid], a] = j[valid]
-        adj[j[valid], axes+a] = i[valid]
-        stride *= shape[2-a]
-    even = ((coords[0] + coords[1] + coords[2]) & 1) == 0
+    if prepared is not None:
+        adjacency, red, black, _, _ = prepared
+        adj = adjacency.reshape(n, 2 * axes)
+    else:
+        local = np.arange(n, dtype=np.int32)
+        adj = np.broadcast_to(local[:, None], (n, 2*axes)).copy()
+        coords = np.unravel_index(rows, shape)
+        stride = 1
+        for a in range(axes):
+            inside = coords[2-a] + 1 < shape[2-a]
+            i = local[inside]
+            j = slots[rows[inside] + stride]
+            valid = j >= 0
+            adj[i[valid], a] = j[valid]
+            adj[j[valid], axes+a] = i[valid]
+            stride *= shape[2-a]
+        even = ((coords[0] + coords[1] + coords[2]) & 1) == 0
+        red, black = np.flatnonzero(even), np.flatnonzero(~even)
     x = wp.zeros(n, dtype=wp.float64, device=device)
     if direction_major:
         # Retain [cell, direction] semantics, with adjacent lanes reading
@@ -171,8 +177,8 @@ def _level(shape, rows, slots, device, direction_major):
     else:
         indices = _indices(adj, device)
         weights = wp.zeros(adj.shape, dtype=wp.float64, device=device)
-    return Level(shape, indices, _indices(np.flatnonzero(even), device),
-                 _indices(np.flatnonzero(~even), device), weights,
+    return Level(shape, indices, _indices(red, device),
+                 _indices(black, device), weights,
                  wp.empty_like(x), wp.empty_like(x), wp.empty_like(x), x, wp.empty_like(x))
 
 
@@ -207,15 +213,22 @@ class PackedHierarchy:
             if not depth:
                 self.rows = _indices(rows, w.device)
                 self.slots = _indices(slots, w.device)
-            level = _level(shape, rows, slots, w.device, direction_major)
+            more = rows.size >= 128 and depth + 1 < controls.levels
+            native = _prepare.backend()
+            prepared = native.warp_packed(shape, rows, slots, more) if native is not None else None
+            level = _level(shape, rows, slots, w.device, direction_major, prepared=prepared)
             self.levels.append(level)
-            if rows.size < 128 or depth + 1 == controls.levels:
+            if not more:
                 break
-            coordinates = np.unravel_index(rows, shape)
-            shape = tuple((n + 1)//2 for n in shape)
-            labels = np.ravel_multi_index(tuple(axis//2 for axis in coordinates), shape)
-            rows, parent = np.unique(labels, return_inverse=True)
-            rows = rows.astype(np.int32)
+            coarse = tuple((n + 1)//2 for n in shape)
+            if prepared is not None:
+                rows, parent = prepared[3:]
+            else:
+                coordinates = np.unravel_index(rows, shape)
+                labels = np.ravel_multi_index(tuple(axis//2 for axis in coordinates), coarse)
+                rows, parent = np.unique(labels, return_inverse=True)
+                rows = rows.astype(np.int32)
+            shape = coarse
             level.parent = _indices(parent, w.device)
         self.refresh(w)
         self.construction_seconds = perf_counter() - started
