@@ -1,5 +1,8 @@
 # Rust CPU qualification
 
+[Warp CPU versus Rust CPU](warp_comparison/README.md) compares the 2D
+solvers through one million cells and a four-layer calibration step.
+
 [Native CPU results and audit fixes](review/results.md) cover the current
 CLI default, physical flow checks, general heads and high-contrast tests.
 

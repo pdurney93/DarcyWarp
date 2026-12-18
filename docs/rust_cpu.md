@@ -39,7 +39,9 @@ in-memory arrays, including spatially variable recharge each time step.
 previous heads in `initial_head`. Use `Model::solve_with` and `Conditions`
 for optional storage and `GeneralHead` data. A positive factor on a free
 cell multiplies the current transmissivity. A zero factor disables the
-boundary. Call `Controls::use_cpu_v_fcg()` to select the CLI default. Run inside `dw_core::worker_pool(n)?.install(...)`
+boundary. `Controls::default()` selects the tuned V-FCG solver, as does
+the CLI. Use `Controls::input_defaults()` for the untuned starting values
+with FCG disabled. Run inside `dw_core::worker_pool(n)?.install(...)`
 to use multiple threads. The CLI defaults to the available CPU count capped
 at four. The separate layered solver and its adjoint already have their
 own multigrid implementation.
@@ -50,8 +52,8 @@ own multigrid implementation.
 | --- | --- | --- |
 | `--cycle v-fcg` (default) | Flexible conjugate gradients with one V-cycle per direction | Tuned CPU V with two pre-sweeps and two post-sweeps in reverse order |
 | `--cycle v` | One recursive visit per level with transpose restriction and bilinear prolongation | Tuned CPU profile below |
-| `--cycle v-input` | Same V-cycle | Use the input solver settings and library defaults |
-| `--cycle k` | Classic two-visit K-cycle with a Krylov correction | Use the input solver settings and library defaults |
+| `--cycle v-input` | Same V-cycle | Use the input solver settings and untuned defaults |
+| `--cycle k` | Classic two-visit K-cycle with a Krylov correction | Use the input solver settings and untuned defaults |
 | `--cycle k-fcg` | Flexible conjugate gradients with a classic K-cycle preconditioner | Input controls with reversed post-sweep weights |
 
 The tuned V profiles use up to six levels, at least 64 cells and at least
@@ -168,9 +170,13 @@ DARCY_FLOAT=float64 DARCYWARP_CPU_BACKEND=rust DARCYWARP_CPU_THREADS=4 python yo
 
 Pass `device="cpu"` in the model. Restart the Python process after
 rebuilding the extension. Set the environment before importing DarcyWarp.
-The development API defaults to one worker and at that setting only
-needs `rustc` 1.77 or later with the Python installation. Multiple
-workers require the current `darcywarp_rust` extension.
+Rust models constructed by `create_solver` use up to four available CPU
+workers from 62,500 grid cells upwards with the current extension. Smaller
+models and compiler-only installations use one. An explicit `threads`
+argument takes precedence over an enclosing `rust_cpu` scope, followed
+by `DARCYWARP_CPU_THREADS`. The standalone context manager still defaults
+to one worker. Single-worker kernel compilation requires `rustc` 1.77
+or later. Multiple workers require the current `darcywarp_rust` extension.
 The environment switch routes DarcyWarp's CPU kernel
 submissions through Rust, including submissions by the imported model drivers.
 Existing NumPy reference implementations keep their explicit selection.
@@ -219,6 +225,56 @@ subsequent calls. The hydraulic linearization inherits its model’s Rust select
 workflow, the process or context switch also covers components created
 separately from a model, such as a local solver or heat transport. The [coupled tests](../rust/tests/test_dev.py)
 show constructor arguments, analytical head checks and accepted fluxes.
+
+### Run the matching 2D V-FCG algorithm on Warp CPU
+
+For a built FP64 2D model on CPU, `model.solve(formulation="unconfined", ...)`
+selects the tuned V-FCG algorithm on eligible grids. This applies to both
+Warp and Rust. The Rust API uses the extension's native inner iteration
+when available and compatible with the controls. It can also execute the
+generated kernels. The Python API still manages Picard iteration and the
+independent water check. The standalone Rust executable does both natively.
+
+To request the [measured settings](../benchmark_results/rust_cpu/warp_comparison/README.md)
+explicitly on Warp, use `device="cpu"`, `backend="warp"` and
+`DARCY_FLOAT=float64` and pass the following options.
+
+```python
+from DARCY_WARP_PACKAGE.solvers.warp_v_fcg import v_fcg_options
+
+options = v_fcg_options()
+head, info = model.solve(
+    formulation="unconfined", K_field=k, zbot_field=bottom, ztop_field=top,
+    initial_head=initial_head, **options,
+)
+assert info["converged"] and info["physical_period_balance"]["accepted"]
+print(info["linear_solver_type"], info["outer_iterations"], info["v_fcg_cycles"])
+```
+
+`inner_implementation="v-fcg"` alone selects the new inner solver and
+retains the other caller settings. The helper also sets the hierarchy,
+Chebyshev bounds, coarse PCG steps, relaxation, startup and check frequency
+to the standalone profile. It returns a fresh dictionary on each call.
+The Warp kernels use transpose restriction, bilinear prolongation and
+reversed post-smoothing. They restart flexible CG whenever transmissivity
+changes. The final water check includes a maximum head-equivalent residual
+of `min(hclose, 1e-6)`. The automatic selection applies to the generic
+Picard route. The caller's explicit controls take precedence. Request
+`inner_implementation="classic"` or `"fast"` for the original K-cycle
+paths. Explicit solve-time solver names also retain their original routes.
+If a caller supplies a head-change cap without a startup mode, the
+first capped update starts from the initial heads. Request
+`unconfined_startup_mode="confined_pre_solve"` to precede it with a
+linear solve.
+
+This option supports steady FP64 CPU grids with prescribed heads,
+recharge, at least one free cell and at least seven cells along each
+axis. Transient storage, active general heads and CUDA are unsupported
+by this path. The existing strip and transient solvers remain available
+through the classic path. Host preparation can use NumPy alone with
+`DARCYWARP_PREP=numpy`. The Warp solve does not require the Rust extension.
+For layered NPF, the packed Galerkin V-cycle and the dense vertical-line
+V or K preconditioners have their [own controls](3D_CARTESIAN_NPF.md).
 
 ### What is compiled
 
@@ -296,9 +352,9 @@ describe the optimized layered implementation.
 
 ### CPU threads in the dedicated layered solver
 
-The Rust backend defaults to one worker per model. Set `threads=2` or
-`threads=4` in `create_solver` to give a single solve and its adjoint
-more workers. The model and its replay workspaces share a Rayon pool.
+Rust layered models follow the same worker selection as the 2D API.
+Set `threads=1` for serial execution or an explicit worker count to
+override it. The model and its replay workspaces share a Rayon pool.
 For ensembles, count the threads used by all concurrent workers against
 the available physical cores or CPU quota.
 

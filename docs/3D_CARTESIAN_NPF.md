@@ -62,10 +62,16 @@ are not supported. See the [current package release](../source/package_audit.rst
 The fast NPF implementation owns its FP64 physical fields independently of
 `DARCY_FLOAT`. The classic NPF path still requires a globally FP64 configuration.
 Use Python 3.12 and Warp 1.17.0 for the validated configuration. Convertible, layered and transient
-NPF use `implementation="fast"` and `solver="kcycle"` on the model. The
-default Krylov choice for those NPF solves is K-cycle-preconditioned FGMRES.
-Explicit `npf_preconditioner="kcycle", npf_krylov_method="fgmres"` selects
-the same path. Diagonal GMRES remains an explicit reference selected with
+NPF use `implementation="fast"` and `solver="kcycle"` on the model.
+Steady CPU multigrid automatically selects the packed Galerkin V-cycle for
+eligible single-layer confined and multilayer convertible models with at
+least 4,096 free cells and an estimated memory saving. Explicit line
+controls, vertical pass-through in layered models and nonlinear boundary
+packages retain the dense solver. The packed NPF preconditioner is separate
+from 2D Picard V-FCG. See the [CPU timings](../benchmark_results/rust_cpu/warp_comparison/README.md).
+Dense solves use K-cycle-preconditioned FGMRES by default. Select
+`npf_layout="dense"` or `npf_layout="packed"` to request a layout.
+Diagonal GMRES remains an explicit reference selected with
 `npf_preconditioner="diagonal"`; pair it with `npf_krylov_method="fgmres"`
 only when diagonal FGMRES is specifically intended.
 `NPF662NewtonControls` and `NPF662KCycleControls` are package exports.
