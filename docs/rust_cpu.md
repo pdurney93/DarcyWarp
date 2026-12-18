@@ -5,6 +5,22 @@ hydrology models on a CPU. The default backend remains Warp. The
 [original plan](rust_cpu_plan.md) describes the target and the
 [run records](../benchmark_results/rust_cpu/) give the measured limits.
 
+## CPU threads
+
+The Rust backend defaults to one worker per model. Set `threads=2` or
+`threads=4` in `create_solver` to give a single solve and its adjoint
+more workers. The model and its replay workspaces share a Rayon pool.
+For ensembles, count the threads used by all concurrent workers against
+the available physical cores or CPU quota.
+
+Large dot products, matrix products and red-black smoothing already use
+that pool. Large PCG search-direction, solution and residual updates,
+multigrid restriction stencils and coarse corrections now use it as well.
+Restriction accumulates into coarse cells in the original order. Most setup,
+face assembly, gradient assembly and the separate Python acceptance check
+remain serial. Small grids stay below the parallel loop thresholds. See the
+[paired timings and thread counts](../benchmark_results/rust_cpu/audit.md).
+
 ## Install
 
 Use Python 3.10 or later and a current stable Rust toolchain with Cargo
@@ -146,7 +162,11 @@ simultaneous head and flux seeds. The derivatives include the direct
 dependence of output flows on parameters. A previous solve's operator becomes
 stale on update or acceptance. Call `op.refresh()` after the next solve.
 `op.restore(op.checkpoint())` replays on separate native storage. Checkpoints
-belong to the creating model and conductivity version.
+belong to the creating model and conductivity version. The Rust core also
+checks that identity on restore, even when a constant head would satisfy
+both the original and modified operators. A replay workspace shares immutable
+geometry, conductivities and face data until a conductivity update. It owns
+its own solver state and multigrid scratch space.
 
 | Field | Meaning and array layout |
 | --- | --- |
@@ -199,7 +219,8 @@ packages, as in the [Freyberg inverse](../benchmark_results/freyberg/adjoint.py)
 Observation tuples prepend the zero-based step. Gradients include shared
 physical fields, initial heads, initial channel endpoints and each source
 multiplier. The native objective saves block starts, replays each step once
-and reverses windows of snapshots. A block length near the square root of the
+and reverses windows of snapshots. The reverse pass uses the final state
+of each replayed window directly. A block length near the square root of the
 step count limits retained states. Its internal steps use native residual
 checks. Tests compare them with independently audited forward histories.
 

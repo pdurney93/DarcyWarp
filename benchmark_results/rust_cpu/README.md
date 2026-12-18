@@ -1,5 +1,9 @@
 # Rust CPU qualification
 
+The [CPU performance audit](audit.md) compares the revised solver against
+`f3e6229` and measures 1, 2 and 4 threads with independent acceptance
+enabled. The results below describe earlier revisions.
+
 The [implementation guide](../../docs/rust_cpu.md) covers installation and
 the numerical APIs. The [plan](../../docs/rust_cpu_plan.md) sets the checks.
 These are CPU results from an AMD EPYC 9V74 with a four-core quota, FP64 and
