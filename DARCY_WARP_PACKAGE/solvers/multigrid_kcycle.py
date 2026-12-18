@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from DARCY_WARP_PACKAGE._rust import kcycle as _cpu_cycle
 from DARCY_WARP_PACKAGE._rust.dispatch import capture_launch as _replay_graph
 from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from typing import Any
@@ -512,10 +513,12 @@ def solve_kcycle_device_buffers(
             "tol_abs": tol_abs,
         }
 
+    advance = _cpu_cycle.prepare(levels, pre_omegas, post_omegas, int(nu_coarse))
     if not return_scalar_info:
-        for cyc in range(max_cycles_i):
+        for cyc in _cpu_cycle.cycles(advance, max_cycles_i, max(1, max_cycles_i)):
             n_cycles_used = cyc + 1
-            kcycle(0)
+            if advance is None:
+                kcycle(0)
         return {
             "converged": False,
             "n_cycles_used": int(n_cycles_used),
@@ -529,9 +532,10 @@ def solve_kcycle_device_buffers(
             "fine_operator_residual_checked": True,
         }
 
-    for cyc in range(max_cycles_i):
+    for cyc in _cpu_cycle.cycles(advance, max_cycles_i, int(check_every)):
         n_cycles_used = cyc + 1
-        kcycle(0)
+        if advance is None:
+            kcycle(0)
 
         if (cyc % int(check_every)) != (int(check_every) - 1):
             continue
@@ -1488,11 +1492,15 @@ def solve_multigrid_kcycle_backend(
     ]
 
     fallback_info = {}
-    for cyc in range(max_cycles_i):
+    advance = _cpu_cycle.prepare(
+        levels, pre_omegas, post_omegas, int(nu_coarse), storage=bool(self._storage_active)
+    )
+    for cyc in _cpu_cycle.cycles(advance, max_cycles_i, int(check_every)):
         n_cycles_used = cyc + 1
 
         if not use_cuda_graph:
-            kcycle(0)
+            if advance is None:
+                kcycle(0)
         elif self._kcycle_graph is None or self._kcycle_graph_shape != graph_key:
             with wp.ScopedCapture() as cap:
                 kcycle(0)

@@ -1,5 +1,6 @@
 [workspace]
-members = ["dw-core", "dw-python"]
+members = ["dw-core", "dw-cli", "dw-python"]
+default-members = ["dw-core", "dw-cli"]
 resolver = "2"
 
 [workspace.package]

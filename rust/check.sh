@@ -8,7 +8,7 @@ export DARCY_FLOAT=float64 DARCYWARP_TEST_CPU_ONLY=1 OPENBLAS_NUM_THREADS=1
 (
     cd rust
     cargo fmt --all --check
-    cargo clippy --locked --all-targets -- -D warnings
+    cargo clippy --workspace --locked --all-targets -- -D warnings
     cargo test --workspace --locked
     cargo run --locked --release -p dw-core --example five_cells
 )

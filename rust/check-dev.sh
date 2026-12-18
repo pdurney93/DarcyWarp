@@ -9,6 +9,6 @@ export DARCY_FLOAT=float64 DARCYWARP_CPU_BACKEND=rust
 DARCY_FLOAT=float32 python rust/check_kernels.py
 python rust/check_kernels.py
 if [[ "${DARCYWARP_CPU_THREADS:-1}" != 1 ]]; then
-    python -c 'from darcywarp_rust import KernelPool'
+    python -c 'from darcywarp_rust import KernelPool, KCycle2D'
 fi
-python -m pytest -q -ra rust/tests/test_dev.py rust/tests/test_threaded_dev.py tests "$@"
+python -m pytest -q -ra rust/tests/test_dev.py rust/tests/test_threaded_dev.py rust/tests/test_kcycle.py tests "$@"

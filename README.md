@@ -17,17 +17,26 @@ ensemble benchmarks.
 
 **Rust CPU backend** · [Install, run and verify](docs/rust_cpu.md) · [Benchmark records](benchmark_results/rust_cpu/)
 
+For steady and transient 2D unconfined flow the [native command](docs/rust_cpu.md#native-2d-solver)
+builds and runs with Cargo alone. The default uses a multithreaded FP64
+V-cycle. Try the million-cell [MF6 comparison](docs/rust_dev_validation.md#native-2d-results)
+from the repository root.
+
+```bash
+cargo build --manifest-path rust/Cargo.toml --locked --release
+rust/target/release/dw tests/fixtures/unconfined_2d/truth_1000x1000.npz.lzma --threads 4 --check
+```
+
 For the full development workflow, install the current Rayon extension with
 `python -m pip install ./rust/dw-python`. Keep `rustc` on `PATH` and set
 `DARCYWARP_CPU_BACKEND=rust DARCYWARP_CPU_THREADS=4` before launching the
 model with `device="cpu"`. Worker count defaults to one. For a single 3D
 dev solver use `backend="rust-dev", device="cpu", threads=4`.
 
-DarcyWarp compiles numerical kernels on first use, including 2D and 3D
+The Python development API compiles kernels on first use, including 2D and 3D
 flow, channel routing, UZF1 and LAK3, refinement, heat, transport, particles
 and adjoints. Independent work runs on Rayon. Dependent updates keep their
-original order. The Python API, Warp arrays and CPU graph runtime are still
-required. See the [CPU guide](docs/rust_cpu.md) for per-model options and
+original order. This workflow uses Warp arrays and the CPU graph runtime. See the [CPU guide](docs/rust_cpu.md) for per-model options and
 [threaded verification](docs/rust_dev_validation.md#multiple-cpu-workers).
 
 The standalone [Rust library](rust/dw-core) provides the dedicated FP64

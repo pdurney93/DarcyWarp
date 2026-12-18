@@ -1,5 +1,109 @@
 # Rust CPU solver
 
+## Native 2D solver
+
+Build with a recent stable Rust toolchain, Cargo and a system linker.
+The workspace defaults to [dw-core](../rust/dw-core) and
+[dw-cli](../rust/dw-cli). Python, NumPy, Warp, a GPU and an installed MF6
+executable are unnecessary for the following commands.
+
+```bash
+cd rust
+cargo build --release --locked
+cargo test --release --locked
+f=../tests/fixtures/unconfined_2d/truth_1000x1000.npz.lzma
+target/release/dw "$f" --threads 4 --check --output heads.npy
+target/release/dw "$f" --threads 4 --hclose 1e-6 --check
+target/release/dw "$f" --threads 4 --cycle v-input --check
+target/release/dw "$f" --threads 4 --cycle k --check
+```
+
+The executable handles square-cell, single-layer unconfined flow with
+spatial conductivity, fixed heads, impermeable inactive cells and recharge.
+A schedule adds backward Euler time steps with uniform recharge per period,
+specific yield and elastic storage. Every step starts from the previous
+accepted heads. The solver recomputes the saturated thickness and the
+storage secant at each Picard iterate. The storage integral is split at
+the base and top of the aquifer. Steady connected components need a fixed
+head. Positive storage can anchor a transient component.
+
+Use the [Rust API](../rust/dw-core/src/kcycle/unconfined.rs) to supply
+in-memory arrays, including spatially variable recharge each time step.
+`Model::solve` runs a steady problem and `Model::solve_step` takes the
+previous heads in `initial_head`. Call `Controls::use_cpu_v(transient)`
+to select the CLI profile. Run inside `dw_core::worker_pool(n)?.install(...)`
+to use multiple threads. The CLI defaults to the available CPU count capped
+at four. The separate layered solver and its adjoint already have their
+own multigrid implementation.
+
+### Solver profiles
+
+| CLI option | Multigrid | Nonlinear and linear controls |
+| --- | --- | --- |
+| `--cycle v` (default) | One recursive visit per level with transpose restriction and bilinear prolongation | Tuned CPU profile below |
+| `--cycle v-input` | Same V-cycle | Use the input solver settings and library defaults |
+| `--cycle k` | Classic two-visit K-cycle with a Krylov correction | Use the input solver settings and library defaults |
+
+The tuned V profile uses up to six levels, at least 64 cells and at least
+four cells in each direction on the coarser grids, 30 coarse PCG iterations,
+two Chebyshev pre-sweeps, three steady or two transient post-sweeps and a
+spectral interval of [0.1, 2]. It checks every two cycles. Picard starts
+with unit relaxation and a ceiling of one. The step cap and rejection
+rules still apply. The profile overrides those work settings, including
+the input smoother, and retains the convergence tolerances. The optional
+`--hclose` sets the maximum outer head-change tolerance in model units. Use
+`v-input` for an explicit damping or smoothing choice. The fixture's
+`solver_type` describes the original run. The CLI selects the cycle.
+
+Each linear solve checks its true residual and head changes on the fine
+grid. An inexact inner solve can supply a Picard update under the head
+change or head-equivalent residual rules. The final update must pass
+`hclose`, the inner usability check and an independent flux calculation
+with the updated transmissivity and storage. The maximum absolute cell
+residual divided by its diagonal must be at most `min(hclose, 1e-6)`.
+Inspect the global budget too, especially when throughflow is small.
+These gates differ from MF6 IMS. See the [measured results](rust_dev_validation.md#native-2d-results).
+
+### Model files and output
+
+The driver reads C-order NPZ files, optionally XZ-compressed as
+`.npz.lzma` or `.npz.xz`, with a 4 GiB unwrapped archive limit.
+The checked-in steady fixtures are ready to run. All spatial fields
+have shape `[ny, nx]`. Store metadata as scalar arrays.
+
+| Inputs | Names and types |
+| --- | --- |
+| Both modes | Int32 masks `active`, `bc_mask` with values 0 or 1. FP64 `bc_values`, `k_field`, `bottom`, `top`, `initial_head` |
+| Steady | FP64 `rhs_recharge` in length per time. Unicode JSON `constructor_settings` containing `nx`, `ny`, `dx` |
+| Transient | Int32 `nx`, `ny`, `n_periods`. FP64 `dx`, `dt_days`, `sy`, `ss`. Unicode `formulation` set to `unconfined`. FP64 vector `recharge_rates` of length `n_periods` in length per day |
+| Optional | Unicode JSON `solve_settings` as in the steady fixtures. The loader rejects unsupported solver options and active general-head masks |
+| Only for `--check` | FP64 reference `heads` or `heads_per_period`. These arrays are read after solving |
+
+The presence of `recharge_rates` selects the transient reader. For an
+existing regional validation archive run the following from `rust/`.
+
+```bash
+target/release/dw /path/to/mf6_transient_heads.npz.lzma --threads 4 --check --output weekly.npy
+```
+
+`--output` creates a new FP64 NPY file of shape `[ny, nx]` or
+`[n_periods, ny, nx]`. The driver fails on a pre-existing output path,
+invalid input, nonconvergence or a requested reference comparison with
+any active head error over 0.001 m. No reference file is needed for a
+normal solve. Standard output is JSON with elapsed seconds for loading,
+solution, checking, writing and the total. Solution time includes worker
+creation, initialization, hierarchy construction, nonlinear updates and
+budget evaluation. Gross rates count signed free-cell recharge, boundary
+faces and storage exchange. Positive `sy_rate` and `ss_rate` mean water
+entering storage. The signed discrepancy is 100 times net inflow divided
+by mean gross flow. The CLI reports both the cumulative discrepancy and
+the worst absolute period discrepancy.
+
+The native reader covers the two formats above. General MF6 and legacy
+input files, the broader development packages and the optional Python
+bindings use the separate workflow below.
+
+
 ## Run a dev workflow on the CPU
 
 The development API can compile DarcyWarp numerical kernels to Rust. It uses
@@ -121,7 +225,13 @@ DARCY_FLOAT=float64 OPENBLAS_NUM_THREADS=1 python -m rust.bench_dev --size 1000 
 The [paired comparison](../rust/bench_dev.py) warms the kernel cache on a
 100 × 100 grid, then times each fresh model's solve on identical saved
 inputs. It checks convergence, active heads against MF6, byte equality of
-the full head arrays and the nonlinear iteration count.
+the full head arrays and the nonlinear iteration count. Add
+`--compare-kernels` to compare the batched classic FP64 K-cycle against
+the original generated kernels. The extension caches faces for one linear
+solve, recreates them when the operator changes and returns to the driver
+at the existing fine-grid checks. `submissions.native_cycles` counts
+these cycles. Set `DARCYWARP_RUST_KCYCLE=kernels` to bypass batching.
+FP32, incompatible layouts and captured commands retain their original path.
 
 The [inventory check](../rust/check_kernels.py) asks rustc to type-check
 each discovered kernel in FP32 and FP64 configurations with representative
@@ -152,7 +262,7 @@ face assembly, gradient assembly and the separate Python acceptance check
 remain serial. Small grids stay below the parallel loop thresholds. See the
 [paired timings and thread counts](../benchmark_results/rust_cpu/audit.md).
 
-## Install
+## Install the optional Python extension
 
 Use Python 3.10 or later and a current stable Rust toolchain with Cargo
 (Rust 1.88 or later for slice chunking). In an activated virtual environment
@@ -165,7 +275,7 @@ python -m pip install . ./rust/dw-python
 Installing just `.` keeps the existing Python package and requires no Rust
 compiler. The extension builds separately with maturin. Python still imports
 the Warp dependency for existing model types and reference checks. A CUDA
-device is optional. Both Rust crates build against the committed Cargo lock
+device is optional. The Rust crates build against the committed Cargo lock
 file and public dependencies.
 
 The numerical library runs without Python. Try the
@@ -409,7 +519,7 @@ active reaches without diversions, prescribed stages or in-channel evaporation.
 The reach solve uses a bracketed implicit root. Inputs without a feasible
 nonnegative outflow fail. Gradients are local to the selected physical branches.
 
-For the dedicated 2D API, legacy formulations, complex stream networks,
+For 2D features outside the native solver, legacy formulations, complex stream networks,
 refinement, transport, heat and particle tracking, use the dev workflow
 above. The standalone library has a smaller API.
 See the [validation commands and limits](../benchmark_results/rust_cpu/README.md)

@@ -476,6 +476,9 @@ def _build_and_run_mf6(
     ghb_conductance: np.ndarray | None = None,
     strt_override: np.ndarray | None = None,
     mf6_budget_discrepancy_tol: float | None = DEFAULT_MF6_BUDGET_DISCREPANCY_TOL,
+    *,
+    ims_settings: dict | None = None,
+    full_precision: bool = False,
 ) -> dict:
     """
     Build, run and VERIFY one MF6 single-layer unconfined solve.
@@ -494,6 +497,8 @@ def _build_and_run_mf6(
     ``run_mf6_ghb_fixed_point`` (an MF6-side fixed point that never uses
     Warp heads).
 
+    :param full_precision: Use round-trip FP64 formatting for MF6 input data.
+    :param ims_settings: Optional standalone IMS settings for timing the same model with other stopping tests.
     :param strt_override: optional starting-head array replacing
         ``case.initial_head`` for THIS run only (used by the GHB fixed point
         to warm each re-solve from the previous iterate; it does not change
@@ -509,6 +514,11 @@ def _build_and_run_mf6(
         version="mf6",
         sim_ws=str(mf6_ws),
     )
+    if full_precision:
+        # Seventeen significant digits preserve FP64 prescribed heads and elevations.
+        sim.simulation_data.float_characters = 25
+        sim.simulation_data.float_precision = 16
+        sim.simulation_data.set_sci_note_upper_thres(0.0)
     flopy.mf6.ModflowTdis(
         sim,
         pname="tdis",
@@ -530,7 +540,9 @@ def _build_and_run_mf6(
     # 500x500; contraction-limited, insensitive to dvclose/DBD).  The
     # budget-discrepancy and head-change gates applied to every run below
     # are the hard guards against that silent-stall mode.
-    if str(case.t_field_kind) == "ugly_t":
+    if ims_settings is not None:
+        ims = flopy.mf6.ModflowIms(sim, pname="ims", print_option="SUMMARY", **ims_settings)
+    elif str(case.t_field_kind) == "ugly_t":
         ims = flopy.mf6.ModflowIms(
             sim,
             pname="ims",

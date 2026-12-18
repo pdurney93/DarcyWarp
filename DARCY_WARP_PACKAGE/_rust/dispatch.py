@@ -24,6 +24,7 @@ def rust_cpu(*, threads=None):
     n = executor.width(threads)
     counts = LaunchReport()
     counts.threads = n
+    counts.native_cycles = 0
     before = executor.counters(n)
     token = _scope.set(counts)
     width_token = executor._width.set(n)

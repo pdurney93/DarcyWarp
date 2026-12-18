@@ -46,6 +46,12 @@ unsafe extern "C" fn broadcast(
     .unwrap_or(false)
 }
 
+impl KernelPool {
+    pub(super) fn workers(&self) -> &ThreadPool {
+        &self.workers.pool
+    }
+}
+
 #[pymethods]
 impl KernelPool {
     #[new]

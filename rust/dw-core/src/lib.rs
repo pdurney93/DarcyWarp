@@ -14,6 +14,7 @@ mod derivatives;
 mod flow;
 mod history;
 pub use history::HistoryResult;
+pub mod kcycle;
 pub mod land;
 mod linear;
 pub mod projection;
