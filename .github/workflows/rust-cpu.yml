@@ -1,0 +1,60 @@
+name: Rust CPU regression suite
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/rust-cpu, dev, main]
+    paths: &cpu_paths
+      - 'rust/**'
+      - 'DARCY_WARP_PACKAGE/**'
+      - 'tests/**'
+      - 'benchmark_results/rust_cpu/review/**'
+      - '.github/workflows/rust-cpu.yml'
+  pull_request:
+    branches: [feature/rust-cpu, dev, main]
+    paths: *cpu_paths
+
+permissions:
+  contents: read
+
+jobs:
+  cpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      DARCYWARP_TEST_CPU_ONLY: '1'
+      CUDA_VISIBLE_DEVICES: '-1'
+      WARP_DEVICE: cpu
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check native Rust without Python dependencies
+        working-directory: rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+          cargo test --release --locked
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install '.[test]' matplotlib
+      - name: Install pinned MODFLOW 6.6.2
+        run: |
+          mf6_dir="$RUNNER_TEMP/darcywarp-mf6"
+          mkdir -p "$mf6_dir"
+          curl -fsSL --retry 3 \
+            https://github.com/MODFLOW-ORG/modflow6/releases/download/6.6.2/mf6.6.2_linux.zip \
+            -o "$mf6_dir/release.zip"
+          unzip -p "$mf6_dir/release.zip" mf6.6.2_linux/bin/mf6 > "$mf6_dir/mf6"
+          printf '%s  %s\n' 9acdb07cae589555355b5d25b5ec1a7af7a0127ff95339ee14971ec7df6641ab "$mf6_dir/mf6" | sha256sum -c
+          chmod +x "$mf6_dir/mf6"
+          printf '%s\n' "$mf6_dir" >> "$GITHUB_PATH"
+      - name: Check Rust workspace and rebuilt extension
+        run: bash rust/check.sh
+      - name: Exercise serial and multi-worker Rust development backends
+        run: |
+          for n in 1 4
+          do
+            DARCYWARP_CPU_THREADS="$n" bash rust/check-dev.sh -m 'not regional_parity'
+          done

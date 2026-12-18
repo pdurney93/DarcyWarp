@@ -1,5 +1,9 @@
 # Rust CPU verification against dev
 
+The [current native CPU results](../benchmark_results/rust_cpu/review/results.md)
+cover the accelerated V and K profiles. The original multigrid timings
+below predate acceleration and the additional water balance checks.
+
 This record covers the numerical kernels used by the DarcyWarp development
 API at [upstream commit 198deed](https://github.com/Lincoln-Environmental/DarcyWarp/commit/198deedcbc187e7b2cdd0c50cd2d2a4c224f86ff).
 Separate tables identify the standalone executable and development API timings.

@@ -1,5 +1,8 @@
 # Rust CPU implementation audit
 
+This audit describes the earlier implementation at `7f11e9d`. See the
+[fixes and measured results](results.md) for current behaviour and tests.
+
 Reviewed `feature/rust-cpu` at `7f11e9d` against upstream dev `198deed`. The
 fixtures here are synthetic numerical diagnostics. They exercise the current
 solver without changing its implementation, tolerances or defaults.

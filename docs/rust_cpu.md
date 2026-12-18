@@ -14,24 +14,32 @@ cargo test --release --locked
 f=../tests/fixtures/unconfined_2d/truth_1000x1000.npz.lzma
 target/release/dw "$f" --threads 4 --check --output heads.npy
 target/release/dw "$f" --threads 4 --hclose 1e-6 --check
+target/release/dw "$f" --threads 4 --cycle v --check
 target/release/dw "$f" --threads 4 --cycle v-input --check
 target/release/dw "$f" --threads 4 --cycle k --check
 ```
 
 The executable handles square-cell, single-layer unconfined flow with
-spatial conductivity, fixed heads, impermeable inactive cells and recharge.
+spatial conductivity, fixed and general heads, impermeable inactive cells
+and recharge.
 A schedule adds backward Euler time steps with uniform recharge per period,
 specific yield and elastic storage. Every step starts from the previous
 accepted heads. The solver recomputes the saturated thickness and the
 storage secant at each Picard iterate. The storage integral is split at
-the base and top of the aquifer. Steady connected components need a fixed
-head. Positive storage can anchor a transient component.
+the base and top of the aquifer. Steady connected regions need a fixed head or positive general-head
+conductance. Positive storage can anchor a transient region. At a storage
+contact, a recharge or withdrawal that moves the head back into the layer
+activates the one-sided specific-yield derivative. The final water check
+still uses the exact storage change. The minimum saturated thickness
+regularises transmissivity. It does not implement MF6 wetting and drying.
 
 Use the [Rust API](../rust/dw-core/src/kcycle/unconfined.rs) to supply
 in-memory arrays, including spatially variable recharge each time step.
 `Model::solve` runs a steady problem and `Model::solve_step` takes the
-previous heads in `initial_head`. Call `Controls::use_cpu_v(transient)`
-to select the CLI profile. Run inside `dw_core::worker_pool(n)?.install(...)`
+previous heads in `initial_head`. Use `Model::solve_with` and `Conditions`
+for optional storage and `GeneralHead` data. A positive factor on a free
+cell multiplies the current transmissivity. A zero factor disables the
+boundary. Call `Controls::use_cpu_v_fcg()` to select the CLI default. Run inside `dw_core::worker_pool(n)?.install(...)`
 to use multiple threads. The CLI defaults to the available CPU count capped
 at four. The separate layered solver and its adjoint already have their
 own multigrid implementation.
@@ -40,29 +48,53 @@ own multigrid implementation.
 
 | CLI option | Multigrid | Nonlinear and linear controls |
 | --- | --- | --- |
-| `--cycle v` (default) | One recursive visit per level with transpose restriction and bilinear prolongation | Tuned CPU profile below |
+| `--cycle v-fcg` (default) | Flexible conjugate gradients with one V-cycle per direction | Tuned CPU V with two pre-sweeps and two post-sweeps in reverse order |
+| `--cycle v` | One recursive visit per level with transpose restriction and bilinear prolongation | Tuned CPU profile below |
 | `--cycle v-input` | Same V-cycle | Use the input solver settings and library defaults |
 | `--cycle k` | Classic two-visit K-cycle with a Krylov correction | Use the input solver settings and library defaults |
+| `--cycle k-fcg` | Flexible conjugate gradients with a classic K-cycle preconditioner | Input controls with reversed post-sweep weights |
 
-The tuned V profile uses up to six levels, at least 64 cells and at least
+The tuned V profiles use up to six levels, at least 64 cells and at least
 four cells in each direction on the coarser grids, 30 coarse PCG iterations,
-two Chebyshev pre-sweeps, three steady or two transient post-sweeps and a
-spectral interval of [0.1, 2]. It checks every two cycles. Picard starts
+two Chebyshev pre-sweeps and a spectral interval of [0.1, 2]. The plain
+`v` profile takes three steady or two transient post-sweeps. Both profiles
+check every two cycles. Picard starts
 with unit relaxation and a ceiling of one. The step cap and rejection
-rules still apply. The profile overrides those work settings, including
-the input smoother, and retains the convergence tolerances. The optional
+rules still apply. Both profiles override the input smoother and retain the convergence
+tolerances. The optional
 `--hclose` sets the maximum outer head-change tolerance in model units. Use
 `v-input` for an explicit damping or smoothing choice. The fixture's
 `solver_type` describes the original run. The CLI selects the cycle.
 
-Each linear solve checks its true residual and head changes on the fine
-grid. An inexact inner solve can supply a Picard update under the head
+The accelerated profiles solve a zero-boundary correction problem with
+the current residual. Each new direction is orthogonalised against the
+previous one in the energy inner product. A new Picard linearisation
+restarts this process. Fixed-size dot-product blocks are summed in index
+order for repeatability across worker counts. The solver reuses grid
+topology and work arrays and updates the operator at every linearisation.
+
+With six or fewer rows or columns the first coarse grid would be too
+narrow. All profiles use a banded Cholesky solve for the head correction
+on these grids. The CLI counts these in `band_solves`, separately from
+multigrid `cycles`. The nonlinear relaxation settings still apply.
+
+Each multigrid linear solve checks its true residual and head changes on
+the fine grid. An inexact inner solve can supply a Picard update under the head
 change or head-equivalent residual rules. The final update must pass
 `hclose`, the inner usability check and an independent flux calculation
 with the updated transmissivity and storage. The maximum absolute cell
 residual divided by its diagonal must be at most `min(hclose, 1e-6)`.
-Inspect the global budget too, especially when throughflow is small.
-These gates differ from MF6 IMS. See the [measured results](rust_dev_validation.md#native-2d-results).
+Every candidate also has to close the water budget for each cell, each
+connected region of free cells and the model as a whole. These checks
+run with or without `--check`. The allowed absolute residual is
+`flow_atol + flow_rtol * scale`. By default `flow_atol` is 1e-8 in model
+volume per unit time and `flow_rtol` is 1e-6. The cell scale is the sum of
+absolute rates across faces, sources, storage and general-head boundaries.
+The regional and global scales use the mean of gross external inflow and
+outflow, including storage. Internal transfers cancel. Set the tolerances
+in `solve_settings` to suit the model units. The CLI reports the largest
+residual-to-limit ratios as `max_cell_ratio`, `max_component_ratio` and
+`max_budget_ratio`. Each must be at most one. See the [CPU results](../benchmark_results/rust_cpu/review/results.md).
 
 ### Model files and output
 
@@ -76,8 +108,24 @@ have shape `[ny, nx]`. Store metadata as scalar arrays.
 | Both modes | Int32 masks `active`, `bc_mask` with values 0 or 1. FP64 `bc_values`, `k_field`, `bottom`, `top`, `initial_head` |
 | Steady | FP64 `rhs_recharge` in length per time. Unicode JSON `constructor_settings` containing `nx`, `ny`, `dx` |
 | Transient | Int32 `nx`, `ny`, `n_periods`. FP64 `dx`, `dt_days`, `sy`, `ss`. Unicode `formulation` set to `unconfined`. FP64 vector `recharge_rates` of length `n_periods` in length per day |
-| Optional | Unicode JSON `solve_settings` as in the steady fixtures. The loader rejects unsupported solver options and active general-head masks |
+| General head | One Int32 `gh_mask` or `ghb_mask` with matching FP64 `_head` and `_width` arrays |
+| Optional | Unicode JSON `solve_settings` as in the steady fixtures, optionally including `flow_atol` and `flow_rtol` |
 | Only for `--check` | FP64 reference `heads` or `heads_per_period`. These arrays are read after solving |
+
+For steady general heads, use one consistent prefix and a positive width
+on each marked free cell. The conductance equals transmissivity times
+`width * dx / (top - bottom)`. As in the steady MF6 comparison builder,
+a prescribed head takes precedence where a mask crosses a fixed end.
+For a transient schedule, active general heads require the Unicode
+`ghb_conductance_mode` value `mf6_fixed_point` and positive FP64
+`ghb_alpha` and `ghb_aq_thickness` scalars. The factor is then
+`ghb_alpha * width * dx / ghb_aq_thickness`. The solver recomputes
+conductance from its own heads on every iteration. Mixed aliases, invalid
+geometry, inconsistent masks and unsupported boundary laws are errors.
+The CLI reports the applied `ghb_cells` count and signed net
+`mean_ghb_rate`, positive into the aquifer. Active input, prescribed,
+calculated and checked reference heads must be finite with magnitude
+below 1e20.
 
 The presence of `recharge_rates` selects the transient reader. For an
 existing regional validation archive run the following from `rust/`.
@@ -94,7 +142,7 @@ normal solve. Standard output is JSON with elapsed seconds for loading,
 solution, checking, writing and the total. Solution time includes worker
 creation, initialization, hierarchy construction, nonlinear updates and
 budget evaluation. Gross rates count signed free-cell recharge, boundary
-faces and storage exchange. Positive `sy_rate` and `ss_rate` mean water
+faces, general-head flows and storage exchange. Positive `sy_rate` and `ss_rate` mean water
 entering storage. The signed discrepancy is 100 times net inflow divided
 by mean gross flow. The CLI reports both the cumulative discrepancy and
 the worst absolute period discrepancy.

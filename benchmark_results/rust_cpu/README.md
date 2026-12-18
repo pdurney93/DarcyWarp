@@ -1,5 +1,8 @@
 # Rust CPU qualification
 
+[Native CPU results and audit fixes](review/results.md) cover the current
+CLI default, physical flow checks, general heads and high-contrast tests.
+
 The [CPU performance audit](audit.md) compares the revised solver against
 `f3e6229` and measures 1, 2 and 4 threads with independent acceptance
 enabled. The results below describe earlier revisions.
