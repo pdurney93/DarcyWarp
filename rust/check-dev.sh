@@ -8,4 +8,7 @@ export WARP_DEVICE=cpu DARCYWARP_TEST_CPU_ONLY=1 OPENBLAS_NUM_THREADS=1
 export DARCY_FLOAT=float64 DARCYWARP_CPU_BACKEND=rust
 DARCY_FLOAT=float32 python rust/check_kernels.py
 python rust/check_kernels.py
-python -m pytest -q -ra rust/tests/test_dev.py tests "$@"
+if [[ "${DARCYWARP_CPU_THREADS:-1}" != 1 ]]; then
+    python -c 'from darcywarp_rust import KernelPool'
+fi
+python -m pytest -q -ra rust/tests/test_dev.py rust/tests/test_threaded_dev.py tests "$@"

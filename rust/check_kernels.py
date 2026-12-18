@@ -5,6 +5,7 @@ import ast
 import importlib
 import subprocess
 import tempfile
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +52,7 @@ def inventory():
 def check():
     compiler, _ = toolchain()
     count = 0
+    plans = Counter()
     with tempfile.TemporaryDirectory() as tmp:
         for namespace, kernels in inventory():
             code = Module()
@@ -72,6 +74,7 @@ def check():
                     ],
                 )
                 count += 1
+                plans[code.plans[kernel]] += 1
             path = Path(tmp) / (namespace.__name__ + ".rs")
             path.write_text(code.source(), encoding="utf8")
             subprocess.run(
@@ -88,6 +91,7 @@ def check():
                 check=True,
             )
     print(f"Rust type-checked {count} DarcyWarp kernel specializations")
+    print("Forward scheduling plans", dict(plans))
 
 
 if __name__ == "__main__":

@@ -125,7 +125,7 @@ class NPFTransportStep(NativeProducts):
 
     def __new__(cls, model, tracer, **options):
         if tracer.backend_name == "rust" or getattr(model, "kernel_backend", None) == "rust":
-            cls = cpu_class(cls)
+            cls = cpu_class(cls, tracer.threads or getattr(model, "threads", None))
         return super().__new__(cls)
 
     def __init__(self, model, tracer, *, head, info, effective_porosity, steady_duration,

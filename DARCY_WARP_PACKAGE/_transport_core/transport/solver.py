@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from DARCY_WARP_PACKAGE._rust.dispatch import transport_class
+from DARCY_WARP_PACKAGE._rust.dispatch import transport_class, transport_threads
 import math
 from typing import Any
 
@@ -58,6 +58,7 @@ class TransportSolver:
 
     :param problem: Prepared three-dimensional :class:`TransportProblem`.
     :param backend: ``numpy``, ``warp`` or ``rust``.
+    :param threads: Worker count for the Rust CPU backend.
     :param device: Warp device identifier; NumPy requires ``cpu``.
     :param method: ``ssprk2`` or ``backward_euler``.
     :param advection: ``muscl`` or ``upwind``. Backward Euler requires upwind.
@@ -80,6 +81,7 @@ class TransportSolver:
         problem: Any,
         *,
         backend: str = "numpy",
+        threads: int | None = None,
         device: str = "cpu",
         method: str = "ssprk2",
         advection: str = "muscl",
@@ -150,6 +152,7 @@ class TransportSolver:
             "maximum_iterations": int(linear_maximum_iterations),
             "restart": int(linear_restart),
         }
+        self.threads = transport_threads(backend, threads)
         if backend == "numpy":
             if device != "cpu":
                 raise ValueError("the numpy backend requires device='cpu'.")
@@ -157,7 +160,7 @@ class TransportSolver:
         elif backend in ("warp", "rust"):
             from .warp_backend import WarpTransportBackend
 
-            self.backend = transport_class(WarpTransportBackend, backend, device)(
+            self.backend = transport_class(WarpTransportBackend, backend, device, self.threads)(
                 problem, device=device, use_cuda_graphs=use_cuda_graphs
             )
         else:

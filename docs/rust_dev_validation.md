@@ -10,7 +10,113 @@ and MODFLOW 6.6.2. The MF6 executable had SHA-256
 The numerical runs used FP64 unless a case selected a mixed or single
 precision path. CUDA was unavailable.
 
-## Coverage
+## Multiple CPU workers
+
+The [full development workflow](rust_cpu.md#run-a-dev-workflow-on-the-cpu)
+can use multiple workers on the CPU. The measurements below concern the
+Rust kernels selected through the development API. The [dedicated
+layered solver](../benchmark_results/rust_cpu/audit.md) runs separate code.
+
+Both FP32 and FP64 builds type-checked all 468 forward variants.
+Of these, 250 allow direct parallel writes, 154 support parallel
+calculation with ordered updates, and 64 run serially. These are counts
+of compiled variants. Small launches, strided arrays and unresolved
+overlaps can also use serial Rust. Dependency-sensitive examples include
+lake balances and ordered stream segments. Kernel counts alone cannot
+predict the parallel fraction of a particular model.
+
+### One million cells
+
+The [paired FP64 run](../rust/bench_dev.py) used the steady 1,000 × 1,000
+unconfined fixture on a Linux host with a four-CPU quota. The two solves
+returned bitwise identical head arrays. Maximum active head error against
+the saved MF6 field was 5.3142e-6 m, within the 0.001 m test limit.
+
+| Workers | Solve time | Outer iterations | Relative speed |
+| ---: | ---: | ---: | ---: |
+| 1 | 176.218 s | 9 | 1.00× |
+| 4 | 108.685 s | 9 | 1.62× |
+
+The four-worker solve completed 30,765 direct and 18,472 ordered batches.
+This was one warm run per worker count on a shared host. Some test and
+compilation work overlapped the single-worker run. The timer covers
+`solve` after model construction and a smaller warm-up. MF6 supplied a
+reference head field only. Reproduce the comparison from the repository
+root with the extension installed.
+
+```bash
+DARCY_FLOAT=float64 OPENBLAS_NUM_THREADS=1 python -m rust.bench_dev --size 1000 --threads 4
+```
+
+### Weekly transient groundwater
+
+The four-worker [Picard replay](../tests/test_unconfined_solvers_500x500.py)
+ran 52 weekly periods on the 500 × 500 grid. It passed the strict Picard,
+head accuracy, water-balance and production acceptance tests. Each of the
+following FP64 arrays was bitwise identical to its saved single-worker
+counterpart across all 13 million cell-periods.
+
+* Head
+* Total storage rate
+* Specific storage contribution
+* Specific yield contribution
+
+The convergence flags and nonlinear iteration counts also matched for
+each period. The largest absolute final head difference from MF6 was
+0.000117097 m and final RMSE was 0.0000330277 m. Comparing 497,503
+faces per period gave a maximum relative L2 flow difference of
+1.85726e-6. Internal water-balance discrepancy was 0.000199968%
+cumulatively and 0.000441129% in the worst week.
+
+The solve took 430.68 seconds and missed the existing 30-second target.
+The test suite was running concurrently, so this is an acceptance result
+with a timing observation. There was no paired timing run for this case.
+The other regional solvers in the earlier record were not rerun here.
+
+### Correctness checks
+
+The four-worker development run passed 217 tests and 745 subtests with
+29 CUDA skips. It excluded the five regional tests. The native test suite
+passed 14 Rust tests. All 17 worker tests passed in the FP32 configuration
+and separately against the installed Python package in FP64 outside the
+checkout. These checks overlap the development run. A separate stress
+run reduced the minimum launch size to four lanes for four workers.
+It passed 43 tests and 250 subtests covering heat, legacy routing,
+unsaturated flow, transport and adjoints, with six CUDA skips. The pool
+reported 762,634 direct batches, 37,437 ordered batches and 570 transpose
+batches. That threshold override is for testing small fixtures only.
+
+The [worker tests](../rust/tests/test_threaded_dev.py) compare one, two
+and four workers where applicable. They check the following results.
+
+* A 333 × 411 reduction preserves the bits of the serial sum both in eager
+  execution and on graph replay. Its three ordered batches include an
+  uneven final batch. Strided views and overlapping copies with a
+  cross-row dependency take the serial path. A deliberately invalid
+  graph raises a worker error on replay. A valid graph then runs on its
+  recorded team after the original scope has closed.
+* A 4 × 133 × 17 layered NPF solve reproduces the serial heads, face
+  rates, cell residuals, tangent and adjoint byte for byte. Its heads
+  also match the analytical profile. A dot-product test checks the
+  tangent against the transpose.
+* The sparse well and recharge comparison checks 70,211 entries with
+  repeated destinations. It compares both net source and gross rate.
+  The separate transport scatter test has 70,013 entries and checks both
+  the forward accumulation and its transpose.
+* Explicit SSPRK2 and implicit backward Euler give byte-identical
+  transport gradients for 8,509 cells. Advective tracking and the seeded
+  random walk give identical positions for 9,023 particles.
+
+The [catchment test](../rust/dw-core/src/land.rs) uses 9,021 surface
+cells and 36,084 soil pixels. It checks the worker pool inside a routed
+step with and without tracing. Substep counts, face volumes, surface
+storage, uptake, soil stores, recharge, delay derivatives and priority
+allocation agree with the serial implementation.
+
+## Previous single-worker verification
+
+The remaining results describe the original single-worker development
+path. They include a wider set of regional runs than the threaded checks.
 
 | Check | Result |
 | --- | --- |

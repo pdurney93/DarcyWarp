@@ -239,6 +239,11 @@ fn sat(t: f64, b: f64, h: f64, convert: bool) -> (f64, f64) {
     }
 }
 impl Model {
+    /// Reuse this model's bounded team for coupled surface and soil work.
+    pub fn worker_pool(&self) -> Arc<crate::ThreadPool> {
+        Arc::clone(&self.pool)
+    }
+
     pub fn new(grid: Grid, k: Field, threads: usize) -> Result<Self> {
         let [nz, ny, nx] = grid.shape;
         let n = nx
@@ -334,10 +339,7 @@ impl Model {
             slots[p] = i;
         }
         let mg = Hierarchy::new(ids.clone(), grid.shape);
-        let pool = crate::ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .build()
-            .map_err(|e| e.to_string())?;
+        let pool = crate::worker_pool(threads)?;
         let mut model = Self {
             grid: Arc::new(grid),
             ids: Arc::new(ids),

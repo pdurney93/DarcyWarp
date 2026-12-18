@@ -21,7 +21,15 @@ thread_local! {
     static STENCIL: RefCell<Vec<Node>> = const { RefCell::new(Vec::new()) };
 }
 
-fn transpose(stencil: impl FnOnce()) {
+type Gradient = (*mut f64, f64);
+
+fn accumulate((p, seed): Gradient) {
+    // SAFETY: checked by Array::ptr, kept live for the current launch,
+    // and only written on the coordinator in original stencil order.
+    unsafe { p.write_unaligned(p.read_unaligned() + seed) }
+}
+
+fn transpose(mut log: Option<&mut Vec<Gradient>>, stencil: impl FnOnce()) {
     STENCIL.with_borrow_mut(Vec::clear);
     stencil();
     STENCIL.with_borrow_mut(|nodes| {
@@ -30,9 +38,11 @@ fn transpose(stencil: impl FnOnce()) {
                 continue;
             }
             if let Some(p) = node.leaf {
-                // SAFETY: pointer checked by Array::ptr and held only for
-                // this synchronous lane. Serial scatter supports duplicates.
-                unsafe { p.write_unaligned(p.read_unaligned() + node.seed) }
+                if let Some(log) = log.as_mut() {
+                    log.push((p, node.seed));
+                } else {
+                    accumulate((p, node.seed));
+                }
             }
             for (i, weight) in node.edges {
                 if i != 0 {
@@ -135,6 +145,7 @@ impl Neg for Real {
 struct Active {
     primal: Array<f64>,
     adjoint: Array<f64>,
+    zero: bool,
 }
 impl std::ops::Deref for Active {
     type Target = Array<f64>;
@@ -144,7 +155,12 @@ impl std::ops::Deref for Active {
 }
 impl Active {
     fn get<const N: usize>(self, index: [i32; N]) -> Real {
-        let x = self.primal.get(index);
+        // Linear map coefficients are independent of the direction.
+        let x = if self.zero {
+            0.0
+        } else {
+            self.primal.get(index)
+        };
         if self.adjoint.data.is_null() {
             Real::constant(x)
         } else {

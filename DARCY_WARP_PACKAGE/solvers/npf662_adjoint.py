@@ -207,6 +207,13 @@ def _prescribe(dst: wp.array(dtype=wp.float64), src: wp.array(dtype=wp.float64),
         dst[i] = wp.float64(0.)
 
 
+# The directional inputs are jointly linear. In reverse mode their storage
+# is reused for the accumulating gradient. A parallel transpose must never
+# read a partially accumulated gradient as a primal direction.
+_faces._linear_directions = ("dk", "dh", "db")
+_balance._linear_directions = ("dq", "source", "dss", "dsy", "previous", "dghb", "dstage")
+
+
 def _apply(kernel, constants, controls, result, reverse):
     # Both kernels are homogeneous linear maps of their last inputs. No
     # in-place writes and no differentiation of the Newton iteration itself.
@@ -280,7 +287,7 @@ class NPFLinearization:
     def __new__(cls, solver=None, **options):
         # An adjoint can outlive the public solve() call that selected Rust.
         if cls is NPFLinearization and getattr(solver, "kernel_backend", None) == "rust":
-            cls = cpu_class(cls)
+            cls = cpu_class(cls, solver.threads)
         return super().__new__(cls)
 
     def __init__(self, solver, *, rtol=1.e-11, max_iterations=500, restart=24):

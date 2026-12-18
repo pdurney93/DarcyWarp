@@ -17,6 +17,8 @@ import warp as wp
 from warp._src.codegen import Struct
 from warp._src.types import array_t
 
+from .ownership import Access, indices
+
 SCALAR = {
     bool: "bool",
     wp.bool: "bool",
@@ -87,12 +89,14 @@ class Module:
         self.defs = [
             Path(__file__).with_name("cpu.rs").read_text(),
             layout("Array<i32>", array_t),
+            Path(__file__).with_name("parallel.rs").read_text(),
         ]
         if reverse:
             self.defs.append(Path(__file__).with_name("reverse.rs").read_text())
         self.structs = {}
         self.functions = {}
         self.ranks = {}
+        self.plans = {}
 
     def ty(self, t):
         if t is None:
@@ -139,7 +143,7 @@ class Module:
             params = ", ".join(f"mut v_{k}: {self.ty(t)}" for k, t in args.items())
             ty = self.ty(emitter.result)
             self.defs.append(f"fn {name}({params}) -> {ty} {{\n{body}\n}}")
-            self.functions[key] = name, emitter.result
+            self.functions[key] = name, emitter.result, emitter.access
         return self.functions[key]
 
     def kernel(self, kernel, types):
@@ -151,9 +155,10 @@ class Module:
         rank = emitter.rank
         self.ranks[kernel] = rank
         if self.reverse:
-            return self.adjoint(name, args, body)
+            return self.adjoint(name, args, body, kernel, emitter)
         fields = ", ".join(f"v_{k}: {self.ty(t)}" for k, t in args.items())
         params = "\n".join(f"let mut v_{k} = args.v_{k};" for k in args)
+        self.plans[kernel], execution = emitter.access.emit(self, body, params, rank)
         self.defs.append(f"""
 // {kernel.func.__module__}.{kernel.func.__name__}
 #[repr(C)]
@@ -161,11 +166,8 @@ class Module:
 pub struct Args_{name} {{ {fields} }}
 {arg_layout(name, args)}
 #[no_mangle]
-pub unsafe extern "C" fn {name}(shape: &[i32; 4], args: &Args_{name}) -> i32 {{
-    launch(shape, |tid| {{
-        {params}
-        {body}
-    }})
+pub unsafe extern "C" fn {name}(shape: &[i32; 4], args: &Args_{name}, team: *const Team) -> i32 {{
+    {execution}
 }}
 // Warp's CPU command stream stores a rank-specific launch shape and a
 // contiguous argument block, both potentially unaligned during replay.
@@ -173,13 +175,13 @@ pub unsafe extern "C" fn {name}(shape: &[i32; 4], args: &Args_{name}) -> i32 {{
 pub unsafe extern "C" fn {name}_graph(bounds: *const i32, block: *const Args_{name}) {{
     let mut shape = [1; 4];
     shape[..{rank}].copy_from_slice(&bounds.cast::<[i32; {rank}]>().read_unaligned());
-    if {name}(&shape, &block.read_unaligned()) != 0 {{
+    if {name}(&shape, &block.read_unaligned(), GRAPH_TEAM.with(|slot| slot.get())) != 0 {{
         FAILED.with(|f| f.set(true));
     }}
 }}""")
         return name
 
-    def adjoint(self, name, args, body):
+    def adjoint(self, name, args, body, kernel, emitter):
         # The Python argument block always has the ordinary primal ABI.
         abi = Module()
         fields = ", ".join(f"v_{k}: {abi.ty(t)}" for k, t in args.items())
@@ -189,18 +191,19 @@ pub unsafe extern "C" fn {name}_graph(bounds: *const i32, block: *const Args_{na
             if t is wp.float64:
                 value = f"Real::constant({value})"
             elif isinstance(t, wp.array) and t.dtype is wp.float64:
-                value = f"Active {{primal:{value}, adjoint:adj.v_{key}}}"
+                zero = "true" if "v_" + key in emitter.access.directions else "false"
+                value = f"Active {{primal:{value}, adjoint:adj.v_{key}, zero:{zero}}}"
             params.append(f"let mut v_{key} = {value};")
+        self.plans[kernel], execution = emitter.access.emit(
+            self, body, " ".join(params), emitter.rank
+        )
         self.defs.append(f"""
 #[repr(C)]
 pub struct Args_{name} {{ {fields} }}
 {arg_layout(name, args)}
 #[no_mangle]
-pub unsafe extern "C" fn {name}(shape: &[i32; 4], args: &Args_{name}, adj: &Args_{name}) -> i32 {{
-    launch(shape, |tid| transpose(|| {{
-        {" ".join(params)}
-        {body}
-    }}))
+pub unsafe extern "C" fn {name}(shape: &[i32; 4], args: &Args_{name}, adj: &Args_{name}, team: *const Team) -> i32 {{
+    {execution}
 }}""")
         return name
 
@@ -214,6 +217,8 @@ class Function:
         self.fn = fn
         self.args = args
         self.locals = dict(args)
+        self.access = Access(fn, args)
+        self.ignored = None
         self.env = dict(fn.func.__globals__)
         self.env.update(
             zip(
@@ -251,7 +256,9 @@ class Function:
     def statement(self, n):
         if isinstance(n, ast.Expr):
             if not isinstance(n.value, ast.Constant):
+                self.ignored = n.value
                 self.emit(self.expr(n.value).code + ";")
+                self.ignored = None
         elif isinstance(n, ast.Assign):
             (target,) = n.targets
             if isinstance(target, ast.Tuple) and ast.unparse(n.value) == "wp.tid()":
@@ -266,8 +273,10 @@ class Function:
                     ),
                 )
             else:
-                self.assign(target, self.expr(n.value))
+                self.assign(target, self.expr(n.value), n.value)
         elif isinstance(n, ast.AugAssign):
+            if self.accumulate(n):
+                return
             self.assign(
                 n.target, self.binary(n.op, self.expr(n.target), self.expr(n.value))
             )
@@ -312,19 +321,53 @@ class Function:
         items = key.elts if isinstance(key, ast.Tuple) else [key]
         return "[" + ", ".join(f"({self.expr(i).code}) as i32" for i in items) + "]"
 
-    def assign(self, target, value):
+    def accumulate(self, n):
+        # An indirect += or -= with an independent RHS can be applied in
+        # lane order just like a scatter-add. Any other read of this array
+        # still participates in the ownership and alias checks.
+        target = n.target
+        if (
+            self.mod.reverse
+            or not isinstance(n.op, (ast.Add, ast.Sub))
+            or not isinstance(target, ast.Subscript)
+        ):
+            return False
+        arr, t = self.expr(target.value)
+        if not isinstance(t, wp.array) or t.dtype not in (wp.float32, wp.float64):
+            return False
+        index = self.index(target.slice)
+        rhs = self.expr(n.value).code
+        op = OPERATORS[type(n.op)]
+        direct = f"{arr}.set({index}, ({arr}.get({index}) {op} {rhs}))"
+        self.emit(
+            self.access.store(
+                arr, indices(target.slice), index, rhs, direct, f"old {op} rhs"
+            )
+            + ";"
+        )
+        return True
+
+    def assign(self, target, value, source=None):
         if isinstance(target, ast.Tuple):
             for t, ty in zip(target.elts, value.dtype, strict=True):
                 self.locals[t.id] = ty
             names = ", ".join("v_" + t.id for t in target.elts)
             self.emit(f"({names}) = {value.code};")
             return
+        self.access.alias(target, value, source)
         if isinstance(target, ast.Name):
             self.locals[target.id] = value.dtype
         if isinstance(target, ast.Subscript):
             arr, t = self.expr(target.value)
             if isinstance(t, wp.array):
-                self.emit(f"{arr}.set({self.index(target.slice)}, {value.code});")
+                index = self.index(target.slice)
+                direct = f"{arr}.set({index}, {value.code})"
+                self.emit(
+                    self.access.store(
+                        arr, indices(target.slice), index, value.code, direct
+                    )
+                    + ";"
+                )
                 return
         self.emit(f"{self.expr(target).code} = {value.code};")
 
@@ -389,6 +432,7 @@ class Function:
         if isinstance(n, ast.Subscript):
             code, t = self.expr(n.value)
             if isinstance(t, wp.array):
+                self.access.read(code, indices(n.slice))
                 return Value(f"{code}.get({self.index(n.slice)})", t.dtype)
             return Value(
                 f"{code}[({self.expr(n.slice).code}) as usize]",
@@ -443,9 +487,12 @@ class Function:
             if isinstance(dest, ast.Subscript):
                 offset = ast.Tuple(elts=[dest.slice, offset])
                 dest = dest.value
+            array = self.expr(dest).code
+            index = self.index(offset)
+            rhs = self.expr(n.args[1]).code + "[0]"
+            direct = f"{array}.set({index}, {rhs})"
             return Value(
-                f"{self.expr(dest).code}.set({self.index(offset)}, {self.expr(n.args[1]).code}[0])",
-                None,
+                self.access.store(array, indices(offset), index, rhs, direct), None
             )
         args = list(map(self.expr, n.args))
         codes = [a.code for a in args]
@@ -459,12 +506,16 @@ class Function:
             width = 2 if name == "wp.atomic_cas" else 1
             index = "[" + ",".join(codes[1:-width]) + "]"
             op = name[10:]
+            keys = n.args[1:-width]
+            if n is not self.ignored or op == "cas":
+                self.access.opaque = True
             if self.mod.reverse:
                 if op != "add":
                     raise NotImplementedError(
                         "Only scatter-add occurs in the transpose maps"
                     )
-                return Value(f"{x}.set({index}, {codes[-1]})", None)
+                direct = f"{x}.set({index}, {codes[-1]})"
+                return Value(self.access.store(x, keys, index, codes[-1], direct), None)
             action = {
                 "min": "old.min(rhs)",
                 "max": "old.max(rhs)",
@@ -475,9 +526,9 @@ class Function:
             }[op]
             if vector(t.dtype) and op == "add":
                 action = "std::array::from_fn(|i| old[i] + rhs[i])"
+            direct = f"({{let rhs={codes[-1]}; {x}.update({index}, |old| {action})}})"
             return Value(
-                f"({{let rhs={codes[-1]}; {x}.update({index}, |old| {action})}})",
-                t.dtype,
+                self.access.store(x, keys, index, codes[-1], direct, action), t.dtype
             )
         if name in (
             "wp.min",
@@ -578,5 +629,6 @@ class Function:
             value = self.constant(fn.defaults[key])
             args.append(value)
             joined += ", " + value.code
-        ident, ty = self.mod.function(fn, [a.dtype for a in args])
+        ident, ty, access = self.mod.function(fn, [a.dtype for a in args])
+        self.access.helper(access, args)
         return Value(f"{ident}({joined})", ty)

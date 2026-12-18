@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from DARCY_WARP_PACKAGE._rust.dispatch import transport_class
+from DARCY_WARP_PACKAGE._rust.dispatch import transport_class, transport_threads
 from dataclasses import dataclass
 import json
 import math
@@ -113,6 +113,7 @@ class TransientTransportSolver:
     :param grid: Fixed orthogonal 3D geometry and geometric active mask.
     :param precision_policy: FP32/FP64 concentration with FP64 inventory/reductions.
     :param backend: ``numpy``, ``warp`` or ``rust``.
+    :param threads: Worker count for the Rust CPU backend.
     :param device: Warp device name; NumPy requires ``cpu``.
     :param method: ``ssprk2`` or ``backward_euler`` for ordinary wet steps.
     :param advection: ``muscl`` or ``upwind``; backward Euler requires upwind.
@@ -137,6 +138,7 @@ class TransientTransportSolver:
         *,
         precision_policy: PrecisionPolicy | None = None,
         backend: str = "numpy",
+        threads: int | None = None,
         device: str = "cpu",
         method: str = "ssprk2",
         advection: str = "muscl",
@@ -194,6 +196,7 @@ class TransientTransportSolver:
             )
         if not np.isfinite(mass_relative_tolerance) or mass_relative_tolerance < 0.0:
             raise ValueError("mass_relative_tolerance must be finite and nonnegative.")
+        self.threads = transport_threads(backend, threads)
         self.backend_name = backend
         self.device = device
         self.method = method
@@ -261,7 +264,7 @@ class TransientTransportSolver:
         else:
             from .warp_transient import WarpTransientTransportBackend
 
-            backend = transport_class(WarpTransientTransportBackend, self.backend_name, self.device)(
+            backend = transport_class(WarpTransientTransportBackend, self.backend_name, self.device, self.threads)(
                 problem, device=self.device, use_cuda_graphs=self.use_cuda_graphs
             )
         backend.reset(initial_concentration, retained_mass=retained_mass)

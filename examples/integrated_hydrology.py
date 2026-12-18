@@ -44,7 +44,7 @@ def experiment(
     ss=0.005,
     kc=0.9,
     backend="warp",
-    threads=1,
+    threads=None,
 ):
     """1 ha soil cells, two groundwater columns, a two-hour storm crossing midnight."""
     z = np.tile([21.0, 20.5, 20.0, 19.5], (2, 1))

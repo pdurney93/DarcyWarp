@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from DARCY_WARP_PACKAGE._rust.dispatch import transport_class
+from DARCY_WARP_PACKAGE._rust.dispatch import transport_class, transport_threads
 import math
 from dataclasses import replace
 
@@ -55,6 +55,7 @@ class RandomWalkTransportSolver:
 
     :param grid: Physical structured or layer-following particle geometry, copied on construction.
     :param backend: ``numpy``, ``warp`` or ``rust``.
+    :param threads: Worker count for the Rust CPU backend.
     :param device: Warp device; NumPy requires ``cpu``.
     :param maximum_time_step: Positive finite upper stochastic timestep, seconds.
     :param diffusion_cfl: Maximum diffusive RMS step divided by smallest cell width.
@@ -76,6 +77,7 @@ class RandomWalkTransportSolver:
         grid,
         *,
         backend="numpy",
+        threads=None,
         device="cpu",
         maximum_time_step=1.0,
         diffusion_cfl=0.25,
@@ -159,12 +161,13 @@ class RandomWalkTransportSolver:
             water_balance_rtol,
         )
         self.use_cuda_graphs = bool(use_cuda_graphs)
+        self.threads = transport_threads(backend, threads)
         if backend == "numpy":
             self._backend = NumpyRandomWalkBackend(self._logical_grid)
         else:
             from .warp_backend import WarpRandomWalkBackend
 
-            self._backend = transport_class(WarpRandomWalkBackend, backend, device)(
+            self._backend = transport_class(WarpRandomWalkBackend, backend, device, self.threads)(
                 self._logical_grid, device=device, use_cuda_graphs=use_cuda_graphs
             )
         self._identity = object()

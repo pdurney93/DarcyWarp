@@ -57,9 +57,15 @@ def run_ensemble(*, count, seed, draw, simulate, workers=1):
     if workers == 1:
         return Ensemble(tuple(map(evaluate, samples())))
     from concurrent.futures import ThreadPoolExecutor
+    from contextvars import copy_context
+
+    # Carry the calling CPU backend and thread budget into each member.
+    def scoped(context, pair):
+        return context.run(evaluate, pair)
 
     with ThreadPoolExecutor(max_workers=min(workers, count)) as pool:
-        return Ensemble(tuple(pool.map(evaluate, samples())))
+        contexts = (copy_context() for _ in range(count))
+        return Ensemble(tuple(pool.map(scoped, contexts, samples())))
 
 
 def _inputs(predictions, observations):
@@ -134,7 +140,7 @@ def score(predictions, observations, weights, *, threshold=None):
 
 
 def replay(aquifer, wells, steps, *, recharge_multiplier=1.0, pumping_multiplier=1.0,
-           backend="warp", threads=1):
+           backend="warp", threads=None):
     """Groundwater-only counterfactual with fixed land fluxes and well schedule."""
     head, state = aquifer.initial_head, None
     if backend == "rust":

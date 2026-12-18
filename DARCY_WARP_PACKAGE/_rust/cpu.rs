@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! CPU primitives for DarcyWarp kernels. Each launch runs in logical thread
-//! order. In particular read-modify-write operations return the old value.
+//! CPU primitives for DarcyWarp kernels. Read-modify-write operations
+//! return the old value. Shared updates follow logical lane order.
 #![allow(non_snake_case, unused, unused_parens, non_camel_case_types)]
 
 use std::mem::{offset_of, size_of};
@@ -36,7 +36,8 @@ impl<T: Copy> Array<T> {
     #[inline(always)]
     fn get<const N: usize>(self, index: [i32; N]) -> T {
         // SAFETY: The host verifies the dtype, keeps CPU buffers alive, and
-        // holds the GIL for the duration of this synchronous, serial call.
+        // holds the GIL for the duration of this synchronous call. Parallel launches check
+        // disjointness before sharing any raw array data.
         // Warp supplies byte strides and valid storage for in-bounds indices.
         unsafe { self.ptr(index).read_unaligned() }
     }

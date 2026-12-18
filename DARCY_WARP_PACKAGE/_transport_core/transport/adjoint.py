@@ -277,7 +277,7 @@ class TransportStep(NativeProducts):
         cfl_retry = method == "ssprk2" and dt * rate > solver.cfl * (1.0 + 8.0 * np.finfo(float).eps)
         if dt > solver.maximum_time_step or cfl_retry:
             raise _SubstepsRequired("Requires one accepted step without subdivision")
-        step = cpu_class(cls) if solver.backend_name == "rust" else cls
+        step = cpu_class(cls, solver.threads) if solver.backend_name == "rust" else cls
         result = step(solver.backend, dt, method=method, advection="upwind" if event else solver.advection,
                      **solver.linear_options)
         reason = solver._trial_reason(result.metrics, water)
@@ -288,7 +288,7 @@ class TransportStep(NativeProducts):
     def __init__(self, backend, dt, *, advection, method="ssprk2", **options):
         if not wp.config.enable_backward:
             raise RuntimeError("Native Warp reverse kernels must be enabled")
-        if type(backend) is not self.backend_type and type(backend) is not cpu_class(self.backend_type):
+        if type(backend) is not self.backend_type and type(backend) is not cpu_class(self.backend_type, getattr(backend, "threads", None)):
             raise TypeError("Choose the differential for this specific native transport backend")
         if backend.dtype != np.dtype(np.float64):
             raise NotImplementedError("Requires FP64 concentration")
@@ -431,7 +431,7 @@ def _advective_interval(solver, interval, checkpoint_budget):
     try:
         return TransportStep.from_interval(solver, interval)
     except _SubstepsRequired:
-        cycles = cpu_class(_AdvectiveSubcycles) if solver.backend_name == "rust" else _AdvectiveSubcycles
+        cycles = cpu_class(_AdvectiveSubcycles, solver.threads) if solver.backend_name == "rust" else _AdvectiveSubcycles
         return cycles(solver, interval, checkpoint_budget)
 
 

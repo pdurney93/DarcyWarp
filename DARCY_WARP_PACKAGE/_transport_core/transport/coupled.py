@@ -8,7 +8,7 @@ prescribed accepted volumes; this module does not solve the hydraulic coupling.
 
 from __future__ import annotations
 
-from DARCY_WARP_PACKAGE._rust.dispatch import transport_class
+from DARCY_WARP_PACKAGE._rust.dispatch import transport_class, transport_threads
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -300,6 +300,7 @@ class CoupledTransportSolver:
 
     :param grids: Domain names mapped to physical orthogonal grids.
     :param backend: ``numpy``, ``warp`` or ``rust``.
+    :param threads: Worker count for the Rust CPU backend.
     :param device: Warp device; NumPy uses ``cpu``.
     :param precision_policy: Concentration precision with FP64 reductions.
     :param maximum_time_step: Optional upper bound on transport substep seconds.
@@ -319,6 +320,7 @@ class CoupledTransportSolver:
         grids: Mapping[str, StructuredGrid3D],
         *,
         backend: str = "numpy",
+        threads: int | None = None,
         device: str = "cpu",
         precision_policy: PrecisionPolicy | None = None,
         maximum_time_step: float = np.inf,
@@ -379,6 +381,7 @@ class CoupledTransportSolver:
         self.active = np.concatenate(
             [grid.active.reshape(-1) for grid in self.grids.values()]
         )
+        self.threads = transport_threads(backend, threads)
         self.backend_name = backend
         self.device = device
         self.use_cuda_graphs = bool(use_cuda_graphs)
@@ -469,7 +472,7 @@ class CoupledTransportSolver:
         else:
             from .warp_coupled import WarpCoupledBackend
 
-            backend = transport_class(WarpCoupledBackend, self.backend_name, self.device)(
+            backend = transport_class(WarpCoupledBackend, self.backend_name, self.device, self.threads)(
                 self.size, self.active, self.policy, self.device, self.use_cuda_graphs
             )
         backend.reset(concentration, water, mass)

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The boundary always takes an owned copy before releasing the GIL.
+mod kernels;
 use dw_core::{
     sequence::{Diagnostics, Schedule},
     setup::{conductivity, Barrier, Columns, Layers, Package, Prior, StressTable},
@@ -541,6 +542,7 @@ impl Engine {
 #[pymodule]
 fn darcywarp_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Engine>()?;
+    m.add_class::<kernels::KernelPool>()?;
     m.add_class::<Catchment>()?;
     m.add_class::<Overlap>()?;
     m.add_function(wrap_pyfunction!(demand, m)?)?;
@@ -548,14 +550,26 @@ fn darcywarp_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
+// Coupled work shares the groundwater model's pool, including sensitivity
+// replays. Leave standalone and one-worker calls on the caller's thread.
+fn coupled<T: Send>(pool: Option<&ThreadPool>, f: impl FnOnce() -> T + Send) -> T {
+    match pool {
+        Some(p) if p.current_num_threads() > 1 => p.install(f),
+        _ => f(),
+    }
+}
+
 #[pyclass]
 struct Catchment {
+    pool: Option<std::sync::Arc<ThreadPool>>,
     terrain: land::Terrain,
     trace: Option<land::DelayTrace>,
 }
 #[pymethods]
 impl Catchment {
     #[new]
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (shape, controls, geometry, active, bx, by, engine=None))]
     fn new(
         py: Python<'_>,
         shape: [usize; 3],
@@ -564,6 +578,7 @@ impl Catchment {
         active: Mask<'_>,
         bx: Indices<'_>,
         by: Indices<'_>,
+        engine: Option<&Engine>,
     ) -> PyResult<Self> {
         let [dx, maximum_dt, cfl] = controls;
         let [elevation, manning] = arrays::<2>(geometry)?;
@@ -579,6 +594,7 @@ impl Catchment {
             .map_err(value)?;
         Ok(Self {
             terrain,
+            pool: engine.map(|e| e.model.worker_pool()),
             trace: None,
         })
     }
@@ -623,8 +639,16 @@ impl Catchment {
         let depth = data(depth)?;
         let s = py
             .detach(|| {
-                self.terrain
-                    .soil_step(depth, inputs, seconds, day_end, local, self.trace.as_mut())
+                coupled(self.pool.as_deref(), || {
+                    self.terrain.soil_step(
+                        depth,
+                        inputs,
+                        seconds,
+                        day_end,
+                        local,
+                        self.trace.as_mut(),
+                    )
+                })
             })
             .map_err(runtime)?;
         let d = PyDict::new(py);
@@ -648,13 +672,14 @@ impl Catchment {
     }
 }
 type Pair<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>);
-#[pyfunction]
+#[pyfunction(signature = (inputs, priority, controls, season, engine=None))]
 fn demand<'py>(
     py: Python<'py>,
     inputs: Vec<Array<'py>>,
     priority: Vec<usize>,
     controls: [f64; 6],
     season: bool,
+    engine: Option<&Engine>,
 ) -> PyResult<Pair<'py>> {
     let [smd, paw, days, shares, limits]: [Field; 5] = inputs
         .into_iter()
@@ -662,16 +687,19 @@ fn demand<'py>(
         .collect::<PyResult<Vec<_>>>()?
         .try_into()
         .map_err(|_| value("expected demand inputs".into()))?;
+    let pool = engine.map(|e| e.model.worker_pool());
     let (req, alloc) = py
         .detach(|| {
-            land::demand(
-                [smd, paw, days],
-                &priority,
-                shares,
-                limits,
-                controls,
-                season,
-            )
+            coupled(pool.as_deref(), || {
+                land::demand(
+                    [smd, paw, days],
+                    &priority,
+                    shares,
+                    limits,
+                    controls,
+                    season,
+                )
+            })
         })
         .map_err(value)?;
     Ok((req.into_pyarray(py), alloc.into_pyarray(py)))

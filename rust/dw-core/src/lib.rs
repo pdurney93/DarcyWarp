@@ -25,3 +25,12 @@ pub use derivatives::*;
 pub use flow::*;
 pub use linear::Solution;
 pub use rayon::{ThreadPool, ThreadPoolBuilder};
+
+/// Build a bounded team for a layered model or a dev kernel executor.
+pub fn worker_pool(threads: usize) -> Result<ThreadPool> {
+    ensure!(threads > 0 && threads <= 1024, "invalid thread count");
+    ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()
+        .map_err(|e| e.to_string())
+}

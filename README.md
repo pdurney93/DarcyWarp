@@ -17,12 +17,18 @@ ensemble benchmarks.
 
 **Rust CPU backend** · [Install, run and verify](docs/rust_cpu.md) · [Benchmark records](benchmark_results/rust_cpu/)
 
-Use `DARCYWARP_CPU_BACKEND=rust` and `device="cpu"` for the full development
-workflow. DarcyWarp compiles its numerical kernels to Rust on first use,
-including 2D and 3D flow, channel routing, UZF1 and LAK3, local refinement,
-heat, transport, particles and adjoints. The Python API, Warp arrays and
-CPU graph runtime are still required. The [CPU guide](docs/rust_cpu.md)
-covers per-model selection and validation.
+For the full development workflow, install the current Rayon extension with
+`python -m pip install ./rust/dw-python`. Keep `rustc` on `PATH` and set
+`DARCYWARP_CPU_BACKEND=rust DARCYWARP_CPU_THREADS=4` before launching the
+model with `device="cpu"`. Worker count defaults to one. For a single 3D
+dev solver use `backend="rust-dev", device="cpu", threads=4`.
+
+DarcyWarp compiles numerical kernels on first use, including 2D and 3D
+flow, channel routing, UZF1 and LAK3, refinement, heat, transport, particles
+and adjoints. Independent work runs on Rayon. Dependent updates keep their
+original order. The Python API, Warp arrays and CPU graph runtime are still
+required. See the [CPU guide](docs/rust_cpu.md) for per-model options and
+[threaded verification](docs/rust_dev_validation.md#multiple-cpu-workers).
 
 The standalone [Rust library](rust/dw-core) provides the dedicated FP64
 layered solver, calibration and integrated hydrology with optional Rayon

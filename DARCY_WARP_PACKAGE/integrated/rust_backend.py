@@ -18,7 +18,7 @@ def _flat(x):
     return np.ascontiguousarray(x, dtype=np.float64).reshape(-1)
 
 
-def terrain(surface):
+def terrain(surface, engine=None):
     from darcywarp_rust import Catchment
 
     return Catchment(
@@ -28,6 +28,7 @@ def terrain(surface):
         np.ascontiguousarray(surface.active, dtype=bool).ravel(),
         np.ascontiguousarray(surface.bx, dtype=np.int64).ravel(),
         np.ascontiguousarray(surface.by, dtype=np.int64).ravel(),
+        engine,
     )
 
 
@@ -83,7 +84,7 @@ class NativeRechargeMap:
         )
 
 
-def decide(schedule, day, soil, days):
+def decide(schedule, day, soil, days, engine=None):
     from darcywarp_rust import demand
 
     p, system = schedule.profile, schedule.config.system
@@ -107,6 +108,7 @@ def decide(schedule, day, soil, days):
         schedule.priority.ravel().tolist(),
         args,
         bool(schedule.season[day] and p.in_crop_season[day]),
+        engine,
     )
     return req.reshape(schedule.shape), alloc.reshape(schedule.shares.shape)
 
@@ -341,7 +343,7 @@ def delay_gradient(session, observations):
     live = session._state()
     original = session._native_flow, session._terrain
     scratch = Groundwater(aq, original[0].model.threads)
-    surface = terrain(session.land.surface)
+    surface = terrain(session.land.surface, scratch.model._native)
     surface.track_delay()
     m = scratch.model
     simulated = np.empty(len(observations))

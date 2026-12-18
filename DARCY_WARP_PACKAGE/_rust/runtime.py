@@ -18,6 +18,7 @@ from warp._src import context as ctx
 from warp._src.codegen import Struct
 from warp._src.context import pack_arg
 
+from .executor import Team, team, width
 from .lower import Module
 
 
@@ -70,7 +71,10 @@ def library(source):
                 os.replace(src, root / (digest + ".rs"))
                 os.replace(output, binary)
     # Keep the GIL for synchronous access to potentially aliased Warp memory.
-    return ctypes.PyDLL(str(binary))
+    lib = ctypes.PyDLL(str(binary))
+    lib.dw_graph_team.argtypes = (ctypes.POINTER(Team),)
+    lib.dw_graph_team.restype = ctypes.POINTER(Team)
+    return lib
 
 
 def kernels_in(namespace):
@@ -98,10 +102,14 @@ def compile_group(module, overload, reverse=False):
     entries = {}
     for k, name in names.items():
         func = getattr(lib, name)
-        func.argtypes = (ctypes.POINTER(ctypes.c_int32), ctypes.c_void_p)
+        func.argtypes = (
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.c_void_p,
+            ctypes.POINTER(Team),
+        )
         func.restype = ctypes.c_int32
         if reverse:
-            func.argtypes = (*func.argtypes, ctypes.c_void_p)
+            func.argtypes = (*func.argtypes[:-1], ctypes.c_void_p, ctypes.POINTER(Team))
             entries[k] = func
         else:
             entries[k] = EntryPoint(lib, func, name, code.ranks[k])
@@ -129,11 +137,20 @@ class EntryPoint:
 
     def __init__(self, lib, func, name, rank):
         self.rank = rank
+        self.library = lib
         self.forward = func
         self.module_hash = hashlib.sha256((lib._name + name).encode()).digest()
         self.hooks = ctx.KernelHooks(getattr(lib, name + "_graph"), None)
         self.rust_failed = lib.dw_failed
         self.rust_failed.restype = ctypes.c_bool
+        self._replays = {}
+
+    def for_replay(self, threads):
+        if threads not in self._replays:
+            entry = copy.copy(self)
+            entry.threads = threads
+            self._replays[threads] = entry
+        return self._replays[threads]
 
     def get_kernel_hooks(self, kernel):
         return self.hooks
@@ -141,6 +158,7 @@ class EntryPoint:
 
 class Command:
     def __init__(self, kernel, dim, values, adjoints=None):
+        self.threads = width()
         self.adjoints = adjoints
         self.values = values
         if len(values) != len(kernel.adj.args):
@@ -175,7 +193,7 @@ class Command:
             block, adj = ctx._build_cpu_args_structs(
                 kernel, None, [sizes, *args, *rev], True
             )
-            if func(sizes, ctypes.byref(block), ctypes.byref(adj)):
+            if func(sizes, ctypes.byref(block), ctypes.byref(adj), team(self.threads)):
                 raise RuntimeError(f"Rust transpose failed in {kernel.key}")
             return
         group = compile_group(
@@ -197,7 +215,7 @@ class Command:
             captured.kernel.adj = copy.copy(kernel.adj)
             captured.kernel.adj.kernel_dim = entry.rank
             captured.params = [captured.bounds, *args]
-            captured.module_exec = entry
+            captured.module_exec = entry.for_replay(self.threads)
             captured.hooks = entry.hooks
             captured.adjoint = False
             captured.fwd_args = list(captured.values)
@@ -206,7 +224,7 @@ class Command:
         block, _ = ctx._build_cpu_args_structs(
             kernel, entry.hooks, [sizes, *args], False
         )
-        if entry.forward(sizes, ctypes.byref(block)):
+        if entry.forward(sizes, ctypes.byref(block), team(self.threads)):
             raise RuntimeError(
                 f"Rust kernel failed in {kernel.func.__module__}.{kernel.key}"
             )

@@ -5,17 +5,21 @@
 The development API can compile DarcyWarp numerical kernels to Rust. It uses
 the same input files, package interactions, time stepping, acceptance tests
 and returned models as the dev branch. Start in a Python environment with
-the repository installed and a stable Rust compiler on `PATH`. For example,
-from the repository root on Linux, with Rust 1.77 or later and a system linker
-installed, run
+a stable Rust toolchain and system linker on `PATH`. For example, from
+the repository root on Linux with Rust 1.88 or later and Cargo, run
 
 ```bash
 python -m pip install -e '.[test]'
-DARCY_FLOAT=float64 DARCYWARP_CPU_BACKEND=rust python your_model.py
+python -m pip install --no-deps ./rust/dw-python
+DARCY_FLOAT=float64 DARCYWARP_CPU_BACKEND=rust DARCYWARP_CPU_THREADS=4 python your_model.py
 ```
 
-Pass `device="cpu"` in your model. Set both environment variables before
-importing DarcyWarp. The environment switch routes DarcyWarp's CPU kernel
+Pass `device="cpu"` in the model. Restart the Python process after
+rebuilding the extension. Set the environment before importing DarcyWarp.
+The development API defaults to one worker and at that setting only
+needs `rustc` 1.77 or later with the Python installation. Multiple
+workers require the current `darcywarp_rust` extension.
+The environment switch routes DarcyWarp's CPU kernel
 submissions through Rust, including submissions by the imported model drivers.
 Existing NumPy reference implementations keep their explicit selection.
 The default device on some model classes is CUDA. The Rust option leaves
@@ -29,18 +33,23 @@ iteration, accepted water replay, adjoints and checkpoint operations.
 from DARCY_WARP_PACKAGE import rust_cpu, run_sfr2
 from DARCY_WARP_PACKAGE.mf6_import import run_mf6_model
 
-with rust_cpu() as submissions:
+with rust_cpu(threads=4) as submissions:
     run_mf6_model("model", "results", device="cpu", precision="float64")
     for step in run_sfr2("legacy/case.nam", device="cpu"):
         print(step.head.shape)
 print(submissions.most_common(5))
+print(submissions.parallel)
 ```
 
 These two driver calls illustrate independent inputs. Use the one that
 matches the model. The counter records kernel submissions, including
 commands prepared for replay. A cached graph can execute a recorded
 command many times. Use a fresh model when switching execution modes
-because a captured graph retains its original function pointers.
+because a captured graph retains its original function pointers and worker
+settings. After the scope exits, `submissions.parallel` reports completed
+direct, ordered and transpose batches and the total number of logical lanes
+in them. The counts include graph replays and concurrent work on the same
+process-wide pool. Dedicated layered models have their own pools.
 
 | Entry point | CPU execution |
 | --- | --- |
@@ -51,7 +60,10 @@ because a captured graph retains its original function pointers.
 | `create_solver(dim=3, backend="rust", device="cpu", ...)` | Preserves the dedicated multithreaded layered FP64 extension by default. Explicit legacy, classic or Chebyshev selection uses the dev API. |
 | `dw-core` in Cargo | Standalone layered FP64, calibration and integrated hydrology APIs described below |
 
-The hydraulic linearization inherits its model’s Rust selection. For a mixed
+Pass `threads=4` on any of the Rust model or transport constructors above.
+An explicit count takes precedence over a surrounding `rust_cpu` context,
+then `DARCYWARP_CPU_THREADS`, then one. A solver retains its selection for
+subsequent calls. The hydraulic linearization inherits its model’s Rust selection. For a mixed
 workflow, the process or context switch also covers components created
 separately from a model, such as a local solver or heat transport. The [coupled tests](../rust/tests/test_dev.py)
 show constructor arguments, analytical head checks and accepted fluxes.
@@ -70,8 +82,12 @@ Separate cold compilation from warm solver measurements.
 
 The CPU engine handles strided Warp arrays and checks layout at compile
 time and indices at run time. A captured CPU iteration replays the Rust
-function through Warp's CPU command stream. Scatter operations and reductions
-run in serial lane order. The [transpose implementation](../DARCY_WARP_PACKAGE/_rust/reverse.rs)
+function through Warp's CPU command stream. The [scheduler](../DARCY_WARP_PACKAGE/_rust/ownership.py)
+checks which cells or columns each lane can write. It also checks actual
+array addresses and strides at launch and replay. Direct updates use
+disjoint slices. For shared outputs the workers calculate contributions in
+batches of up to 65,536 lanes, then apply them in the original order. This
+retains the order of roundoff in sums and of repeated scatter writes. The [transpose implementation](../DARCY_WARP_PACKAGE/_rust/reverse.rs)
 differentiates one local FP64 stencil at a time for the explicit dev
 tangent maps. It accumulates repeated inputs and propagates seeds without
 writing the primal arrays. Existing numerical acceptance and mass-balance
@@ -83,15 +99,29 @@ graph APIs. It retains external library operations, including third-party
 linear algebra and array utilities. It does not support arbitrary user
 kernels, generic Warp Tape differentiation or exporting Rust CPU graphs.
 An unsupported DarcyWarp kernel raises an error. There is no retry of that
-kernel using Warp. The generated kernels are serial. The parallelism and
-timings below apply to the dedicated FP64 solver.
+kernel using Warp.
+
+The same development packages are available at every worker count. The
+[executor](../DARCY_WARP_PACKAGE/_rust/parallel.rs) reuses a Rayon pool
+per requested size. Launches below 2,048 lanes per worker, unproven buffer
+overlaps, non-contiguous views and dependency chains use serial Rust.
+A small model may never reach a parallel launch. More threads can cost
+time for small domains and models dominated by reductions. Use the
+[threaded verification](rust_dev_validation.md#multiple-cpu-workers)
+to distinguish kernel coverage from measured speed.
 
 ### Verify the development API
 
 ```bash
-bash rust/check-dev.sh -m 'not regional_parity'
-bash rust/check-dev.sh -m regional_parity
+DARCYWARP_CPU_THREADS=4 bash rust/check-dev.sh -m 'not regional_parity'
+DARCYWARP_CPU_THREADS=4 bash rust/check-dev.sh -m regional_parity
+DARCY_FLOAT=float64 OPENBLAS_NUM_THREADS=1 python -m rust.bench_dev --size 1000 --threads 4
 ```
+
+The [paired comparison](../rust/bench_dev.py) warms the kernel cache on a
+100 × 100 grid, then times each fresh model's solve on identical saved
+inputs. It checks convergence, active heads against MF6, byte equality of
+the full head arrays and the nonlinear iteration count.
 
 The [inventory check](../rust/check_kernels.py) asks rustc to type-check
 each discovered kernel in FP32 and FP64 configurations with representative
@@ -106,7 +136,7 @@ a separate GPU run. See the [verification record](rust_dev_validation.md).
 The [original plan](rust_cpu_plan.md) and [run records](../benchmark_results/rust_cpu/)
 describe the optimized layered implementation.
 
-## CPU threads
+### CPU threads in the dedicated layered solver
 
 The Rust backend defaults to one worker per model. Set `threads=2` or
 `threads=4` in `create_solver` to give a single solve and its adjoint
@@ -342,6 +372,13 @@ for step in s.run():
 for summary in compare(count=8, seed=137, backend="rust", workers=2):
     print(summary)
 ```
+
+A Rust session shares its groundwater pool with the terrain and irrigation
+calculations. On large domains, surface levels, face fluxes, soil updates
+and allocation across different wells can run concurrently. CFL limits,
+water transfers and priority groups keep their original summation order.
+`workers` in an ensemble counts concurrent realisations. `threads` sets the
+worker count within each Rust session. Budget for both when combining them.
 
 Rust computes the subgrid kinematic-wave fluxes, donor-limited run-on,
 infiltration, evaporation, soil stores, percolation, delayed drainage,

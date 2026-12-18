@@ -24,7 +24,7 @@ class Session:
     """Own one realisation. All integrations begin at midnight and use fixed model days."""
 
     def __init__(self, *, land, aquifer, irrigation, weather, controls=Controls(), seed=0,
-                 backend="warp", threads=1):
+                 backend="warp", threads=None):
         if backend not in ("warp", "rust"):
             raise ValueError("Unknown integrated backend")
         self.backend = backend
@@ -32,7 +32,7 @@ class Session:
         if backend == "rust":
             from .rust_backend import Groundwater, NativeRechargeMap, terrain
             self._native_flow = Groundwater(aquifer, threads)
-            self._terrain = terrain(land.surface)
+            self._terrain = terrain(land.surface, self._native_flow.model._native)
         self.land = land
         self.aquifer = aquifer
         self.controls = controls
@@ -263,7 +263,8 @@ class Session:
             if self.backend == "rust":
                 from .rust_backend import decide
                 self.request, self.allocated = decide(
-                    self.schedule, day, self.land.soil, self.days_since
+                    self.schedule, day, self.land.soil, self.days_since,
+                    self._native_flow.model._native
                 )
             else:
                 self.request, self.allocated = self.schedule.decide(

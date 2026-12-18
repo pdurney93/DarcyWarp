@@ -6,7 +6,7 @@ import pytest
 import warp as wp
 
 from DARCY_WARP_PACKAGE import create_solver, rust_cpu
-from DARCY_WARP_PACKAGE._rust import dispatch
+from DARCY_WARP_PACKAGE._rust import dispatch, executor
 
 
 @pytest.fixture
@@ -14,6 +14,11 @@ def guard(monkeypatch):
     # Exercise the opt-in API with the process default left on Warp. Fail
     # immediately on a DarcyWarp kernel bypassing the Rust launcher.
     monkeypatch.setattr(dispatch, "_default", "warp")
+    # Force the small package fixtures through the same parallel path as
+    # large models when running the suite with multiple CPU workers.
+    n = executor.width()
+    if n > 1:
+        monkeypatch.setattr(executor.team(n), "minimum", n)
     original = wp.launch
 
     def reject(kernel, *args, **kwargs):

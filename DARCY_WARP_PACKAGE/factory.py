@@ -21,6 +21,7 @@ def create_solver(
     dy: float | Sequence[float] | None = None,
     device: str = "cuda:0",
     backend: str = "warp",
+    threads: int | None = None,
     **kwargs: Any,
 ):
     """
@@ -54,6 +55,9 @@ def create_solver(
         Use ``'rust'`` for the standalone layered FP64 solver or a 2D or
         legacy CPU solve. Use ``'rust-dev'`` to retain the full dev API
         and execute its numerical kernels with Rust, including layered NPF.
+    threads
+        Rust CPU workers. Defaults to the current rust_cpu scope, then
+        DARCYWARP_CPU_THREADS, then one worker.
     **kwargs
         Extra arguments forwarded to the solver constructor. For 3D, supply
         ``nz`` and ``dz`` here.
@@ -67,11 +71,13 @@ def create_solver(
         raise ValueError("Unknown solver backend")
     if backend != "warp" and str(device) != "cpu":
         raise ValueError("Rust requires device='cpu'")
+    if backend == "warp" and threads is not None:
+        raise ValueError("threads is only available for a Rust CPU backend")
     if (backend == "rust" and dim == 3 and solver == "kcycle"
             and kwargs.get("formulation", "mf6_6_6_2_npf") == "mf6_6_6_2_npf"
             and kwargs.get("implementation", "fast") == "fast"):
         from .solvers.rust_cpu import RustDarcySolver3D
-        return RustDarcySolver3D(nx=nx, ny=ny, dx=dx, dy=dy, device=device, solver=solver, **kwargs)
+        return RustDarcySolver3D(nx=nx, ny=ny, dx=dx, dy=dy, device=device, solver=solver, threads=threads, **kwargs)
     from ._rust.dispatch import cpu_class
 
     if dim == 3:
@@ -84,7 +90,7 @@ def create_solver(
 
         from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
 
-        cls = WarpDarcySolver3D if backend == "warp" else cpu_class(WarpDarcySolver3D)
+        cls = WarpDarcySolver3D if backend == "warp" else cpu_class(WarpDarcySolver3D, threads)
         return cls(
             nx=nx, ny=ny, dx=dx, dy=dy, device=device, solver=solver_norm, **kwargs
         )
@@ -123,7 +129,7 @@ def create_solver(
     else:
         solver_type = "kcycle"
 
-    cls = WarpDarcySolver if backend == "warp" else cpu_class(WarpDarcySolver)
+    cls = WarpDarcySolver if backend == "warp" else cpu_class(WarpDarcySolver, threads)
     return cls(
         nx=nx,
         ny=ny,
