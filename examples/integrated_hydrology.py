@@ -43,6 +43,8 @@ def experiment(
     k=10.0,
     ss=0.005,
     kc=0.9,
+    backend="warp",
+    threads=1,
 ):
     """1 ha soil cells, two groundwater columns, a two-hour storm crossing midnight."""
     z = np.tile([21.0, 20.5, 20.0, 19.5], (2, 1))
@@ -112,6 +114,8 @@ def experiment(
         Weather(start + timedelta(hours=25), 47 * 3600, 0.0, 3.0),
     ]
     return Session(
+        backend=backend,
+        threads=threads,
         land=land,
         aquifer=aquifer,
         irrigation=irrigation,

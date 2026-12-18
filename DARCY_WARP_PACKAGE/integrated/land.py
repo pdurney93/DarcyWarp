@@ -164,7 +164,7 @@ class Land:
             s.shape
         ) * (self.soil_area / 1000)
 
-    def advance(self, *, water_mm, pet_mm_day, seconds, soil_seconds):
+    def advance(self, *, water_mm, pet_mm_day, seconds, soil_seconds, native=None):
         """Advance from a caller-owned checkpoint. Input depths are integrated."""
         surface, soil = self.surface, self.soil
         if seconds <= 0 or soil_seconds <= 0:
@@ -186,8 +186,13 @@ class Land:
             supply = np.broadcast_to(water_mm, self.grid.shape) * (dt / seconds)
             if not np.isfinite(supply).all() or np.any(supply < 0) or np.any(supply[~self.active]):
                 raise ValueError("invalid water supply")
-            offer = soil.begin_interval(timestep_seconds=dt, pet_mm_day=pet_mm_day)
-            if self.local_runoff:
+            if native is not None:
+                from .rust_backend import interval
+
+                accepted, uptake, et, x, y, n = interval(native, self, supply, pet_mm_day, dt)
+            else:
+                offer = soil.begin_interval(timestep_seconds=dt, pet_mm_day=pet_mm_day)
+            if self.local_runoff and native is None:
                 if np.any(prev):
                     raise ValueError("instantaneous runoff cannot start ponded")
                 et = np.minimum(supply, soil.direct_et_remaining_mm()) / 1000
@@ -195,11 +200,13 @@ class Land:
                 uptake = np.minimum(
                     available, np.minimum(offer.receiving_depth_m, offer.capacity_m_per_s * dt)
                 )
-                divergence = self._sum(available - uptake) * self.soil_area
-                outlets[0] += divergence.sum()
                 n = 0
-            else:
+            elif native is None:
                 uptake, et, x, y, n = surface.advance(supply, soil.direct_et_remaining_mm(), offer)
+            if self.local_runoff:
+                divergence = self._sum(np.maximum(supply / 1000 - et, 0) - uptake) * self.soil_area
+                outlets[0] += divergence.sum()
+            else:
                 outward = dict(west=-x[:, 0], east=x[:, -1], north=-y[0], south=y[-1])
                 flux = np.array([outward[o.side][o.index] for o in self.outlets])
                 if np.any(flux < 0):
@@ -209,7 +216,8 @@ class Land:
                 face_x += x
                 face_y += y
                 divergence = np.diff(x, axis=1) + np.diff(y, axis=0)
-            accepted = soil.commit_interval(accepted_infiltration_m=uptake, direct_et_m=et)
+            if native is None:
+                accepted = soil.commit_interval(accepted_infiltration_m=uptake, direct_et_m=et)
             drain = accepted.recharge_mm * (self.soil_area / 1000)
             actual_et = accepted.direct_et_mm * (self.soil_area / 1000)
             depth = surface.depth

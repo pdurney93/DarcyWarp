@@ -59,12 +59,14 @@ def prediction(steps, ground, without_pumping, multiplier=1.0):
     ]
 
 
-def compare(*, count, seed):
+def compare(*, count, seed, backend="warp", workers=1, threads=1):
     """Apply a common observation operator on identical stress boundaries."""
-    reference = experiment()
+    execution = dict(backend=backend, threads=threads)
+    reference = experiment(**execution)
     fixed = list(reference.run())
     # A separate synthetic truth fixes all hidden parameters before conditioning.
     truth_model = experiment(
+        **execution,
         rain=43.0,
         deficit=34.0,
         delay=2.25,
@@ -79,7 +81,8 @@ def compare(*, count, seed):
     def observe(aquifer, steps, ground, mult=1.0):
         control = list(
             replay(
-                aquifer, reference.wells, steps, recharge_multiplier=mult, pumping_multiplier=0.0
+                aquifer, reference.wells, steps, recharge_multiplier=mult, pumping_multiplier=0.0,
+                **execution,
             )
         )
         return prediction(steps, ground, control, mult)
@@ -91,15 +94,15 @@ def compare(*, count, seed):
         model = replace(reference.aquifer, k=params["k"], kz=params["k"], ss=params["ss"])
         outputs = []
         for mult in [1.0, params["multiplier"]]:
-            states = list(replay(model, reference.wells, fixed, recharge_multiplier=mult))
+            states = list(replay(model, reference.wells, fixed, recharge_multiplier=mult, **execution))
             outputs.extend(observe(model, fixed, states, mult))
         for local in [True, False]:
             args = {k: v for k, v in params.items() if k != "multiplier"}
-            dynamic = list(experiment(seed=key, local_runoff=local, **args).run())
+            dynamic = list(experiment(seed=key, local_runoff=local, **args, **execution).run())
             outputs.extend(observe(model, dynamic, [s.groundwater for s in dynamic]))
         return outputs
 
-    ensemble = run_ensemble(count=count, seed=seed, draw=draw, simulate=simulate)
+    ensemble = run_ensemble(count=count, seed=seed, draw=draw, simulate=simulate, workers=workers)
     members = ensemble.predictions.reshape(count, 4, len(obs))
     for i, name in enumerate(["prescribed", "multiplier", "local", "coupled"]):
         x = members[:, i]

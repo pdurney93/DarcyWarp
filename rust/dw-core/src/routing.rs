@@ -83,6 +83,7 @@ pub struct Reach {
     pub old: [f64; 2],
     pub dt: f64,
     pub weight: f64,
+    pub depth_tolerance: f64,
     pub section: Vec<[f64; 3]>,
 }
 #[derive(Default)]
@@ -123,6 +124,15 @@ impl Network {
                     && slope > 0.
                     && n > 0.
                     && r.conversion > 0.
+                    && r.conversion.is_finite()
+                    && r.depth_tolerance > 0.
+                    && r.depth_tolerance.is_finite()
+                    && r.old.iter().all(|&v| v >= 0.)
+                    && r.dt.is_finite()
+                    && r.section
+                        .iter()
+                        .all(|p| p.iter().all(|x| x.is_finite()) && p[2] > 0.)
+                    && r.section.windows(2).all(|p| p[1][0] >= p[0][0])
                     && r.forcing[0] >= 0.
                     && r.dt >= 0.
                     && (0.0..=1.).contains(&r.weight),
@@ -254,10 +264,12 @@ impl Reach {
             let guess = if qb.0 > 0. { qb } else { (u + qb) * half };
             let q = total + exchange((du + self.depth(guess, n)) * half);
             if q.0 > 0. {
-                let dd = self.depth(var(q.0, 8), n);
-                let slope = area(dd).1[8];
-                if slope > 0. {
-                    courant = self.dt / (slope * len);
+                // Match the MF6 discrete branch test, including its finite
+                // discharge increment. Hold this branch fixed for the VJP.
+                let dq = 0.999 * self.depth_tolerance;
+                let change = area(self.depth(q + c(dq), n)).0 - area(self.depth(q, n)).0;
+                if change > 0. {
+                    courant = dq / change * self.dt / len;
                 }
             }
             delta = (area(du) - area(self.depth(qa, n))) * c(len / self.dt);

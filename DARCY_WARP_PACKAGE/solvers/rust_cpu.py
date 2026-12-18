@@ -14,9 +14,10 @@ import numpy as np
 
 from ..physics.drn_riv_3d import validate_drn_fields, validate_riv_fields
 from ..physics.ghb_3d import validate_ghb_fields
-from ..physics.wel import validate_well_entries
 from ..physics.sfr import ChannelState
-from ..validation.npf662_reference import NPF662LayeredCase, NPF662Reference
+from ..physics.wel import validate_well_entries
+from ..validation.npf662_matrix_free import NPF662MatrixFreeReference
+from ..validation.npf662_reference import NPF662LayeredCase
 from ..validation.npf662_transient_reference import NPF662TransientReference
 
 
@@ -44,7 +45,7 @@ def _stress(case):
                             int(i),
                             kind,
                             entries.parameters[j].tolist(),
-                            entries.knots[a:b].tolist(),
+                            [tuple(row) for row in entries.knots[a:b]],
                         )
                     )
             else:
@@ -88,6 +89,10 @@ def _stress(case):
 
 
 def _channels(packages, active, fixed, history, dt):
+    if history and len(history) != len(packages):
+        raise ValueError(
+            "Stream schedule and accepted state have different package counts"
+        )
     records, order, physical = [], [], []
     for p, pkg in enumerate(packages):
         net = pkg.network
@@ -133,6 +138,7 @@ def _channels(packages, active, fixed, history, dt):
                         old,
                         dt if stored else 0.0,
                         pkg.storage_weight if stored else 1.0,
+                        pkg.depth_tolerance,
                         list(pkg.hydraulic_reach(index=i).cross_section),
                     )
                 )
@@ -239,7 +245,7 @@ class RustDarcySolver3D:
         active = _array(active, shape, bool)
         fixed = _array(bc_mask, shape, bool)
         passes = None if pass_through is None else _array(pass_through, shape, bool)
-        masks = dict(active=active, fixed=fixed)
+        masks = {"active": active, "fixed": fixed}
         gc, gh = validate_ghb_fields(
             **masks, conductance=ghb_conductance, head=ghb_head, mask=ghb_mask
         )
@@ -305,6 +311,7 @@ class RustDarcySolver3D:
             self.threads,
         )
         self._native, self._case = native, case
+        self._reference_k = k
         self._wells, self._recharge = wells, recharge
         self._area = self.dy[:, None] * self.dx
         self._history = ()
@@ -324,6 +331,21 @@ class RustDarcySolver3D:
 
     def update_initial_head(self, *, initial_head):
         self._change(initial=_array(initial_head, self.shape))
+
+    def update_recharge(self, *, R_field):
+        recharge = _array(R_field, self.shape[1:])
+        if not np.isfinite(recharge).all() or np.any(
+            recharge[~self._case.active.any(axis=0)]
+        ):
+            raise ValueError("Invalid recharge or missing receiver")
+        self._recharge = recharge
+        self._invalidate()
+
+    def update_wel_entries(self, *, entries):
+        self._wells = validate_well_entries(
+            entries=entries, shape=self.shape, active=self._case.active
+        )
+        self._invalidate()
 
     def update_rhs(self, *, rhs):
         self._change(source=_array(rhs, self.shape))
@@ -496,9 +518,9 @@ class RustDarcySolver3D:
                         case=case, previous=prev, dt=dt, ss=ss, sy=sy
                     )
                     if transient
-                    else NPF662Reference(case=case)
+                    else NPF662MatrixFreeReference(case=case)
                 )
-                checks, fields = ref.evaluate(
+                checks, _fields = ref.evaluate(
                     head=head,
                     relative_tolerance=npf_final_relative_tolerance,
                     physical_tolerance=npf_final_physical_tolerance,
@@ -597,18 +619,28 @@ class RustDarcySolver3D:
         times = np.asarray(dt, dtype=float)
         if times.ndim > 1:
             raise ValueError("Expected scalar or 1D timestep lengths")
+        if steps is not None and (
+            not isinstance(steps, (int, np.integer)) or steps < 1
+        ):
+            raise ValueError("Expected a positive integer number of steps")
         if times.ndim == 0:
             if steps is None:
-                steps = next(
-                    (
-                        len(x)
-                        for x in (source_factors, wel_rates, sfr_forcing)
-                        if x is not None and np.ndim(x) != 0
-                    ),
-                    1,
-                )
+                if source_factors is not None and np.ndim(source_factors):
+                    steps = len(source_factors)
+                elif np.ndim(recharge_rates) == 3:
+                    steps = len(recharge_rates)
+                elif wel_rates is not None:
+                    steps = len(wel_rates)
+                elif sfr_forcing is not None:
+                    steps = len(sfr_forcing)
+                else:
+                    steps = 1
             times = np.full(steps, times.item())
         n = len(times)
+        if steps is not None and steps != n:
+            raise ValueError("Schedule length mismatch")
+        if kwargs.get("return_info", True) is not True:
+            raise ValueError("The history driver requires return_info=True")
         if not n or not np.isfinite(times).all() or np.any(times <= 0):
             raise ValueError("Invalid timestep lengths")
         factors = np.broadcast_to(
@@ -618,6 +650,8 @@ class RustDarcySolver3D:
             self._recharge if recharge_rates is None else recharge_rates,
             (n, *self.shape[1:]),
         )
+        if not np.isfinite(factors).all() or not np.isfinite(rates).all():
+            raise ValueError("Nonfinite schedule")
         wells = (
             [self._wells] * n
             if wel_rates is None
@@ -650,18 +684,77 @@ class RustDarcySolver3D:
             )
             heads.append(head)
             periods.append(info)
-        return np.stack(heads), dict(
-            converged=True, accepted_steps=n, periods=periods, backend="rust"
-        )
+        return np.stack(heads), {
+            "converged": True,
+            "accepted_steps": n,
+            "periods": periods,
+            "backend": "rust",
+        }
 
     def linearize(self):
         return RustLinearization(self)
+
+    def history_gradient(self, periods, observations, *, block=None):
+        """Differentiate a transient template from its original previous head.
+
+        Each (dt, factor) scales the entire prescribed source, including WEL
+        and recharge. Observations are (step, flat cell, target, inverse SD).
+        This uses native residual checks on replay and leaves live state alone.
+        """
+        if not self._valid or self._last[-1] <= 0:
+            raise RuntimeError("Solve a transient template first")
+        periods = [tuple(row) for row in periods]
+        if block is None:
+            block = max(1, int(np.ceil(np.sqrt(len(periods)))))
+        if not isinstance(block, (int, np.integer)) or block < 1:
+            raise ValueError("A positive checkpoint block length is required")
+        result = self._native.history_gradient(
+            periods, [tuple(row) for row in observations], block
+        )
+        op = self.linearize()
+        g = result["gradient"]
+        for key in g:
+            if key == "source_factors":
+                continue
+            shape = (
+                (len(self._order), 2)
+                if key == "initial_stream"
+                else op._shape(key, True)
+            )
+            g[key] = g[key].reshape(shape)
+            if key in ("initial_stream", "sfr"):
+                g[key] = g[key][np.argsort(self._order)]
+        return result
+
+    def log_k_objective(self, control, observations, *, prior_weight=0.0, **options):
+        """Evaluate one log multiplier per cell, relative to the last build.
+
+        A zero-centred independent Gaussian prior uses inverse standard
+        deviations in prior_weight. This is a steady, stateless calibration
+        map so repeated line-search evaluations start with identical heads.
+        """
+        if self._native is None:
+            raise RuntimeError("Build the model first")
+        if options.get("transient") or not options.get("return_info", True):
+            raise ValueError("Use a steady solve with return_info=True")
+        z, w = (_array(x, self.shape) for x in (control, prior_weight))
+        if not np.isfinite(z).all() or not np.isfinite(w).all() or np.any(w < 0):
+            raise ValueError("Invalid control or prior")
+        with np.errstate(over="raise", invalid="raise", under="raise"):
+            factor = np.exp(z)
+            k = [a * factor for a in self._reference_k]
+            penalty = 0.5 * np.sum((w * z) ** 2)
+            pullback = w * w * z
+        self.update_K_fields(kx_field=k[0], ky_field=k[1], kz_field=k[2])
+        head, info = self.solve(**options)
+        loss, g = self.log_k_gradient(observations)
+        return loss + penalty, g + pullback, head, info
 
     def log_k_gradient(self, observations):
         """Observations are (flat cell, target, inverse standard deviation)."""
         if not self._valid:
             raise RuntimeError("No accepted solution")
-        loss, g = self._native.log_k_gradient(observations)
+        loss, g = self._native.log_k_gradient([tuple(row) for row in observations])
         return loss, g.reshape(self.shape)
 
 
@@ -688,8 +781,8 @@ class RustLinearization:
         self._engine = s._native
         self._order = s._order
         self._groups = s._groups
-        if conductivity_changed:
-            self._replay = None
+        self._wells = s._last[3]
+        self._replay = None
 
     def close(self):
         self.solver = self._engine = self._replay = None
@@ -704,16 +797,21 @@ class RustLinearization:
 
     def checkpoint(self):
         self._check()
-        return (self._engine.checkpoint(), self._order.copy(), self._groups.copy())
+        return (
+            self._engine.checkpoint(),
+            self._order.copy(),
+            self._groups.copy(),
+            self._wells,
+        )
 
     def restore(self, saved):
         self._check()
         if self._replay is None:
             self._replay = self.solver._native.workspace()
-        snap, order, groups = saved
+        snap, order, groups, wells = saved
         self._replay.restore(snap)
         self._engine = self._replay
-        self._order, self._groups = order, groups
+        self._order, self._groups, self._wells = order, groups, wells
 
     def _shape(self, key, controls):
         if key in ("conductivity", "flux"):
@@ -728,17 +826,59 @@ class RustLinearization:
         return self.solver.shape
 
     def _result(self, data, reverse):
-        self.diagnostics = dict(
-            iterations=data.pop("iterations"), true_relative=data.pop("relative")
-        )
+        self.diagnostics = {
+            "iterations": data.pop("iterations"),
+            "true_relative": data.pop("relative"),
+        }
         for key in data:
             data[key] = data[key].reshape(self._shape(key, reverse))
             if key == "sfr":
                 data[key] = data[key][np.argsort(self._order)]
         return data
 
+    def _forcing_direction(self, seeds):
+        data = dict(seeds)
+        if "recharge" not in data and "wel" not in data:
+            return data
+        s = self.solver
+        recharge = _array(data.pop("recharge", 0.0), s.shape[1:])
+        source = _array(data.pop("source", 0.0), s.shape)
+        if "wel" in data:
+            wells = data.pop("wel")
+            if self._wells is None or np.shape(wells) != (len(self._wells),):
+                raise ValueError("Expected one signed rate per well")
+            np.add.at(source, tuple(self._wells.cells.T), wells)
+        data["source"] = s._forcing(source, recharge, None)[0]
+        return data
+
+    def _controls(self, fields):
+        extra = set(fields).intersection(("recharge", "wel"))
+        if "wel" in extra and self._wells is None:
+            raise ValueError("No accepted well entries")
+        return list(dict.fromkeys("source" if k in extra else k for k in fields))
+
+    def _pullback(self, result, fields):
+        """Transpose of recharge depth times area and additive signed wells."""
+        if "recharge" in fields:
+            s = self.solver
+            active = s._case.active
+            top = active.argmax(axis=0)
+            result["recharge"] = (
+                np.take_along_axis(result["source"], top[None], axis=0)[0]
+                * s._area
+                * active.any(axis=0)
+            )
+        if "wel" in fields:
+            result["wel"] = result["source"][tuple(self._wells.cells.T)]
+        if "source" not in fields:
+            result.pop("source", None)
+        return result
+
     def action(self, seeds, fields, *, reverse=False):
         self._check()
+        fields = tuple(fields)
+        if not reverse:
+            seeds = self._forcing_direction(seeds)
         data = {}
         for key, x in seeds.items():
             a = np.asarray(x, dtype=float)
@@ -747,7 +887,9 @@ class RustLinearization:
             if key == "sfr":
                 a = a[self._order]
             data[key] = a.ravel()
-        return self._result(self._engine.action(data, list(fields), reverse), reverse)
+        keys = self._controls(fields) if reverse else list(fields)
+        out = self._result(self._engine.action(data, keys, reverse), reverse)
+        return self._pullback(out, fields) if reverse else out
 
     def jvp(self, direction, *, face_flows=False, boundary_flows=False):
         fields = ["head"]
@@ -777,7 +919,7 @@ class RustLinearization:
         boundary_forcing=None,
         fields=("conductivity", "source"),
     ):
-        seeds = dict(head=head_weights)
+        seeds = {"head": head_weights}
         if face_forcing is not None:
             seeds["flux"] = face_forcing
         if boundary_forcing:
@@ -794,5 +936,6 @@ class RustLinearization:
     ):
         self._check()
         r, w = (_array(x, self.solver.shape).ravel() for x in (residual, weights))
-        loss, result = self._engine.objective_gradient(r, w, list(fields))
-        return loss, self._result(result, True)
+        fields = tuple(fields)
+        loss, result = self._engine.objective_gradient(r, w, self._controls(fields))
+        return loss, self._pullback(self._result(result, True), fields)

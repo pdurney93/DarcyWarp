@@ -43,40 +43,104 @@ struct Row {
     diag: f64,
     inv: f64,
 }
-impl Row {
+
+// Split the bipartite grid by colour once. A horizontal-only row occupies
+// one 64-byte cache line. Indices address the opposite colour's slice.
+#[derive(Clone)]
+struct Stencil<const D: usize> {
+    nb: [u32; D],
+    w: [f64; D],
+    diag: f64,
+    inv: f64,
+}
+impl<const D: usize> Stencil<D> {
+    fn pack(r: &Row, base: usize) -> Self {
+        let dir = |j: usize| if j < D / 2 { j } else { j + 3 - D / 2 };
+        Self {
+            nb: std::array::from_fn(|j| r.nb[dir(j)].saturating_sub(base as u32)),
+            w: std::array::from_fn(|j| r.w[dir(j)]),
+            diag: r.diag,
+            inv: r.inv,
+        }
+    }
     #[inline(always)]
     fn sum(&self, x: &[f64]) -> f64 {
-        let mut y = 0.;
-        for d in 0..6 {
-            y += self.w[d] * x[self.nb[d] as usize];
+        let mut sum = 0.;
+        for j in 0..D {
+            sum += self.w[j] * x[self.nb[j] as usize];
         }
-        y
+        sum
     }
+}
+enum Ops {
+    Plane(Vec<Stencil<4>>),
+    Volume(Vec<Stencil<6>>),
+}
+fn assign(x: &mut [f64], f: impl Fn(usize) -> f64 + Sync) {
+    if x.len() >= BLOCK && rayon::current_num_threads() > 1 {
+        x.par_iter_mut()
+            .enumerate()
+            .with_min_len(4096)
+            .for_each(|(i, v)| *v = f(i));
+    } else {
+        for (i, v) in x.iter_mut().enumerate() {
+            *v = f(i);
+        }
+    }
+}
+fn relax<const D: usize>(x: &mut [f64], other: &[f64], b: &[f64], rows: &[Stencil<D>]) {
+    if other.is_empty() {
+        assign(x, |i| b[i] * rows[i].inv);
+    } else {
+        assign(x, |i| (b[i] + rows[i].sum(other)) * rows[i].inv);
+    }
+}
+pub(crate) fn colour(p: usize, nx: usize, ny: usize) -> usize {
+    (p % nx + p / nx % ny + p / (nx * ny)) & 1
 }
 struct Level {
     rows: Vec<Row>,
     parent: Vec<usize>,
-    red: Vec<usize>,
-    black: Vec<usize>,
+    red: usize,
     x: Vec<f64>,
     b: Vec<f64>,
-    scratch: Vec<f64>,
+    inverse: Vec<f64>,
+    ops: Ops,
 }
 impl Level {
-    fn new(ids: &[usize], nx: usize, ny: usize) -> Self {
+    fn new(ids: &[usize], nx: usize, ny: usize, nz: usize) -> Self {
         let n = ids.len();
-        let (red, black) = (0..n).partition(|&i| {
-            let p = ids[i];
-            (p % nx + p / nx % ny + p / (nx * ny)).is_multiple_of(2)
-        });
+        let red = ids.partition_point(|&p| colour(p, nx, ny) == 0);
+        let ops = if nz == 1 {
+            Ops::Plane(Vec::with_capacity(n))
+        } else {
+            Ops::Volume(Vec::with_capacity(n))
+        };
         Self {
             rows: vec![Row::default(); n],
             parent: vec![],
             red,
-            black,
             x: vec![0.; n],
             b: vec![0.; n],
-            scratch: vec![0.; n],
+            inverse: vec![0.; n],
+            ops,
+        }
+    }
+    fn refresh(&mut self) {
+        fn fill<const D: usize>(out: &mut Vec<Stencil<D>>, rows: &[Row], red: usize) {
+            out.clear();
+            out.extend(
+                rows.iter()
+                    .enumerate()
+                    .map(|(i, r)| Stencil::pack(r, if i < red { red } else { 0 })),
+            );
+        }
+        for (i, r) in self.rows.iter().enumerate() {
+            self.inverse[i] = r.inv;
+        }
+        match &mut self.ops {
+            Ops::Plane(rows) => fill(rows, &self.rows, self.red),
+            Ops::Volume(rows) => fill(rows, &self.rows, self.red),
         }
     }
     fn edge(&mut self, i: usize, j: usize, d: usize, w: f64) {
@@ -85,43 +149,44 @@ impl Level {
         self.rows[j].nb[d + 3] = i as u32;
         self.rows[j].w[d + 3] += w;
     }
+
     fn sweep(&mut self, red: bool) {
-        let ids = if red { &self.red } else { &self.black };
-        let rows = &self.rows;
-        let b = &self.b;
-        let x = &mut self.x;
-        if ids.len() >= BLOCK && rayon::current_num_threads() > 1 {
-            // The graph is bipartite. Read only the opposite colour.
-            let tmp = &mut self.scratch[..ids.len()];
-            tmp.par_iter_mut()
-                .zip(ids)
-                .with_min_len(4096)
-                .for_each(|(t, &i)| *t = (b[i] + rows[i].sum(x)) * rows[i].inv);
-            for (&i, &t) in ids.iter().zip(tmp.iter()) {
-                x[i] = t;
-            }
+        let (first, second) = self.x.split_at_mut(self.red);
+        let (x, other, p) = if red {
+            (first, second, 0)
         } else {
-            for &i in ids {
-                x[i] = (b[i] + rows[i].sum(x)) * rows[i].inv;
-            }
+            (second, first, self.red)
+        };
+        match &self.ops {
+            Ops::Plane(rows) => relax(x, other, &self.b[p..], &rows[p..]),
+            Ops::Volume(rows) => relax(x, other, &self.b[p..], &rows[p..]),
+        }
+    }
+    fn restrict<const D: usize>(&self, coarse: &mut Self, rows: &[Stencil<D>]) {
+        coarse.b.fill(0.);
+        let (x, other) = self.x.split_at(self.red);
+        if other.is_empty() {
+            return;
+        }
+        for i in 0..self.red {
+            coarse.b[self.parent[i]] += self.b[i] - rows[i].diag * x[i] + rows[i].sum(other);
         }
     }
     fn cycle(levels: &mut [Self]) {
         let (lev, rest) = levels.split_first_mut().unwrap();
-        for &i in &lev.red {
-            lev.x[i] = lev.b[i] * lev.rows[i].inv;
+        for i in 0..lev.red {
+            lev.x[i] = lev.b[i] * lev.inverse[i];
         }
         lev.sweep(false);
         if let Some(coarse) = rest.first_mut() {
-            coarse.b.fill(0.);
-            // Black residuals vanish after the black sweep.
-            for &i in &lev.red {
-                let row = &lev.rows[i];
-                coarse.b[lev.parent[i]] += lev.b[i] - row.diag * lev.x[i] + row.sum(&lev.x);
+            match &lev.ops {
+                Ops::Plane(rows) => lev.restrict(coarse, rows),
+                Ops::Volume(rows) => lev.restrict(coarse, rows),
             }
             Self::cycle(rest);
-            for (i, x) in lev.x.iter_mut().enumerate() {
-                *x += 1.7 * rest[0].x[lev.parent[i]];
+            // The reverse sweep overwrites black entries before reading them.
+            for i in 0..lev.red {
+                lev.x[i] += 1.7 * rest[0].x[lev.parent[i]];
             }
             lev.sweep(false);
         } else {
@@ -141,7 +206,7 @@ impl Hierarchy {
     pub fn new(mut ids: Vec<usize>, [mut nz, mut ny, mut nx]: [usize; 3]) -> Self {
         let mut levels = vec![];
         loop {
-            let mut lev = Level::new(&ids, nx, ny);
+            let mut lev = Level::new(&ids, nx, ny, nz);
             if ids.len() < 128 || levels.len() >= 8 {
                 levels.push(lev);
                 break;
@@ -155,7 +220,14 @@ impl Hierarchy {
                     map[p] = coarse.len();
                     coarse.push(p);
                 }
-                lev.parent.push(map[p]);
+                lev.parent.push(p);
+            }
+            coarse.sort_by_key(|&p| colour(p, cx, cy));
+            for (i, &p) in coarse.iter().enumerate() {
+                map[p] = i;
+            }
+            for p in &mut lev.parent {
+                *p = map[*p];
             }
             levels.push(lev);
             ids = coarse;
@@ -195,6 +267,7 @@ impl Hierarchy {
                 );
                 row.inv = 1. / row.diag;
             }
+            fine.refresh();
             if let Some(c) = coarse.first_mut() {
                 c.rows.fill(Row::default());
                 for (i, row) in fine.rows.iter().enumerate() {
@@ -216,22 +289,31 @@ impl Hierarchy {
         Level::cycle(&mut self.levels);
         y.copy_from_slice(&self.levels[0].x);
     }
+
     fn multiply(&self, x: &[f64], out: &mut [f64]) {
-        let rows = &self.levels[0].rows;
-        let f = |(i, v): (usize, &mut f64)| *v = rows[i].diag * x[i] - rows[i].sum(x);
-        if x.len() >= BLOCK && rayon::current_num_threads() > 1 {
-            out.par_iter_mut()
-                .enumerate()
-                .with_min_len(4096)
-                .for_each(f);
-        } else {
-            out.iter_mut().enumerate().for_each(f);
+        fn apply<const D: usize>(x: &[f64], other: &[f64], out: &mut [f64], rows: &[Stencil<D>]) {
+            if other.is_empty() {
+                assign(out, |i| rows[i].diag * x[i]);
+            } else {
+                assign(out, |i| rows[i].diag * x[i] - rows[i].sum(other));
+            }
+        }
+        fn both<const D: usize>(x: &[f64], out: &mut [f64], red: usize, rows: &[Stencil<D>]) {
+            let (r, b) = x.split_at(red);
+            let (yr, yb) = out.split_at_mut(red);
+            apply(r, b, yr, rows);
+            apply(b, r, yb, &rows[red..]);
+        }
+        let first = &self.levels[0];
+        match &first.ops {
+            Ops::Plane(rows) => both(x, out, first.red, rows),
+            Ops::Volume(rows) => both(x, out, first.red, rows),
         }
     }
     fn scaled(&self, r: &[f64]) -> f64 {
         r.iter()
-            .zip(&self.levels[0].rows)
-            .map(|(v, row)| (v * row.inv).powi(2))
+            .zip(&self.levels[0].inverse)
+            .map(|(v, k)| (v * k).powi(2))
             .sum::<f64>()
             .sqrt()
     }
@@ -391,4 +473,83 @@ pub(crate) fn fgmres(
         }
     }
     Err("FGMRES failed true scaled residual".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn matrix(lev: &Level, x: &[f64]) -> Vec<f64> {
+        lev.rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| r.diag * x[i] - (0..6).map(|j| r.w[j] * x[r.nb[j] as usize]).sum::<f64>())
+            .collect()
+    }
+    #[test]
+    fn masked_galerkin_and_symmetric_positive_cycle() {
+        for nz in [1, 3] {
+            let (nx, ny) = (25, 27);
+            let n = nx * ny * nz;
+            let mut ids: Vec<_> = (0..n).filter(|&i| i % 13 != 2 && i % nx != 6).collect();
+            ids.sort_by_key(|&i| colour(i, nx, ny));
+            let mut slot = vec![usize::MAX; n];
+            for (i, &p) in ids.iter().enumerate() {
+                slot[p] = i;
+            }
+            let mut mg = Hierarchy::new(ids.clone(), [nz, ny, nx]);
+            let size = ids.len();
+            let anchors: Vec<_> = ids
+                .iter()
+                .map(|&i| 0.3 + ((i * 61) % 31) as f64 / 11.)
+                .collect();
+            mg.clear(&anchors);
+            let mut edges = vec![];
+            for (i, &p) in ids.iter().enumerate() {
+                for (d, step) in [1, nx, nx * ny].into_iter().enumerate() {
+                    if (d == 0 && p % nx == nx - 1)
+                        || (d == 1 && p / nx % ny == ny - 1)
+                        || p + step >= n
+                    {
+                        continue;
+                    }
+                    let j = slot[p + step];
+                    if j != usize::MAX {
+                        let v = 0.2 + ((i * 73 + j * 41) % 83) as f64 / 30.;
+                        mg.edge(i, j, d, v, false);
+                        edges.push((i, j, v));
+                    }
+                }
+            }
+            mg.finish().unwrap();
+            let x: Vec<_> = (0..size).map(|i| (i as f64).cos()).collect();
+            let y: Vec<_> = (0..size).map(|i| (i as f64 * 2.6).sin()).collect();
+            let mut expected: Vec<_> = x.iter().zip(anchors).map(|(x, a)| x * a).collect();
+            for (i, j, v) in edges {
+                let q = v * (x[i] - x[j]);
+                expected[i] += q;
+                expected[j] -= q;
+            }
+            let (mut u, mut v) = (vec![0.; size], vec![0.; size]);
+            mg.multiply(&x, &mut u);
+            for (a, b) in expected.iter().zip(&u) {
+                assert!((a - b).abs() < 1e-12);
+            }
+            for pair in mg.levels.windows(2) {
+                let (fine, coarse) = (&pair[0], &pair[1]);
+                let len = coarse.rows.len();
+                let prolong: Vec<_> = fine.parent.iter().map(|&p| x[p]).collect();
+                let mut ptap = vec![0.; len];
+                for (&j, f) in fine.parent.iter().zip(matrix(fine, &prolong)) {
+                    ptap[j] += f;
+                }
+                for (a, b) in matrix(coarse, &x[..len]).iter().zip(ptap) {
+                    assert!((a - b).abs() < 1e-11);
+                }
+            }
+            mg.apply(&x, &mut u);
+            mg.apply(&y, &mut v);
+            assert!(dot(&x, &u) > 0. && dot(&y, &v) > 0.);
+            assert!((dot(&y, &u) - dot(&x, &v)).abs() < 1e-11);
+        }
+    }
 }

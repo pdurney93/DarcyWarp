@@ -65,10 +65,20 @@ impl Stress {
                 s
             }
             _ => {
+                if h >= a {
+                    return (c * f, 0., [f, 0., 0., c]);
+                }
+                if a - h >= b {
+                    return (0., 0., p);
+                }
                 let t = (a - h) / b;
+                // MF6 linear EVT uses the full maximum below the surface.
+                if self.knots.is_empty() {
+                    return (c * (1. - t), c / b, [1. - t, -c / b, c * t / b, 0.]);
+                }
                 let (mut left, mut right) = ((0., f), (1., 0.));
                 for &k in &self.knots {
-                    if t < k.0 {
+                    if a - h <= b * k.0 {
                         right = k;
                         break;
                     }
@@ -272,6 +282,10 @@ impl Model {
             }
             ensure!(map.is_empty(), "HFB requires active horizontal neighbours");
         }
+        ids.sort_by_key(|&p| crate::linear::colour(p, nx, ny));
+        for (i, &p) in ids.iter().enumerate() {
+            slots[p] = i;
+        }
         let mg = Hierarchy::new(ids.clone(), grid.shape);
         let pool = crate::ThreadPoolBuilder::new()
             .num_threads(threads)
@@ -433,7 +447,13 @@ impl Model {
                 match t.kind {
                     1 => a >= b,
                     2 => b > a,
-                    3 => b > 0. && (0.0..=1.).contains(&f),
+                    3 =>
+                        b >= 0.
+                            && f.is_finite()
+                            && t.knots
+                                .iter()
+                                .all(|&(x, y)| x > 0. && x < 1. && y.is_finite())
+                            && t.knots.windows(2).all(|pair| pair[0].0 < pair[1].0),
                     _ => true,
                 },
                 "invalid stress thresholds"
@@ -666,7 +686,7 @@ impl Model {
             match self.grid.status[i] {
                 2 => h[i] = s.fixed[i],
                 1 if s.convertible[i] != 0
-                    && h[i] <= self.grid.interfaces[i + offset]
+                    && h[i] <= self.grid.interfaces[i + offset] + 1e-6 * self.height[i]
                     && s.source[i] > 0. =>
                 {
                     h[i] = self.grid.interfaces[i + offset] + 0.01 * self.height[i];
@@ -836,13 +856,24 @@ impl Model {
             &["conductivity".into()],
             true,
         )?;
-        let g = action.values["conductivity"]
+        let g: Vec<f64> = action.values["conductivity"]
             .as_chunks::<3>()
             .0
             .iter()
             .zip(self.k.as_chunks::<3>().0.iter())
-            .map(|(v, k)| v[0] * k[0] + v[1] * k[1] + v[2] * k[2])
+            .zip(&self.grid.status)
+            .map(|((v, k), &status)| {
+                if status > 0 {
+                    v[0] * k[0] + v[1] * k[1] + v[2] * k[2]
+                } else {
+                    0.
+                }
+            })
             .collect();
+        ensure!(
+            cost.is_finite() && g.iter().all(|x| x.is_finite()),
+            "nonfinite log K objective"
+        );
         Ok((cost, g))
     }
 }

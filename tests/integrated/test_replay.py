@@ -88,11 +88,11 @@ def check_unequal_cells_backward_euler_and_fixed_reaction():
     assert abs(g.aquifer_change - 3 - g.boundary_in) < 1e-8
 
 
-def check_mf6_live_coupled_stress_replay(pinned_mf6, tmp_path, head):
+def check_mf6_live_coupled_stress_replay(pinned_mf6, tmp_path, head, backend="warp"):
     """Replay land-generated accepted stresses, preserving all changes of duration."""
     from flopy import mf6, utils
 
-    sim = experiment(head=head)
+    sim = experiment(head=head, backend=backend)
     steps = list(sim.run())
     days = [s.seconds / 86400 for s in steps]
     m = mf6.MFSimulation(sim_name="control", sim_ws=str(tmp_path), exe_name=str(pinned_mf6))
@@ -232,6 +232,13 @@ def test_matched_mf6(subtests, tmp_path, pinned_mf6):
             workspace = tmp_path / f"head-{head}"
             workspace.mkdir()
             check_mf6_live_coupled_stress_replay(pinned_mf6, workspace, head)
+    from importlib.util import find_spec
+    if find_spec("darcywarp_rust") is not None:
+        for head in (12.0, 10.5):
+            with subtests.test(head=head, backend="rust"):
+                workspace = tmp_path / f"rust-{head}"
+                workspace.mkdir()
+                check_mf6_live_coupled_stress_replay(pinned_mf6, workspace, head, "rust")
 
 
 def test_spatial_convergence():

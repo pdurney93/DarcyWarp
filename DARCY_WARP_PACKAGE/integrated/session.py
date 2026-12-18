@@ -23,7 +23,16 @@ class DomainError(ValueError):
 class Session:
     """Own one realisation. All integrations begin at midnight and use fixed model days."""
 
-    def __init__(self, *, land, aquifer, irrigation, weather, controls=Controls(), seed=0):
+    def __init__(self, *, land, aquifer, irrigation, weather, controls=Controls(), seed=0,
+                 backend="warp", threads=1):
+        if backend not in ("warp", "rust"):
+            raise ValueError("Unknown integrated backend")
+        self.backend = backend
+        self._terrain = self._native_flow = None
+        if backend == "rust":
+            from .rust_backend import Groundwater, terrain
+            self._native_flow = Groundwater(aquifer, threads)
+            self._terrain = terrain(land.surface)
         self.land = land
         self.aquifer = aquifer
         self.controls = controls
@@ -177,6 +186,7 @@ class Session:
         effective = allocation.sum(axis=0) * efficiency
         pet = weather.reference_et_mm_day * self.schedule.profile.kc[day]
         soil = self.land.advance(
+            native=self._terrain,
             water_mm=rain + effective * (1000 / self.land.soil_area),
             pet_mm_day=pet,
             seconds=seconds,
@@ -191,7 +201,7 @@ class Session:
             else:
                 lateral[o.reach] += volume
         paired("outlet destinations", soil.outlets.sum(), lateral.sum() + export)
-        gw = self.aquifer.solve(
+        gw = (self._native_flow or self.aquifer).solve(
             head=self.head,
             channel=self.channel,
             seconds=seconds,
@@ -241,9 +251,15 @@ class Session:
         day, clock = divmod(self.elapsed, 86400)
         config = self.schedule.config
         if clock == 0:
-            self.request, self.allocated = self.schedule.decide(
-                day, self.land.soil, self.days_since
-            )
+            if self.backend == "rust":
+                from .rust_backend import decide
+                self.request, self.allocated = decide(
+                    self.schedule, day, self.land.soil, self.days_since
+                )
+            else:
+                self.request, self.allocated = self.schedule.decide(
+                    day, self.land.soil, self.days_since
+                )
             self.irrigated.fill(False)
         fraction = seconds / config.duration_s if clock < config.duration_s else 0.0
         request = self.request * fraction
@@ -329,6 +345,16 @@ class Session:
             except BaseException:
                 self._restore(before)
                 raise
+
+    def delay_gradient(self, observations):
+        """Head loss and pixel-wise delay gradient from the current state.
+
+        Observations contain (remaining step, flat aquifer cell, target, inverse SD).
+        """
+        if self.backend != "rust":
+            raise ValueError("Delay sensitivities require backend='rust'")
+        from .rust_backend import delay_gradient
+        return delay_gradient(self, observations)
 
     def run(self):
         """Stream results without retaining the complete gridded history."""

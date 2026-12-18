@@ -23,6 +23,7 @@ type Channel = (
     [f64; 2],
     f64,
     f64,
+    f64,
     Vec<[f64; 3]>,
 );
 fn runtime(e: String) -> PyErr {
@@ -151,7 +152,7 @@ impl Engine {
         let reaches = channels
             .into_iter()
             .map(
-                |(cell, geometry, parents, forcing, conversion, old, dt, weight, section)| Reach {
+                |(
                     cell,
                     geometry,
                     parents,
@@ -160,6 +161,18 @@ impl Engine {
                     old,
                     dt,
                     weight,
+                    depth_tolerance,
+                    section,
+                )| Reach {
+                    cell,
+                    geometry,
+                    parents,
+                    forcing,
+                    conversion,
+                    old,
+                    dt,
+                    weight,
+                    depth_tolerance,
                     section,
                 },
             )
@@ -271,6 +284,29 @@ impl Engine {
             .map_err(runtime)?;
         Ok((cost, fields(py, a)?))
     }
+    fn history_gradient<'py>(
+        &self,
+        py: Python<'py>,
+        periods: Vec<(f64, f64)>,
+        observations: Vec<(usize, usize, f64, f64)>,
+        block: usize,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let x = py
+            .detach(|| self.model.history_gradient(&periods, &observations, block))
+            .map_err(runtime)?;
+        let d = PyDict::new(py);
+        let gradients = PyDict::new(py);
+        for (k, v) in x.gradient {
+            gradients.set_item(k, v.into_pyarray(py))?;
+        }
+        d.set_item("gradient", gradients)?;
+        d.set_item("cost", x.cost)?;
+        d.set_item("simulated", x.simulated.into_pyarray(py))?;
+        d.set_item("replayed", x.replayed)?;
+        d.set_item("peak_checkpoints", x.peak_checkpoints)?;
+        d.set_item("worst_rms", x.worst_rms)?;
+        Ok(d)
+    }
     fn log_k_gradient<'py>(
         &mut self,
         py: Python<'py>,
@@ -285,6 +321,134 @@ impl Engine {
 #[pymodule]
 fn darcywarp_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Engine>()?;
+    m.add_class::<Catchment>()?;
+    m.add_function(wrap_pyfunction!(demand, m)?)?;
     m.add_class::<Checkpoint>()?;
     Ok(())
+}
+
+#[pyclass]
+struct Catchment {
+    terrain: land::Terrain,
+    trace: Option<land::DelayTrace>,
+}
+#[pymethods]
+impl Catchment {
+    #[new]
+    fn new(shape: [usize; 3], controls: [f64; 3], geometry: Vec<Array<'_>>) -> PyResult<Self> {
+        let [ny, nx, factor] = shape;
+        let [dx, maximum_dt, cfl] = controls;
+        let [relief, levels, breaks, faces]: [Field; 4] = geometry
+            .into_iter()
+            .map(data)
+            .collect::<PyResult<Vec<_>>>()?
+            .try_into()
+            .map_err(|_| value("expected terrain geometry".into()))?;
+        let (lanes, tail) = faces.as_chunks::<3>();
+        if !tail.is_empty() {
+            return Err(value("invalid face dimensions".into()));
+        }
+        let terrain = land::Terrain {
+            nx,
+            ny,
+            factor,
+            dx,
+            maximum_dt,
+            cfl,
+            relief,
+            levels,
+            breaks,
+            lanes: lanes.to_vec(),
+        };
+        terrain.validate().map_err(value)?;
+        Ok(Self {
+            terrain,
+            trace: None,
+        })
+    }
+    fn track_delay(&mut self) {
+        self.trace = Some(land::DelayTrace::new(self.terrain.relief.len()));
+    }
+    fn delay_change<'py>(
+        &mut self,
+        py: Python<'py>,
+    ) -> PyResult<(Bound<'py, PyArray1<f64>>, usize)> {
+        let (x, count) = self
+            .trace
+            .as_mut()
+            .ok_or_else(|| value("enable delay tracking first".into()))?
+            .take()
+            .map_err(runtime)?;
+        Ok((x.into_pyarray(py), count))
+    }
+    fn step<'py>(
+        &mut self,
+        py: Python<'py>,
+        depth: Array<'py>,
+        inputs: Vec<Array<'py>>,
+        seconds: f64,
+        day_end: bool,
+        local: bool,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let inputs = inputs
+            .into_iter()
+            .map(data)
+            .collect::<PyResult<Vec<_>>>()?
+            .try_into()
+            .map_err(|_| value("expected 16 soil arrays".into()))?;
+        let depth = data(depth)?;
+        let s = py
+            .detach(|| {
+                self.terrain
+                    .soil_step(depth, inputs, seconds, day_end, local, self.trace.as_mut())
+            })
+            .map_err(runtime)?;
+        let d = PyDict::new(py);
+        for (k, v) in [
+            ("smd", s.smd),
+            ("mobile", s.mobile),
+            ("vadose", s.vadose),
+            ("daily", s.daily_et),
+            ("root", s.root),
+            ("recharge", s.recharge),
+            ("percolation", s.percolation),
+            ("depth", s.surface.depth),
+            ("uptake", s.surface.uptake),
+            ("direct", s.surface.direct),
+            ("faces", s.surface.faces),
+        ] {
+            d.set_item(k, v.into_pyarray(py))?;
+        }
+        d.set_item("steps", s.surface.steps)?;
+        Ok(d)
+    }
+}
+type Pair<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>);
+#[pyfunction]
+fn demand<'py>(
+    py: Python<'py>,
+    inputs: Vec<Array<'py>>,
+    priority: Vec<usize>,
+    controls: [f64; 6],
+    season: bool,
+) -> PyResult<Pair<'py>> {
+    let [smd, paw, days, shares, limits]: [Field; 5] = inputs
+        .into_iter()
+        .map(data)
+        .collect::<PyResult<Vec<_>>>()?
+        .try_into()
+        .map_err(|_| value("expected demand inputs".into()))?;
+    let (req, alloc) = py
+        .detach(|| {
+            land::demand(
+                [smd, paw, days],
+                &priority,
+                shares,
+                limits,
+                controls,
+                season,
+            )
+        })
+        .map_err(value)?;
+    Ok((req.into_pyarray(py), alloc.into_pyarray(py)))
 }

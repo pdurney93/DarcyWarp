@@ -27,7 +27,7 @@ class Ensemble:
         return np.stack([m.prediction for m in self.members])
 
 
-def run_ensemble(*, count, seed, draw, simulate):
+def run_ensemble(*, count, seed, draw, simulate, workers=1):
     """Draw parameters jointly, then build and run an independent model per seed.
 
     draw(rng) returns model parameters. simulate(seed, parameters) returns a
@@ -36,18 +36,30 @@ def run_ensemble(*, count, seed, draw, simulate):
     """
     if not isinstance(count, int) or count < 2:
         raise ValueError("at least two ensemble members required")
-    rows = []
-    for child in np.random.SeedSequence(seed).spawn(count):
-        key = int(child.generate_state(1, dtype=np.uint64)[0])
-        params = draw(np.random.default_rng(key))
+    if not isinstance(workers, int) or workers < 1:
+        raise ValueError("workers must be a positive integer")
+
+    def evaluate(pair):
+        key, params = pair
         try:
             data = np.array(simulate(key, params), float, copy=True)
             if data.ndim != 1 or not data.size or not np.isfinite(data).all():
                 raise ValueError("invalid observation vector")
-            rows.append(Member(key, params, data, None))
+            return Member(key, params, data, None)
         except (ValueError, RuntimeError, ArithmeticError) as exc:
-            rows.append(Member(key, params, None, f"{type(exc).__name__}: {exc}"))
-    return Ensemble(tuple(rows))
+            return Member(key, params, None, f"{type(exc).__name__}: {exc}")
+
+    def samples():
+        for child in np.random.SeedSequence(seed).spawn(count):
+            key = int(child.generate_state(1, dtype=np.uint64)[0])
+            yield key, draw(np.random.default_rng(key))
+
+    if workers == 1:
+        return Ensemble(tuple(map(evaluate, samples())))
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=min(workers, count)) as pool:
+        return Ensemble(tuple(pool.map(evaluate, samples())))
 
 
 def _inputs(predictions, observations):
@@ -121,9 +133,15 @@ def score(predictions, observations, weights, *, threshold=None):
     return result
 
 
-def replay(aquifer, wells, steps, *, recharge_multiplier=1.0, pumping_multiplier=1.0):
+def replay(aquifer, wells, steps, *, recharge_multiplier=1.0, pumping_multiplier=1.0,
+           backend="warp", threads=1):
     """Groundwater-only counterfactual with fixed land fluxes and well schedule."""
     head, state = aquifer.initial_head, None
+    if backend == "rust":
+        from .rust_backend import Groundwater
+        aquifer = Groundwater(aquifer, threads)
+    elif backend != "warp":
+        raise ValueError("Unknown replay backend")
     for step in steps:
         result = aquifer.solve(
             head=head,

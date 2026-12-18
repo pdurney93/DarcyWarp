@@ -3,6 +3,7 @@
 
 import json
 import time
+
 import numpy as np
 from freyberg.adjoint import Inverse
 from freyberg.design import MONTHS, SIGMA
@@ -48,13 +49,13 @@ def validate():
         errors.append(diffs)
         print(block, diffs, flush=True)
         assert max(diffs) < 1.0e-5
-    return dict(
-        backend_seconds=timings,
-        objective=f,
-        head_max_m=error,
-        relative_gradient=grad_err,
-        relative_fd=errors,
-    )
+    return {
+        "backend_seconds": timings,
+        "objective": f,
+        "head_max_m": error,
+        "relative_gradient": grad_err,
+        "relative_fd": errors,
+    }
 
 
 if __name__ == "__main__":
