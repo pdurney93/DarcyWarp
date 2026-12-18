@@ -2,6 +2,7 @@
 """Reproduce the 250 m NPF comparison using an independently supplied forward_final.npz.
 
 Set CANTERBURY_FORWARD to the archive. Timings exclude archive decoding.
+Use CANTERBURY_LAYOUT=rust and optionally CANTERBURY_THREADS for Rust.
 Populate the Warp cache first. The two K perturbations check gradients.
 """
 from hashlib import sha256
@@ -43,7 +44,7 @@ def inputs(path):
     return d
 
 
-def build(d, device):
+def build(d, device, *, rust=False, threads=1):
     active = d["active"] > 0
     fixed = active & (d["bc_mask"] > 0)
     b = np.where(active, d["aq_thickness"], 1.).astype(float)
@@ -51,11 +52,16 @@ def build(d, device):
     conductance = np.nan_to_num(d["mass_balance_ghb_conductance"]).astype(float)
     ny, nx = active.shape
     start = perf_counter()
-    model = WarpDarcySolver3D(nx=nx, ny=ny, nz=1, dx=250., dy=250., device=device,
+    cls, options = WarpDarcySolver3D, {}
+    if rust:
+        from DARCY_WARP_PACKAGE.solvers.rust_cpu import RustDarcySolver3D
+        cls, options = RustDarcySolver3D, {"threads": threads}
+    model = cls(**options, nx=nx, ny=ny, nz=1, dx=250., dy=250., device=device,
                               formulation="mf6_6_6_2_npf", implementation="fast", solver="kcycle")
     model.build_from_layers(z_interfaces=np.stack([d["top"], d["top"]-b]),
         kx_field=k, ky_field=k, kz_field=k, active=active[None], bc_mask=fixed[None],
-        bc_values=d["bc_values"][None], initial_head=d["top"][None],
+        bc_values=d["bc_values"][None],
+        initial_head=d["top"][None],
         rhs=np.where(active & ~fixed, d["recharge"].astype(float)*250.**2, 0.)[None],
         ghb_conductance=conductance[None], ghb_head=d["gh_head"][None])
     wp.synchronize_device(device)
@@ -63,6 +69,20 @@ def build(d, device):
 
 
 def solve(model, layout, levels):
+    if layout == "rust":
+        start = perf_counter()
+        h, info = model.solve(max_cycles=800, linear_tolerance=2.e-11,
+                              npf_final_relative_tolerance=1.e-10, acceptance_mode="independent")
+        elapsed = perf_counter() - start
+        assert info["independent_acceptance"]["independent_accepted"]
+        assert info["independent_acceptance"]["relative_cell_imbalance"] <= 1.e-8
+        return h, {
+            "solve_s": elapsed, "numerical_s": info["seconds"], "layout": "packed",
+            "backend": "rust", "threads": model.threads, "method": info["krylov_method"],
+            "iterations": info["krylov_iterations"], "setup_s": info["numerical_setup_seconds"],
+            "physical_rms": info["physical_rms"], "imbalance": info["relative_cell_imbalance"],
+            "signed": info["signed_imbalance"], "acceptance_s": info["independent_acceptance_seconds"],
+        }
     controls = NPF662KCycleControls(levels=levels) if levels is not None else None
     if layout == "cached":
         layout = "dense"
@@ -87,16 +107,18 @@ def solve(model, layout, levels):
     return h, metrics
 
 
-def measure(d, device, layout, levels=6, check_gradient=False, reference=None):
-    model, k, b, build_s = build(d, device)
+def measure(d, device, layout, levels=6, check_gradient=False, reference=None, threads=1):
+    model, k, b, build_s = build(d, device, rust=layout == "rust", threads=threads)
     h, result = solve(model, layout, levels)
     result["build_s"] = build_s
     if reference is not None:
         delta = (h[0]-reference)[d["active"] > 0]
         result.update(head_max=float(np.max(abs(delta))), head_rms=float(np.sqrt(np.mean(delta**2))),
             ghb_max=float(np.nanmax(abs(d["mass_balance_ghb_conductance"]*(h[0]-reference)))))
+    if layout == "rust" and reference is not None:
+        assert result["head_rms"] <= 1.e-6
     start = perf_counter()
-    op = NPFLinearization(model, rtol=2.e-11, restart=10)
+    op = model.linearize() if layout == "rust" else NPFLinearization(model, rtol=2.e-11, restart=10)
     wp.synchronize_device(device)
     result["bind_s"] = perf_counter()-start
     cells = d["obs_i"], d["obs_j"]
@@ -147,7 +169,8 @@ if __name__ == "__main__":
     layout = os.environ.get("CANTERBURY_LAYOUT", "packed")
     baseline = os.environ.get("CANTERBURY_DENSE_HEAD")
     head, stats = measure(archive, device, layout, levels=None if layout == "auto" else 6,
-                          check_gradient=layout in ("packed", "auto"),
+                          check_gradient=layout in ("packed", "auto", "rust"),
+                          threads=int(os.environ.get("CANTERBURY_THREADS", "1")),
                           reference=np.load(baseline) if baseline else None)
     if layout == "dense":
         np.save("canterbury_dense.npy", head)

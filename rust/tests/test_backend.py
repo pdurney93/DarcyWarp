@@ -253,6 +253,7 @@ def test_transient_schedule_and_pass_through():
     [
         {},
         {"storage": 1.0},
+        {"kc": 0.65, "efficiency": 0.5, "delay": 0.08},
         {"local_runoff": True},
         {"factor": 2},
         {"operating_heads": (11.0, 13.0)},
@@ -667,3 +668,33 @@ def test_threaded_ensemble_order_and_paired_predictions():
         for k, v in r.items():
             if k != "model":
                 np.testing.assert_allclose(v, w[k], rtol=1e-6, atol=1e-7, err_msg=k)
+
+
+def test_canterbury_adapter_on_generated_inputs():
+    import warp as wp
+
+    from working_tests.benchmark_npf_canterbury import measure
+
+    wp.init()
+    y, x = np.indices((6, 12))
+    fixed = (x == 0) | (x == 11)
+    top = 80.0 + 0.05 * y
+    d = {
+        "active": np.ones_like(x),
+        "bc_mask": fixed,
+        "aq_thickness": np.full_like(x, 40.0),
+        "transmissivity": 100.0 + 0.1 * x,
+        "mass_balance_ghb_conductance": np.where(x == 6, 0.1, 0.0),
+        "top": top,
+        "bc_values": np.where(fixed, top - x * 0.25, 0.0),
+        "recharge": np.full(x.shape, 0.0001),
+        "gh_head": top - 0.2,
+        "obs_i": np.array([0, 1, 4, 4]),
+        "obs_j": np.array([2, 4, 7, 7]),
+        "obs": np.array([80.0, 81.0, 80.0, 81.0]),
+        "sigma": np.array([1.0, 0.2, 0.1, 0.5]),
+    }
+    reference, _ = measure(d, "cpu", "packed", levels=None)
+    h, result = measure(d, "cpu", "rust", reference=reference, check_gradient=True)
+    np.testing.assert_allclose(h, reference, atol=1.0e-8, rtol=0.0)
+    assert result["dot_error"] < 1.0e-8

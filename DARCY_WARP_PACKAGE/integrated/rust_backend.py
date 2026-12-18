@@ -179,8 +179,13 @@ class Groundwater:
     def solve(self, *, head, channel, seconds, recharge, wells, pumping, lateral):
         aq, m = self.aq, self.model
         dt = seconds / 86400.0
+        recharge, pumping, lateral = (
+            np.asarray(x, float) for x in (recharge, pumping, lateral)
+        )
         if (
-            not dt > 0
+            not np.isfinite(dt)
+            or dt <= 0.0
+            or recharge.shape != aq.grid.shape
             or np.any(recharge[~aq.receivers])
             or np.shape(pumping) != (len(wells),)
             or np.shape(lateral) != (aq.nreach,)
@@ -197,6 +202,8 @@ class Groundwater:
             shape=aq.active.shape,
             active=aq.active,
         )
+        if records is not None and aq.fixed[tuple(records.cells.T)].any():
+            raise ValueError("Well needs an active free cell")
         m._history = () if channel is None else (channel,)
         try:
             current, info = m.solve(
@@ -214,7 +221,10 @@ class Groundwater:
                     packages,
                     head,
                 ),
+                # Target 1e-12 when representable while keeping the same
+                # acceptance contract as the reference for low-flow steps.
                 npf_final_relative_tolerance=1e-11,
+                polish_fraction=0.1,
             )
         except RuntimeError as exc:
             raise RejectedStep(str(exc)) from exc

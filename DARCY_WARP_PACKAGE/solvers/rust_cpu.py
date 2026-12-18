@@ -422,6 +422,7 @@ class RustDarcySolver3D:
         npf_final_physical_tolerance=1e-12,
         npf_final_head_tolerance_m=1e-8,
         linear_tolerance=1e-10,
+        polish_fraction=0.9,
         acceptance_mode="independent",
         npf_layout="packed",
         npf_krylov_method="auto",
@@ -502,6 +503,7 @@ class RustDarcySolver3D:
                 npf_final_physical_tolerance,
                 npf_final_head_tolerance_m,
                 linear_tolerance,
+                polish_fraction,
             ],
             npf_krylov_method == "fgmres",
         )

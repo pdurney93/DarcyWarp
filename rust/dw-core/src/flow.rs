@@ -114,6 +114,9 @@ pub struct Controls {
     pub head_tol: f64,
     pub linear_tol: f64,
     pub force_gmres: bool,
+    /// After acceptance, try to improve relative balance to this fraction
+    /// of the threshold. Retain the accepted iterate on roundoff stagnation.
+    pub polish_fraction: f64,
 }
 impl Default for Controls {
     fn default() -> Self {
@@ -126,6 +129,7 @@ impl Default for Controls {
             head_tol: 1e-8,
             linear_tol: 1e-10,
             force_gmres: false,
+            polish_fraction: 0.9,
         }
     }
 }
@@ -396,7 +400,9 @@ impl Model {
                 && [o.relative, o.absolute, o.head_tol, o.linear_tol]
                     .iter()
                     .all(|v| *v > 0. && v.is_finite())
-                && o.linear_tol < 1.,
+                && o.linear_tol < 1.
+                && o.polish_fraction > 0.
+                && o.polish_fraction <= 1.,
             "invalid tolerances or iteration limits"
         );
         for x in [
@@ -705,14 +711,17 @@ impl Model {
             trials: 0,
             revision: self.revision + 1,
         };
+        let accepted = |state: &State| {
+            (state.physical <= opts.absolute || state.relative <= opts.relative)
+                && state.head_rms <= opts.head_tol
+        };
         for outer in 0..=opts.max_outer {
-            let done = (a.physical <= opts.absolute || a.relative <= opts.relative)
-                && a.head_rms <= opts.head_tol;
+            let done = accepted(&a);
             self.prepare(&a, done || outer == 0)?;
             // A global RMS can hide a locally unbalanced row. Polish before
             // the independent audit, unless floating point has stalled.
             if done
-                && (a.relative <= opts.relative * 0.9
+                && (a.relative <= opts.relative * opts.polish_fraction
                     || a.worst <= opts.absolute
                     || outer == opts.max_outer)
             {
@@ -740,7 +749,7 @@ impl Model {
                 }
                 report.trials += 1;
                 if let Ok(candidate) = self.evaluate(s, trial) {
-                    if candidate.physical < a.physical {
+                    if candidate.physical < a.physical && (!done || accepted(&candidate)) {
                         a = candidate;
                         found = true;
                         break;

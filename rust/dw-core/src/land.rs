@@ -572,3 +572,44 @@ pub fn demand(
     }
     Ok((request, allocation))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delivery_ties_trigger_and_return_interval() {
+        // Twenty cubic metres gross to the priority cell, then 30 m³
+        // shared by two equal-priority requests in a 1:2 ratio.
+        let (requested, actual) = demand(
+            [
+                vec![36., 36., 52., 30., 40.],
+                vec![100.; 5],
+                vec![3., 3., 3., 4., 2.],
+            ],
+            &[0, 1, 1, 0, 0],
+            vec![1.; 5],
+            vec![50.],
+            [1000., 0.3, 0.2, 3., 0.8, 50.],
+            true,
+        )
+        .unwrap();
+        assert_eq!(requested, vec![16., 16., 32., 0., 0.]);
+        assert_eq!(actual, vec![20., 10., 20., 0., 0.]);
+    }
+
+    #[test]
+    fn delay_trace_respects_capped_release_and_switches() {
+        let mut trace = DelayTrace::new(1);
+        trace.record(0, 0.5, 2., 10., 100., 0.1);
+        assert_eq!(trace.take().unwrap(), (vec![0.], 1));
+        trace.record(0, 0.5, 2., 9.9, 100., 10.);
+        let v = trace.take().unwrap().0[0];
+        assert!((v + 9.9 * (-0.25_f64).exp() * 0.125).abs() < 1e-14);
+        trace.record(0, 0.5, 2., 100., 100., 10.);
+        assert!(trace.take().is_err());
+        let mut other = DelayTrace::new(1);
+        other.record(0, 0.5, 2., 10., 100., 10. * (-(-0.25_f64).exp_m1()));
+        assert!(other.take().is_err());
+    }
+}

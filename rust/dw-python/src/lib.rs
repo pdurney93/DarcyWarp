@@ -139,7 +139,7 @@ impl Engine {
         stresses: Vec<Record>,
         channels: Vec<Channel>,
         limits: [usize; 3],
-        tolerances: [f64; 4],
+        tolerances: [f64; 5],
         gmres: bool,
     ) -> PyResult<Bound<'py, PyDict>> {
         let [initial, fixed, source, ghb, ghb_head, previous, ss, sy]: [Field; 8] = arrays
@@ -201,7 +201,7 @@ impl Engine {
             streams: Network { reaches },
         };
         let [max_outer, max_linear, restart] = limits;
-        let [relative, absolute, head_tol, linear_tol] = tolerances;
+        let [relative, absolute, head_tol, linear_tol, polish_fraction] = tolerances;
         let opts = Controls {
             max_outer,
             max_linear,
@@ -211,6 +211,7 @@ impl Engine {
             head_tol,
             linear_tol,
             force_gmres: gmres,
+            polish_fraction,
         };
         let result = py.detach(|| self.model.solve(s, opts)).map_err(runtime)?;
         let a = self.model.state().map_err(runtime)?;
