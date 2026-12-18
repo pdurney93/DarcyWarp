@@ -643,6 +643,18 @@ class RustDarcySolver3D:
             }
         return (head, result) if return_info else head
 
+    def _coupled_budget(self):
+        """Water ledger for a recharge, pumping and stream trial."""
+        if not self._valid:
+            raise RuntimeError("No accepted solution")
+        _, wells, recharge, _ = self._last
+        data = self._native.coupled_budget(recharge.ravel(), _well_data(wells))
+        return dict(
+            **{k: v.reshape(self.shape) for k, v in data.items()},
+            recharge=recharge,
+            wel=np.empty(0) if wells is None else wells.rates,
+        )
+
     def budget(self):
         if not self._valid:
             raise RuntimeError("No accepted solution")
@@ -703,10 +715,11 @@ class RustDarcySolver3D:
         factors = np.broadcast_to(
             1.0 if source_factors is None else source_factors, (n,)
         )
-        rates = np.broadcast_to(
-            self._recharge if recharge_rates is None else recharge_rates,
-            (n, *self.shape[1:]),
-        )
+        rates = np.asarray(self._recharge if recharge_rates is None else recharge_rates)
+        if rates.dtype.kind not in "buif":
+            raise ValueError("Expected real numeric recharge rates")
+        # Convert before broadcasting to preserve the zero-stride constant schedule.
+        rates = np.broadcast_to(rates.astype(float, copy=False), (n, *self.shape[1:]))
         if not np.isfinite(factors).all() or not np.isfinite(rates).all():
             raise ValueError("Nonfinite schedule")
         wells = (

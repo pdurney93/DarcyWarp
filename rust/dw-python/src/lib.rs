@@ -447,6 +447,32 @@ impl Engine {
         )?;
         Ok(dict)
     }
+    fn coupled_budget<'py>(
+        &self,
+        py: Python<'py>,
+        recharge: Array<'py>,
+        wells: Option<Wells<'py>>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let r = data(recharge)?;
+        let (coords, rates) = well_data(wells)?;
+        let b = py
+            .detach(|| {
+                self.model
+                    .coupled_budget(r, &self.model.well_cells(&coords)?, &rates)
+            })
+            .map_err(runtime)?;
+        let dict = PyDict::new(py);
+        let storage = self.model.state().map_err(runtime)?.storage.clone();
+        for (k, v) in [
+            ("residual", b.residual),
+            ("gross", b.gross),
+            ("chd", b.chd),
+            ("storage", storage),
+        ] {
+            dict.set_item(k, v.into_pyarray(py))?;
+        }
+        Ok(dict)
+    }
     fn budget<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let a = self.model.state().map_err(runtime)?;
         let dict = PyDict::new(py);

@@ -277,6 +277,62 @@ impl Model {
         Ok((depth, cells.iter().map(|&i| weights[i]).collect()))
     }
 
+    /// Reconstruct the integrated aquifer ledger independently of the Newton
+    /// residual. Rates are positive into the cell except storage and divergence.
+    /// The coupled driver supplies recharge, wells, CHD and streams only.
+    pub fn coupled_budget(
+        &self,
+        mut recharge: Field,
+        cells: &[usize],
+        wells: &[f64],
+    ) -> Result<CellBalance> {
+        let a = self.state()?;
+        let s = self.step.as_ref().ok_or("missing accepted forcing")?;
+        let n = self.size();
+        ensure!(
+            recharge.len() == n
+                && cells.len() == wells.len()
+                && s.stresses.is_empty()
+                && s.ghb.iter().all(|&c| c == 0.),
+            "invalid coupled budget inputs"
+        );
+        let mut gross: Field = recharge.iter().map(|q| q.abs()).collect();
+        for (&i, &q) in cells.iter().zip(wells) {
+            ensure!(i < n && self.grid.status[i] == 1, "invalid coupled well");
+            recharge[i] += q;
+            gross[i] += q.abs();
+        }
+        ensure!(
+            recharge == s.source,
+            "coupled forcing differs from accepted source"
+        );
+        let mut divergence = vec![0.; n];
+        // Use the actual endpoint even when a vertical face spans inactive layers.
+        for ((i, j, _), &q) in self.faces().zip(&a.flux) {
+            divergence[i] += q;
+            divergence[j] -= q;
+        }
+        for reach in &a.route.reaches {
+            if let Some(i) = reach.cell {
+                recharge[i] -= reach.gain;
+                gross[i] += reach.gain.abs();
+            }
+        }
+        let mut chd = vec![0.; n];
+        for i in 0..n {
+            if self.grid.status[i] == 2 {
+                chd[i] = a.residual[i];
+            }
+            recharge[i] += chd[i] - divergence[i] - a.storage[i];
+            gross[i] += chd[i].abs() + divergence[i].abs() + a.storage[i].abs();
+        }
+        Ok(CellBalance {
+            residual: recharge,
+            gross,
+            chd,
+        })
+    }
+
     pub fn exchanges(&self) -> Result<Exchanges> {
         let a = self.state()?;
         let s = self.step.as_ref().ok_or("missing accepted forcing")?;
@@ -301,6 +357,11 @@ impl Model {
         }
         Ok(e)
     }
+}
+pub struct CellBalance {
+    pub residual: Field,
+    pub gross: Field,
+    pub chd: Field,
 }
 pub struct Forcing {
     pub source: Field,

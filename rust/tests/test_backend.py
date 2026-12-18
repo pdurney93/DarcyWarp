@@ -246,6 +246,15 @@ def test_transient_schedule_and_pass_through():
     assert i["accepted_steps"] == 2 and h[1, 0, 0, 0] > h[1, 2, 0, 0] > 12.0
     b = s.budget()
     np.testing.assert_allclose(b["storage"].sum(), 0.04 * 6 - 0.05, atol=1.0e-10)
+    cells = s._coupled_budget()
+    np.testing.assert_allclose(cells["residual"], 0.0, atol=1e-10)
+    assert cells["gross"][1, 0, 0] == 0
+    # The pass-through link ends at layer 2, below the inactive layer.
+    q = abs(b["flux"][0, 0, 0, 2])
+    assert q > 0.0
+    np.testing.assert_allclose(
+        cells["gross"][2, 0, 0], q + 0.05 + abs(b["storage"][2, 0, 0])
+    )
 
 
 @pytest.mark.parametrize(
@@ -698,3 +707,54 @@ def test_canterbury_adapter_on_generated_inputs():
     h, result = measure(d, "cpu", "rust", reference=reference, check_gradient=True)
     np.testing.assert_allclose(h, reference, atol=1.0e-8, rtol=0.0)
     assert result["dot_error"] < 1.0e-8
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.int32, np.float64])
+@pytest.mark.parametrize("vary", [False, True])
+def test_native_and_independent_schedule_dtypes(dtype, vary):
+    rates = np.zeros((2, 1, 14), dtype=dtype)
+    rates[1, 0, 6] = 1
+    rates = rates[:, :, ::2] if vary else rates[1, :, ::2]
+    heads = []
+    for acceptance in ("native", "independent"):
+        s = model((1, 1, 7))
+        s.build_from_layers(**setup(s.shape))
+        h, _ = s.solve_transient_npf(
+            dt=[1, 2], recharge_rates=rates, head_prev=8.5, ss=0.01,
+            acceptance_mode=acceptance,
+        )
+        heads.append(h)
+    np.testing.assert_allclose(*heads, rtol=0, atol=1e-10)
+    with pytest.raises(ValueError, match="real numeric"):
+        s.solve_transient_npf(
+            dt=[1, 2], recharge_rates=rates.astype(complex), head_prev=8.5,
+            ss=0.01, acceptance_mode="native",
+        )
+
+
+@pytest.mark.parametrize("free", [0, 1])
+def test_coupled_audit_is_invariant_under_reflection(free):
+    from DARCY_WARP_PACKAGE.integrated import Aquifer, Grid
+    from DARCY_WARP_PACKAGE.integrated.rust_backend import Groundwater
+
+    fixed = np.ones((1, 1, 2), bool)
+    fixed[0, 0, free] = False
+    head = np.full(fixed.shape, 5.0)
+    aq = Aquifer(
+        grid=Grid([0.0, 10.0, 20.0], [0.0, 10.0]),
+        interfaces=np.array([10.0, 0.0])[:, None, None],
+        initial_head=head, k=10.0, ss=0.0, fixed=fixed,
+    )
+    driver = Groundwater(aq, 1)
+    recharge = np.zeros((1, 2))
+    recharge[0, free] = 120
+    result = driver.solve(
+        head=head, channel=None, seconds=86400, recharge=recharge,
+        wells=[(0, 0, free)], pumping=[20.0], lateral=[],
+    )
+    b = driver.model._coupled_budget()
+    np.testing.assert_allclose(result.head[0, 0, free], 6.0)
+    np.testing.assert_allclose(b["residual"], 0, atol=1e-11)
+    # Free cell has 120 recharge, 20 pumping and 100 net outward flux.
+    # Fixed cell has 100 net inward flux and 100 of CHD extraction.
+    np.testing.assert_allclose(b["gross"][0, 0, [free, 1 - free]], [240, 200])

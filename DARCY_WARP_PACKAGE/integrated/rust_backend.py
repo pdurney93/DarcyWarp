@@ -259,16 +259,13 @@ class Groundwater:
             )
         except RuntimeError as exc:
             raise RejectedStep(str(exc)) from exc
-        budget = m.budget()
+        budget = m._coupled_budget()
         paired("recharge", recharge, budget["recharge"].sum(axis=0) * dt)
         applied = -budget["wel"] * dt
         paired("pumping", pumping, applied)
         boundary = budget["chd"] * dt
         storage = budget["storage"] * dt
-        gross = (
-            abs(budget["source"]) + 2 * np.sum(abs(budget["flux"]), axis=-1)
-        ) * dt + abs(storage)
-        cell = check("groundwater cell", budget["residual"] * dt, gross)
+        cell = check("groundwater cell", budget["residual"] * dt, budget["gross"] * dt)
         state = None
         stage = gain = outlet = np.empty(0)
         upstream = change = 0.0
