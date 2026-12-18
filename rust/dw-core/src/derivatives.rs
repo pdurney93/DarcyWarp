@@ -37,7 +37,7 @@ const OUTPUTS: &[&str] = &["head", "flux", "ghb", "stress", "sfr"];
 fn partial(g: &Model, a: &State, e: usize) -> f64 {
     let f = &g.faces[e];
     let dh = a.head[f.i] - a.head[f.j];
-    if f.d == 2 {
+    if f.d == 2 || a.sat.is_empty() {
         dh
     } else {
         dh * a.sat[if dh > 0. { f.i } else { f.j }].0
@@ -168,7 +168,7 @@ impl Model {
             }
             if let Some(weights) = flux {
                 for (e, f) in self.faces.iter().enumerate() {
-                    let [l, r] = a.slopes[e];
+                    let [l, r] = a.face_slope(e, f.c);
                     let w = weights[3 * f.i + f.d];
                     b[f.i] += w * l;
                     b[f.j] += w * r;
@@ -179,7 +179,7 @@ impl Model {
                 match self.grid.status[i] {
                     2 => h[i] = val(fixed, i),
                     1 => {
-                        let [old, ds, dy] = a.dstorage[i];
+                        let [old, ds, dy] = a.storage_slope(i);
                         b[i] = val(source, i) + s.ghb[i] * val(gh, i)
                             - (a.head[i] - s.ghb_head[i]) * val(gc, i)
                             - old * val(previous, i)
@@ -194,7 +194,7 @@ impl Model {
             if fixed.is_some() || k.is_some() || wall.is_some() {
                 for (e, f) in self.faces.iter().enumerate() {
                     let (i, j) = (f.i, f.j);
-                    let [l, r] = a.slopes[e];
+                    let [l, r] = a.face_slope(e, f.c);
                     let dc = f.dk[0] * val(k, 3 * i + f.d)
                         + f.dk[1] * val(k, 3 * j + f.d)
                         + f.wall.map_or(0., |(p, v)| v * val(wall, p));
@@ -259,7 +259,7 @@ impl Model {
                 || gc.is_some()
             {
                 for &i in self.ids.iter() {
-                    let [dp, ds, dy] = a.dstorage[i];
+                    let [dp, ds, dy] = a.storage_slope(i);
                     add(&mut source, i, h[i]);
                     add(&mut old, i, -h[i] * dp);
                     add(&mut ss, i, -h[i] * ds);
@@ -280,7 +280,7 @@ impl Model {
                         add(&mut wall, p, q * v);
                     }
                     if let Some(x) = &mut fixed {
-                        let [l, r] = a.slopes[e];
+                        let [l, r] = a.face_slope(e, f.c);
                         if self.grid.status[i] == 2 {
                             x[i] += h[j] * l;
                         }
@@ -302,7 +302,7 @@ impl Model {
             }
             if let Some(x) = out.get_mut("flux") {
                 for (e, f) in self.faces.iter().enumerate() {
-                    let [l, r] = a.slopes[e];
+                    let [l, r] = a.face_slope(e, f.c);
                     let pos = 3 * f.i + f.d;
                     x[pos] = x[pos] + l * h[f.i] + r * h[f.j];
                 }

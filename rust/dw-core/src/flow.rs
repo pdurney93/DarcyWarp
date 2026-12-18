@@ -171,6 +171,14 @@ pub struct Model {
     pub(crate) pool: Arc<crate::ThreadPool>,
     revision: u64,
 }
+// FGMRES repeatedly needs only packed row indices and the two face
+// derivatives. u32::MAX is a fixed endpoint. Free rows fit in i32.
+#[derive(Clone, Copy)]
+struct LinearFace {
+    rows: [u32; 2],
+    slope: [f64; 2],
+}
+
 pub struct State {
     pub head: Field,
     pub residual: Field,
@@ -185,9 +193,22 @@ pub struct State {
     pub signed: f64,
     pub(crate) sat: Vec<(f64, f64)>,
     pub(crate) diag: Field,
-    pub(crate) slopes: Vec<[f64; 2]>,
+    linear_faces: Vec<LinearFace>,
     pub(crate) dstorage: Vec<[f64; 3]>,
-    pub(crate) scale: Field,
+}
+impl State {
+    #[inline]
+    pub(crate) fn face_slope(&self, e: usize, full: f64) -> [f64; 2] {
+        if self.linear_faces.is_empty() {
+            [full, -full]
+        } else {
+            self.linear_faces[e].slope
+        }
+    }
+    #[inline]
+    pub(crate) fn storage_slope(&self, i: usize) -> [f64; 3] {
+        self.dstorage.get(i).copied().unwrap_or([0.; 3])
+    }
 }
 #[derive(Debug)]
 pub struct Report {
@@ -519,12 +540,15 @@ impl Model {
         Ok(())
     }
 
-    fn evaluate(&self, s: &Step, h: Field) -> Result<State> {
+    fn evaluate(&self, s: &Step, h: Field, pcg: bool) -> Result<State> {
         let n = self.size();
         ensure!(
             h.iter().all(|v| v.is_finite() && v.abs() < 1e20),
             "invalid head"
         );
+        let convertible = s.convertible.contains(&1);
+        // Confined saturation and PCG face derivatives are constants.
+        // Keep the full physical residual and flux on every trial.
         let mut a = State {
             head: h,
             residual: vec![0.; n],
@@ -537,11 +561,18 @@ impl Model {
             head_rms: 0.,
             worst: 0.,
             signed: 0.,
-            sat: vec![(1., 0.); n],
+            sat: if convertible {
+                vec![(1., 0.); n]
+            } else {
+                vec![]
+            },
             diag: vec![0.; n],
-            slopes: vec![[0.; 2]; self.faces.len()],
-            dstorage: vec![[0.; 3]; n],
-            scale: vec![0.; n],
+            linear_faces: if pcg {
+                Vec::new()
+            } else {
+                Vec::with_capacity(self.faces.len())
+            },
+            dstorage: if s.dt > 0. { vec![[0.; 3]; n] } else { vec![] },
         };
         let mut throughput = 0.;
         for i in 0..n {
@@ -554,7 +585,9 @@ impl Model {
             let bot = self.grid.interfaces[i + self.grid.shape[1] * self.grid.shape[2]];
             let cv = s.convertible[i] != 0;
             let (v, d) = sat(t, bot, h, cv);
-            a.sat[i] = (v, d);
+            if convertible {
+                a.sat[i] = (v, d);
+            }
             a.residual[i] = -s.source[i];
             if status == 2 {
                 continue;
@@ -596,33 +629,41 @@ impl Model {
                 throughput += r.gain.abs();
             }
         }
-        a.scale.copy_from_slice(&a.diag);
+        let mut scale = a.diag.clone();
         for r in &a.route.reaches {
             if let Some(i) = r.cell {
-                a.scale[i] += r.dgain[0];
+                scale[i] += r.dgain[0];
             }
         }
         for (e, f) in self.faces.iter().enumerate() {
             let (i, j) = (f.i, f.j);
             let diff = a.head[i] - a.head[j];
-            let left = diff > 0. || (diff == 0. && f.d == 1);
-            let (v, d) = if f.d == 2 {
-                (1., 0.)
+            let c = if pcg {
+                f.c
             } else {
-                a.sat[if left { i } else { j }]
+                let left = diff > 0. || (diff == 0. && f.d == 1);
+                let (v, d) = if f.d == 2 || !convertible {
+                    (1., 0.)
+                } else {
+                    a.sat[if left { i } else { j }]
+                };
+                let c = f.c * v;
+                let extra = f.c * d * diff;
+                a.linear_faces.push(LinearFace {
+                    rows: [self.slots[i] as u32, self.slots[j] as u32],
+                    slope: [
+                        c + if left { extra } else { 0. },
+                        -c + if left { 0. } else { extra },
+                    ],
+                });
+                c
             };
-            let c = f.c * v;
             let q = c * diff;
-            let extra = f.c * d * diff;
-            a.slopes[e] = [
-                c + if left { extra } else { 0. },
-                -c + if left { 0. } else { extra },
-            ];
             a.flux[e] = q;
             a.residual[i] += q;
             a.residual[j] -= q;
-            a.scale[i] += c;
-            a.scale[j] += c;
+            scale[i] += c;
+            scale[j] += c;
             if self.grid.status[i] != self.grid.status[j] {
                 throughput += q.abs();
             }
@@ -635,7 +676,7 @@ impl Model {
             a.physical += r * r;
             a.worst = a.worst.max(r.abs());
             if r != 0. {
-                a.head_rms += (r / a.scale[i].max(1e-25)).powi(2);
+                a.head_rms += (r / scale[i].max(1e-25)).powi(2);
             }
         }
         a.physical = (a.physical / count).sqrt();
@@ -667,7 +708,8 @@ impl Model {
         for (e, f) in self.faces.iter().enumerate() {
             let (i, j) = (self.slots[f.i], self.slots[f.j]);
             self.mg.edge(i, j, f.d, f.c, f.long);
-            if check && a.slopes[e][0].min(-a.slopes[e][1]) > 0. {
+            let [l, r] = a.face_slope(e, f.c);
+            if check && l.min(-r) > 0. {
                 if i < n && j < n {
                     let l = root(&mut labels, i);
                     let r = root(&mut labels, j);
@@ -705,14 +747,16 @@ impl Model {
         if self.symmetric {
             return self.pool.install(|| mg.pcg(b, tol, opts.max_linear));
         }
-        let (ids, slots, faces) = (&self.ids, &self.slots, &self.faces);
+        let (ids, slots) = (&self.ids, &self.slots);
+        debug_assert_eq!(a.linear_faces.len(), self.faces.len());
         self.pool.install(|| {
             fgmres(mg, b, tol, opts.max_linear, opts.restart, |x, y| {
                 for (p, &i) in ids.iter().enumerate() {
                     y[p] = a.diag[i] * x[p];
                 }
-                for (f, sl) in faces.iter().zip(&a.slopes) {
-                    let (i, j) = (slots[f.i], slots[f.j]);
+                for face in &a.linear_faces {
+                    let [i, j] = face.rows.map(|x| x as usize);
+                    let sl = face.slope;
                     let xi = x.get(i).copied().unwrap_or_default();
                     let xj = x.get(j).copied().unwrap_or_default();
                     if transpose {
@@ -753,7 +797,7 @@ impl Model {
             }
         }
         let opts = self.opts;
-        let mut a = self.evaluate(s, h)?;
+        let mut a = self.evaluate(s, h, self.symmetric)?;
         let mut report = Report {
             outer: 0,
             iterations: 0,
@@ -768,7 +812,12 @@ impl Model {
         };
         for outer in 0..=opts.max_outer {
             let done = accepted(&a);
-            self.prepare(&a, done || outer == 0)?;
+            // For confined PCG, faces, storage tangent, GHB anchors and
+            // grounding are constant within this solve. A new solve (even
+            // at equilibrium) always prepares and checks its own operator.
+            if outer == 0 || !self.symmetric {
+                self.prepare(&a, done || outer == 0)?;
+            }
             // A global RMS can hide a locally unbalanced row. Polish before
             // the independent audit, unless floating point has stalled.
             if done
@@ -799,7 +848,7 @@ impl Model {
                     trial[i] += length * x;
                 }
                 report.trials += 1;
-                if let Ok(candidate) = self.evaluate(s, trial) {
+                if let Ok(candidate) = self.evaluate(s, trial, self.symmetric) {
                     if candidate.physical < a.physical && (!done || accepted(&candidate)) {
                         a = candidate;
                         found = true;
@@ -889,7 +938,7 @@ impl Model {
         // Both the immutable step and the operator were validated on solve.
         // Recompute the residual and preconditioner for the restored heads.
         ensure!(s.head.len() == self.size(), "checkpoint mismatch");
-        let a = self.evaluate(&s.step, s.head.clone())?;
+        let a = self.evaluate(&s.step, s.head.clone(), s.symmetric)?;
         ensure!(
             (a.physical <= s.opts.absolute || a.relative <= s.opts.relative)
                 && a.head_rms <= s.opts.head_tol,
