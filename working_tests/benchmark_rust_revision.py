@@ -87,7 +87,7 @@ def step(model, data, options, i, history):
     }
 
 
-def worker(name):
+def worker(name, threads):
     from darcywarp_rust import darcywarp_rust as native
 
     from DARCY_WARP_PACKAGE.solvers.rust_cpu import RustDarcySolver3D
@@ -102,7 +102,7 @@ def worker(name):
         .is_relative_to(Path.cwd())
     ):
         raise RuntimeError("Unexpected Python source checkout")
-    shape, threads = CASES[name]
+    shape, _ = CASES[name]
     model, _, free, target, _, k, z = build(
         shape, 0.35, "cpu", solver_class=partial(RustDarcySolver3D, threads=threads)
     )
@@ -146,7 +146,13 @@ def read_worker(process, prefix):
     raise RuntimeError(f"Worker exited before {prefix} with status {process.wait()}")
 
 
-def compare(name, variants, repeats):
+def compare(name, variants, repeats, thread_counts):
+    shape, default_threads = CASES[name]
+    threads = (
+        dict.fromkeys(variants, default_threads)
+        if thread_counts is None
+        else dict(zip(variants, thread_counts, strict=True))
+    )
     processes = {}
     pairs = []
     cells = set()
@@ -169,7 +175,14 @@ def compare(name, variants, repeats):
                 DARCYWARP_TEST_CPU_ONLY="1",
             )
             processes[key] = subprocess.Popen(
-                [sys.executable, SCRIPT, "--worker", name],
+                [
+                    sys.executable,
+                    SCRIPT,
+                    "--worker",
+                    name,
+                    "--worker-threads",
+                    str(threads[key]),
+                ],
                 cwd=root,
                 env=env,
                 stdin=subprocess.PIPE,
@@ -223,7 +236,6 @@ def compare(name, variants, repeats):
             "paired_speedup": float(np.median(ratios)),
             "bootstrap_95": np.quantile(boot, [0.025, 0.975]).tolist(),
         }
-    shape, threads = CASES[name]
     print(name, stats["total"], flush=True)
     return {
         "shape": shape,
@@ -240,6 +252,14 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--worker", choices=CASES, help=argparse.SUPPRESS)
+    parser.add_argument("--worker-threads", type=int, help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--threads",
+        type=int,
+        nargs=2,
+        metavar=("BASE", "CANDIDATE"),
+        help="Override the default per-case thread count for each worker",
+    )
     parser.add_argument("--baseline-root", type=Path)
     parser.add_argument("--baseline-extension", type=Path)
     parser.add_argument("--candidate-extension", type=Path)
@@ -248,7 +268,7 @@ def main():
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     if args.worker:
-        return worker(args.worker)
+        return worker(args.worker, args.worker_threads)
     if not (
         args.baseline_root
         and args.baseline_extension
@@ -278,7 +298,7 @@ def main():
         "cases": {},
     }
     for name in args.cases:
-        results["cases"][name] = compare(name, variants, args.repeats)
+        results["cases"][name] = compare(name, variants, args.repeats, args.threads)
         args.output.write_text(json.dumps(results, indent=2) + "\n")
 
 
