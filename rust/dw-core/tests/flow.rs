@@ -109,3 +109,29 @@ fn hierarchy_recovers_affine_profile() {
         assert!((x - y).abs() < 1e-8);
     }
 }
+
+#[test]
+fn checkpoint_is_bound_to_the_operator_even_at_equilibrium() {
+    // A constant head passes the residual test for either conductivity.
+    // Its sensitivity to pumping is different, so a residual check alone
+    // cannot authenticate the checkpoint.
+    let (mut model, step) = system(vec![2, 1, 2], 1);
+    model.solve(step.clone(), Controls::default()).unwrap();
+    let receipt = model.checkpoint().unwrap();
+    let mut replay = model.workspace().unwrap();
+    replay.restore(&receipt).unwrap();
+    model.update_k(vec![2.; 9]).unwrap();
+    model.solve(step, Controls::default()).unwrap();
+    assert!(
+        model.restore(&receipt).is_err(),
+        "stale conductivity accepted"
+    );
+    let (mut other, _) = system(vec![2, 1, 2], 1);
+    assert!(other.restore(&receipt).is_err());
+    let tangent = Fields::from([("source".into(), vec![0., 1., 0.])]);
+    let solve =
+        |m: &mut Model| m.action(&tangent, &["head".into()], false).unwrap().values["head"][1];
+    assert_eq!(solve(&mut model), 0.25);
+    assert_eq!(solve(&mut replay), 0.5);
+    replay.restore(&receipt).unwrap();
+}

@@ -5,7 +5,7 @@ use crate::{
     Result,
 };
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 pub type Field = Vec<f64>;
 #[derive(Clone)]
@@ -154,21 +154,21 @@ impl Face {
     }
 }
 pub struct Model {
-    pub(crate) grid: Grid,
-    pub(crate) ids: Vec<usize>,
-    pub(crate) slots: Vec<usize>,
-    pub(crate) faces: Vec<Face>,
-    pub(crate) height: Field,
-    pub(crate) area: Field,
-    pub(crate) receivers: Vec<usize>,
+    pub(crate) grid: Arc<Grid>,
+    pub(crate) ids: Arc<Vec<usize>>,
+    pub(crate) slots: Arc<Vec<usize>>,
+    pub(crate) faces: Arc<Vec<Face>>,
+    pub(crate) height: Arc<Field>,
+    pub(crate) area: Arc<Field>,
+    pub(crate) receivers: Arc<Vec<usize>>,
     pub(crate) mg: Hierarchy,
     pub(crate) accepted: Option<State>,
-    pub(crate) step: Option<Step>,
+    pub(crate) step: Option<Arc<Step>>,
     pub(crate) opts: Controls,
     pub(crate) symmetric: bool,
     pub(crate) k: Arc<Field>,
     pub(crate) reference_k: Arc<Field>,
-    pub(crate) pool: crate::ThreadPool,
+    pub(crate) pool: Arc<crate::ThreadPool>,
     revision: u64,
 }
 pub struct State {
@@ -318,13 +318,13 @@ impl Model {
             .build()
             .map_err(|e| e.to_string())?;
         let mut model = Self {
-            grid,
-            ids,
-            slots,
-            faces,
-            height,
-            area,
-            receivers,
+            grid: Arc::new(grid),
+            ids: Arc::new(ids),
+            slots: Arc::new(slots),
+            faces: Arc::new(faces),
+            height: Arc::new(height),
+            area: Arc::new(area),
+            receivers: Arc::new(receivers),
             mg,
             accepted: None,
             step: None,
@@ -332,7 +332,7 @@ impl Model {
             symmetric: false,
             k: Arc::default(),
             reference_k: Arc::default(),
-            pool,
+            pool: Arc::new(pool),
             revision: 0,
         };
         model.update_k(k)?;
@@ -366,7 +366,8 @@ impl Model {
         // replacements need a staging buffer for transactional validation.
         let first = self.k.is_empty();
         let mut values = Vec::with_capacity(if first { 0 } else { self.faces.len() });
-        for f in &mut self.faces {
+        let faces = Arc::make_mut(&mut self.faces);
+        for f in faces.iter_mut() {
             let (i, j, d) = (f.i, f.j, f.d);
             let half=|p:usize|match d{
                 0=>self.grid.dx[p%nx]/self.height[p],
@@ -407,7 +408,7 @@ impl Model {
                 values.push((c, dk, dw));
             }
         }
-        for (f, (c, dk, dw)) in self.faces.iter_mut().zip(values) {
+        for (f, (c, dk, dw)) in faces.iter_mut().zip(values) {
             f.conductivity(c, dk, dw);
         }
         self.k = Arc::new(k);
@@ -627,7 +628,7 @@ impl Model {
             }
         }
         let count = self.rows().max(1) as f64;
-        for &i in &self.ids {
+        for &i in self.ids.iter() {
             let r = a.residual[i];
             a.signed += r;
             a.relative += r.abs();
@@ -834,7 +835,7 @@ impl Model {
         match self.trial(&s) {
             Ok((a, report)) => {
                 self.accepted = Some(a);
-                self.step = Some(s);
+                self.step = Some(Arc::new(s));
                 self.revision = report.revision;
                 Ok(report)
             }
@@ -855,7 +856,10 @@ impl Model {
 }
 
 pub struct Snapshot {
-    step: Step,
+    // K allocations are unique to a model revision, except for its replay
+    // workspaces. A weak reference identifies it without retaining stale K.
+    operator: Weak<Field>,
+    step: Arc<Step>,
     head: Field,
     opts: Controls,
     symmetric: bool,
@@ -870,6 +874,7 @@ impl Snapshot {
 impl Model {
     pub fn checkpoint(&self) -> Result<Snapshot> {
         Ok(Snapshot {
+            operator: Arc::downgrade(&self.k),
             head: self.state()?.head.clone(),
             step: self.step.clone().unwrap(),
             opts: self.opts,
@@ -877,7 +882,12 @@ impl Model {
         })
     }
     pub fn restore(&mut self, s: &Snapshot) -> Result<()> {
-        self.validate(&s.step, s.opts)?;
+        ensure!(
+            s.operator.ptr_eq(&Arc::downgrade(&self.k)),
+            "stale or unrelated checkpoint"
+        );
+        // Both the immutable step and the operator were validated on solve.
+        // Recompute the residual and preconditioner for the restored heads.
         ensure!(s.head.len() == self.size(), "checkpoint mismatch");
         let a = self.evaluate(&s.step, s.head.clone())?;
         ensure!(
@@ -940,10 +950,25 @@ impl Model {
 impl Model {
     /// New workspace for replay. Forward receipts and solver state stay intact.
     pub fn workspace(&self) -> Result<Self> {
-        Self::new(
-            self.grid.clone(),
-            (*self.k).clone(),
-            self.pool.current_num_threads(),
-        )
+        // Immutable geometry, K and accepted steps can be shared. Conductivity
+        // updates detach faces before writing. Krylov scratch is per workspace.
+        Ok(Self {
+            grid: Arc::clone(&self.grid),
+            ids: Arc::clone(&self.ids),
+            slots: Arc::clone(&self.slots),
+            faces: Arc::clone(&self.faces),
+            height: Arc::clone(&self.height),
+            area: Arc::clone(&self.area),
+            receivers: Arc::clone(&self.receivers),
+            mg: Hierarchy::new((*self.ids).clone(), self.grid.shape),
+            accepted: None,
+            step: None,
+            opts: Controls::default(),
+            symmetric: false,
+            k: Arc::clone(&self.k),
+            reference_k: Arc::clone(&self.k),
+            pool: Arc::clone(&self.pool),
+            revision: 1,
+        })
     }
 }

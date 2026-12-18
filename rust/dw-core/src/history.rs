@@ -145,13 +145,19 @@ impl Model {
                         "non-deterministic checkpoint replay"
                     );
                 }
-                window.push(f.model.checkpoint()?);
+                // The last replayed state already has the correct hierarchy
+                // and heads. Use it directly for the first reverse solve.
+                if t + 1 < end {
+                    window.push(f.model.checkpoint()?);
+                }
             }
             result.peak_checkpoints = result
                 .peak_checkpoints
                 .max(checkpoints.len() + window.len() + 1);
             for t in (first..end).rev() {
-                f.model.restore(&window.pop().unwrap())?;
+                if t + 1 < end {
+                    f.model.restore(&window.pop().unwrap())?;
+                }
                 for &(p, i, y, w) in &obs[t] {
                     seed[i] += (result.simulated[p] - y) * w * w;
                 }

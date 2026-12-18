@@ -158,7 +158,7 @@ impl Model {
     pub fn check_field(&self, name: &str, v: &[f64]) -> Result<()> {
         if name == "recharge" {
             ensure!(v.len() == self.receivers.len(), "invalid recharge shape");
-            for (&q, &cell) in v.iter().zip(&self.receivers) {
+            for (&q, &cell) in v.iter().zip(self.receivers.iter()) {
                 ensure!(
                     q.is_finite()
                         && (q == 0. || cell < self.size() && (q * self.area[cell]).is_finite()),
