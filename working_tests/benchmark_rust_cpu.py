@@ -12,12 +12,24 @@ from importlib.metadata import version
 import numpy as np
 
 from DARCY_WARP_PACKAGE.solvers.npf662_adjoint import NPFLinearization
+from DARCY_WARP_PACKAGE.solvers.npf662_kcycle import NPF662KCycleControls
 from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662NewtonControls
 from DARCY_WARP_PACKAGE.solvers.rust_cpu import RustDarcySolver3D
 from working_tests.benchmark_npf_packed import build
 
 
-def benchmark(shape=(1, 352, 512), fraction=0.35, mixed=False, repeats=10, threads=1):
+def benchmark(
+    shape=(1, 352, 512),
+    fraction=0.35,
+    mixed=False,
+    repeats=10,
+    threads=1,
+    warp_cycle=None,
+    warp_adjoint_rtol=1e-11,
+):
+    """Use packed V by default, or choose dense Warp with warp_cycle='k' or 'v'."""
+    if warp_cycle not in (None, "v", "k"):
+        raise ValueError("Expected a dense k or v cycle, or None for packed")
     if repeats < 1 or threads < 1:
         raise ValueError("positive counts required")
     start = time.perf_counter()
@@ -57,16 +69,27 @@ def benchmark(shape=(1, 352, 512), fraction=0.35, mixed=False, repeats=10, threa
                         ),
                     }
                 )
+                if not native and warp_cycle is not None:
+                    controls.update(
+                        npf_layout="dense",
+                        npf_kcycle_controls=NPF662KCycleControls(
+                            cycle_kind=warp_cycle, use_cuda_graph=False
+                        ),
+                    )
                 start = time.perf_counter()
                 m.update_K_fields(kx_field=changed, ky_field=ky, kz_field=kz)
                 t = time.perf_counter()
-                head, info = m.solve(**options, **controls)
+                head, info = m.solve(**(options | controls))
                 assert (
                     info["converged"]
                     and info["independent_acceptance"]["independent_accepted"]
                 )
                 f = time.perf_counter()
-                op = m.linearize() if native else NPFLinearization(m, restart=10)
+                op = (
+                    m.linearize()
+                    if native
+                    else NPFLinearization(m, restart=10, rtol=warp_adjoint_rtol)
+                )
                 residual = np.where(free, head - h, 0.0)
                 cost, g = op.objective_gradient(
                     residual, w, fields=("conductivity", "source", "ghb_conductance")
@@ -85,6 +108,27 @@ def benchmark(shape=(1, 352, 512), fraction=0.35, mixed=False, repeats=10, threa
                     "loss": float(cost),
                     "relative": info["physical_acceptance"]["relative_cell_imbalance"],
                 }
+                if not native:
+                    mg = info["multigrid"]
+                    actual = mg.get("cycle_kind", mg["controls"].get("cycle_kind"))
+                    expected = "packed" if warp_cycle is None else "dense"
+                    if (
+                        info["npf_layout"] != expected
+                        or actual != (warp_cycle or "v")
+                        or info["sparse_recovery_solves"]
+                        or not mg["applications"]
+                    ):
+                        raise RuntimeError(f"Unexpected Warp solver path: {mg}")
+                    stats.update(
+                        layout=expected,
+                        cycle=actual,
+                        smoother=mg["smoother"],
+                        rtol=op.rtol,
+                        levels=mg["actual_levels"],
+                        applications=mg["applications"],
+                    )
+                elif info["backend"] != "rust" or info["npf_layout"] != "packed":
+                    raise RuntimeError("Expected packed Rust NPF")
                 if i == 0:
                     dv = op.jvp({"source": v})
                     lhs, rhs = np.sum(dv * w**2 * residual), np.sum(g["source"] * v)
@@ -115,6 +159,8 @@ def benchmark(shape=(1, 352, 512), fraction=0.35, mixed=False, repeats=10, threa
             "shape": shape,
             "fraction": fraction,
             "mixed": mixed,
+            "warp_profile": "packed-v" if warp_cycle is None else "dense-" + warp_cycle,
+            "free": int(free.sum()),
             "threads": threads,
             "cold": cold,
             "runs": runs,
@@ -141,13 +187,28 @@ def benchmark(shape=(1, 352, 512), fraction=0.35, mixed=False, repeats=10, threa
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("--regional", action="store_true")
+    cases = p.add_mutually_exclusive_group()
+    cases.add_argument("--regional", action="store_true")
+    cases.add_argument(
+        "--layered", action="store_true", help="Four layers with a convertible top"
+    )
+    p.add_argument(
+        "--warp-cycle",
+        choices=["k", "v"],
+        help="Use dense Warp K or V instead of packed V",
+    )
+    p.add_argument("--warp-adjoint-rtol", type=float, default=1e-11)
     p.add_argument("--threads", type=int, default=1)
     p.add_argument("--repeats", type=int, default=10)
     p.add_argument("--output", required=True)
     args = p.parse_args()
+    shape = (1, 1424, 1458) if args.regional else (1, 352, 512)
     result = benchmark(
-        shape=(1, 1424, 1458) if args.regional else (1, 352, 512),
+        shape=(4, 192, 320) if args.layered else shape,
+        fraction=0.65 if args.layered else 0.35,
+        mixed=args.layered,
+        warp_cycle=args.warp_cycle,
+        warp_adjoint_rtol=args.warp_adjoint_rtol,
         repeats=args.repeats,
         threads=args.threads,
     )

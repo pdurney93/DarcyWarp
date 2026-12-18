@@ -450,8 +450,11 @@ def layout_reason(w, layout, preconditioner, controls):
         if controls != NPF662KCycleControls(levels=controls.levels, use_cuda_graph=controls.use_cuda_graph):
             return "explicit line, mixed precision or cycle tuning"
     if layout == "auto":
-        if not w.cpu or not w.confined or w.shape[0] != 1 or w.has_head_dependent_boundary:
-            return "outside measured single-layer confined CPU regime"
+        confined_plane = w.confined and w.shape[0] == 1
+        layered = (w.shape[0] > 1 and not w.confined and not w.transient
+                   and not w.has_vertical_links)
+        if not w.cpu or w.has_head_dependent_boundary or not (confined_plane or layered):
+            return "outside measured CPU layouts"
         # Full rectangles also benefit from CG and the cheaper hierarchy.
         # Avoid launch-dominated short solves. Estimate storage for the
         # compact five-vector PCG and geometry of every occupied level

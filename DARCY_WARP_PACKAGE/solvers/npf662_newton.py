@@ -3149,7 +3149,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                 preconditioner_enqueue_seconds=sum(row['preconditioner_enqueue_seconds'] for row in linear_history)))
     elif npf_preconditioner=='kcycle':
         mg=workspace.multigrid
-        result.update(preconditioner='full-saturated A0 K-cycle; physical RHS D0*v; homogeneous corrections',
+        result.update(preconditioner=f'full-saturated A0 {mg.controls.cycle_kind.upper()}-cycle; physical RHS D0*v; homogeneous corrections',
             linear_history=linear_history,krylov_restarts=sum(row['restarts'] for row in linear_history),
             multigrid=dict(controls=asdict(mg.controls),smoother='vertical_line',
                 coefficient_state=mg.controls.coefficient_state,precision=mg.controls.preconditioner_precision,

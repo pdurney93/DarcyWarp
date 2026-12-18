@@ -89,3 +89,51 @@ def cycles(advance, maximum, interval):
         stop = min(first + interval, maximum)
         advance(stop - first)
         yield stop - 1
+
+
+def prepare_v_fcg(model, settings):
+    """Bind the native frozen-operator solves in a Rust execution scope."""
+    if dispatch._scope.get() is None and dispatch._default != "rust":
+        return None
+    import numpy as np
+    import warp as wp
+
+    dh = settings["dh_rms_tol"]
+    if (
+        wp._src.context.runtime.tape is not None
+        or os.environ.get("DARCYWARP_RUST_KCYCLE") == "kernels"
+        or settings["smoother"] != "chebyshev"
+        or dh is None
+        or dh <= 0
+        or settings["dh_max_tol"] != 5.0 * dh
+        or not settings["min_coarse_cells"]
+        or min(settings["nu_pre"], settings["nu_post"]) <= 0
+        or settings["abs_tol_min"] <= 0
+    ):
+        return None
+    try:
+        from darcywarp_rust import VFCG2D
+    except ImportError:
+        return None
+
+    team = executor.team(executor.model_width(None, model.nx * model.ny))
+    pool = team.pool if team else None
+    fields = (model.active_host, model.bc_mask_host)
+    solver = VFCG2D(
+        (model.ny, model.nx),
+        [np.ascontiguousarray(m != 0, dtype=np.int32).ravel() for m in fields],
+        (model.R_field_host * model.dx * model.dx).ravel(),
+        [settings[k] for k in ("max_levels", "min_coarse_cells", "check_every_no")],
+        [settings[k] for k in ("nu_pre", "nu_post", "nu_coarse")],
+        [settings["cheby_lambda_min"], settings["cheby_lambda_max"]],
+        [settings["rel_tol"], settings["abs_tol_min"], dh],
+    )
+
+    def solve(t, head, limit):
+        info = solver.solve(t.ravel(), head.ravel(), limit, pool)
+        report = dispatch._scope.get()
+        if report is not None:
+            report.native_cycles += info["n_cycles_used"]
+        return info
+
+    return solve

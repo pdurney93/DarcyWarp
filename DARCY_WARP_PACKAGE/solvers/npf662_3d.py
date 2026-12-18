@@ -140,7 +140,7 @@ def accept_sfr_step(*, model, packages, info):
 def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,max_cycles=2000,rel_tol=None,
     abs_tol_min=1e-12,final_budget_relative_tol=1e-8,max_levels=None,min_coarse_n=None,
     return_info=True,max_outer=None,krylov_restart=None,npf_newton_controls=None,
-    npf_preconditioner=None,npf_kcycle_controls=None,npf_krylov_method=None,npf_layout='dense',
+    npf_preconditioner=None,npf_kcycle_controls=None,npf_krylov_method=None,npf_layout=None,
     transient=False,dt=None,head_prev=None,ss=None,sy=None,npf_final_relative_tolerance=None,
     npf_device_native=None,npf_roundoff_acceptance=False,progress_callback=None,
     acceptance_mode='device',acceptance_interval=None,acceptance_step=1,
@@ -161,7 +161,7 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     :param max_outer: Maximum nonlinear iterations.
     :param krylov_restart: Restart size for GMRES or FGMRES.
     :param npf_newton_controls: Nonlinear recovery and line-search controls.
-    :param npf_layout: 'dense' (default), 'packed' free-row V-cycle or conservative 'auto'.
+    :param npf_layout: 'dense', 'packed' free-row V-cycle or 'auto'. Steady CPU multigrid defaults to auto.
     :param npf_preconditioner: K-cycle or diagonal preconditioner.
     :param npf_kcycle_controls: Controls for the NPF K-cycle hierarchy.
     :param npf_krylov_method: Explicit GMRES or FGMRES selection.
@@ -195,6 +195,13 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     # signature default (e.g. max_levels=6 with a two-level NPF hierarchy).
     legacy_overrides = any(value is not None for value in (rel_tol, max_levels, min_coarse_n))
     iteration_overrides = max_outer is not None or krylov_restart is not None
+    if npf_layout is None:
+        # Preserve explicit line and Krylov controls, imports with saved
+        # profiles, transient hierarchies and the existing GPU selection.
+        automatic = (str(model.device) == 'cpu' and not transient
+                     and npf_kcycle_controls is None and npf_krylov_method is None
+                     and npf_preconditioner in (None, 'kcycle'))
+        npf_layout = 'auto' if automatic else 'dense'
     if npf_layout not in ('dense', 'packed', 'auto'):
         raise ValueError("npf_layout must be dense, packed or auto")
     preconditioner_selected = (npf_preconditioner is not None or npf_kcycle_controls is not None
@@ -362,7 +369,8 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
                 storage_previous_fixed=True,
                 scaling='full-saturated principal diagonal plus previous-state storage tangent; S*J and S*R')
             if npf_preconditioner=='kcycle' and info['npf_layout'] == 'dense':
-                info['preconditioner']='A0 plus previous-state storage tangent K-cycle; physical RHS D0*v; homogeneous corrections'
+                kind = info['multigrid']['controls']['cycle_kind'].upper()
+                info['preconditioner']=f'A0 plus previous-state storage tangent {kind}-cycle; physical RHS D0*v; homogeneous corrections'
                 if info['multigrid']['controls']['coefficient_state'] == 'current':
                     info['preconditioner']='Current Picard conductances plus current storage tangent; saturated safeguard on fallback; physical RHS D0*v'
         info['effective_solver_settings'] = dict(backend=info['implementation'], krylov_method=info['krylov_method'],

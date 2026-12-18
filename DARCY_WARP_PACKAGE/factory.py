@@ -56,8 +56,9 @@ def create_solver(
         legacy CPU solve. Use ``'rust-dev'`` to retain the full dev API
         and execute its numerical kernels with Rust, including layered NPF.
     threads
-        Rust CPU workers. Defaults to the current rust_cpu scope, then
-        DARCYWARP_CPU_THREADS, then one worker.
+        Rust CPU workers. Explicit settings, rust_cpu scopes and
+        DARCYWARP_CPU_THREADS take precedence. Large models with the
+        current Rust extension use up to four available workers.
     **kwargs
         Extra arguments forwarded to the solver constructor. For 3D, supply
         ``nz`` and ``dz`` here.
@@ -79,6 +80,7 @@ def create_solver(
         from .solvers.rust_cpu import RustDarcySolver3D
         return RustDarcySolver3D(nx=nx, ny=ny, dx=dx, dy=dy, device=device, solver=solver, threads=threads, **kwargs)
     from ._rust.dispatch import cpu_class
+    from ._rust.executor import model_width
 
     if dim == 3:
         solver_norm = str(solver).strip().lower()
@@ -90,7 +92,9 @@ def create_solver(
 
         from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
 
-        cls = WarpDarcySolver3D if backend == "warp" else cpu_class(WarpDarcySolver3D, threads)
+        cls = WarpDarcySolver3D if backend == "warp" else cpu_class(
+            WarpDarcySolver3D, model_width(threads, nx * ny * kwargs["nz"])
+        )
         return cls(
             nx=nx, ny=ny, dx=dx, dy=dy, device=device, solver=solver_norm, **kwargs
         )
@@ -129,7 +133,9 @@ def create_solver(
     else:
         solver_type = "kcycle"
 
-    cls = WarpDarcySolver if backend == "warp" else cpu_class(WarpDarcySolver, threads)
+    cls = WarpDarcySolver if backend == "warp" else cpu_class(
+        WarpDarcySolver, model_width(threads, nx * ny)
+    )
     return cls(
         nx=nx,
         ny=ny,

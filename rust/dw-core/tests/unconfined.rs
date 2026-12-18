@@ -33,7 +33,7 @@ fn precise(kind: CycleKind) -> Controls {
         rel_tol: 1e-10,
         dh_rms_tol: 1e-9,
         min_coarse_cells: 32,
-        ..Controls::default()
+        ..Controls::input_defaults()
     }
 }
 
@@ -315,4 +315,21 @@ fn general_head_can_anchor_and_close_a_transient_component() {
         m.fixed[0] = 1;
         assert!(m.solve_with(&c, terms).is_err());
     }
+}
+
+#[test]
+fn default_uses_the_standalone_accelerated_v_cycle() {
+    let m = strip(33, 57);
+    let mut tuned = Controls::input_defaults();
+    assert!(!tuned.fcg);
+    tuned.use_cpu_v_fcg();
+    let defaults = Controls::default();
+    assert!(defaults.fcg && defaults.kind == CycleKind::V);
+    let a = m.solve(&defaults).unwrap();
+    let b = m.solve(&tuned).unwrap();
+    assert_eq!(
+        (a.cycles, a.outer_iterations),
+        (b.cycles, b.outer_iterations)
+    );
+    assert_eq!(a.head, b.head);
 }

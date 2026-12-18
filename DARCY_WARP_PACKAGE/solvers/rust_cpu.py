@@ -12,7 +12,7 @@ from time import perf_counter
 
 import numpy as np
 
-from .._rust.executor import width
+from .._rust.executor import model_width
 from ..physics.drn_riv_3d import _entry_records
 from ..physics.evt_3d import validate_evt_entries
 from ..physics.hfb_3d import validate_hfb_entries
@@ -210,7 +210,7 @@ class RustDarcySolver3D:
             or solver != "kcycle"
         ):
             raise ValueError("Rust supports CPU fast layered mf6_6_6_2_npf only")
-        threads = width(threads)
+        threads = model_width(threads, nx * ny * nz)
         if min(nx, ny, nz) < 1 or any(int(n) != n for n in (nx, ny, nz)):
             raise ValueError("Positive integral dimensions required")
         try:

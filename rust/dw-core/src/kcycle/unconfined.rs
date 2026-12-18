@@ -109,6 +109,15 @@ pub struct Controls {
 
 impl Default for Controls {
     fn default() -> Self {
+        let mut controls = Self::input_defaults();
+        controls.use_cpu_v_fcg();
+        controls
+    }
+}
+
+impl Controls {
+    /// Untuned controls for explicit input-driven V, K and K-FCG profiles.
+    pub fn input_defaults() -> Self {
         Self {
             kind: CycleKind::V,
             fcg: false,
@@ -259,6 +268,241 @@ impl Workspace {
         if let Some(level) = self.cycle.levels.first_mut() {
             level.x = head;
         }
+    }
+}
+
+impl Workspace {
+    fn refresh(&mut self, h: &[f64], rhs: &[f64], c: &Controls) -> Result<()> {
+        let cycle = &mut self.cycle;
+        let grids = &mut self.grids;
+        let is_new = cycle.levels.is_empty();
+        if is_new {
+            while grids.len() < c.max_levels {
+                let fine = grids.last().unwrap();
+                let [ny, nx] = fine.shape.map(|d| d.div_ceil(2));
+                if nx.min(ny) < 4 || nx * ny < c.min_coarse_cells {
+                    break;
+                }
+                grids.push(fine.coarsen([ny, nx]));
+            }
+            let mut state = Some((h.to_vec(), rhs.to_vec()));
+            for grid in grids.iter_mut() {
+                cycle.push_level(grid, state.take())?;
+            }
+        } else {
+            for level in 1..grids.len() {
+                let (fine, coarse) = grids.split_at_mut(level);
+                fine[level - 1].update_coarse(&mut coarse[0]);
+            }
+            for (level, grid) in cycle.levels.iter_mut().zip(grids.iter()) {
+                level.a.assemble(grid);
+            }
+            let fine = &mut cycle.levels[0];
+            fine.x.clone_from_slice(h);
+            if grids[0].storage.is_some() {
+                fine.rhs.copy_from_slice(rhs);
+            }
+        }
+        Ok(())
+    }
+
+    fn iterate(
+        &mut self,
+        h: &[f64],
+        c: &Controls,
+        limit: usize,
+    ) -> Result<(Inner, bool, f64, f64)> {
+        let Self {
+            cycle,
+            accel,
+            checked,
+            free,
+            ..
+        } = self;
+        let free = *free;
+        for level in &mut cycle.levels {
+            let a = &mut level.a;
+            each(&mut a.inv, |i, v| {
+                *v = if a.free[i] && a.diag[i] > 0. {
+                    1. / a.diag[i]
+                } else {
+                    1.
+                };
+            });
+        }
+        let rms = |v: &[f64]| (v.iter().map(|x| x * x).sum::<f64>() / free as f64).sqrt();
+        let fine = &mut cycle.levels[0];
+        fine.residual();
+        let initial = rms(&fine.tmp);
+        ensure!(initial.is_finite(), "non-finite initial residual");
+        let mut abs = c.abs_tol_min;
+        if initial > 0. && initial <= abs {
+            abs /= fine.a.inv.iter().copied().fold(1., f64::max);
+        }
+        let tol = abs.max(initial * c.rel_tol);
+        accel.restart();
+        let mut count = 0;
+        checked.resize(h.len(), 0.);
+        checked.copy_from_slice(h);
+        loop {
+            let batch = c.check_every_no.min(limit - count);
+            if c.fcg {
+                accel.advance(cycle, batch)?;
+            } else {
+                cycle.advance(batch)?;
+            }
+            count += batch;
+            let f = &mut cycle.levels[0];
+            f.residual();
+            let norm = rms(&f.tmp);
+            ensure!(norm.is_finite(), "non-finite linear residual");
+            // Dev requires both head change gates on a successful
+            // residual check, including the confined startup solve.
+            let converged = norm <= tol && {
+                let mut peak = 0_f64;
+                let mut sum = 0.;
+                for (&x, &old) in f.x.iter().zip(checked.iter()) {
+                    let change = x - old;
+                    peak = peak.max(change.abs());
+                    sum += change * change;
+                }
+                peak <= 5. * c.dh_rms_tol && (sum / free as f64).sqrt() <= c.dh_rms_tol
+            };
+            if converged || count == limit {
+                let mut usable = converged;
+                if !converged {
+                    let (mut dh2, mut err2, mut delta2, mut peak) = (0., 0., 0., 0_f64);
+                    for i in 0..h.len() {
+                        if f.a.free[i] {
+                            dh2 += (f.x[i] - checked[i]).powi(2);
+                            err2 += (f.tmp[i] * f.a.inv[i]).powi(2);
+                            let delta = f.x[i] - h[i];
+                            peak = peak.max(delta.abs());
+                            delta2 += delta * delta;
+                        }
+                    }
+                    let scale = (delta2 / free as f64).sqrt().max(0.1 * peak);
+                    let eta = (c.inner_forcing_eta * scale)
+                        .clamp(c.inner_head_residual_tol_min, c.inner_head_residual_tol_max);
+                    usable = (dh2 / free as f64).sqrt() <= c.dh_rms_tol
+                        || (err2 / free as f64).sqrt() <= eta;
+                }
+                return Ok((
+                    Inner {
+                        head: std::mem::take(&mut f.x),
+                        cycles: count,
+                        usable,
+                    },
+                    converged,
+                    norm,
+                    tol,
+                ));
+            }
+            checked.copy_from_slice(&f.x);
+        }
+    }
+}
+
+/// Reuse the native hierarchy in a host-driven, steady Picard solve.
+/// The host supplies fresh transmissivity and heads on each call and
+/// retains responsibility for the nonlinear acceptance and water ledger.
+pub struct FrozenVfcg {
+    work: Workspace,
+    settings: Controls,
+    rhs: Field,
+}
+
+pub struct FrozenResult {
+    pub head: Field,
+    pub cycles: usize,
+    pub levels: usize,
+    pub converged: bool,
+    pub residual: f64,
+    pub tolerance: f64,
+    pub head_residual: f64,
+    pub rms_change: f64,
+    pub max_change: f64,
+}
+
+impl FrozenVfcg {
+    pub fn new(
+        shape: [usize; 2],
+        active: Vec<i32>,
+        fixed: Vec<i32>,
+        rhs: Field,
+        settings: Controls,
+    ) -> Result<Self> {
+        settings.validate()?;
+        let n = rhs.len();
+        ensure!(
+            shape[0].checked_mul(shape[1]) == Some(n)
+                && shape[0].min(shape[1]) > 6
+                && active.len() == n
+                && fixed.len() == n
+                && active.iter().chain(&fixed).all(|&m| m == 0 || m == 1)
+                && rhs.iter().all(|r| r.is_finite()),
+            "invalid frozen grid"
+        );
+        ensure!(
+            settings.kind == CycleKind::V && settings.fcg,
+            "expected V-FCG controls"
+        );
+        let free = (0..n).filter(|&i| active[i] != 0 && fixed[i] == 0).count();
+        ensure!(free > 0, "no free cells");
+        let mut work = Workspace::new(&settings, free);
+        work.grids
+            .push(Grid::steady(shape, vec![0.; n], active, fixed, vec![0.; n]));
+        Ok(Self {
+            work,
+            settings,
+            rhs,
+        })
+    }
+
+    pub fn solve(
+        &mut self,
+        transmissivity: Field,
+        head: Field,
+        limit: usize,
+    ) -> Result<FrozenResult> {
+        let grid = &mut self.work.grids[0];
+        let n = self.rhs.len();
+        ensure!(
+            head.len() == n
+                && transmissivity.len() == n
+                && limit > 0
+                && (0..n).all(|i| valid_head(head[i])
+                    && transmissivity[i].is_finite()
+                    && (grid.active[i] == 0 || transmissivity[i] > 0.)),
+            "invalid frozen operator"
+        );
+        grid.transmissivity = transmissivity;
+        self.work.refresh(&head, &self.rhs, &self.settings)?;
+        let (inner, converged, residual, tolerance) =
+            self.work.iterate(&head, &self.settings, limit)?;
+        let fine = &self.work.cycle.levels[0];
+        let (mut dh2, mut e2, mut peak) = (0., 0., 0_f64);
+        for i in 0..n {
+            if fine.a.free[i] {
+                let dh = inner.head[i] - self.work.checked[i];
+                peak = peak.max(dh.abs());
+                dh2 += dh * dh;
+                e2 += (fine.tmp[i] * fine.a.inv[i]).powi(2);
+            }
+        }
+        self.work.recycle(head);
+        let free = self.work.free as f64;
+        Ok(FrozenResult {
+            head: inner.head,
+            cycles: inner.cycles,
+            levels: self.work.grids.len(),
+            converged,
+            residual,
+            tolerance,
+            head_residual: (e2 / free).sqrt(),
+            rms_change: (dh2 / free).sqrt(),
+            max_change: peak,
+        })
     }
 }
 
@@ -703,14 +947,7 @@ impl Model {
         if self.shape[0].min(self.shape[1]) <= 6 {
             return self.band_step(h, rhs, c, conditions);
         }
-        let Workspace {
-            cycle,
-            accel,
-            grids,
-            checked,
-            free,
-        } = work;
-        let free = *free;
+        let grids = &mut work.grids;
         let is_new = grids.is_empty();
         if is_new {
             let mut grid = Grid::steady(
@@ -749,118 +986,18 @@ impl Model {
                 }
             });
         }
-        if is_new {
-            while grids.len() < c.max_levels {
-                let fine = grids.last().unwrap();
-                let [ny, nx] = fine.shape.map(|d| d.div_ceil(2));
-                if nx.min(ny) < 4 || nx * ny < c.min_coarse_cells {
-                    break;
-                }
-                grids.push(fine.coarsen([ny, nx]));
-            }
-            let mut state = Some((h.to_vec(), rhs.to_vec()));
-            for grid in grids.iter_mut() {
-                cycle.push_level(grid, state.take())?;
-            }
-        } else {
-            for level in 1..grids.len() {
-                let (fine, coarse) = grids.split_at_mut(level);
-                fine[level - 1].update_coarse(&mut coarse[0]);
-            }
-            for (level, grid) in cycle.levels.iter_mut().zip(grids.iter()) {
-                level.a.assemble(grid);
-            }
-            let fine = &mut cycle.levels[0];
-            fine.x.clone_from_slice(h);
-            if storage.is_some() || ghb.is_some() {
-                fine.rhs.copy_from_slice(rhs);
-            }
-        }
-        if let Some(diagonal) = &grids[0].storage {
-            each(&mut cycle.levels[0].rhs, |i, v| {
+        work.refresh(h, rhs, c)?;
+        if let Some(diagonal) = &work.grids[0].storage {
+            each(&mut work.cycle.levels[0].rhs, |i, v| {
                 if diagonal[i] != 0. {
                     *v += diagonal[i] * self.initial_head[i];
                 }
                 if let Some(b) = ghb.filter(|b| b.factor[i] > 0.) {
-                    *v += grids[0].transmissivity[i] * b.factor[i] * b.stage[i];
+                    *v += work.grids[0].transmissivity[i] * b.factor[i] * b.stage[i];
                 }
             });
         }
-        for level in &mut cycle.levels {
-            let a = &mut level.a;
-            each(&mut a.inv, |i, v| {
-                *v = if a.free[i] && a.diag[i] > 0. {
-                    1. / a.diag[i]
-                } else {
-                    1.
-                };
-            });
-        }
-        let rms = |v: &[f64]| (v.iter().map(|x| x * x).sum::<f64>() / free as f64).sqrt();
-        let fine = &mut cycle.levels[0];
-        fine.residual();
-        let initial = rms(&fine.tmp);
-        ensure!(initial.is_finite(), "non-finite initial residual");
-        let mut abs = c.abs_tol_min;
-        if initial > 0. && initial <= abs {
-            abs /= fine.a.inv.iter().copied().fold(1., f64::max);
-        }
-        let tol = abs.max(initial * c.rel_tol);
-        accel.restart();
-        let mut count = 0;
-        checked.resize(h.len(), 0.);
-        checked.copy_from_slice(h);
-        loop {
-            let batch = c.check_every_no.min(limit - count);
-            if c.fcg {
-                accel.advance(cycle, batch)?;
-            } else {
-                cycle.advance(batch)?;
-            }
-            count += batch;
-            let f = &mut cycle.levels[0];
-            f.residual();
-            let norm = rms(&f.tmp);
-            ensure!(norm.is_finite(), "non-finite linear residual");
-            // Dev requires both head change gates on a successful
-            // residual check, including the confined startup solve.
-            let converged = norm <= tol && {
-                let mut peak = 0_f64;
-                let mut sum = 0.;
-                for (&x, &old) in f.x.iter().zip(checked.iter()) {
-                    let change = x - old;
-                    peak = peak.max(change.abs());
-                    sum += change * change;
-                }
-                peak <= 5. * c.dh_rms_tol && (sum / free as f64).sqrt() <= c.dh_rms_tol
-            };
-            if converged || count == limit {
-                let mut usable = converged;
-                if !converged {
-                    let (mut dh2, mut err2, mut delta2, mut peak) = (0., 0., 0., 0_f64);
-                    for i in 0..h.len() {
-                        if f.a.free[i] {
-                            dh2 += (f.x[i] - checked[i]).powi(2);
-                            err2 += (f.tmp[i] * f.a.inv[i]).powi(2);
-                            let delta = f.x[i] - h[i];
-                            peak = peak.max(delta.abs());
-                            delta2 += delta * delta;
-                        }
-                    }
-                    let scale = (delta2 / free as f64).sqrt().max(0.1 * peak);
-                    let eta = (c.inner_forcing_eta * scale)
-                        .clamp(c.inner_head_residual_tol_min, c.inner_head_residual_tol_max);
-                    usable = (dh2 / free as f64).sqrt() <= c.dh_rms_tol
-                        || (err2 / free as f64).sqrt() <= eta;
-                }
-                return Ok(Inner {
-                    head: std::mem::take(&mut f.x),
-                    cycles: count,
-                    usable,
-                });
-            }
-            checked.copy_from_slice(&f.x);
-        }
+        work.iterate(h, c, limit).map(|result| result.0)
     }
 
     /// Assemble, solve, and independently check the final fluxes. To use

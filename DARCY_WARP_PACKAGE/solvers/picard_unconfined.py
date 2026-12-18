@@ -263,10 +263,17 @@ def solve_unconfined_picard(*, model: Any, state: dict[str, Any]):
         if inner_implementation is None
         else str(inner_implementation).strip().lower()
     )
-    if inner_implementation_mode not in {"classic", "fast"}:
+    if inner_implementation_mode not in {"classic", "fast", "v-fcg"}:
         raise ValueError(
-            f"inner_implementation must be 'classic' or 'fast', got {inner_implementation!r}."
+            f"inner_implementation must be 'classic', 'fast' or 'v-fcg', got {inner_implementation!r}."
         )
+    v_fcg = None
+    if inner_implementation_mode == "v-fcg":
+        from DARCY_WARP_PACKAGE.solvers.warp_v_fcg import WarpVFCG
+
+        if transient:
+            raise ValueError("Warp v-fcg is steady only")
+        v_fcg = WarpVFCG(self, before=pre_omegas, after=post_omegas, settings=kc_base_kwargs)
     if inner_implementation_mode == "fast":
         if bool(transient):
             raise ValueError(
@@ -328,6 +335,7 @@ def solve_unconfined_picard(*, model: Any, state: dict[str, Any]):
             relative_tolerance=1.e-3 if transient else 1.e-6,
             absolute_tolerance=0. if transient else 1.e-8,
             local_head_tolerance=tolerance if transient else 0., require_datum=True,
+            max_head_tolerance=min(hclose_f, 1.e-6) if v_fcg is not None else None,
         )
 
     # K-cycle has no useful two-axis hierarchy on thin domains. Solve
@@ -336,6 +344,8 @@ def solve_unconfined_picard(*, model: Any, state: dict[str, Any]):
 
     def linear_step(**options):
         nonlocal band_solves
+        if v_fcg is not None:
+            return v_fcg.solve(self, **options)
         if min(shape0) > 6:
             return self.solve_multigrid_kcycle(**options)
         if not transient:
@@ -889,7 +899,8 @@ def solve_unconfined_picard(*, model: Any, state: dict[str, Any]):
     info_out = dict(last_linear_info) if isinstance(last_linear_info, dict) else {}
     info_out.update(
             {
-                "solver_type": "kcycle_unconfined_picard_chebyshev",
+                "solver_type": ("kcycle_unconfined_picard_chebyshev" if v_fcg is None
+                                else f"{last_linear_info['solver_type']}_unconfined_picard"),
                 "linear_solver_type": str(last_linear_info.get("solver_type", "kcycle")),
                 "inner_implementation": str(inner_implementation_mode),
                 "unconfined": True,

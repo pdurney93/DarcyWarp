@@ -81,3 +81,83 @@ impl KCycle2D {
         Ok(())
     }
 }
+
+use dw_core::kcycle::unconfined::{Controls, FrozenVfcg};
+use numpy::IntoPyArray;
+use pyo3::types::PyDict;
+
+/// Native inner iteration for the 2D development API. Each object belongs
+/// to one Picard solve with fixed topology and source rates.
+#[pyclass]
+pub(crate) struct VFCG2D {
+    workspace: FrozenVfcg,
+}
+
+#[pymethods]
+impl VFCG2D {
+    #[new]
+    fn new(
+        shape: [usize; 2],
+        masks: [Int<'_>; 2],
+        source: Array<'_>,
+        hierarchy: [usize; 3],
+        sweeps: [usize; 3],
+        spectrum: [f64; 2],
+        tolerances: [f64; 3],
+    ) -> PyResult<Self> {
+        let [active, fixed] = masks;
+        let [max_levels, min_coarse_cells, check_every_no] = hierarchy;
+        let [nu_pre, nu_post, nu_coarse] = sweeps;
+        let [cheby_lambda_min, cheby_lambda_max] = spectrum;
+        let [rel_tol, abs_tol_min, dh_rms_tol] = tolerances;
+        let controls = Controls {
+            max_levels,
+            min_coarse_cells,
+            check_every_no,
+            nu_pre,
+            nu_post,
+            nu_coarse,
+            cheby_lambda_min,
+            cheby_lambda_max,
+            rel_tol,
+            abs_tol_min,
+            dh_rms_tol,
+            ..Controls::default()
+        };
+        let workspace =
+            FrozenVfcg::new(shape, mask(active)?, mask(fixed)?, data(source)?, controls)
+                .map_err(value)?;
+        Ok(Self { workspace })
+    }
+
+    #[pyo3(signature = (t, head, limit, pool))]
+    fn solve<'py>(
+        &mut self,
+        py: Python<'py>,
+        t: Array<'_>,
+        head: Array<'_>,
+        limit: usize,
+        pool: Option<&KernelPool>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let t = data(t)?;
+        let head = data(head)?;
+        let r = py
+            .detach(|| {
+                super::coupled(pool.map(KernelPool::workers), || {
+                    self.workspace.solve(t, head, limit)
+                })
+            })
+            .map_err(value)?;
+        let info = PyDict::new(py);
+        info.set_item("head", r.head.into_pyarray(py))?;
+        info.set_item("converged", r.converged)?;
+        info.set_item("n_cycles_used", r.cycles)?;
+        info.set_item("levels_used", r.levels)?;
+        info.set_item("r_rms_end", r.residual)?;
+        info.set_item("tol_abs", r.tolerance)?;
+        info.set_item("h_rms_end", r.head_residual)?;
+        info.set_item("dh_rms_lastcheck", r.rms_change)?;
+        info.set_item("dh_max_lastcheck", r.max_change)?;
+        Ok(info)
+    }
+}

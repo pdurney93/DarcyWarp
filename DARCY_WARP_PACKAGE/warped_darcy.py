@@ -7727,6 +7727,26 @@ class WarpDarcySolver(NativeTransportMethods):
         if self.sfr_packages and backend_name != "unconfined_semismooth_newton_kcycle":
             raise ValueError("2D SFR requires the unconfined_semismooth_newton_kcycle backend")
         self._require_drn_riv_supported(backend_name)
+        # Only choose a tuned inner solver when the caller left it open.
+        # Explicit solver routes and legacy/transient K-cycle calls keep
+        # their original settings. The Picard acceptance tests always run.
+        if (
+            backend_name == "unconfined_picard_kcycle" and solver is None
+            and not self.solver_type.startswith("unconfined_")
+            and "inner_implementation" not in kwargs and "implementation" not in kwargs
+            and not transient and self.device_str == "cpu" and NP_FLOAT == np.float64
+            and min(self.ny, self.nx) >= 7 and not self.use_ghb
+            and self.active_host is not None
+            and np.any((self.active_host != 0) & (self.bc_mask_host == 0))
+        ):
+            from DARCY_WARP_PACKAGE.solvers.warp_v_fcg import v_fcg_options
+
+            tuned = v_fcg_options()
+            # An implicit pre-solve would take an uncapped update before
+            # Picard starts. Honour caller-imposed caps from the first step.
+            if "max_head_change_per_outer_iteration" in kwargs:
+                tuned.pop("unconfined_startup_mode")
+            kwargs = tuned | kwargs
         context = self._make_solver_context(
             formulation=form_mode,
             transient=bool(transient),

@@ -557,7 +557,7 @@ class NPFLinearization:
                                                 max_iterations=self.max_iterations,
                                                 absolute_tolerance=self.rtol*norm)
         self.diagnostics = dict(self.krylov.last_info, transpose=reverse,
-                                preconditioner="packed_vcycle" if packed else "K-cycle")
+                                preconditioner="packed_vcycle" if packed else f"{mg.controls.cycle_kind.upper()}-cycle")
         if self.streams is not None:
             self.diagnostics["sfr_fixed_dry_history"] = self.streams.fixed_dry
         if not np.isfinite(error) or error > target:

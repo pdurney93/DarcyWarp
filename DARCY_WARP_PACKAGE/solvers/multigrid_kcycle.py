@@ -655,7 +655,7 @@ def solve_multigrid_kcycle_backend(
         min_coarse_cells: int | None = 500,
         implementation: str = "classic",
         # Inner-solver implementation for the unconfined Picard backend only
-        # ("classic" | "fast"); meaningless — and rejected — otherwise.
+        # ("classic" | "fast" | "v-fcg"); meaningless — and rejected — otherwise.
         inner_implementation: str = "classic",
         fallback_to_pcg: bool = True,
         divergence_cycle_start: int = 100,

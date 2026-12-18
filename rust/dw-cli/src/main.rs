@@ -244,7 +244,7 @@ fn load(ar: &mut Archive, kind: CycleKind) -> Result<Input> {
     }
     let mut c = Controls {
         kind,
-        ..Controls::default()
+        ..Controls::input_defaults()
     };
     let schedule = if transient {
         let periods = scalar::<i32>(ar, "n_periods")?;

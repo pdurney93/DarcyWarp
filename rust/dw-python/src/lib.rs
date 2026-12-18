@@ -570,9 +570,14 @@ impl Engine {
 #[pymodule]
 fn darcywarp_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     prepare::register(m)?;
+    m.add(
+        "DEFAULT_WORKERS",
+        std::thread::available_parallelism().map_or(1, |n| n.get().min(4)),
+    )?;
     m.add_class::<Engine>()?;
     m.add_class::<kernels::KernelPool>()?;
     m.add_class::<cycle::KCycle2D>()?;
+    m.add_class::<cycle::VFCG2D>()?;
     m.add_class::<Catchment>()?;
     m.add_class::<Overlap>()?;
     m.add_function(wrap_pyfunction!(demand, m)?)?;
