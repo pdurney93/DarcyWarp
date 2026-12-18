@@ -371,6 +371,52 @@ and gross sources and the recharge map, compares them cell by cell, then
 evaluates the independent physical residual. Numeric updates validate only
 the affected fields. Changing the grid or masks requires a rebuild.
 
+### Optional Rust preparation for Warp
+
+Keep `backend="warp"` to run the Warp solver. The same extension can prepare
+its host arrays before the CPU or CUDA solve. The choice is independent of
+`DARCYWARP_CPU_BACKEND`.
+
+| `DARCYWARP_PREP` | Host setup |
+| --- | --- |
+| `auto` (default) | Use the Rust builders if the installed extension includes them. Otherwise use NumPy. |
+| `rust` | Require the updated extension. An absent or older extension raises an import error when setup is requested. |
+| `numpy` | Use the original builders for comparison or troubleshooting. |
+
+Rust prepares the FP64 planar inverse diagonal and coarse fields, layered
+DIS face pairs, recharge receivers, NPF neighbour tables and packed
+multigrid rows, colours and parent indices. Warp retains the solve and
+device allocation. Python validates inputs, builds layer geometry and
+identifies pass-through endpoints. The original builders still handle
+unsupported input layouts, FP32 planar fields, width-only general heads
+and layered faces needing extended exponent range in all modes.
+
+From the repository root, after installing the extension, run
+
+```bash
+DARCY_FLOAT=float64 OPENBLAS_NUM_THREADS=1 python -m rust.bench_warp_setup --output warp_setup.json
+python -m pytest -q rust/tests/test_warp_prepare.py
+```
+
+These are median wall times from [seven paired runs](../benchmark_results/rust_cpu/warp_setup.json)
+on a shared AMD EPYC 9V74 CPU with a four-core quota, Python 3.12.14,
+NumPy 2.3.1, Warp 1.17.0 and a release build of the extension. Each mode
+had one warm-up and ran first on alternating repetitions. Construction
+includes the solver object and its build call. Updating K uses an existing
+layered model. The timings exclude input generation and the first solve,
+including any hierarchy work deferred to that solve.
+
+| Warp CPU operation | NumPy | Rust | Speedup |
+| --- | ---: | ---: | ---: |
+| Build a 1,000 × 1,000 planar grid | 147.2 ms | 70.4 ms | 2.09× |
+| Build a 5 × 448 × 448 layered grid | 368.7 ms | 214.5 ms | 1.72× |
+| Replace the three conductivity fields | 290.9 ms | 134.7 ms | 2.16× |
+
+The comparisons in `test_warp_prepare.py` cover array values, signed source
+cancellation, inactive and fixed receivers, unequal cell widths, skipped
+layers, and independently checked heads after K changes. CUDA timings and
+device parity still require GPU hardware.
+
 ## Solve and calibrate
 
 This example computes the loss for two observations of the same cell.
