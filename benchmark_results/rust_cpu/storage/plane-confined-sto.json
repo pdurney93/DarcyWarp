@@ -1,0 +1,662 @@
+{
+  "auto": {
+    "shape": [
+      1,
+      352,
+      512
+    ],
+    "fraction": 0.35,
+    "mixed": false,
+    "transient": true,
+    "step_days": [
+      1.0,
+      7.0,
+      30.0
+    ],
+    "automatic": true,
+    "warp_profile": "packed-v",
+    "free": 62754,
+    "threads": 4,
+    "cold": {
+      "rust": {
+        "update": 0.014820096001130878,
+        "forward": 0.8414800709997508,
+        "audit": 0.13778488299976743,
+        "adjoint_iterations": 24,
+        "reverse": 0.022664849000648246,
+        "total": 0.8789650160015299,
+        "krylov": 112,
+        "step_iterations": [
+          36,
+          38,
+          38
+        ],
+        "loss": 46.57965356764235,
+        "relative": 1.7816242563798433e-11,
+        "dot": 2.9187756407817544e-12
+      },
+      "warp": {
+        "update": 0.013105441999869072,
+        "forward": 1.6009950150000805,
+        "audit": 0.0865877680007543,
+        "adjoint_iterations": null,
+        "reverse": 0.19802878399968904,
+        "total": 1.8121292409996386,
+        "krylov": 101,
+        "step_iterations": [
+          33,
+          34,
+          34
+        ],
+        "loss": 46.579653567642424,
+        "relative": 1.7828520853205214e-11,
+        "layout": "packed",
+        "cycle": "v",
+        "smoother": "red_black",
+        "rtol": 1e-12,
+        "levels": 6,
+        "applications": 34,
+        "dot": 8.378887610963677e-13
+      },
+      "head": 1.7763568394002505e-15,
+      "gradient": 5.916841631750817e-12
+    },
+    "runs": [
+      {
+        "rust": {
+          "update": 0.004945955000948743,
+          "forward": 0.6385915409991867,
+          "audit": 0.13685251900096773,
+          "adjoint_iterations": 24,
+          "reverse": 0.021544020000874298,
+          "total": 0.6650815160010097,
+          "krylov": 112,
+          "step_iterations": [
+            36,
+            38,
+            38
+          ],
+          "loss": 46.64860902146321,
+          "relative": 1.7945370502961652e-11
+        },
+        "warp": {
+          "update": 0.05268690999946557,
+          "forward": 1.3204476119990431,
+          "audit": 0.1446308760005195,
+          "adjoint_iterations": null,
+          "reverse": 0.21481467700141366,
+          "total": 1.5879491989999224,
+          "krylov": 101,
+          "step_iterations": [
+            33,
+            34,
+            34
+          ],
+          "loss": 46.64860902146337,
+          "relative": 1.793722860426899e-11,
+          "layout": "packed",
+          "cycle": "v",
+          "smoother": "red_black",
+          "rtol": 1e-12,
+          "levels": 6,
+          "applications": 34
+        },
+        "head": 1.7763568394002505e-15,
+        "gradient": 5.980976890292676e-12
+      },
+      {
+        "rust": {
+          "update": 0.005261219001113204,
+          "forward": 0.5058717060001072,
+          "audit": 0.1131488970004284,
+          "adjoint_iterations": 24,
+          "reverse": 0.03633242999967479,
+          "total": 0.5474653550008952,
+          "krylov": 112,
+          "step_iterations": [
+            36,
+            38,
+            38
+          ],
+          "loss": 46.65424027482528,
+          "relative": 1.8051260596574373e-11
+        },
+        "warp": {
+          "update": 0.033520953000333975,
+          "forward": 1.2525306629995612,
+          "audit": 0.0901402080016851,
+          "adjoint_iterations": null,
+          "reverse": 0.20476165199943352,
+          "total": 1.4908132679993287,
+          "krylov": 101,
+          "step_iterations": [
+            33,
+            34,
+            34
+          ],
+          "loss": 46.65424027482524,
+          "relative": 1.805213576838976e-11,
+          "layout": "packed",
+          "cycle": "v",
+          "smoother": "red_black",
+          "rtol": 1e-12,
+          "levels": 6,
+          "applications": 34
+        },
+        "head": 1.7763568394002505e-15,
+        "gradient": 5.988480324714293e-12
+      },
+      {
+        "rust": {
+          "update": 0.0067376540009718155,
+          "forward": 0.618693782000264,
+          "audit": 0.13491428700035613,
+          "adjoint_iterations": 24,
+          "reverse": 0.025059775998670375,
+          "total": 0.6504912119999062,
+          "krylov": 112,
+          "step_iterations": [
+            36,
+            38,
+            38
+          ],
+          "loss": 46.59109943047849,
+          "relative": 1.7960166683854828e-11
+        },
+        "warp": {
+          "update": 0.01501045199984219,
+          "forward": 1.365697616000034,
+          "audit": 0.1406388440009323,
+          "adjoint_iterations": null,
+          "reverse": 0.1967313599998306,
+          "total": 1.5774394279997068,
+          "krylov": 101,
+          "step_iterations": [
+            33,
+            34,
+            34
+          ],
+          "loss": 46.59109943047849,
+          "relative": 1.797392981425747e-11,
+          "layout": "packed",
+          "cycle": "v",
+          "smoother": "red_black",
+          "rtol": 1e-12,
+          "levels": 6,
+          "applications": 34
+        },
+        "head": 1.7763568394002505e-15,
+        "gradient": 5.908023218305373e-12
+      }
+    ],
+    "system": "Linux-6.18.64-x86_64-with-glibc2.41",
+    "construction_rust_warp": [
+      0.03787439099869516,
+      0.07729203900089487
+    ],
+    "peak_process_rss": 691228,
+    "versions": {
+      "numpy": "2.3.1",
+      "scipy": "1.17.0",
+      "warp-lang": "1.17.0",
+      "darcywarp-rust": "0.1.0"
+    },
+    "python": "3.12.14",
+    "seed": 732,
+    "successful_pairs": 3,
+    "failures": 0,
+    "median_rust_warp": [
+      0.6504912119999062,
+      1.5774394279997068
+    ],
+    "p90_rust_warp": [
+      0.662163455200789,
+      1.5858472447998793
+    ],
+    "speedup": 2.4249972926612484,
+    "ci_95": [
+      2.387600859136659,
+      2.723118923199973
+    ]
+  },
+  "k": {
+    "shape": [
+      1,
+      352,
+      512
+    ],
+    "fraction": 0.35,
+    "mixed": false,
+    "transient": true,
+    "step_days": [
+      1.0,
+      7.0,
+      30.0
+    ],
+    "automatic": false,
+    "warp_profile": "dense-k",
+    "free": 62754,
+    "threads": 4,
+    "cold": {
+      "rust": {
+        "update": 0.009313988000940299,
+        "forward": 0.5907044679988758,
+        "audit": 0.12613182400127698,
+        "adjoint_iterations": 24,
+        "reverse": 0.024438473001282546,
+        "total": 0.6244569290010986,
+        "krylov": 112,
+        "step_iterations": [
+          36,
+          38,
+          38
+        ],
+        "loss": 46.57965356764235,
+        "relative": 1.7816242563798433e-11,
+        "dot": 2.9187756407817544e-12
+      },
+      "warp": {
+        "update": 0.014643320999311982,
+        "forward": 28.867949364001106,
+        "audit": 0.15623886799949105,
+        "adjoint_iterations": null,
+        "reverse": 10.665055763000055,
+        "total": 39.54764844800047,
+        "krylov": 155,
+        "step_iterations": [
+          45,
+          54,
+          56
+        ],
+        "loss": 46.579653567642424,
+        "relative": 1.7825039675142558e-11,
+        "layout": "dense",
+        "cycle": "k",
+        "smoother": "vertical_line",
+        "rtol": 1e-12,
+        "levels": 5,
+        "applications": 56,
+        "dot": 3.640847861630889e-12
+      },
+      "head": 3.552713678800501e-15,
+      "gradient": 5.8992825770158236e-12
+    },
+    "runs": [
+      {
+        "rust": {
+          "update": 0.008110675998977968,
+          "forward": 0.9245031820009899,
+          "audit": 0.21231334199910634,
+          "adjoint_iterations": 24,
+          "reverse": 0.034828149999157176,
+          "total": 0.967442007999125,
+          "krylov": 112,
+          "step_iterations": [
+            36,
+            38,
+            38
+          ],
+          "loss": 46.64860902146321,
+          "relative": 1.7945370502961652e-11
+        },
+        "warp": {
+          "update": 0.025889810000080615,
+          "forward": 34.32015784599935,
+          "audit": 0.08237401700171176,
+          "adjoint_iterations": null,
+          "reverse": 11.12347961100022,
+          "total": 45.46952726699965,
+          "krylov": 156,
+          "step_iterations": [
+            47,
+            53,
+            56
+          ],
+          "loss": 46.648609021463386,
+          "relative": 1.7979878558229476e-11,
+          "layout": "dense",
+          "cycle": "k",
+          "smoother": "vertical_line",
+          "rtol": 1e-12,
+          "levels": 5,
+          "applications": 56
+        },
+        "head": 1.7763568394002505e-15,
+        "gradient": 5.928540427300641e-12
+      },
+      {
+        "rust": {
+          "update": 0.027796801001386484,
+          "forward": 0.8726406949990633,
+          "audit": 0.2060203070013813,
+          "adjoint_iterations": 24,
+          "reverse": 0.04699836600048002,
+          "total": 0.9474358620009298,
+          "krylov": 112,
+          "step_iterations": [
+            36,
+            38,
+            38
+          ],
+          "loss": 46.65424027482528,
+          "relative": 1.8051260596574373e-11
+        },
+        "warp": {
+          "update": 0.018874741999752587,
+          "forward": 47.323379835001106,
+          "audit": 0.10690080099993793,
+          "adjoint_iterations": null,
+          "reverse": 14.296970258999863,
+          "total": 61.63922483600072,
+          "krylov": 158,
+          "step_iterations": [
+            47,
+            52,
+            59
+          ],
+          "loss": 46.654240274825426,
+          "relative": 1.8050329238641495e-11,
+          "layout": "dense",
+          "cycle": "k",
+          "smoother": "vertical_line",
+          "rtol": 1e-12,
+          "levels": 5,
+          "applications": 59
+        },
+        "head": 1.7763568394002505e-15,
+        "gradient": 5.945017540896262e-12
+      },
+      {
+        "rust": {
+          "update": 0.010262603998853592,
+          "forward": 0.6816697869999189,
+          "audit": 0.15474804900077288,
+          "adjoint_iterations": 24,
+          "reverse": 0.026515212000958854,
+          "total": 0.7184476029997313,
+          "krylov": 112,
+          "step_iterations": [
+            36,
+            38,
+            38
+          ],
+          "loss": 46.59109943047849,
+          "relative": 1.7960166683854828e-11
+        },
+        "warp": {
+          "update": 0.06444001899944851,
+          "forward": 37.78857739200066,
+          "audit": 0.08422704599979625,
+          "adjoint_iterations": null,
+          "reverse": 10.491748391999863,
+          "total": 48.34476580299997,
+          "krylov": 155,
+          "step_iterations": [
+            44,
+            54,
+            57
+          ],
+          "loss": 46.59109943047851,
+          "relative": 1.7921695715540053e-11,
+          "layout": "dense",
+          "cycle": "k",
+          "smoother": "vertical_line",
+          "rtol": 1e-12,
+          "levels": 5,
+          "applications": 57
+        },
+        "head": 1.7763568394002505e-15,
+        "gradient": 5.908340963578157e-12
+      }
+    ],
+    "system": "Linux-6.18.64-x86_64-with-glibc2.41",
+    "construction_rust_warp": [
+      0.03608165199875657,
+      0.08056415400096739
+    ],
+    "peak_process_rss": 777928,
+    "versions": {
+      "numpy": "2.3.1",
+      "scipy": "1.17.0",
+      "warp-lang": "1.17.0",
+      "darcywarp-rust": "0.1.0"
+    },
+    "python": "3.12.14",
+    "seed": 732,
+    "successful_pairs": 3,
+    "failures": 0,
+    "median_rust_warp": [
+      0.9474358620009298,
+      48.34476580299997
+    ],
+    "p90_rust_warp": [
+      0.963440778799486,
+      58.98033302940057
+    ],
+    "speedup": 65.05899481767794,
+    "ci_95": [
+      46.999744574912825,
+      67.29059377628413
+    ]
+  },
+  "v": {
+    "shape": [
+      1,
+      352,
+      512
+    ],
+    "fraction": 0.35,
+    "mixed": false,
+    "transient": true,
+    "step_days": [
+      1.0,
+      7.0,
+      30.0
+    ],
+    "automatic": false,
+    "warp_profile": "dense-v",
+    "free": 62754,
+    "threads": 4,
+    "cold": {
+      "rust": {
+        "update": 0.01462201200047275,
+        "forward": 0.6740247429988813,
+        "audit": 0.12288883499968506,
+        "adjoint_iterations": 24,
+        "reverse": 0.029971931000545737,
+        "total": 0.7186186859998998,
+        "krylov": 112,
+        "step_iterations": [
+          36,
+          38,
+          38
+        ],
+        "loss": 46.57965356764235,
+        "relative": 1.7816242563798433e-11,
+        "dot": 2.9187756407817544e-12
+      },
+      "warp": {
+        "update": 0.013357136000195169,
+        "forward": 28.537824471999556,
+        "audit": 0.12805799600027967,
+        "adjoint_iterations": null,
+        "reverse": 7.442372372999671,
+        "total": 35.99355398099942,
+        "krylov": 284,
+        "step_iterations": [
+          82,
+          100,
+          102
+        ],
+        "loss": 46.579653567641685,
+        "relative": 1.776093696506155e-11,
+        "layout": "dense",
+        "cycle": "v",
+        "smoother": "vertical_line",
+        "rtol": 1e-12,
+        "levels": 5,
+        "applications": 102,
+        "dot": 5.445017711486354e-11
+      },
+      "head": 7.105427357601002e-15,
+      "gradient": 6.1185515867867265e-12
+    },
+    "runs": [
+      {
+        "rust": {
+          "update": 0.005874578000657493,
+          "forward": 0.525722278000103,
+          "audit": 0.11848991800070507,
+          "adjoint_iterations": 24,
+          "reverse": 0.10214811900004861,
+          "total": 0.6337449750008091,
+          "krylov": 112,
+          "step_iterations": [
+            36,
+            38,
+            38
+          ],
+          "loss": 46.64860902146321,
+          "relative": 1.7945370502961652e-11
+        },
+        "warp": {
+          "update": 0.016360368999812636,
+          "forward": 28.09448732599958,
+          "audit": 0.08454890900065948,
+          "adjoint_iterations": null,
+          "reverse": 7.889630572000897,
+          "total": 36.00047826700029,
+          "krylov": 286,
+          "step_iterations": [
+            83,
+            100,
+            103
+          ],
+          "loss": 46.64860902146294,
+          "relative": 1.797966252991441e-11,
+          "layout": "dense",
+          "cycle": "v",
+          "smoother": "vertical_line",
+          "rtol": 1e-12,
+          "levels": 5,
+          "applications": 103
+        },
+        "head": 7.105427357601002e-15,
+        "gradient": 6.1660576181625e-12
+      },
+      {
+        "rust": {
+          "update": 0.049556150999706006,
+          "forward": 0.4962947139993048,
+          "audit": 0.11348896600065927,
+          "adjoint_iterations": 24,
+          "reverse": 0.022495803001220338,
+          "total": 0.5683466680002311,
+          "krylov": 112,
+          "step_iterations": [
+            36,
+            38,
+            38
+          ],
+          "loss": 46.65424027482528,
+          "relative": 1.8051260596574373e-11
+        },
+        "warp": {
+          "update": 0.0240681310006039,
+          "forward": 27.090622488000008,
+          "audit": 0.0807848179993016,
+          "adjoint_iterations": null,
+          "reverse": 7.431638437999936,
+          "total": 34.54632905700055,
+          "krylov": 286,
+          "step_iterations": [
+            83,
+            100,
+            103
+          ],
+          "loss": 46.6542402748248,
+          "relative": 1.809826986941639e-11,
+          "layout": "dense",
+          "cycle": "v",
+          "smoother": "vertical_line",
+          "rtol": 1e-12,
+          "levels": 5,
+          "applications": 103
+        },
+        "head": 7.105427357601002e-15,
+        "gradient": 6.17687731597232e-12
+      },
+      {
+        "rust": {
+          "update": 0.00789704300041194,
+          "forward": 0.8213876619993243,
+          "audit": 0.18206812300013553,
+          "adjoint_iterations": 24,
+          "reverse": 0.042047053000715096,
+          "total": 0.8713317580004514,
+          "krylov": 112,
+          "step_iterations": [
+            36,
+            38,
+            38
+          ],
+          "loss": 46.59109943047849,
+          "relative": 1.7960166683854828e-11
+        },
+        "warp": {
+          "update": 0.01383677099875058,
+          "forward": 27.164335877001577,
+          "audit": 0.08216584799993143,
+          "adjoint_iterations": null,
+          "reverse": 7.703337503999137,
+          "total": 34.881510151999464,
+          "krylov": 284,
+          "step_iterations": [
+            82,
+            100,
+            102
+          ],
+          "loss": 46.59109943047774,
+          "relative": 1.7840380604135047e-11,
+          "layout": "dense",
+          "cycle": "v",
+          "smoother": "vertical_line",
+          "rtol": 1e-12,
+          "levels": 5,
+          "applications": 102
+        },
+        "head": 7.105427357601002e-15,
+        "gradient": 6.098963344433203e-12
+      }
+    ],
+    "system": "Linux-6.18.64-x86_64-with-glibc2.41",
+    "construction_rust_warp": [
+      0.061533787000371376,
+      0.30072280999957
+    ],
+    "peak_process_rss": 778856,
+    "versions": {
+      "numpy": "2.3.1",
+      "scipy": "1.17.0",
+      "warp-lang": "1.17.0",
+      "darcywarp-rust": "0.1.0"
+    },
+    "python": "3.12.14",
+    "seed": 732,
+    "successful_pairs": 3,
+    "failures": 0,
+    "median_rust_warp": [
+      0.6337449750008091,
+      34.881510151999464
+    ],
+    "p90_rust_warp": [
+      0.8238144014005229,
+      35.77668464400013
+    ],
+    "speedup": 56.80593880362417,
+    "ci_95": [
+      40.03240996523094,
+      60.78390356110348
+    ]
+  }
+}

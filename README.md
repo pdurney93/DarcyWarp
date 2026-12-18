@@ -19,7 +19,7 @@ ensemble benchmarks.
 
 **High priority** · [Compare V-cycle and K-cycle on GPU for high-contrast transmissivity](docs/rust_dev_validation.md#gpu-cycle-comparison)
 
-For steady and transient 2D unconfined flow the [native command](docs/rust_cpu.md#native-2d-solver)
+For steady and transient 2D confined and unconfined flow the [native command](docs/rust_cpu.md#native-2d-solver)
 builds and runs with Cargo alone. The default uses a multithreaded FP64
 V-cycle as a preconditioner for flexible conjugate gradients. See the
 [CPU accuracy and performance checks](benchmark_results/rust_cpu/review/results.md)
@@ -37,7 +37,8 @@ For the full development workflow, install the current Rayon extension with
 model with `device="cpu"`. With the current extension, Rust models
 created through `create_solver` default to up to four available workers
 from 62,500 cells upwards. Set `threads=1` to run a model serially.
-See the [matched 2D and 3D CPU timings](benchmark_results/rust_cpu/warp_comparison/README.md).
+See the CPU comparisons for [steady unconfined flow](benchmark_results/rust_cpu/warp_comparison/README.md)
+and [confined and transient flow](benchmark_results/rust_cpu/storage/README.md).
 
 The Python development API compiles kernels on first use, including 2D and 3D
 flow, channel routing, UZF1 and LAK3, refinement, heat, transport, particles
@@ -160,9 +161,9 @@ it shows a numerical solution and its analytical reference, not field observatio
 
 | Formulation | Grid | Supported physics and modes | Solvers |
 | --- | --- | --- | --- |
-| 2D thickness-integrated | Square cells, `(ny, nx)` | Confined or unconfined, steady or transient; GHB, explicit WEL and 2D Newton DRN/RIV | PCG, K-cycle, Picard with V-FCG on eligible FP64 CPU grids, semismooth Newton, experimental FAS |
+| 2D thickness-integrated | Square cells, `(ny, nx)` | Confined or unconfined, steady or transient; GHB, explicit WEL and 2D Newton DRN/RIV | PCG, K-cycle, V-FCG on eligible FP64 CPU grids for confined and Picard solves, semismooth Newton, experimental FAS |
 | 3D legacy Cartesian | Uniform layers, `(nz, ny, nx)` | Confined or unconfined, steady or transient; native GHB | Classic and fast K-cycle; opt-in confined FGMRES |
-| 3D MF6 6.6.2 NPF/STO | Uniform Cartesian or layered DIS, `(nz, ny, nx)`, including vertical pass-through | Confined or convertible, steady or backward-Euler transient Ss/Sy, GHB, DRN, RIV, HFB, WEL, EVT/EVTA and coupled MF6 SFR | Packed V-cycle on eligible steady CPU grids, dense K-cycle FGMRES, direct confined fast path, explicit diagonal reference and device-resident transient history |
+| 3D MF6 6.6.2 NPF/STO | Uniform Cartesian or layered DIS, `(nz, ny, nx)`, including vertical pass-through | Confined or convertible, steady or backward-Euler transient Ss/Sy, GHB, DRN, RIV, HFB, WEL, EVT/EVTA and coupled MF6 SFR | Packed V-cycle on eligible steady and transient CPU grids, dense K-cycle FGMRES, direct confined fast path, explicit diagonal reference and device-resident transient history |
 
 All formulations run on CPU or NVIDIA CUDA using Warp and support active-cell
 and fixed-head masks. In 2D and 3D, pass surface recharge as `R_field`

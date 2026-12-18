@@ -63,12 +63,18 @@ The fast NPF implementation owns its FP64 physical fields independently of
 `DARCY_FLOAT`. The classic NPF path still requires a globally FP64 configuration.
 Use Python 3.12 and Warp 1.17.0 for the validated configuration. Convertible, layered and transient
 NPF use `implementation="fast"` and `solver="kcycle"` on the model.
-Steady CPU multigrid automatically selects the packed Galerkin V-cycle for
-eligible single-layer confined and multilayer convertible models with at
-least 4,096 free cells and an estimated memory saving. Explicit line
+Steady and transient CPU multigrid automatically select the packed Galerkin
+V-cycle for eligible single-layer confined and multilayer confined or
+convertible models with at least 4,096 free cells and an estimated memory
+saving. Explicit line
 controls, vertical pass-through in layered models and nonlinear boundary
-packages retain the dense solver. The packed NPF preconditioner is separate
-from 2D Picard V-FCG. See the [CPU timings](../benchmark_results/rust_cpu/warp_comparison/README.md).
+packages retain the dense solver. The estimate counts all layers at each
+level, including the Krylov vectors and row maps. For transient histories
+the first step resolves the selection policy. Later steps retain that policy
+and update the storage and conductance terms for the new step.
+The packed NPF preconditioner is separate
+from 2D V-FCG. See the [steady unconfined timings](../benchmark_results/rust_cpu/warp_comparison/README.md)
+and [confined and transient timings](../benchmark_results/rust_cpu/storage/README.md).
 Dense solves use K-cycle-preconditioned FGMRES by default. Select
 `npf_layout="dense"` or `npf_layout="packed"` to request a layout.
 Diagonal GMRES remains an explicit reference selected with

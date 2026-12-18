@@ -246,7 +246,7 @@ their original groundwater receipt use.
 
 | Native path | Receipt coverage |
 |---|---|
-| Confined horizontal 2D | Steady PCG/K-cycle and accepted transient K-cycle equations |
+| Confined horizontal 2D | Steady PCG and accepted steady or transient K-cycle and V-FCG equations |
 | Unconfined horizontal 2D | Accepted Picard, semismooth Newton and native experimental FAS equations; steady solves, BE steps and chronological histories |
 | Legacy Cartesian 3D | Confined and unconfined steady/BE equations; exact selected `secant_sy`, `phreatic_sy` or `confined_volume` storage treatment |
 | 3D NPF/STO | Confined/convertible cells, steady/BE/history equations, horizontal or varying-column DIS elevations, variable layer thickness and vertical pass-through links |

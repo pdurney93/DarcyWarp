@@ -1,5 +1,8 @@
 # Rust CPU qualification
 
+[Confined and transient CPU results](storage/README.md) cover the 2D and
+layered defaults, storage budgets, MF6 comparisons and gradient checks.
+
 [Warp CPU versus Rust CPU](warp_comparison/README.md) compares the 2D
 solvers through one million cells and a four-layer calibration step.
 

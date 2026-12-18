@@ -19,15 +19,25 @@ target/release/dw "$f" --threads 4 --cycle v-input --check
 target/release/dw "$f" --threads 4 --cycle k --check
 ```
 
-The executable handles square-cell, single-layer unconfined flow with
+The executable handles square-cell, single-layer confined and unconfined flow with
 spatial conductivity, fixed and general heads, impermeable inactive cells
-and recharge.
-A schedule adds backward Euler time steps with uniform recharge per period,
-specific yield and elastic storage. Every step starts from the previous
-accepted heads. The solver recomputes the saturated thickness and the
-storage secant at each Picard iterate. The storage integral is split at
-the base and top of the aquifer. Steady connected regions need a fixed head or positive general-head
-conductance. Positive storage can anchor a transient region. At a storage
+and recharge. A schedule adds backward Euler time steps with uniform
+recharge per period. Every step starts from the previous accepted heads.
+
+For confined flow, select `Controls::confined()` in Rust or set the NPZ
+`formulation` field to `confined`. The solver uses the full thickness
+`b = top - bottom`, transmissivity `K b` and storage coefficient `Ss b`.
+It allows pressure heads above the aquifer top and retains the fixed
+transmissivity below that elevation. Use zero specific yield. Each step
+requires linear convergence and an independent water check. The tuned
+linear tolerances are `rel_tol=1e-11`, `abs_tol_min=1e-9` and
+`dh_rms_tol=1e-7`. The CLI records zero Picard iterations for this mode.
+
+For unconfined flow, the solver recomputes saturated thickness and the
+specific yield and elastic storage secants at each Picard iterate. The
+storage integral is split at the base and top of the aquifer. Steady
+connected regions need a fixed head or positive general-head conductance.
+Positive storage can anchor a transient region. At a storage
 contact, a recharge or withdrawal that moves the head back into the layer
 activates the one-sided specific-yield derivative. The final water check
 still uses the exact storage change. The minimum saturated thickness
@@ -108,8 +118,9 @@ have shape `[ny, nx]`. Store metadata as scalar arrays.
 | Inputs | Names and types |
 | --- | --- |
 | Both modes | Int32 masks `active`, `bc_mask` with values 0 or 1. FP64 `bc_values`, `k_field`, `bottom`, `top`, `initial_head` |
+| Formulation | Unicode scalar `formulation` set to `confined` or `unconfined`. Required for schedules. Omission on a steady archive selects unconfined flow. |
 | Steady | FP64 `rhs_recharge` in length per time. Unicode JSON `constructor_settings` containing `nx`, `ny`, `dx` |
-| Transient | Int32 `nx`, `ny`, `n_periods`. FP64 `dx`, `dt_days`, `sy`, `ss`. Unicode `formulation` set to `unconfined`. FP64 vector `recharge_rates` of length `n_periods` in length per day |
+| Transient | Int32 `nx`, `ny`, `n_periods`. FP64 `dx` and `ss`. FP64 `sy` is required for unconfined flow and zero or omitted for confined flow. FP64 `dt_days` is a positive scalar or a vector of `n_periods` positive durations. FP64 vector `recharge_rates` of length `n_periods` in length per day |
 | General head | One Int32 `gh_mask` or `ghb_mask` with matching FP64 `_head` and `_width` arrays |
 | Optional | Unicode JSON `solve_settings` as in the steady fixtures, optionally including `flow_atol` and `flow_rtol` |
 | Only for `--check` | FP64 reference `heads` or `heads_per_period`. These arrays are read after solving |
@@ -212,7 +223,7 @@ process-wide pool. Dedicated layered models have their own pools.
 | Entry point | CPU execution |
 | --- | --- |
 | `with rust_cpu():` or `DARCYWARP_CPU_BACKEND=rust` | Run existing dev API calls and import workflows with Rust kernels. Explicit NumPy references stay on NumPy. |
-| `create_solver(dim=2, backend="rust", device="cpu", ...)` | Dev 2D API including PCG, K-cycle, Picard, semismooth Newton and FAS |
+| `create_solver(dim=2, backend="rust", device="cpu", ...)` | Dev 2D API including PCG, K-cycle, V-FCG, Picard, semismooth Newton and FAS |
 | `create_solver(dim=3, backend="rust-dev", device="cpu", ...)` | Dev 3D API including Cartesian and layered flow, package updates, water receipts and full dev stream routing. Supply `nz` and `dz`. For layered NPF pass `implementation="fast", formulation="mf6_6_6_2_npf"`. |
 | `TransportSolver`, `TransientTransportSolver`, `CoupledTransportSolver`, `ParticleTracker`, `ChannelParticleTracker`, `RandomWalkTransportSolver` | Pass `backend="rust", device="cpu"` to use their Rust kernels. The default in these constructors is NumPy. |
 | `create_solver(dim=3, backend="rust", device="cpu", ...)` | Preserves the dedicated multithreaded layered FP64 extension by default. Explicit legacy, classic or Chebyshev selection uses the dev API. |
@@ -228,12 +239,15 @@ show constructor arguments, analytical head checks and accepted fluxes.
 
 ### Run the matching 2D V-FCG algorithm on Warp CPU
 
-For a built FP64 2D model on CPU, `model.solve(formulation="unconfined", ...)`
-selects the tuned V-FCG algorithm on eligible grids. This applies to both
-Warp and Rust. The Rust API uses the extension's native inner iteration
-when available and compatible with the controls. It can also execute the
-generated kernels. The Python API still manages Picard iteration and the
-independent water check. The standalone Rust executable does both natively.
+For a 2D FP64 CPU model built with the generic `create_solver` default,
+`model.solve(...)` selects tuned V-FCG on eligible grids for both
+confined and unconfined flow. This applies to both Warp and Rust.
+The [confined and transient benchmarks](../benchmark_results/rust_cpu/storage/README.md)
+include comparisons against signed MF6 face flows and storage rates.
+Rebuild the Rust extension to use the native storage operator. Older
+extensions fall back to generated kernels for transient steps. For Picard
+solves, the Python API manages the outer iteration and independent water
+check. The standalone Rust executable does both natively.
 
 To request the [measured settings](../benchmark_results/rust_cpu/warp_comparison/README.md)
 explicitly on Warp, use `device="cpu"`, `backend="warp"` and
@@ -267,11 +281,25 @@ first capped update starts from the initial heads. Request
 `unconfined_startup_mode="confined_pre_solve"` to precede it with a
 linear solve.
 
-This option supports steady FP64 CPU grids with prescribed heads,
-recharge, at least one free cell and at least seven cells along each
-axis. Transient storage, active general heads and CUDA are unsupported
-by this path. The existing strip and transient solvers remain available
-through the classic path. Host preparation can use NumPy alone with
+For fixed transmissivity, use `implementation="v-fcg"` or the full
+`v_fcg_options(confined=True)` profile. For a transient Picard step, use
+`v_fcg_options(transient=True)` to start from the accepted previous heads.
+The default host `solve_transient_2d_unconfined` history applies the
+same choice per period. Explicit device profiles retain their existing
+controls and adaptive stepping.
+
+The transient operator adds `storage_coeff * dx**2 / dt` to the diagonal
+and multiplies that contribution by `head_prev` for the right-hand side.
+The two fields are recomputed for every Picard secant. Fixed and inactive
+cells contribute zero storage. The coarser grids sum the diagonal over each
+aggregate and solve for corrections. Only the fine grid receives previous
+heads. Closed components require a positive storage term or a head datum.
+
+The profile requires at least one free cell, at least seven cells along
+each axis and positive active transmissivity. The generic 2D CPU route
+retains its existing alternatives for general heads, strips and explicit
+backend choices. CUDA selections are unchanged. Host preparation can
+use NumPy alone with
 `DARCYWARP_PREP=numpy`. The Warp solve does not require the Rust extension.
 For layered NPF, the packed Galerkin V-cycle and the dense vertical-line
 V or K preconditioners have their [own controls](3D_CARTESIAN_NPF.md).
