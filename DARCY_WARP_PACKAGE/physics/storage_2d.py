@@ -59,6 +59,20 @@ def secant_specific_yield_coeff(
     return np.clip(coeff, 0.0, float(specific_yield))
 
 
+def _storage_integral(head_new, head_old, bottom, top):
+    """Integral of saturated thickness, split at the storage contacts.
+
+    Subtracting the two full potentials loses small head changes when
+    a thick saturated layer is nearly stationary.
+    """
+    upper = np.maximum(top, bottom)
+    low = np.clip(head_old, bottom, upper)
+    high = np.clip(head_new, bottom, upper)
+    partial = .5 * ((high - bottom) + (low - bottom)) * (high - low)
+    full = (upper - bottom) * (np.maximum(head_new, upper) - np.maximum(head_old, upper))
+    return partial + full
+
+
 def secant_specific_storage_coeff(
     *,
     head_ref: np.ndarray,
@@ -75,21 +89,10 @@ def secant_specific_storage_coeff(
     top_arr = np.asarray(top, dtype=np.float64)
     thickness = np.maximum(top_arr - bottom_arr, 0.0)
     dh = head_ref_arr - head_old_arr
-    phi_ref = specific_storage_potential(
-        head=head_ref_arr,
-        bottom=bottom_arr,
-        top=top_arr,
-        specific_storage=float(specific_storage),
-    )
-    phi_old = specific_storage_potential(
-        head=head_old_arr,
-        bottom=bottom_arr,
-        top=top_arr,
-        specific_storage=float(specific_storage),
-    )
-    coeff = np.zeros_like(phi_ref, dtype=np.float64)
+    change = float(specific_storage) * _storage_integral(head_ref_arr, head_old_arr, bottom_arr, top_arr)
+    coeff = np.zeros_like(change, dtype=np.float64)
     moving = np.abs(dh) > float(secant_eps)
-    coeff[moving] = (phi_ref[moving] - phi_old[moving]) / dh[moving]
+    coeff[moving] = change[moving] / dh[moving]
     fallback = ~moving
     if np.any(fallback):
         saturated_thickness = np.clip(head_ref_arr - bottom_arr, 0.0, thickness)
@@ -116,18 +119,7 @@ def exact_unconfined_storage_terms(
     sat_new = np.clip(head_new_arr - bottom_arr, 0.0, thickness)
     sat_old = np.clip(head_old_arr - bottom_arr, 0.0, thickness)
     sy_term = float(specific_yield) * (sat_new - sat_old) / float(dt)
-    ss_term = (
-        specific_storage_potential(
-            head=head_new_arr,
-            bottom=bottom_arr,
-            top=top_arr,
-            specific_storage=float(specific_storage),
-        )
-        - specific_storage_potential(
-            head=head_old_arr,
-            bottom=bottom_arr,
-            top=top_arr,
-            specific_storage=float(specific_storage),
-        )
+    ss_term = float(specific_storage) * _storage_integral(
+        head_new_arr, head_old_arr, bottom_arr, top_arr,
     ) / float(dt)
     return sy_term + ss_term, sy_term, ss_term

@@ -3884,6 +3884,7 @@ def update_secant_sy_storage_kernel(
     top: wp.array(dtype=WP_FLOAT, ndim=2),
     active: wp.array(dtype=wp.int32, ndim=2),
     bc_mask: wp.array(dtype=wp.int32, ndim=2),
+    source: wp.array(dtype=WP_FLOAT, ndim=2),
     sy: WP_FLOAT,
     ss: WP_FLOAT,
     dx: WP_FLOAT,
@@ -3920,28 +3921,22 @@ def update_secant_sy_storage_kernel(
         sy_coeff = sy * ((sat_ref_zero - sat_old) / dh)
     elif head_ref[j, i] > bottom[j, i] and head_ref[j, i] < top[j, i]:
         sy_coeff = sy
+    elif dh == WP_FLOAT(0.0):
+        # Only inward forcing mobilises specific yield at a contact.
+        if head_ref[j, i] == bottom[j, i] and source[j, i] > WP_FLOAT(0.0):
+            sy_coeff = sy
+        if head_ref[j, i] == top[j, i] and source[j, i] < WP_FLOAT(0.0):
+            sy_coeff = sy
 
     sy_coeff = wp.min(wp.max(sy_coeff, WP_FLOAT(0.0)), sy)
 
-    rel_old = head_prev[j, i] - bottom[j, i]
-    rel_ref = head_ref[j, i] - bottom[j, i]
-    phi_old = WP_FLOAT(0.0)
-    phi_ref = WP_FLOAT(0.0)
-    if rel_old > WP_FLOAT(0.0) and rel_old < full:
-        phi_old = WP_FLOAT(0.5) * ss * rel_old * rel_old
-    elif rel_old >= full:
-        phi_old = WP_FLOAT(0.5) * ss * full * full + ss * full * (rel_old - full)
-    if rel_ref > WP_FLOAT(0.0) and rel_ref < full:
-        phi_ref = WP_FLOAT(0.5) * ss * rel_ref * rel_ref
-    elif rel_ref >= full:
-        phi_ref = WP_FLOAT(0.5) * ss * full * full + ss * full * (rel_ref - full)
-
-    ss_coeff = WP_FLOAT(0.0)
+    ss_coeff = ss * sat_ref_zero
     if wp.abs(dh) > eps:
-        ss_coeff = (phi_ref - phi_old) / dh
-    else:
-        sat_ref_ss = wp.min(wp.max(rel_ref, WP_FLOAT(0.0)), full)
-        ss_coeff = ss * sat_ref_ss
+        lo = wp.min(wp.max(head_prev[j, i], bottom[j, i]), top[j, i])
+        hi = wp.min(wp.max(head_ref[j, i], bottom[j, i]), top[j, i])
+        partial = WP_FLOAT(0.5) * (sat_ref_zero + sat_old) * (hi - lo)
+        above = wp.max(head_ref[j, i], top[j, i]) - wp.max(head_prev[j, i], top[j, i])
+        ss_coeff = ss * (partial + full * above) / dh
     ss_coeff = wp.max(ss_coeff, WP_FLOAT(0.0))
     storage_coeff = sy_coeff + ss_coeff
     storage_diag = storage_coeff * dx * dx / dt
@@ -3963,6 +3958,7 @@ def update_secant_sy_storage_block_kernel(
     top: wp.array(dtype=WP_FLOAT, ndim=2),
     active: wp.array(dtype=wp.int32, ndim=2),
     bc_mask: wp.array(dtype=wp.int32, ndim=2),
+    source: wp.array(dtype=WP_FLOAT, ndim=2),
     sy: WP_FLOAT,
     ss: WP_FLOAT,
     dx: WP_FLOAT,
@@ -4009,27 +4005,21 @@ def update_secant_sy_storage_block_kernel(
         sy_coeff = sy * ((sat_ref_zero - sat_old) / dh)
     elif head_ref[j, i] > bottom[j, i] and head_ref[j, i] < top[j, i]:
         sy_coeff = sy
+    elif dh == WP_FLOAT(0.0):
+        # Only inward forcing mobilises specific yield at a contact.
+        if head_ref[j, i] == bottom[j, i] and source[j, i] > WP_FLOAT(0.0):
+            sy_coeff = sy
+        if head_ref[j, i] == top[j, i] and source[j, i] < WP_FLOAT(0.0):
+            sy_coeff = sy
     sy_coeff = wp.min(wp.max(sy_coeff, WP_FLOAT(0.0)), sy)
 
-    rel_old = head_prev[j, i] - bottom[j, i]
-    rel_ref = head_ref[j, i] - bottom[j, i]
-    phi_old = WP_FLOAT(0.0)
-    phi_ref = WP_FLOAT(0.0)
-    if rel_old > WP_FLOAT(0.0) and rel_old < full:
-        phi_old = WP_FLOAT(0.5) * ss * rel_old * rel_old
-    elif rel_old >= full:
-        phi_old = WP_FLOAT(0.5) * ss * full * full + ss * full * (rel_old - full)
-    if rel_ref > WP_FLOAT(0.0) and rel_ref < full:
-        phi_ref = WP_FLOAT(0.5) * ss * rel_ref * rel_ref
-    elif rel_ref >= full:
-        phi_ref = WP_FLOAT(0.5) * ss * full * full + ss * full * (rel_ref - full)
-
-    ss_coeff = WP_FLOAT(0.0)
+    ss_coeff = ss * sat_ref_zero
     if wp.abs(dh) > eps:
-        ss_coeff = (phi_ref - phi_old) / dh
-    else:
-        sat_ref_ss = wp.min(wp.max(rel_ref, WP_FLOAT(0.0)), full)
-        ss_coeff = ss * sat_ref_ss
+        lo = wp.min(wp.max(head_prev[j, i], bottom[j, i]), top[j, i])
+        hi = wp.min(wp.max(head_ref[j, i], bottom[j, i]), top[j, i])
+        partial = WP_FLOAT(0.5) * (sat_ref_zero + sat_old) * (hi - lo)
+        above = wp.max(head_ref[j, i], top[j, i]) - wp.max(head_prev[j, i], top[j, i])
+        ss_coeff = ss * (partial + full * above) / dh
     ss_coeff = wp.max(ss_coeff, WP_FLOAT(0.0))
     storage_coeff = sy_coeff + ss_coeff
     storage_diag = storage_coeff * dx * dx / dt
