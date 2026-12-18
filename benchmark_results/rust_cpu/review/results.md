@@ -80,6 +80,33 @@ Both plain profiles had failed the 100× case. The FCG variants converged.
 The relative L2 errors refer to the full face vector. They do not bound
 the relative error of each individual low-flow face.
 
+## Warp CPU cross-check
+
+The Warp backport uses Picard with the fast K-cycle on the same million-cell
+`ugly_t` case (seed 42, 100 m square cells, no GHB and `hclose=1e-4` m).
+The NumPy host setup on the development branch and the [Rust host setup](../../../docs/rust_cpu.md#optional-rust-preparation-for-warp)
+on the port produced identical FP64 heads after nine outer iterations. The
+solver checked the water balance on the returned heads. A separate sum of
+recharge and fixed-head flux gave a signed discrepancy of −4.8401e-6%.
+
+| Saved MF6 6.6.2 SIMPLE reference | Maximum head difference (m) | Head RMSE (m) | Relative L2 face flow error | Maximum face difference (m³/day) |
+| --- | ---: | ---: | ---: | ---: |
+| Native closure | 7.4107e-4 | 2.8601e-4 | 7.7267e-6 | 0.35354 |
+| Strict closure | 1.0520e-5 | 5.1455e-6 | 1.5491e-7 | 0.00647 |
+
+The reference settings and iteration caps are given under [million-cell timings](#million-cell-timings).
+Head statistics include all active cells. The flow check used the MF6 grid
+connectivity to select each of 1,995,003 faces touching a free cell once.
+It compared the harmonic transmissivity times the head difference with
+the corresponding signed `FLOW-JA-FACE` entry. The relative error divides
+the norm of the differences by the norm of the MF6 face vector.
+
+The [narrow-strip regression](../../../docs/picard_acceptance.md) previously
+accepted 0.167203 m³/day out for 2.997 m³/day in on the Warp CPU path.
+With the banded correction it yielded 2.997000022 m³/day out. The ten-week
+250 × 250 transient replay passed each period's balance check and differed
+from the saved MF6 heads by at most 4.961e-7 m.
+
 ## Independent checks
 
 - Across the saved 500 × 500, 52-week replay, the largest head difference
