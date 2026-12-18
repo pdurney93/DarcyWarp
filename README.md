@@ -18,8 +18,9 @@ ensemble benchmarks.
 **Rust CPU backend** · [Install, run and verify](docs/rust_cpu.md) · [Benchmark records](benchmark_results/rust_cpu/)
 
 This fork adds an opt-in FP64 Rust solver for layered groundwater, stream
-routing and adjoint calibration. It also runs the integrated runoff, soil,
-irrigation and delayed recharge calculations in Rust. Existing Warp and
+routing and adjoint calibration. Rust builds the grid, boundary stresses,
+terrain and recharge maps and runs the coupled runoff, soil, irrigation
+and groundwater calculations. Existing Warp and
 CUDA calls keep their defaults. The [five-cell example](rust/dw-core/examples/five_cells.rs)
 runs directly with Cargo.
 

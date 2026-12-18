@@ -11,7 +11,7 @@ pub struct Schedule {
     pub times: Field,
     /// Each factor scales only the cell RHS, before recharge and wells.
     pub factors: Field,
-    /// Empty for the template depth, otherwise [time,row,column].
+    /// Empty for the template depth, otherwise `[time, row, column]`.
     pub depths: Field,
     /// Optional replacement (cell triples, signed rates) for every step.
     pub wells: Option<Vec<(Vec<i64>, Field)>>,

@@ -5,9 +5,49 @@ the numerical APIs. The [plan](../../docs/rust_cpu_plan.md) sets the checks.
 These are CPU results from an AMD EPYC 9V74 with a four-core quota, FP64 and
 one BLAS thread. See [versions, digests and affinity](environment.json).
 The code was developed from public integrated hydrology commit `4c89380`.
-Measurements were collected during development of `9620ce7`. The final
+The earlier measurements were collected during development of `9620ce7`. The
 changes to transient channel branch selection do not affect the steady
 strip cases or the Freyberg model without channel storage.
+
+## Rust initialisation and repeat updates
+
+The [setup measurements](initialization.json) compare the previous Rust
+backend at `3e3f9a2` with `4365089`. The same single-threaded Python driver
+built a 5 × 128 × 128 model with 80,114 active cells, 14,322 drains and
+nonuniform K. Each timing is a median of 11 calls after one warmup.
+The before and after runs were sequential on the same host. Treat the
+ratios as workload-specific measurements.
+
+| Operation | Previous Rust backend | New Rust backend | Time ratio |
+| --- | ---: | ---: | ---: |
+| Construct solver and build model | 22.05 ms | 16.25 ms | 1.36× |
+| Replace cell RHS, initial heads and recharge | 6.90 ms | 0.49 ms | 14.18× |
+| Native solve starting at equilibrium | 35.77 ms | 12.06 ms | 2.97× |
+
+The equilibrium run checks constant active heads and zero Krylov iterations.
+It measures setup, physical evaluation, checks and output handling with
+`acceptance_mode="native"`. The update test replaces arrays with identical
+values to isolate validation and ownership costs. Neither test measures
+calibration speed. To reproduce the baseline, run the same
+[driver](../../working_tests/benchmark_rust_setup.py) against each matching
+Python checkout and rebuilt wheel.
+
+The [repeat of the independently checked 35% strip](strip-initialization.json)
+used ten alternating pairs with changed K and one CPU thread. Median
+objective and gradient times were 0.188 s in Rust and 0.561 s in Warp CPU.
+The median of paired speedups was 3.05× (bootstrap 95% interval 2.88–3.11×).
+The earlier Rust median on this case was also 0.188 s. The measured benefit
+of this change is concentrated in construction and repeated field updates.
+Maximum warm head and relative gradient differences from Warp were
+5.51e−14 m and 6.16e−12, respectively.
+
+Both 5 × 32 × 32 histories produced identical head arrays at every step
+with `Model::march` and the independent per-step driver. Over 20 weekly
+steps, maximum differences against MODFLOW 6.6.2 were 5.48e−9 m for
+confined flow and 1.04e−12 m for convertible flow. The Freyberg rerun gave
+a maximum head difference of 5.11e−11 m and relative gradient difference
+of 5.43e−10 or less against Warp. The four centred directional checks
+remained within 6.09e−9 relative error.
 
 ## Time to a checked objective and gradient
 
@@ -153,9 +193,11 @@ all-period failures remain recorded.
 ## Verification runs
 
 The repository CPU suite passed 179 tests and 745 subtests. It skipped
-30 CUDA tests and excluded five regional cases. After the final coupled
-tolerance change in `51c80e0`, the focused run passed seven Rust tests
-and 51 Python tests with 116 subtests. Three CUDA tests skipped. These
+30 CUDA tests and excluded five regional cases. The focused run at
+`4365089` passed 11 Rust tests and 79 Python tests with 116 subtests.
+Three CUDA tests skipped. The [setup tests](../../rust/tests/test_initialization.py)
+compare intermediate terrain fields and map transposes, exercise duplicate
+boundary stresses and verify rollback after a rejected schedule. These
 suites overlap. The focused script also runs rustfmt, Clippy, an independent
 Cargo executable and a build of the Python extension.
 
@@ -171,6 +213,7 @@ export PYTHONPATH="$PWD:$PWD/tests:$PWD/working_tests:$PWD/benchmark_results"
 export OPENBLAS_NUM_THREADS=1 DARCY_FLOAT=float64 DARCYWARP_TEST_CPU_ONLY=1
 ./rust/check.sh
 python -m pytest -q -ra tests -m 'not regional_parity'
+python -m working_tests.benchmark_rust_setup --output setup.json
 python -m working_tests.benchmark_rust_cpu --threads 1 --output strip.json
 python -m working_tests.benchmark_rust_cpu --regional --threads 2 --output regional.json
 python -m working_tests.validate_rust_history --size 32 --mf6 "$(command -v mf6)" --output history

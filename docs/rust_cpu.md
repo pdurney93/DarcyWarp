@@ -29,6 +29,43 @@ cd rust
 cargo run --release --locked -p dw-core --example five_cells
 ```
 
+After pulling changes to this branch, rebuild the extension with
+`python -m pip install --no-deps ./rust/dw-python` and restart any Python
+process that loaded the old extension. The adapter and extension share a
+version-specific calling convention.
+
+## Native model setup
+
+You can use the same setup code from Cargo or through `build_from_layers`.
+The [five-cell example](../rust/dw-core/examples/five_cells.rs) constructs
+the model and its stresses entirely in Rust. Run `cargo doc --no-deps -p dw-core`
+from `rust/` to browse the library API locally.
+
+| Rust entry point | What it prepares |
+| --- | --- |
+| [`Model::from_layers`](../rust/dw-core/src/setup.rs) | Layer interfaces, active, prescribed and pass-through masks, three K axes, barrier faces, red and black rows and the first active receiver in each column |
+| `Model::boundary` and `Model::stress_table` | Checked dense fields, stable sparse entry order, reducing wells and segmented EVT |
+| `Model::prepare_period` | Scalar or cell storage, previous heads, stream links and split fractions, signed cell and well rates, recharge and gross throughput |
+| [`Model::march`](../rust/dw-core/src/sequence.rs) | A sequence of variable timesteps, source multipliers, recharge and well schedules with channel storage carried forward |
+| `Model::exchanges` and `Model::forcing_transpose` | Accepted face fluxes, prescribed and general-head exchanges, residuals and the transpose of the well and recharge map |
+| `Model::update_log_k` and `Prior::combine` | Conductivities relative to the original model and a weighted log-parameter penalty and gradient |
+| [`Terrain::from_dem`](../rust/dw-core/src/terrain.rs) | Limited terrain slopes, residual relief, storage breakpoints, native sills, Manning coefficients and one-way outlets |
+| [`Projection::new`](../rust/dw-core/src/projection.rs) | Overlap weights between rectilinear grids, recharge volumes, their transpose and the root-zone clearance check |
+
+Dimensions and cell coordinates use zero-based layer, row, column order.
+Supply three full conductivity slices in x, y, z order to `from_layers`.
+A `Period` takes volumetric cell rates in `rhs`, depth rates in `depth`,
+flattened coordinate triples in `wells` and one signed volumetric rate per
+entry in `rates`. Scalar fields have length one. Positive timestep lengths
+require a previous head. Use `prepare_period` then `solve` for a single period.
+
+Python retains owned inputs for the independent audit. It handles array
+shapes, exact binary checks before casting, public entry formats, and
+existing package objects. The default audit separately reconstructs signed
+and gross sources and the recharge map, compares them cell by cell, then
+evaluates the independent physical residual. Numeric updates validate only
+the affected fields. Changing the grid or masks requires a rebuild.
+
 ## Solve and calibrate
 
 This example computes the loss for two observations of the same cell.
@@ -77,7 +114,8 @@ parameterisation by applying its own pullback to the returned gradient.
 * `solve()` returns heads and diagnostics. The normal path also evaluates a
   separate DarcyWarp physical reference at the accepted heads. The optional
   `acceptance_mode="native"` omits that cross-check. All timings reported
-  for individual forward solves use independent acceptance.
+  for checked forward solves include independent acceptance. The setup
+  benchmark explicitly times a native zero-iteration solve separately.
 * `budget()` returns rates. Positive `flux[..., 0:3]` runs toward increasing
   column, row and layer index, respectively. A vertical pass-through exchange
   is stored on its upper cell. Positive `storage` means accumulation.
@@ -129,7 +167,16 @@ columns. Reach order follows the public network.
 
 Use `solve_transient_npf` for a sequence of positive step lengths, optional
 RHS factors, separate recharge, WEL and reach schedules and a starting head.
-It returns each accepted head and the period diagnostics. An individual
+It returns each accepted head and the period diagnostics. The default
+runs the independent check at every step. With `acceptance_mode="native"`
+and no `sfr_forcing` override, a single extension call advances the whole
+schedule. That path holds stream inputs fixed, carries stored endpoint
+discharges between periods and rolls the entire run back on failure. The
+stepwise path for independent checks or changing SFR inputs retains the
+last individually accepted step. Source factors multiply only the base
+cell RHS. Recharge and signed well rates are applied separately.
+
+An individual
 `solve(transient=True, head_prev=..., dt=..., ss=..., sy=...)` also defines
 a template for the bounded-memory trajectory objective.
 
@@ -176,10 +223,12 @@ for summary in compare(count=8, seed=137, backend="rust", workers=2):
 
 Rust computes the subgrid kinematic-wave fluxes, donor-limited run-on,
 infiltration, evaporation, soil stores, percolation, delayed drainage,
-irrigation request, allocation and groundwater exchange. Python supplies the
-timeline, crop and weather inputs, conservative grid mapping, feedback
-iteration, independent ledgers, restart files, ensemble orchestration and
-optimisation. Coupled interval transfers are volumes in m³. Surface steps
+irrigation request, allocation and groundwater exchange. The Rust backend
+builds terrain from the original DEM and reuses the same conservative
+overlap weights for recharge and its adjoint. NumPy terrain and SciPy
+weights are prepared on demand for reference use. Python supplies the
+timeline, crop, weather and soil inputs, feedback iteration, independent
+ledgers, restart files, ensemble orchestration and optimisation. Coupled interval transfers are volumes in m³. Surface steps
 use seconds, soil parameters use mm and days, aquifer rates use m³/day.
 
 `delay_gradient` leaves the session at its starting time. It differentiates
