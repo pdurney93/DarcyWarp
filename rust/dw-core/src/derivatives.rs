@@ -10,11 +10,13 @@ pub struct Action {
     pub iterations: usize,
     pub relative: f64,
 }
-fn val(d: &Fields, k: &str, i: usize) -> f64 {
-    d.get(k).map_or(0., |x| x[i])
+#[inline]
+fn val(field: Option<&Field>, i: usize) -> f64 {
+    field.map_or(0., |x| x[i])
 }
-fn add(d: &mut Fields, k: &str, i: usize, v: f64) {
-    if let Some(x) = d.get_mut(k) {
+#[inline]
+fn add(field: &mut Option<&mut Field>, i: usize, v: f64) {
+    if let Some(x) = field {
         x[i] += v;
     }
 }
@@ -43,11 +45,13 @@ fn partial(g: &Model, a: &State, e: usize) -> f64 {
 }
 
 fn route_tangent(a: &State, d: &Fields, dh: &[f64], out: &mut Fields, mut rhs: Option<&mut [f64]>) {
+    let seed = d.get("sfr");
+    let mut target = out.get_mut("sfr");
     let mut routed = vec![0.; a.route.reaches.len()];
     for (i, r) in a.route.reaches.iter().enumerate() {
         let mut dir = [0.; 8];
         for j in 0..7 {
-            dir[j + 1] = val(d, "sfr", i * 7 + j);
+            dir[j + 1] = val(seed, i * 7 + j);
         }
         dir[0] = r.cell.map_or(0., |p| dh[p]);
         for &(p, w) in &r.parents {
@@ -61,7 +65,7 @@ fn route_tangent(a: &State, d: &Fields, dh: &[f64], out: &mut Fields, mut rhs: O
                 b[p] -= gain;
             }
         }
-        if let Some(x) = out.get_mut("sfr") {
+        if let Some(x) = &mut target {
             x[4 * i..4 * i + 4].copy_from_slice(&[apply(&r.ddepth), routed[i], gain, dir[1]]);
         }
     }
@@ -73,13 +77,15 @@ fn route_reverse(
     lambda: Option<&[f64]>,
     out: &mut Fields,
 ) {
+    let seed = d.get("sfr");
+    let mut target = out.get_mut("sfr");
     let mut routed = vec![0.; a.route.reaches.len()];
     for (i, r) in a.route.reaches.iter().enumerate().rev() {
-        let depth = val(d, "sfr", 4 * i);
-        let q = val(d, "sfr", 4 * i + 1) + routed[i];
-        let gain = val(d, "sfr", 4 * i + 2) - lambda.zip(r.cell).map_or(0., |(l, p)| l[p]);
+        let depth = val(seed, 4 * i);
+        let q = val(seed, 4 * i + 1) + routed[i];
+        let gain = val(seed, 4 * i + 2) - lambda.zip(r.cell).map_or(0., |(l, p)| l[p]);
         let apply = |j: usize| depth * r.ddepth[j] + q * r.dout[j] + gain * r.dgain[j];
-        let u = apply(1) + val(d, "sfr", 4 * i + 3);
+        let u = apply(1) + val(seed, 4 * i + 3);
         for &(p, w) in &r.parents {
             routed[p] += w * u;
         }
@@ -88,9 +94,9 @@ fn route_reverse(
                 b[p] += apply(0);
             }
         }
-        add(out, "sfr", 7 * i, u);
+        add(&mut target, 7 * i, u);
         for j in 2..8 {
-            add(out, "sfr", 7 * i + j - 1, apply(j));
+            add(&mut target, 7 * i + j - 1, apply(j));
         }
     }
 }
@@ -139,53 +145,79 @@ impl Model {
         let n = self.size();
         let mut h = vec![0.; n];
         let mut b = vec![0.; n];
-        let mut flux = if reverse {
-            vec![]
+        // Resolve names once. A sparse choice of inputs or outputs should
+        // not require a string hash for every cell and face.
+        let [heads, ghb, flux, stress] = ["head", "ghb", "flux", "stress"].map(|name| d.get(name));
+        let [fixed, source, gh, gc, previous, ss, sy, k, wall] = [
+            "fixed",
+            "source",
+            "ghb_head",
+            "ghb_conductance",
+            "previous",
+            "ss",
+            "sy",
+            "conductivity",
+            "hfb",
+        ]
+        .map(|name| d.get(name));
+        if reverse {
+            for (i, x) in b.iter_mut().enumerate() {
+                if self.grid.status[i] > 0 {
+                    *x = val(heads, i) + s.ghb[i] * val(ghb, i);
+                }
+            }
+            if let Some(weights) = flux {
+                for (e, f) in self.faces.iter().enumerate() {
+                    let [l, r] = a.slopes[e];
+                    let w = weights[3 * f.i + f.d];
+                    b[f.i] += w * l;
+                    b[f.j] += w * r;
+                }
+            }
         } else {
-            vec![0.; self.faces.len()]
-        };
-        for i in 0..n {
-            if self.grid.status[i] <= 0 {
-                continue;
+            for i in 0..n {
+                match self.grid.status[i] {
+                    2 => h[i] = val(fixed, i),
+                    1 => {
+                        let [old, ds, dy] = a.dstorage[i];
+                        b[i] = val(source, i) + s.ghb[i] * val(gh, i)
+                            - (a.head[i] - s.ghb_head[i]) * val(gc, i)
+                            - old * val(previous, i)
+                            - ds * val(ss, i)
+                            - dy * val(sy, i);
+                    }
+                    _ => {}
+                }
             }
-            if reverse {
-                b[i] = val(d, "head", i) + s.ghb[i] * val(d, "ghb", i);
-            } else if self.grid.status[i] == 2 {
-                h[i] = val(d, "fixed", i);
-            } else {
-                let [old, ss, sy] = a.dstorage[i];
-                b[i] = val(d, "source", i) + s.ghb[i] * val(d, "ghb_head", i)
-                    - (a.head[i] - s.ghb_head[i]) * val(d, "ghb_conductance", i)
-                    - old * val(d, "previous", i)
-                    - ss * val(d, "ss", i)
-                    - sy * val(d, "sy", i);
-            }
-        }
-        for (e, f) in self.faces.iter().enumerate() {
-            let (i, j) = (f.i, f.j);
-            let [l, r] = a.slopes[e];
-            if reverse {
-                let w = val(d, "flux", 3 * i + f.d);
-                b[i] += w * l;
-                b[j] += w * r;
-            } else {
-                let dc = f.dk[0] * val(d, "conductivity", 3 * i + f.d)
-                    + f.dk[1] * val(d, "conductivity", 3 * j + f.d)
-                    + f.wall.map_or(0., |(p, v)| v * val(d, "hfb", p));
-                flux[e] = dc * partial(self, a, e);
-                let q = flux[e] + l * h[i] + r * h[j];
-                b[i] -= q;
-                b[j] += q;
+            // Save the direct contribution in its output slot only if requested.
+            let mut direct = out.get_mut("flux");
+            if fixed.is_some() || k.is_some() || wall.is_some() {
+                for (e, f) in self.faces.iter().enumerate() {
+                    let (i, j) = (f.i, f.j);
+                    let [l, r] = a.slopes[e];
+                    let dc = f.dk[0] * val(k, 3 * i + f.d)
+                        + f.dk[1] * val(k, 3 * j + f.d)
+                        + f.wall.map_or(0., |(p, v)| v * val(wall, p));
+                    let part = dc * partial(self, a, e);
+                    if let Some(x) = &mut direct {
+                        x[3 * i + f.d] = part;
+                    }
+                    let q = part + l * h[i] + r * h[j];
+                    b[i] -= q;
+                    b[j] += q;
+                }
             }
         }
-        for (p, t) in s.stresses.iter().enumerate() {
-            let i = t.cell;
-            let (_, slope, par) = t.eval(a.head[i]);
-            if reverse {
-                b[i] += slope * val(d, "stress", p);
-            } else {
-                for j in 0..4 {
-                    b[i] -= par[j] * val(d, "stress", 4 * p + j);
+        if let Some(seed) = stress {
+            for (p, t) in s.stresses.iter().enumerate() {
+                let i = t.cell;
+                let (_, slope, par) = t.eval(a.head[i]);
+                if reverse {
+                    b[i] += slope * seed[p];
+                } else {
+                    for j in 0..4 {
+                        b[i] -= par[j] * seed[4 * p + j];
+                    }
                 }
             }
         }
@@ -199,80 +231,95 @@ impl Model {
         for (&i, &v) in self.ids.iter().zip(&sol.x) {
             h[i] = v;
         }
-        for i in 0..n {
-            if self.grid.status[i] <= 0 {
-                continue;
-            }
-            if reverse {
-                let [old, ss, sy] = a.dstorage[i];
-                if self.grid.status[i] == 2 {
-                    add(&mut out, "fixed", i, b[i]);
-                    continue;
-                }
-                add(&mut out, "source", i, h[i]);
-                add(&mut out, "previous", i, -h[i] * old);
-                add(&mut out, "ss", i, -h[i] * ss);
-                add(&mut out, "sy", i, -h[i] * sy);
-                let w = val(d, "ghb", i) - h[i];
-                add(&mut out, "ghb_head", i, -s.ghb[i] * w);
-                add(
-                    &mut out,
+        if reverse {
+            let [mut fixed, mut source, mut old, mut ss, mut sy, mut gh, mut gc, mut k, mut wall] =
+                out.get_disjoint_mut([
+                    "fixed",
+                    "source",
+                    "previous",
+                    "ss",
+                    "sy",
+                    "ghb_head",
                     "ghb_conductance",
-                    i,
-                    (a.head[i] - s.ghb_head[i]) * w,
-                );
-            } else {
-                add(&mut out, "head", i, h[i]);
-                if self.grid.status[i] == 1 {
-                    add(
-                        &mut out,
-                        "ghb",
-                        i,
-                        s.ghb[i] * (h[i] - val(d, "ghb_head", i))
-                            + (a.head[i] - s.ghb_head[i]) * val(d, "ghb_conductance", i),
-                    );
+                    "conductivity",
+                    "hfb",
+                ]);
+            if let Some(x) = &mut fixed {
+                for (i, &status) in self.grid.status.iter().enumerate() {
+                    if status == 2 {
+                        x[i] = b[i];
+                    }
+                }
+            }
+            if source.is_some()
+                || old.is_some()
+                || ss.is_some()
+                || sy.is_some()
+                || gh.is_some()
+                || gc.is_some()
+            {
+                for &i in self.ids.iter() {
+                    let [dp, ds, dy] = a.dstorage[i];
+                    add(&mut source, i, h[i]);
+                    add(&mut old, i, -h[i] * dp);
+                    add(&mut ss, i, -h[i] * ds);
+                    add(&mut sy, i, -h[i] * dy);
+                    let w = val(ghb, i) - h[i];
+                    add(&mut gh, i, -s.ghb[i] * w);
+                    add(&mut gc, i, (a.head[i] - s.ghb_head[i]) * w);
+                }
+            }
+            if k.is_some() || fixed.is_some() || wall.is_some() {
+                for (e, f) in self.faces.iter().enumerate() {
+                    let (i, j) = (f.i, f.j);
+                    let w = val(flux, 3 * i + f.d) - h[i] + h[j];
+                    let q = w * partial(self, a, e);
+                    add(&mut k, 3 * i + f.d, q * f.dk[0]);
+                    add(&mut k, 3 * j + f.d, q * f.dk[1]);
+                    if let Some((p, v)) = f.wall {
+                        add(&mut wall, p, q * v);
+                    }
+                    if let Some(x) = &mut fixed {
+                        let [l, r] = a.slopes[e];
+                        if self.grid.status[i] == 2 {
+                            x[i] += h[j] * l;
+                        }
+                        if self.grid.status[j] == 2 {
+                            x[j] -= h[i] * r;
+                        }
+                    }
+                }
+            }
+        } else {
+            if let Some(x) = out.get_mut("head") {
+                x.copy_from_slice(&h);
+            }
+            if let Some(x) = out.get_mut("ghb") {
+                for &i in self.ids.iter() {
+                    x[i] =
+                        s.ghb[i] * (h[i] - val(gh, i)) + (a.head[i] - s.ghb_head[i]) * val(gc, i);
+                }
+            }
+            if let Some(x) = out.get_mut("flux") {
+                for (e, f) in self.faces.iter().enumerate() {
+                    let [l, r] = a.slopes[e];
+                    let pos = 3 * f.i + f.d;
+                    x[pos] = x[pos] + l * h[f.i] + r * h[f.j];
                 }
             }
         }
-        for (e, f) in self.faces.iter().enumerate() {
-            let (i, j) = (f.i, f.j);
-            let [l, r] = a.slopes[e];
-            if reverse {
-                let w = val(d, "flux", 3 * i + f.d) - h[i] + h[j];
-                let q = w * partial(self, a, e);
-                add(&mut out, "conductivity", 3 * i + f.d, q * f.dk[0]);
-                add(&mut out, "conductivity", 3 * j + f.d, q * f.dk[1]);
-                if let Some((p, v)) = f.wall {
-                    add(&mut out, "hfb", p, q * v);
+        if let Some(x) = out.get_mut("stress") {
+            for (p, t) in s.stresses.iter().enumerate() {
+                let i = t.cell;
+                let (_, slope, par) = t.eval(a.head[i]);
+                if reverse {
+                    for j in 0..4 {
+                        x[4 * p + j] = par[j] * (val(stress, p) - h[i]);
+                    }
+                } else {
+                    x[p] =
+                        slope * h[i] + (0..4).map(|j| par[j] * val(stress, 4 * p + j)).sum::<f64>();
                 }
-                if self.grid.status[i] == 2 {
-                    add(&mut out, "fixed", i, h[j] * l);
-                }
-                if self.grid.status[j] == 2 {
-                    add(&mut out, "fixed", j, -h[i] * r);
-                }
-            } else {
-                add(&mut out, "flux", 3 * i + f.d, flux[e] + l * h[i] + r * h[j]);
-            }
-        }
-        for (p, t) in s.stresses.iter().enumerate() {
-            let i = t.cell;
-            let (_, slope, par) = t.eval(a.head[i]);
-            if reverse {
-                for j in 0..4 {
-                    add(
-                        &mut out,
-                        "stress",
-                        4 * p + j,
-                        par[j] * (val(d, "stress", p) - h[i]),
-                    );
-                }
-            } else {
-                let q = slope * h[i]
-                    + (0..4)
-                        .map(|j| par[j] * val(d, "stress", 4 * p + j))
-                        .sum::<f64>();
-                add(&mut out, "stress", p, q);
             }
         }
         if reverse {
