@@ -1,6 +1,7 @@
 """Accepted RIV outflow using the authoritative nonlinear device relation."""
 from __future__ import annotations
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 import numpy as np
 import warp as wp
 
@@ -26,5 +27,5 @@ def riv_discharge_2d(*, head, stage, bottom, conductance, mask, device="cpu"):
     inputs = [wp.array(field, dtype=WP_FLOAT, device=device) for field in fields[:4]]
     inputs.append(wp.array(fields[4], dtype=wp.int32, device=device))
     output = wp.zeros(h.shape, dtype=WP_FLOAT, device=device)
-    wp.launch(accepted_riv_flux_kernel, dim=h.shape, inputs=inputs+[output], device=device)
+    _launch_kernel(accepted_riv_flux_kernel, dim=h.shape, inputs=inputs+[output], device=device)
     return output.numpy()

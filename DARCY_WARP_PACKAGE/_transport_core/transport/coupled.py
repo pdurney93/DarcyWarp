@@ -8,6 +8,7 @@ prescribed accepted volumes; this module does not solve the hydraulic coupling.
 
 from __future__ import annotations
 
+from DARCY_WARP_PACKAGE._rust.dispatch import transport_class
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -298,7 +299,7 @@ class CoupledTransportSolver:
     Every supplied interval is a transaction, including any requested substeps.
 
     :param grids: Domain names mapped to physical orthogonal grids.
-    :param backend: ``numpy`` or ``warp``.
+    :param backend: ``numpy``, ``warp`` or ``rust``.
     :param device: Warp device; NumPy uses ``cpu``.
     :param precision_policy: Concentration precision with FP64 reductions.
     :param maximum_time_step: Optional upper bound on transport substep seconds.
@@ -349,7 +350,7 @@ class CoupledTransportSolver:
             size += grid.size
         if size >= np.iinfo(np.int32).max:
             raise ValueError("Combined domains exceed the supported int32 range.")
-        if backend not in ("numpy", "warp") or (backend == "numpy" and device != "cpu"):
+        if backend not in ("numpy", "warp", "rust") or (backend in ("numpy", "rust") and device != "cpu"):
             raise ValueError("Use NumPy on cpu or a supported Warp device.")
         if np.isnan(maximum_time_step) or maximum_time_step <= 0.0:
             raise ValueError("maximum_time_step must be positive.")
@@ -468,7 +469,7 @@ class CoupledTransportSolver:
         else:
             from .warp_coupled import WarpCoupledBackend
 
-            backend = WarpCoupledBackend(
+            backend = transport_class(WarpCoupledBackend, self.backend_name, self.device)(
                 self.size, self.active, self.policy, self.device, self.use_cuda_graphs
             )
         backend.reset(concentration, water, mass)

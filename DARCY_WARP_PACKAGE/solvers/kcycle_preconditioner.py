@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from dataclasses import dataclass
 from typing import Any
 
@@ -108,7 +109,7 @@ class FixedWorkKCyclePreconditioner2D:
             coarse_level = self.levels[level_index]
             fine_coeff = self.workspace.coefficients[level_index - 1]
             coarse_coeff = self.workspace.coefficients[level_index]
-            wp.launch(
+            _launch_kernel(
                 kernel=coarsen_kernel,
                 dim=(int(coarse_level.ny), int(coarse_level.nx)),
                 inputs=[

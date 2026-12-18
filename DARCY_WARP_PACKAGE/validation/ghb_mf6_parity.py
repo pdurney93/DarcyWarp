@@ -4,6 +4,7 @@ This is an evaluation audit, not a solve or a timing benchmark. MF6 references
 are read-only. Solution agreement and operand-scaled arithmetic agreement are
 different measurements and are deliberately reported separately.
 """
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from pathlib import Path
 from dataclasses import replace
 import hashlib
@@ -150,7 +151,7 @@ def evaluate_device(*, model, case, family, head, previous, source_factor, dt, s
         workspace = model._session._npf662_workspace_holder["workspace"]
         sampled = wp.zeros(shape=case.active.size, dtype=wp.float64, device=model.device)
         if workspace.ghb_conductance is not None:
-            wp.launch(kernel=sample_ghb, dim=case.active.size, inputs=[workspace.head,
+            _launch_kernel(kernel=sample_ghb, dim=case.active.size, inputs=[workspace.head,
                 workspace.ghb_conductance, workspace.ghb_head, sampled], device=model.device)
         result = dict(flux=workspace.q.numpy()[left, axes],
             c0=workspace.c0.numpy()[left, axes], ghb=sampled.numpy().reshape(head.shape),

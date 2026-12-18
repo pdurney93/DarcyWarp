@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from dataclasses import dataclass
 from typing import Any
 
@@ -79,7 +80,7 @@ class NonlinearLevelOperator2D:
         residual_out = state.physical_residual if physical_residual is None else physical_residual
         defect_out = state.defect if defect is None else defect
         self.operator.residual_device(head, out=residual_out, reduce=False)
-        wp.launch(
+        _launch_kernel(
             kernel=_k.fas_defect_kernel,
             dim=self.dim,
             inputs=[
@@ -98,7 +99,7 @@ class NonlinearLevelOperator2D:
 
     def refresh_frozen_diagonal(self, *, head: Any, state: "FASLevelState") -> None:
         transmissivity, storage = self.operator.freeze_picard_device(head)
-        wp.launch(
+        _launch_kernel(
             kernel=_k.fas_frozen_diagonal_kernel,
             dim=self.dim,
             inputs=[
@@ -124,7 +125,7 @@ class NonlinearLevelOperator2D:
         """
         self.operator.residual_device(head, out=state.physical_residual, reduce=False)
         transmissivity, storage = self.operator.freeze_picard_device(head)
-        wp.launch(
+        _launch_kernel(
             kernel=_k.fas_defect_diagonal_kernel,
             dim=self.dim,
             inputs=[
@@ -422,7 +423,7 @@ class FASWorkspace:
             level_op = level.nonlinear_operator.operator
             level_op.update_transient_state(dt=dt_f, sy=sy_f, ss=ss_f)
             if previous_head is not None:
-                wp.launch(
+                _launch_kernel(
                     kernel=_k.fas_restrict_head_kernel,
                     dim=level.shape,
                     inputs=[
@@ -440,7 +441,7 @@ class FASWorkspace:
                     device=self.device,
                 )
             if source_rate is not None:
-                wp.launch(
+                _launch_kernel(
                     kernel=_k.fas_restrict_integrated_kernel,
                     dim=level.shape,
                     inputs=[

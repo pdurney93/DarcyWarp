@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from DARCY_WARP_PACKAGE._rust.dispatch import cpu_class, launch as _launch_kernel
 import numpy as np
 from DARCY_WARP_PACKAGE.grid import cell_area, areas_at
 import warp as wp
@@ -99,7 +100,7 @@ def _map(kernel, count, fixed, inputs, outputs, reverse):
     if reverse:
         options = dict(adjoint=True, adj_inputs=[None] * len(fixed) + [v.grad for v in inputs],
                        adj_outputs=[v.grad for v in outputs])
-    wp.launch(kernel, dim=count, device=outputs[0].device,
+    _launch_kernel(kernel, dim=count, device=outputs[0].device,
               inputs=fixed + inputs, outputs=outputs, **options)
 
 
@@ -122,6 +123,11 @@ class NPFTransportStep(NativeProducts):
     unchanged until close(). The currently supported receipt has no dispersion.
     """
 
+    def __new__(cls, model, tracer, **options):
+        if tracer.backend_name == "rust" or getattr(model, "kernel_backend", None) == "rust":
+            cls = cpu_class(cls)
+        return super().__new__(cls)
+
     def __init__(self, model, tracer, *, head, info, effective_porosity, steady_duration,
                  time_unit_seconds, row_order="increasing_y", injection_concentration=0.0,
                  mass_loading=0.0, evaporation_fraction=0.0, transport_checkpoint_budget=4, include_head=False):
@@ -129,8 +135,8 @@ class NPFTransportStep(NativeProducts):
         if (model.formulation != "mf6_6_6_2_npf" or receipt.dimension != 3
                 or receipt.dt is not None or np.any(receipt.cell_type[receipt.active] != 0)):
             raise NotImplementedError("Requires steady confined 3-D NPF")
-        if tracer.backend_name != "warp" or tracer.backend is None:
-            raise ValueError("Initialise the native Warp transport solver before binding")
+        if tracer.backend_name not in ("warp", "rust") or tracer.backend is None:
+            raise ValueError("Initialise the Warp or Rust transport solver before binding")
         packet = darcywarp_transport_interval(
             tracer.grid, receipt, effective_porosity=effective_porosity, start_time=tracer.current_time,
             time_unit_seconds=time_unit_seconds, steady_duration=steady_duration, row_order=row_order,
@@ -251,7 +257,7 @@ class NPFTransportStep(NativeProducts):
 
     def _head(self, field):
         w = self.hydraulic.w
-        wp.launch(_mask_head, dim=self.n, device=self.device, inputs=[w.free, w.fixed, field])
+        _launch_kernel(_mask_head, dim=self.n, device=self.device, inputs=[w.free, w.fixed, field])
         return field
 
     def _entries(self, name, cells, rates, factor, *, boundary=False, size=None, indices=None):
@@ -311,7 +317,7 @@ class NPFTransportStep(NativeProducts):
         for _, vector in self.boundary.values():
             vector.grad.zero_()
         for key, target in self.mapped.items():
-            wp.launch(_add, dim=target.size, inputs=[target.grad, grads[key]], device=self.device)
+            _launch_kernel(_add, dim=target.size, inputs=[target.grad, grads[key]], device=self.device)
         self._project(True)
         self._scatter(self.boundaries, self.boundary, True)
         hydro = self.hydraulic.vjp(

@@ -10,6 +10,8 @@ only scalar diagnostics unless particular exchange fluxes are requested.
 
 from __future__ import annotations
 
+from DARCY_WARP_PACKAGE._rust.dispatch import capture_launch as _replay_graph
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from typing import Any
 
 import numpy as np
@@ -366,7 +368,7 @@ class WarpCoupledBackend:
         self._has_trial = False
 
     def _launch_operator(self, values: Any, output: Any) -> None:
-        wp.launch(
+        _launch_kernel(
             _csr_action,
             dim=self.size,
             inputs=[
@@ -400,10 +402,10 @@ class WarpCoupledBackend:
                 self._operator_graphs[key] = False
                 self._launch_operator(values, output)
                 return
-        wp.capture_launch(graph)
+        _replay_graph(graph)
 
     def _apply_preconditioner(self, values: Any, output: Any) -> None:
-        wp.launch(
+        _launch_kernel(
             _diagonal_precondition,
             dim=self.size,
             inputs=[values, self._arrays["diagonal"], self.active, output],
@@ -412,13 +414,13 @@ class WarpCoupledBackend:
 
     def _collect_statistics(self, auxiliary: Any) -> np.ndarray:
         arrays = self._arrays
-        wp.launch(
+        _launch_kernel(
             _reset_transient_statistics,
             dim=(self._statistic_rows, _STATISTIC_COUNT),
             inputs=[self._partials_a],
             device=self._device,
         )
-        wp.launch(
+        _launch_kernel(
             _cell_budget,
             dim=self._cell_blocks,
             inputs=[
@@ -437,7 +439,7 @@ class WarpCoupledBackend:
             device=self._device,
         )
         if self._face_blocks:
-            wp.launch(
+            _launch_kernel(
                 _boundary_budget,
                 dim=self._face_blocks,
                 inputs=[
@@ -455,7 +457,7 @@ class WarpCoupledBackend:
                 device=self._device,
             )
         if self._exchange_blocks:
-            wp.launch(
+            _launch_kernel(
                 _exchange_statistics,
                 dim=self._exchange_blocks,
                 inputs=[
@@ -468,7 +470,7 @@ class WarpCoupledBackend:
                 ],
                 device=self._device,
             )
-        wp.launch(
+        _launch_kernel(
             _transient_statistics,
             dim=self._cell_blocks,
             inputs=[
@@ -490,7 +492,7 @@ class WarpCoupledBackend:
         count = self._statistic_rows
         while count > 1:
             next_count = (count + _BUDGET_CHUNK - 1) // _BUDGET_CHUNK
-            wp.launch(
+            _launch_kernel(
                 _reduce_transient_statistics,
                 dim=(next_count, _STATISTIC_COUNT),
                 inputs=[source, count, destination],
@@ -498,7 +500,7 @@ class WarpCoupledBackend:
             )
             source, destination = destination, source
             count = next_count
-        wp.launch(
+        _launch_kernel(
             _copy_statistics,
             dim=_STATISTIC_COUNT,
             inputs=[source, self.statistics],
@@ -524,7 +526,7 @@ class WarpCoupledBackend:
                 restart=restart,
             )
         arrays = self._arrays
-        wp.launch(
+        _launch_kernel(
             _coupled_rhs,
             dim=self.size,
             inputs=[
@@ -551,7 +553,7 @@ class WarpCoupledBackend:
         )
         auxiliary = self._krylov.solution
         if self._face_count:
-            wp.launch(
+            _launch_kernel(
                 _integrated_face_flux,
                 dim=self._face_count,
                 inputs=[
@@ -564,7 +566,7 @@ class WarpCoupledBackend:
                 ],
                 device=self._device,
             )
-        wp.launch(
+        _launch_kernel(
             _coupled_inventory,
             dim=self.size,
             inputs=[
@@ -583,7 +585,7 @@ class WarpCoupledBackend:
             ],
             device=self._device,
         )
-        wp.launch(
+        _launch_kernel(
             _concentration_from_mass,
             dim=self.size,
             inputs=[
@@ -676,7 +678,7 @@ class WarpCoupledBackend:
             device=self._device,
         )
         output = wp.empty(len(requested), dtype=wp.float64, device=self._device)
-        wp.launch(
+        _launch_kernel(
             _sample,
             dim=len(requested),
             inputs=[self.flux, selected, output],

@@ -6,6 +6,7 @@ is the van Leer TVD flux. Each interior face contributes equal and opposite
 power to its neighbours. The exterior/package fluxes remain first order.
 """
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 import numpy as np
 import warp as wp
 
@@ -225,7 +226,7 @@ class ImplicitTVD:
 
     def _evaluate(self, heat, delta):
         heat._apply(delta, self.residual)
-        wp.launch(
+        _launch_kernel(
             _linearize,
             self.terms.size,
             inputs=[
@@ -238,7 +239,7 @@ class ImplicitTVD:
             ],
             device=self.device,
         )
-        wp.launch(
+        _launch_kernel(
             _defect,
             delta.size,
             inputs=[self.geometry, self.terms, heat._rhs, self.residual],
@@ -254,7 +255,7 @@ class ImplicitTVD:
 
         def apply_jacobian(x, result):
             heat._apply(x, result)
-            wp.launch(
+            _launch_kernel(
                 _add_jacobian,
                 x.size,
                 inputs=[self.geometry, self.terms, x, result],
@@ -266,7 +267,7 @@ class ImplicitTVD:
             # without a reduction.
             heat._precondition(x, result)
             heat._apply(result, self.action)
-            wp.launch(
+            _launch_kernel(
                 _correct,
                 x.size,
                 inputs=[heat._diagonal, x, self.action, result],
@@ -274,7 +275,7 @@ class ImplicitTVD:
             )
 
         if self.geometry.mf6:
-            wp.launch(
+            _launch_kernel(
                 _strongest_inflow,
                 solver.size,
                 inputs=[self.geometry, heat.eq.flow],

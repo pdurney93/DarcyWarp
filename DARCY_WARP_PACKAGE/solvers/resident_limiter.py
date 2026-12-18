@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Persistent subface corrections for repeated bounded transport steps."""
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 import numpy as np
 import warp as wp
 from scipy import sparse
@@ -98,25 +99,25 @@ class ResidentLimiter:
         limit = solver.limiter
         if not self.raw.size:
             return
-        wp.launch(
+        _launch_kernel(
             _raw,
             dim=a.flow.size,
             device=eq.device,
             inputs=[*a.ends, a.head, eq.water, *self.stencil, self.raw, self.muscl],
         )
-        wp.launch(
+        _launch_kernel(
             _allowance,
             dim=a.head.size,
             device=eq.device,
             inputs=[*limit.mesh, *a.ends, self.old, a.head, self.diagonal, self.raw, limit.ratios],
         )
-        wp.launch(
+        _launch_kernel(
             _limit, dim=a.flow.size, device=eq.device, inputs=[*a.ends, limit.ratios, self.raw]
         )
-        wp.launch(
+        _launch_kernel(
             _apply,
             dim=a.rhs.size,
             device=eq.device,
             inputs=[*a.rows, self.raw, self.diagonal, self.old, eq.gmres.solution, a.head],
         )
-        wp.launch(_add, dim=a.flow.size, device=eq.device, inputs=[a.flow, self.raw])
+        _launch_kernel(_add, dim=a.flow.size, device=eq.device, inputs=[a.flow, self.raw])

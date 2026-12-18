@@ -8,6 +8,7 @@ Explicit int constructors mark mutable loop variables in Warp kernels.
 Index 0 and two extra work slots are outside the physical state.
 """
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -564,7 +565,7 @@ def route_wave_columns(*, previous, depth, infiltration_flux, conductivity, area
     budget = wp.empty(count, dtype=wp.vec4d, device=device)
     fields = [wp.array(data=values, dtype=wp.float64, device=device)
               for values in (depths, seepage, vertical_k, areas)]
-    wp.launch(kernel=_route_columns, dim=count, device=device,
+    _launch_kernel(kernel=_route_columns, dim=count, device=device,
               inputs=[column, counts, *fields, previous_storage, dt, trailing, capacity, budget])
     counts_host = counts.numpy()
     if np.any(counts_host < 1):

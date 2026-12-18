@@ -51,7 +51,9 @@ def create_solver(
     device
         Warp device string, e.g. ``'cuda:0'``.
     backend
-        Select ``'rust'`` explicitly for the optional layered FP64 CPU solver.
+        Use ``'rust'`` for the standalone layered FP64 solver or a 2D or
+        legacy CPU solve. Use ``'rust-dev'`` to retain the full dev API
+        and execute its numerical kernels with Rust, including layered NPF.
     **kwargs
         Extra arguments forwarded to the solver constructor. For 3D, supply
         ``nz`` and ``dz`` here.
@@ -61,13 +63,17 @@ def create_solver(
     WarpDarcySolver or WarpDarcySolver3D
         A solver instance exposing ``build_*`` and ``solve`` methods.
     """
-    if backend == "rust":
-        if dim != 3 or device != "cpu":
-            raise ValueError("Rust requires dim=3 and device='cpu'")
+    if backend not in ("warp", "rust", "rust-dev"):
+        raise ValueError("Unknown solver backend")
+    if backend != "warp" and str(device) != "cpu":
+        raise ValueError("Rust requires device='cpu'")
+    if (backend == "rust" and dim == 3 and solver == "kcycle"
+            and kwargs.get("formulation", "mf6_6_6_2_npf") == "mf6_6_6_2_npf"
+            and kwargs.get("implementation", "fast") == "fast"):
         from .solvers.rust_cpu import RustDarcySolver3D
         return RustDarcySolver3D(nx=nx, ny=ny, dx=dx, dy=dy, device=device, solver=solver, **kwargs)
-    if backend != "warp":
-        raise ValueError("Unknown solver backend")
+    from ._rust.dispatch import cpu_class
+
     if dim == 3:
         solver_norm = str(solver).strip().lower()
         if solver_norm not in {"kcycle", "chebyshev"}:
@@ -78,7 +84,8 @@ def create_solver(
 
         from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
 
-        return WarpDarcySolver3D(
+        cls = WarpDarcySolver3D if backend == "warp" else cpu_class(WarpDarcySolver3D)
+        return cls(
             nx=nx, ny=ny, dx=dx, dy=dy, device=device, solver=solver_norm, **kwargs
         )
     if dim != 2:
@@ -116,7 +123,8 @@ def create_solver(
     else:
         solver_type = "kcycle"
 
-    return WarpDarcySolver(
+    cls = WarpDarcySolver if backend == "warp" else cpu_class(WarpDarcySolver)
+    return cls(
         nx=nx,
         ny=ny,
         dx=dx,

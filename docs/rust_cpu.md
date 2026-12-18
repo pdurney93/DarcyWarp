@@ -1,9 +1,110 @@
 # Rust CPU solver
 
-Use this fork to run structured, layered FP64 groundwater and coupled
-hydrology models on a CPU. The default backend remains Warp. The
-[original plan](rust_cpu_plan.md) describes the target and the
-[run records](../benchmark_results/rust_cpu/) give the measured limits.
+## Run a dev workflow on the CPU
+
+The development API can compile DarcyWarp numerical kernels to Rust. It uses
+the same input files, package interactions, time stepping, acceptance tests
+and returned models as the dev branch. Start in a Python environment with
+the repository installed and a stable Rust compiler on `PATH`. For example,
+from the repository root on Linux, with Rust 1.77 or later and a system linker
+installed, run
+
+```bash
+python -m pip install -e '.[test]'
+DARCY_FLOAT=float64 DARCYWARP_CPU_BACKEND=rust python your_model.py
+```
+
+Pass `device="cpu"` in your model. Set both environment variables before
+importing DarcyWarp. The environment switch routes DarcyWarp's CPU kernel
+submissions through Rust, including submissions by the imported model drivers.
+Existing NumPy reference implementations keep their explicit selection.
+The default device on some model classes is CUDA. The Rust option leaves
+GPU launches on Warp.
+
+To confine the change to a workflow in one Python context, enter the scope
+before constructing the solver. Keep it active through any generator
+iteration, accepted water replay, adjoints and checkpoint operations.
+
+```python
+from DARCY_WARP_PACKAGE import rust_cpu, run_sfr2
+from DARCY_WARP_PACKAGE.mf6_import import run_mf6_model
+
+with rust_cpu() as submissions:
+    run_mf6_model("model", "results", device="cpu", precision="float64")
+    for step in run_sfr2("legacy/case.nam", device="cpu"):
+        print(step.head.shape)
+print(submissions.most_common(5))
+```
+
+These two driver calls illustrate independent inputs. Use the one that
+matches the model. The counter records kernel submissions, including
+commands prepared for replay. A cached graph can execute a recorded
+command many times. Use a fresh model when switching execution modes
+because a captured graph retains its original function pointers.
+
+| Entry point | CPU execution |
+| --- | --- |
+| `with rust_cpu():` or `DARCYWARP_CPU_BACKEND=rust` | Run existing dev API calls and import workflows with Rust kernels. Explicit NumPy references stay on NumPy. |
+| `create_solver(dim=2, backend="rust", device="cpu", ...)` | Dev 2D API including PCG, K-cycle, Picard, semismooth Newton and FAS |
+| `create_solver(dim=3, backend="rust-dev", device="cpu", ...)` | Dev 3D API including Cartesian and layered flow, package updates, water receipts and full dev stream routing. Supply `nz` and `dz`. For layered NPF pass `implementation="fast", formulation="mf6_6_6_2_npf"`. |
+| `TransportSolver`, `TransientTransportSolver`, `CoupledTransportSolver`, `ParticleTracker`, `ChannelParticleTracker`, `RandomWalkTransportSolver` | Pass `backend="rust", device="cpu"` to use their Rust kernels. The default in these constructors is NumPy. |
+| `create_solver(dim=3, backend="rust", device="cpu", ...)` | Preserves the dedicated multithreaded layered FP64 extension by default. Explicit legacy, classic or Chebyshev selection uses the dev API. |
+| `dw-core` in Cargo | Standalone layered FP64, calibration and integrated hydrology APIs described below |
+
+The hydraulic linearization inherits its model’s Rust selection. For a mixed
+workflow, the process or context switch also covers components created
+separately from a model, such as a local solver or heat transport. The [coupled tests](../rust/tests/test_dev.py)
+show constructor arguments, analytical head checks and accepted fluxes.
+
+### What is compiled
+
+The [compiler](../DARCY_WARP_PACKAGE/_rust/lower.py) uses the resolved
+annotations and syntax trees of the package's existing kernel definitions.
+It emits ordinary Rust functions, loops and arithmetic for those equations.
+The [runtime](../DARCY_WARP_PACKAGE/_rust/runtime.py) calls `rustc` on
+first use and reuses the compiled libraries. Source and binaries are
+stored in `dw-rust` under the configured Warp kernel cache. The cache key
+includes generated source, compiler version, target and compiler options.
+Use a private writable kernel cache. Only install trusted model code.
+Separate cold compilation from warm solver measurements.
+
+The CPU engine handles strided Warp arrays and checks layout at compile
+time and indices at run time. A captured CPU iteration replays the Rust
+function through Warp's CPU command stream. Scatter operations and reductions
+run in serial lane order. The [transpose implementation](../DARCY_WARP_PACKAGE/_rust/reverse.rs)
+differentiates one local FP64 stencil at a time for the explicit dev
+tangent maps. It accumulates repeated inputs and propagates seeds without
+writing the primal arrays. Existing numerical acceptance and mass-balance
+criteria apply unchanged.
+
+Python still coordinates input, validation, model assembly, iteration and
+output. This execution mode needs the pinned Warp 1.17.0 array, type and
+graph APIs. It retains external library operations, including third-party
+linear algebra and array utilities. It does not support arbitrary user
+kernels, generic Warp Tape differentiation or exporting Rust CPU graphs.
+An unsupported DarcyWarp kernel raises an error. There is no retry of that
+kernel using Warp. The generated kernels are serial. The parallelism and
+timings below apply to the dedicated FP64 solver.
+
+### Verify the development API
+
+```bash
+bash rust/check-dev.sh -m 'not regional_parity'
+bash rust/check-dev.sh -m regional_parity
+```
+
+The [inventory check](../rust/check_kernels.py) asks rustc to type-check
+each discovered kernel in FP32 and FP64 configurations with representative
+overloads. The numerical tests separately exercise actual specializations,
+budgets, head errors, replay and derivatives. The regional suite uses
+MF6 6.6.2 on `PATH` and writes multi-gigabyte reference data under
+`DARCY_WARP_PACKAGE/data/working_tests/`. CUDA-specific assertions require
+a separate GPU run. See the [verification record](rust_dev_validation.md).
+
+## Dedicated FP64 extension and standalone library
+
+The [original plan](rust_cpu_plan.md) and [run records](../benchmark_results/rust_cpu/)
+describe the optimized layered implementation.
 
 ## CPU threads
 
@@ -261,9 +362,9 @@ a snapshot per observed interval through the final observation. Use paired
 ensembles for these feedback paths, discrete irrigation triggers, quotas,
 wetting transitions and other unqualified land controls.
 
-## Coverage limits
+## Standalone library coverage limits
 
-The Rust entry point supports the fast layered `mf6_6_6_2_npf` formulation.
+The dedicated layered entry point supports the fast layered `mf6_6_6_2_npf` formulation.
 It handles confined and convertible cells, anisotropy, nonuniform widths,
 inactive and pass-through cells, HFB, fixed and general heads, wells,
 drains, rivers, segmented EVT and acyclic stream routing. Streams require
@@ -271,9 +372,8 @@ active reaches without diversions, prescribed stages or in-channel evaporation.
 The reach solve uses a bracketed implicit root. Inputs without a feasible
 nonnegative outflow fail. Gradients are local to the selected physical branches.
 
-Transport, heat, particle tracking, legacy formulations, local refinements,
-the dedicated 2D API and CUDA remain on their existing backends. The
-optional extension and the independent Rust library target the numerical CPU
-work in the plan. This branch retains Python for the public DarcyWarp API.
+For the dedicated 2D API, legacy formulations, complex stream networks,
+refinement, transport, heat and particle tracking, use the dev workflow
+above. The standalone library has a smaller API.
 See the [validation commands and limits](../benchmark_results/rust_cpu/README.md)
 before using the results in a calibration.

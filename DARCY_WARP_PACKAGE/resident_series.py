@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Device-resident confined pumping periods with upwind solute and sensible heat."""
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from dataclasses import dataclass
 
 import numpy as np
@@ -150,7 +151,7 @@ def _advance(eq, lanes, blocks, partial, stats):
 
     def flux(rebuild):
         if a.flow.size:
-            wp.launch(
+            _launch_kernel(
                 _transfer,
                 dim=a.flow.size,
                 device=eq.device,
@@ -168,7 +169,7 @@ def _advance(eq, lanes, blocks, partial, stats):
             )
 
     flux(1)
-    wp.launch(
+    _launch_kernel(
         _balance,
         dim=a.rhs.size,
         device=eq.device,
@@ -178,11 +179,11 @@ def _advance(eq, lanes, blocks, partial, stats):
     result = eq.gmres.solve_zero(a.rhs, eq._apply, eq._precondition, 1.0e-12, 1.0e-24, 2000)
     if not result.converged:
         raise RuntimeError("Pumping series scalar solve failed")
-    wp.launch(
+    _launch_kernel(
         _commit, dim=a.rhs.size, device=eq.device, inputs=[a.head, a.rows[0], eq.gmres.solution]
     )
     flux(0)
-    wp.launch(
+    _launch_kernel(
         _check,
         dim=lanes * blocks,
         block_dim=lanes,
@@ -199,7 +200,7 @@ def _advance(eq, lanes, blocks, partial, stats):
             lanes,
         ],
     )
-    wp.launch(
+    _launch_kernel(
         _reduce,
         dim=6 * lanes,
         block_dim=lanes,
@@ -333,7 +334,7 @@ def solve_series(
                     for sign in [1.0, -1.0]
                 ]
             )
-            wp.launch(
+            _launch_kernel(
                 _set_wells,
                 dim=len(unique),
                 device=device,
@@ -344,7 +345,7 @@ def solve_series(
         if not model._anchored(model._labels, grounded):
             raise ValueError("Ungrounded pumping period")
         step.prepare_boundaries(ghb, (empty,) * 4, (empty,) * 3)
-        wp.launch(
+        _launch_kernel(
             _period,
             dim=a.rhs.size,
             device=device,
@@ -354,7 +355,7 @@ def solve_series(
         if head is not a.head:
             wp.copy(dest=a.head, src=head)
         invalid.zero_()
-        wp.launch(
+        _launch_kernel(
             _couple,
             dim=n,
             device=device,
@@ -378,19 +379,19 @@ def solve_series(
                 invalid,
             ],
         )
-        wp.launch(
+        _launch_kernel(
             _reduce, dim=lanes, block_dim=lanes, device=device, inputs=[error, n, lanes, stats]
         )
         residual = np.sqrt(float(stats.numpy()[0]))
         if invalid.numpy()[0] or not np.isfinite(residual) or residual > atol:
             raise RuntimeError("Pumping series water balance or starting volume failed")
         if a.flow.size:
-            wp.launch(_rates, dim=a.flow.size, device=device, inputs=[a.flow, unit, c.water])
+            _launch_kernel(_rates, dim=a.flow.size, device=device, inputs=[a.flow, unit, c.water])
         mass = _advance(c, lanes, blocks, partial, stats) * unit * dt
         heat = _advance(t, lanes, blocks, partial, stats) * cw
         balance.append((residual, mass, heat))
         if len(cells):
-            wp.launch(
+            _launch_kernel(
                 _sample,
                 dim=len(cells),
                 device=device,

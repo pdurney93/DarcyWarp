@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from DARCY_WARP_PACKAGE._rust.dispatch import transport_class
 import math
 from dataclasses import replace
 
@@ -53,7 +54,7 @@ class RandomWalkTransportSolver:
     Dynamics have finite-step error; timestep refinement remains necessary.
 
     :param grid: Physical structured or layer-following particle geometry, copied on construction.
-    :param backend: ``numpy`` or ``warp``.
+    :param backend: ``numpy``, ``warp`` or ``rust``.
     :param device: Warp device; NumPy requires ``cpu``.
     :param maximum_time_step: Positive finite upper stochastic timestep, seconds.
     :param diffusion_cfl: Maximum diffusive RMS step divided by smallest cell width.
@@ -115,10 +116,10 @@ class RandomWalkTransportSolver:
         )
         self._physical_lower = self._geometry._lower.copy()
         self._physical_width = self._geometry._width.copy()
-        if backend not in ("numpy", "warp") or (
-            backend == "numpy" and str(device) != "cpu"
+        if backend not in ("numpy", "warp", "rust") or (
+            backend in ("numpy", "rust") and str(device) != "cpu"
         ):
-            raise ValueError("Choose numpy/cpu or an available Warp device.")
+            raise ValueError("Choose numpy or rust on CPU, or warp on an available device.")
         for name, value in (
             ("maximum_time_step", maximum_time_step),
             ("diffusion_cfl", diffusion_cfl),
@@ -163,7 +164,7 @@ class RandomWalkTransportSolver:
         else:
             from .warp_backend import WarpRandomWalkBackend
 
-            self._backend = WarpRandomWalkBackend(
+            self._backend = transport_class(WarpRandomWalkBackend, backend, device)(
                 self._logical_grid, device=device, use_cuda_graphs=use_cuda_graphs
             )
         self._identity = object()

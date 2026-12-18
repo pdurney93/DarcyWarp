@@ -22,6 +22,7 @@ scalar reductions needed for norms (D2H).  There are no host-side per-cell loops
 
 from __future__ import annotations
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from dataclasses import dataclass
 from typing import Any
 
@@ -226,7 +227,7 @@ class NonlinearOperator2D:
         coefficients back to host when required.
         """
         self._stage_head(head)
-        wp.launch(
+        _launch_kernel(
             kernel=_k.nl_flow_transmissivity_kernel,
             dim=self._dim,
             inputs=[
@@ -263,7 +264,7 @@ class NonlinearOperator2D:
             self.streams.evaluate(head=head)
             streams = self.streams.rows
         self._zero_reduction_bufs()
-        wp.launch(
+        _launch_kernel(
             kernel=_k.nl_residual_kernel,
             dim=self._dim,
             inputs=[
@@ -298,7 +299,7 @@ class NonlinearOperator2D:
         """
         Jv_wp = self._Jv_wp if out is None else out
         streams = self._uncoupled_rows if self.streams is None else self.streams.rows
-        wp.launch(
+        _launch_kernel(
             kernel=_k.nl_jacobian_vector_kernel,
             dim=self._dim,
             inputs=[
@@ -316,7 +317,7 @@ class NonlinearOperator2D:
 
     def freeze_picard_device(self, head: Any) -> tuple[Any, Any]:
         """Refresh and return device ``(T, storage_diag)`` Picard coefficients."""
-        wp.launch(
+        _launch_kernel(
             kernel=_k.nl_picard_freeze_kernel,
             dim=self._dim,
             inputs=[
@@ -330,7 +331,7 @@ class NonlinearOperator2D:
             device=self._device,
         )
         if self.streams is not None:
-            wp.launch(kernel=_k.add_stream_diagonal, dim=self._dim,
+            _launch_kernel(kernel=_k.add_stream_diagonal, dim=self._dim,
                       inputs=[self._pic_diag_wp, self.streams.rows, self._nx], device=self._device)
         return self._pic_T_wp, self._pic_diag_wp
 
@@ -463,7 +464,7 @@ class NonlinearOperator2D:
         """
         sat_wp = self._sat_flow_wp if out is None else out
         self._stage_head(head)
-        wp.launch(
+        _launch_kernel(
             kernel=_k.nl_flow_transmissivity_kernel,
             dim=self._dim,
             inputs=[
@@ -485,7 +486,7 @@ class NonlinearOperator2D:
         :mod:`physics.storage_2d`; the ``min_sat`` flow floor is not introduced.
         """
         self._stage_head(head)
-        wp.launch(
+        _launch_kernel(
             kernel=_k.nl_exact_storage_kernel,
             dim=self._dim,
             inputs=[
@@ -514,7 +515,7 @@ class NonlinearOperator2D:
         compatibility/diagnostic bridge, not a hot solver primitive.
         """
         self._stage_head(head)
-        wp.launch(
+        _launch_kernel(
             kernel=_k.nl_picard_freeze_kernel,
             dim=self._dim,
             inputs=[

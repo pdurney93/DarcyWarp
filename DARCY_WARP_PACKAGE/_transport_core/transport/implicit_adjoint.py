@@ -8,6 +8,7 @@ face dispersion stencil. FGMRES convergence is checked in both directions.
 
 from __future__ import annotations
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from .warp_backend import _face_flux, wp
 from .warp_transient import _transient_action, _transient_precondition
 
@@ -84,9 +85,9 @@ class ImplicitAction:
         self.info = {}
 
     def _apply(self, values, output):
-        wp.launch(_face_flux, dim=self.n_faces, device=self.device,
+        _launch_kernel(_face_flux, dim=self.n_faces, device=self.device,
                   inputs=[values, *self.matrix_args], outputs=[self.flux])
-        wp.launch(_transient_action, dim=self.size, device=self.device,
+        _launch_kernel(_transient_action, dim=self.size, device=self.device,
                   inputs=[values, self.active, self.retained, self.faces, self.water,
                           self.extraction, self.flux, self.dt], outputs=[output])
 
@@ -95,17 +96,17 @@ class ImplicitAction:
         self.flux.zero_()
         # Both kernels are linear in concentration. Supply zero primal input
         # for reverse mode. The face cotangent is assembled by the first call.
-        wp.launch(_transient_action, dim=self.size, device=self.device,
+        _launch_kernel(_transient_action, dim=self.size, device=self.device,
                   inputs=[self.zero, self.active, self.retained, self.faces, self.water,
                           self.extraction, self.zero_flux, self.dt], outputs=[self.zero], adjoint=True,
                   adj_inputs=[output, None, None, None, None, None, self.flux, None],
                   adj_outputs=[values])
-        wp.launch(_face_flux, dim=self.n_faces, device=self.device,
+        _launch_kernel(_face_flux, dim=self.n_faces, device=self.device,
                   inputs=[self.zero, *self.matrix_args], outputs=[self.zero_flux], adjoint=True,
                   adj_inputs=[output] + [None] * len(self.matrix_args), adj_outputs=[self.flux])
 
     def _precondition(self, values, output):
-        wp.launch(_transient_precondition, dim=self.size, device=self.device,
+        _launch_kernel(_transient_precondition, dim=self.size, device=self.device,
                   inputs=[values, self.active, self.retained, self.water, self.diagonal, self.dt],
                   outputs=[output])
 

@@ -20,6 +20,8 @@ reductions, avoiding global atomic accumulation and its order-dependent error.
 
 from __future__ import annotations
 
+from DARCY_WARP_PACKAGE._rust.dispatch import capture_launch as _replay_graph
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from typing import Any
 
 import numpy as np
@@ -628,7 +630,7 @@ class WarpTransportBackend:
             self._sample_output = wp.empty(
                 requested.size, dtype=self.wp_dtype, device=self._device
             )
-        wp.launch(
+        _launch_kernel(
             _sample,
             dim=requested.size,
             inputs=[self.accepted, self._sample_indices, self._sample_output],
@@ -638,7 +640,7 @@ class WarpTransportBackend:
 
     def _launch_flux(self, concentration: Any, *, muscl: bool, affine: bool) -> None:
         if muscl:
-            wp.launch(
+            _launch_kernel(
                 _slopes,
                 dim=(self.size, 3),
                 inputs=[
@@ -651,7 +653,7 @@ class WarpTransportBackend:
                 ],
                 device=self._device,
             )
-        wp.launch(
+        _launch_kernel(
             _face_flux,
             dim=self.n_faces,
             inputs=[
@@ -677,7 +679,7 @@ class WarpTransportBackend:
     def _launch_budget(
         self, concentration: Any, *, weight: float, limited: bool
     ) -> None:
-        wp.launch(
+        _launch_kernel(
             _cell_budget,
             dim=self._cell_blocks,
             inputs=[
@@ -695,7 +697,7 @@ class WarpTransportBackend:
             ],
             device=self._device,
         )
-        wp.launch(
+        _launch_kernel(
             _boundary_budget,
             dim=self._face_blocks,
             inputs=[
@@ -715,7 +717,7 @@ class WarpTransportBackend:
 
     def _launch_euler(self, source: Any, output: Any, *, muscl: bool) -> None:
         self._launch_flux(source, muscl=muscl, affine=True)
-        wp.launch(
+        _launch_kernel(
             _donor_factors,
             dim=self.size,
             inputs=[
@@ -732,7 +734,7 @@ class WarpTransportBackend:
             ],
             device=self._device,
         )
-        wp.launch(
+        _launch_kernel(
             _scale_faces,
             dim=self.n_faces,
             inputs=[
@@ -746,7 +748,7 @@ class WarpTransportBackend:
             device=self._device,
         )
         self._launch_budget(source, weight=0.5, limited=True)
-        wp.launch(
+        _launch_kernel(
             _euler_update,
             dim=self.size,
             inputs=[
@@ -765,7 +767,7 @@ class WarpTransportBackend:
         )
 
     def _launch_state_statistics(self) -> None:
-        wp.launch(
+        _launch_kernel(
             _state_statistics,
             dim=self._cell_blocks,
             inputs=[
@@ -783,7 +785,7 @@ class WarpTransportBackend:
         count = self._statistic_rows
         while count > 1:
             next_count = (count + _BUDGET_CHUNK - 1) // _BUDGET_CHUNK
-            wp.launch(
+            _launch_kernel(
                 _reduce_statistics,
                 dim=(next_count, 11),
                 inputs=[source, count, destination],
@@ -791,7 +793,7 @@ class WarpTransportBackend:
             )
             source, destination = destination, source
             count = next_count
-        wp.launch(
+        _launch_kernel(
             _copy_statistics,
             dim=11,
             inputs=[source, self.statistics],
@@ -799,7 +801,7 @@ class WarpTransportBackend:
         )
 
     def _reset_statistics(self) -> None:
-        wp.launch(
+        _launch_kernel(
             _reset_statistics,
             dim=(self._statistic_rows, 11),
             inputs=[self._partials_a],
@@ -810,7 +812,7 @@ class WarpTransportBackend:
         self._reset_statistics()
         self._launch_euler(self.accepted, self.stage_one, muscl=advection == "muscl")
         self._launch_euler(self.stage_one, self.stage_two, muscl=advection == "muscl")
-        wp.launch(
+        _launch_kernel(
             _blend,
             dim=self.size,
             inputs=[self.accepted, self.stage_two, self.candidate],
@@ -842,11 +844,11 @@ class WarpTransportBackend:
                 self._graphs[advection] = False
                 self._enqueue_ssprk2(advection)
                 return
-        wp.capture_launch(graph)
+        _replay_graph(graph)
 
     def _apply_implicit(self, values: Any, output: Any) -> None:
         self._launch_flux(values, muscl=False, affine=False)
-        wp.launch(
+        _launch_kernel(
             _implicit_action,
             dim=self.size,
             inputs=[
@@ -863,7 +865,7 @@ class WarpTransportBackend:
         )
 
     def _apply_preconditioner(self, values: Any, output: Any) -> None:
-        wp.launch(
+        _launch_kernel(
             _precondition,
             dim=self.size,
             inputs=[
@@ -894,7 +896,7 @@ class WarpTransportBackend:
                 restart=restart,
             )
         self._launch_flux(self.zero, muscl=False, affine=True)
-        wp.launch(
+        _launch_kernel(
             _implicit_rhs,
             dim=self.size,
             inputs=[

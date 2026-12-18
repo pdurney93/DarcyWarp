@@ -17,12 +17,17 @@ ensemble benchmarks.
 
 **Rust CPU backend** · [Install, run and verify](docs/rust_cpu.md) · [Benchmark records](benchmark_results/rust_cpu/)
 
-This fork adds an opt-in FP64 Rust solver for layered groundwater, stream
-routing and adjoint calibration. Rust builds the grid, boundary stresses,
-terrain and recharge maps and runs the coupled runoff, soil, irrigation
-and groundwater calculations. Existing Warp and
-CUDA calls keep their defaults. The [five-cell example](rust/dw-core/examples/five_cells.rs)
-runs directly with Cargo.
+Use `DARCYWARP_CPU_BACKEND=rust` and `device="cpu"` for the full development
+workflow. DarcyWarp compiles its numerical kernels to Rust on first use,
+including 2D and 3D flow, channel routing, UZF1 and LAK3, local refinement,
+heat, transport, particles and adjoints. The Python API, Warp arrays and
+CPU graph runtime are still required. The [CPU guide](docs/rust_cpu.md)
+covers per-model selection and validation.
+
+The standalone [Rust library](rust/dw-core) provides the dedicated FP64
+layered solver, calibration and integrated hydrology with optional Rayon
+parallelism. The [five-cell example](rust/dw-core/examples/five_cells.rs)
+runs directly with Cargo. Default Warp and CUDA execution is unchanged.
 
 The experimental [integrated hydrology driver](docs/integrated_hydrology.md)
 routes surface runoff and run-on, computes irrigation from soil moisture,

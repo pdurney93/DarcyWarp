@@ -5,6 +5,8 @@
 # readbacks, shortened final restart blocks, and bounds-safe buffer handling.
 # Third-party attribution and licence: ../../THIRD_PARTY_NOTICES.md and
 # ../../third_party_licenses/NVIDIA-Warp-Apache-2.0.txt.
+from DARCY_WARP_PACKAGE._rust.dispatch import capture_launch as _replay_graph
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 import math
 
 import warp as wp
@@ -130,21 +132,21 @@ class TerrainGMRES3D(GMRES):
 
             # update x
             if M is None or is_left_preconditioner:
-                wp.launch(
+                _launch_kernel(
                     _gmres_update_x_kernel,
                     dim=x.shape,
                     device=device,
                     inputs=[iterations, scalar_dtype(1.0), y, V, x, batch_offsets, dofs_per_entry],
                 )
             else:
-                wp.launch(
+                _launch_kernel(
                     _gmres_update_x_kernel,
                     dim=x.shape,
                     device=device,
                     inputs=[iterations, scalar_dtype(0.0), y, V, w, batch_offsets, dofs_per_entry],
                 )
                 M.matvec(w, r, r, alpha=1, beta=0)
-                wp.launch(
+                _launch_kernel(
                     _gmres_add_active_entries_kernel,
                     dim=x.shape,
                     device=device,
@@ -190,7 +192,7 @@ class TerrainGMRES3D(GMRES):
                         do_cycle(cycle_size)
                     self._cycle_graph = capture.graph
                     self.graph_captures += 1
-                wp.capture_launch(self._cycle_graph)
+                _replay_graph(self._cycle_graph)
                 self.graph_replays += 1
             else:
                 do_cycle(iterations)

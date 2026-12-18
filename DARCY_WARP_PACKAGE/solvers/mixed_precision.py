@@ -40,6 +40,7 @@ the model is built under ``DARCY_FLOAT=float32``.
 
 from __future__ import annotations
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 import warnings
 from typing import Any
 
@@ -398,7 +399,7 @@ class MixedPrecisionDefectCorrectionSession:
     def _true_residual(self) -> float:
         """Recompute r64 from h64; return the FP64 sum of squared residuals."""
         self.rTr_buf.fill_(0.0)
-        wp.launch(
+        _launch_kernel(
             kernel=_mp_residual_f64_kernel,
             dim=(self.ny, self.nx),
             inputs=[
@@ -422,7 +423,7 @@ class MixedPrecisionDefectCorrectionSession:
         """One configurable block of FP32 K-cycles on the correction equation."""
         model = self.model
 
-        wp.launch(
+        _launch_kernel(
             kernel=_mp_cast_r64_to_r32_kernel,
             dim=(self.ny, self.nx),
             inputs=[self.r64, self.r32, self.nx, self.ny],
@@ -470,7 +471,7 @@ class MixedPrecisionDefectCorrectionSession:
         """h64 += delta32 (FP64); returns (dh_max, dh_rms)."""
         self.dh_max_buf.fill_(0.0)
         self.dh_sq_buf.fill_(0.0)
-        wp.launch(
+        _launch_kernel(
             kernel=_mp_accumulate_kernel,
             dim=(self.ny, self.nx),
             inputs=[

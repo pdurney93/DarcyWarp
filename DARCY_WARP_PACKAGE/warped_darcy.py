@@ -1,4 +1,5 @@
 from __future__ import annotations
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 import warp as wp
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
@@ -5864,7 +5865,7 @@ class WarpDarcySolver(NativeTransportMethods):
         if storage_diag_wp is None:
             # Steady no-storage path: no storage array to read, so use the
             # no-storage kernel variant and skip allocating a throwaway zero.
-            wp.launch(
+            _launch_kernel(
                 build_diag_preconditioner_no_storage_kernel,
                 dim=(int(ny), int(nx)),
                 inputs=[
@@ -5881,7 +5882,7 @@ class WarpDarcySolver(NativeTransportMethods):
                 device=self.device_str,
             )
         else:
-            wp.launch(
+            _launch_kernel(
                 build_diag_preconditioner_kernel,
                 dim=(int(ny), int(nx)),
                 inputs=[
@@ -5928,7 +5929,7 @@ class WarpDarcySolver(NativeTransportMethods):
             if getattr(fine, "storage_diag_wp", None) is None or getattr(coarse, "storage_diag_wp", None) is None:
                 raise RuntimeError("transient device hierarchy is missing storage diagonal buffers")
 
-            wp.launch(
+            _launch_kernel(
                 kernel=coarsen_transient_operator_level_kernel,
                 dim=(int(coarse.ny), int(coarse.nx)),
                 inputs=[
@@ -6079,7 +6080,7 @@ class WarpDarcySolver(NativeTransportMethods):
         if b_out_wp is None or tuple(b_out_wp.shape) != (ny, nx):
             raise RuntimeError("RHS destination buffer has wrong shape or is missing.")
 
-        wp.launch(
+        _launch_kernel(
             kernel=build_rhs_kernel,
             dim=(ny, nx),
             inputs=[
@@ -7308,7 +7309,7 @@ class WarpDarcySolver(NativeTransportMethods):
             self.R_field_host[np.asarray(self.active_host, dtype=np.int32) == 0] = NP_FLOAT(0.0)
         if self.wel_depth_rate_host is not None:
             self.R_field_host += self.wel_depth_rate_host
-        wp.launch(
+        _launch_kernel(
             kernel=fill_uniform_recharge_kernel,
             dim=(int(self.ny), int(self.nx)),
             inputs=[
@@ -7321,7 +7322,7 @@ class WarpDarcySolver(NativeTransportMethods):
             device=self.device_str,
         )
         if self.wel_depth_wp is not None:
-            wp.launch(
+            _launch_kernel(
                 kernel=add_well_depth_rates_kernel,
                 dim=(int(self.ny), int(self.nx)),
                 inputs=[self.wel_depth_wp, self.R_wp],

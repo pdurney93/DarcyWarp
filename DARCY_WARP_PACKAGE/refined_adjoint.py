@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Discrete vector-Jacobian products on an accepted layered grid."""
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from dataclasses import dataclass
 
 import numpy as np
@@ -37,10 +38,10 @@ def _transpose_solve(matrix, objective, device):
     inv = upload(1.0 / diag)
 
     def product(x, y):
-        wp.launch(_product, dim=n, inputs=[rows, x, y], device=device)
+        _launch_kernel(_product, dim=n, inputs=[rows, x, y], device=device)
 
     def scale(x, y):
-        wp.launch(_scale, dim=n, inputs=[inv, x, y], device=device)
+        _launch_kernel(_scale, dim=n, inputs=[inv, x, y], device=device)
 
     solver = HeatGMRES(size=n, device=device, restart=min(n, 36), use_graph=True)
     result = solver.solve_zero(upload(objective), product, scale, 1.0e-11, 1.0e-24, 5000)

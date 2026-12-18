@@ -4,6 +4,7 @@
 Only corrections live on the reduced grid. Physical state, CHD fluxes, boundary
 packages, storage, observations and independent acceptance retain DIS indexing.
 """
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from dataclasses import dataclass
 from time import perf_counter
 
@@ -229,40 +230,40 @@ class PackedHierarchy:
         for depth, level in enumerate(self.levels):
             level.weights.zero_()
             if not depth:
-                wp.launch(_fine, dim=level.n, device=self.device,
+                _launch_kernel(_fine, dim=level.n, device=self.device,
                           inputs=[self.rows, self.slots, w.left, w.right, w.c0, restraint,
                                   level.adj, level.weights, level.anchor])
             else:
                 level.anchor.zero_()
                 child = self.levels[depth-1]
-                wp.launch(_aggregate, dim=child.n, device=self.device,
+                _launch_kernel(_aggregate, dim=child.n, device=self.device,
                           inputs=[child.parent, child.adj, child.weights, child.anchor,
                                   level.weights, level.anchor])
-            wp.launch(_finish_coefficients, dim=level.n, device=self.device,
+            _launch_kernel(_finish_coefficients, dim=level.n, device=self.device,
                       inputs=[level.adj, level.weights, level.anchor, level.diag, level.inv, self.invalid])
         self.invalid_count = int(self.invalid.numpy()[0])
         self.value_refresh_count += 1
 
     def _smooth(self, level, ids):
         if ids.size:
-            wp.launch(_relax, dim=ids.size, device=self.device, record_tape=False,
+            _launch_kernel(_relax, dim=ids.size, device=self.device, record_tape=False,
                       inputs=[level.x, level.adj, level.weights, level.inv, level.b, ids])
 
     def _cycle(self, depth):
         level = self.levels[depth]
         if level.red.size:
-            wp.launch(_start, dim=level.red.size, device=self.device, record_tape=False,
+            _launch_kernel(_start, dim=level.red.size, device=self.device, record_tape=False,
                       inputs=[level.x, level.inv, level.b, level.red])
         self._smooth(level, level.black)
         if level.parent is not None:
             coarse = self.levels[depth+1]
             coarse.b.zero_()
             if level.red.size:
-                wp.launch(_restrict, dim=level.red.size, device=self.device, record_tape=False,
+                _launch_kernel(_restrict, dim=level.red.size, device=self.device, record_tape=False,
                           inputs=[level.x, level.adj, level.weights, level.diag, level.b,
                                   level.red, level.parent, coarse.b])
             self._cycle(depth+1)
-            wp.launch(_prolong, dim=level.n, device=self.device, record_tape=False,
+            _launch_kernel(_prolong, dim=level.n, device=self.device, record_tape=False,
                       inputs=[level.x, level.parent, coarse.x, self.coarse_gain])
             self._smooth(level, level.black)
         else:
@@ -274,7 +275,7 @@ class PackedHierarchy:
 
     def enqueue_apply(self, *, vector, out, diagonal, free, rows, slots):
         level = self.levels[0]
-        wp.launch(_unscale, dim=level.n, device=self.device, record_tape=False,
+        _launch_kernel(_unscale, dim=level.n, device=self.device, record_tape=False,
                   inputs=[vector, self.rows, diagonal, level.b])
         self._cycle(0)
         wp.copy(dest=out, src=level.x)
@@ -372,7 +373,7 @@ class PackedCG:
         while True:
             if used or reason == "nonpositive_curvature":
                 owner.compact_matvec(vector=self.x, out=self.ap, rows=mg.rows, slots=mg.slots)
-            wp.launch(_residual, dim=n, device=device, inputs=[owner.rhs, mg.rows, owner.scale,
+            _launch_kernel(_residual, dim=n, device=device, inputs=[owner.rhs, mg.rows, owner.scale,
                       self.ap, r, self.scaled, self.inverse_scale])
             error = np.sqrt(self.dot(self.scaled, self.scaled))
             history.append(dict(iterations=used, true_residual=error))
@@ -396,14 +397,14 @@ class PackedCG:
                     reason = "nonpositive_curvature"
                     break
                 beta = 0. if previous is None else rho/previous
-                wp.launch(_direction, dim=n, device=device, inputs=[self.p, z, beta])
-                wp.launch(_product, dim=n, device=device,
+                _launch_kernel(_direction, dim=n, device=device, inputs=[self.p, z, beta])
+                _launch_kernel(_product, dim=n, device=device,
                           inputs=[self.p, level.adj, level.weights, level.diag, self.ap])
                 curvature = self.dot(self.p, self.ap)
                 if not np.isfinite(curvature) or curvature <= 0.:
                     reason = "nonpositive_curvature"
                     break
-                wp.launch(_advance, dim=n, device=device, inputs=[self.x, self.p, r, self.ap,
+                _launch_kernel(_advance, dim=n, device=device, inputs=[self.x, self.p, r, self.ap,
                           self.inverse_scale, rho/curvature, self.scaled])
                 used += 1
                 previous = rho
@@ -411,7 +412,7 @@ class PackedCG:
                 if not np.isfinite(estimate) or estimate <= absolute_tolerance**2:
                     break
         owner.delta.zero_()
-        wp.launch(scatter_vector, dim=n, device=device, inputs=[self.x, owner.delta, mg.rows])
+        _launch_kernel(scatter_vector, dim=n, device=device, inputs=[self.x, owner.delta, mg.rows])
         krylov.preconditioner_seconds = pc_seconds
         krylov._finish(used=used, beta=error, absolute_tolerance=absolute_tolerance,
                        blocks=blocks, reason=reason, history=history, initial_residual=initial,

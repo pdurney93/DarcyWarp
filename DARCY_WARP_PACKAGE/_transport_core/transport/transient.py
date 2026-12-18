@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from DARCY_WARP_PACKAGE._rust.dispatch import transport_class
 from dataclasses import dataclass
 import json
 import math
@@ -111,7 +112,7 @@ class TransientTransportSolver:
 
     :param grid: Fixed orthogonal 3D geometry and geometric active mask.
     :param precision_policy: FP32/FP64 concentration with FP64 inventory/reductions.
-    :param backend: ``numpy`` or ``warp``.
+    :param backend: ``numpy``, ``warp`` or ``rust``.
     :param device: Warp device name; NumPy requires ``cpu``.
     :param method: ``ssprk2`` or ``backward_euler`` for ordinary wet steps.
     :param advection: ``muscl`` or ``upwind``; backward Euler requires upwind.
@@ -158,8 +159,8 @@ class TransientTransportSolver:
         self.precision_policy = precision_policy or PrecisionPolicy()
         if self.precision_policy.reduction_dtype != np.dtype(np.float64):
             raise ValueError("Transient transport requires FP64 inventory reductions.")
-        if backend not in ("numpy", "warp") or (backend == "numpy" and device != "cpu"):
-            raise ValueError("Choose numpy/cpu or warp with an available Warp device.")
+        if backend not in ("numpy", "warp", "rust") or (backend in ("numpy", "rust") and device != "cpu"):
+            raise ValueError("Choose numpy or rust on CPU, or warp on an available device.")
         if method not in ("ssprk2", "backward_euler") or advection not in (
             "muscl",
             "upwind",
@@ -260,7 +261,7 @@ class TransientTransportSolver:
         else:
             from .warp_transient import WarpTransientTransportBackend
 
-            backend = WarpTransientTransportBackend(
+            backend = transport_class(WarpTransientTransportBackend, self.backend_name, self.device)(
                 problem, device=self.device, use_cuda_graphs=self.use_cuda_graphs
             )
         backend.reset(initial_concentration, retained_mass=retained_mass)

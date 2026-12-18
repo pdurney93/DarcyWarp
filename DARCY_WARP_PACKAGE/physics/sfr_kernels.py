@@ -6,6 +6,9 @@ and legacy MODFLOW-2005 SFR2. See docs/SFR_PORT.md.
 """
 from __future__ import annotations
 
+from DARCY_WARP_PACKAGE._rust.dispatch import capture_launch as _replay_graph
+from DARCY_WARP_PACKAGE._rust.dispatch import preload as _preload_kernels
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 import numpy as np
 import warp as wp
 
@@ -1397,7 +1400,7 @@ class SFRRouter:
         :param timestep: Routing step duration or None for steady routing.
         :return: None.
         """
-        wp.launch(kernel=_advance_channel, dim=self.count, device=self.device,
+        _launch_kernel(kernel=_advance_channel, dim=self.count, device=self.device,
                   inputs=[self.channel, self.modes.status, self.upstream, self.outflow, timestep is not None])
         self.resident_state = state
         if self.host_router is not None:
@@ -1455,12 +1458,12 @@ class SFRRouter:
             count = offsets.size - 1
             for first in range(0, count, _ROUTING_LEVELS_PER_LAUNCH):
                 stop = min(first + _ROUTING_LEVELS_PER_LAUNCH, count)
-                wp.launch(kernel=_rectangular_levels, dim=_CUDA_WARP_SIZE, block_dim=_CUDA_WARP_SIZE,
+                _launch_kernel(kernel=_rectangular_levels, dim=_CUDA_WARP_SIZE, block_dim=_CUDA_WARP_SIZE,
                     inputs=[indices, offsets, first, stop, reuse_inlet, *self.inputs], device=self.device,
                     outputs=[self.depth, self.upstream, self.outflow, self.exchange, self.errors, self.diagnostics])
             return
         for indices, serial in self.groups if groups is None else groups:
-            wp.launch(kernel=_steady_group, dim=len(indices) // serial,
+            _launch_kernel(kernel=_steady_group, dim=len(indices) // serial,
                       inputs=[indices, serial, reuse_inlet, *self.inputs], device=self.device,
                       outputs=[self.depth, self.upstream, self.outflow, self.exchange, self.errors, self.diagnostics])
 
@@ -1468,7 +1471,7 @@ class SFRRouter:
         """Save the preceding groundwater iterate only at mapped stream cells."""
         if self.outer_heads is None:
             self.outer_heads = wp.zeros_like(self.head)
-        wp.launch(kernel=_gather_heads, dim=self.count, inputs=[head, self.mapping],
+        _launch_kernel(kernel=_gather_heads, dim=self.count, inputs=[head, self.mapping],
                   outputs=[self.outer_heads], device=self.device)
 
     def ordered_outer_state(self):
@@ -1479,14 +1482,14 @@ class SFRRouter:
         if self.outer_state is None:
             self.outer_state = wp.empty(self.count, dtype=wp.vec3d, device=endpoint.device)
             self.outer_metrics = wp.empty(3, dtype=wp.float64, device=endpoint.device)
-        wp.launch(kernel=_save_outer_state, dim=self.count, device=endpoint.device,
+        _launch_kernel(kernel=_save_outer_state, dim=self.count, device=endpoint.device,
                   inputs=[endpoint.depth, endpoint.upstream, endpoint.errors, self.outer_state])
 
     def outer_changes(self, *, timestep):
         """Read two IMS maxima and an error flag after both ordered routes."""
         endpoint = self.host_router or self
         self.outer_metrics.zero_()
-        wp.launch(kernel=_outer_changes, dim=self.count, device=endpoint.device,
+        _launch_kernel(kernel=_outer_changes, dim=self.count, device=endpoint.device,
                   inputs=[self.outer_state, endpoint.depth, endpoint.upstream, endpoint.errors,
                           endpoint.modes.status, endpoint.inputs[0], endpoint.sections, timestep, self.outer_metrics])
         stage, flow, failed = self.outer_metrics.numpy()
@@ -1516,7 +1519,7 @@ class SFRRouter:
         :param head: Flat groundwater heads on the router device.
         :return: None. Reach arrays remain on the device.
         """
-        wp.launch(kernel=_gather_heads, dim=self.count, inputs=[head, self.mapping],
+        _launch_kernel(kernel=_gather_heads, dim=self.count, inputs=[head, self.mapping],
                   outputs=[self.head], device=self.device)
         self._route_gathered()
 
@@ -1556,7 +1559,7 @@ class SFRRouter:
         rectangular = self._uses_rectangular_levels()
         layout = (rectangular, verify)
         if self.graph is None or self.graph_layout != layout:
-            wp.load_module(device=self.device, block_dim=_CUDA_WARP_SIZE if rectangular else 256)
+            _preload_kernels(module=__name__, device=self.device, block_dim=_CUDA_WARP_SIZE if rectangular else 256)
             with wp.ScopedCapture(device=self.device) as capture:
                 if verify:
                     parallel.ordered()
@@ -1564,7 +1567,7 @@ class SFRRouter:
                     self._launch()
             self.graph = capture.graph
             self.graph_layout = layout
-        wp.capture_launch(graph=self.graph)
+        _replay_graph(graph=self.graph)
 
     def assemble(self, *, head, cells, failed, slots=None, reach_tangent=None):
         """Route the network and add exchange to its coupled groundwater rows.
@@ -1577,7 +1580,7 @@ class SFRRouter:
         :return: None.
         """
         self.evaluate(head=head)
-        wp.launch(kernel=_scatter_exchange, dim=self.count, device=self.device,
+        _launch_kernel(kernel=_scatter_exchange, dim=self.count, device=self.device,
             inputs=[self.mapping, self.inputs[0], self.head, self.upstream, self.surface,
                     self.exchange, self.errors, *self.inputs[-6:], slots, cells, failed, reach_tangent])
 
@@ -1602,9 +1605,9 @@ class SFRRouter:
         self.publish_host_endpoint()
         self.audit.outgoing.zero_()
         self.audit.metrics.zero_()
-        wp.launch(kernel=_audit_connections, dim=self.count, device=self.device,
+        _launch_kernel(kernel=_audit_connections, dim=self.count, device=self.device,
                   inputs=[self.connections, self.modes, self.audit, absolute, relative])
-        wp.launch(kernel=_audit_reaches, dim=self.count, device=self.device,
+        _launch_kernel(kernel=_audit_reaches, dim=self.count, device=self.device,
                   inputs=[*self.inputs[:3], self.mapping, *self.inputs[4:], self.audit, absolute, relative])
 
     def endpoint_check(self):
@@ -1985,7 +1988,7 @@ def sample_tabular_reach(*, properties, length, head, upstream, lateral, timeste
     from DARCY_WARP_PACKAGE.physics.sfr import ReachResult, SFRConvergenceError
 
     result = wp.empty(shape=1, dtype=KinematicResult, device='cpu')
-    wp.launch(kernel=_sample_reach, dim=1, inputs=[properties, length, head, upstream, lateral,
+    _launch_kernel(kernel=_sample_reach, dim=1, inputs=[properties, length, head, upstream, lateral,
         timestep, old_in, old_out, weight, tolerance, max_iterations, max_picard], outputs=[result], device='cpu')
     depth, outflow, exchange, storage, residual, failed, courant = result.numpy()[0]
     if failed or not np.isfinite(result.numpy()).all():

@@ -3,6 +3,7 @@
 The Cartesian physical operator and independent budget remain authoritative.
 Only the linear iteration/preconditioner are shared with the NPF backend.
 """
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from dataclasses import asdict
 
 import numpy as np
@@ -58,19 +59,19 @@ class CartesianFGMRESWorkspace:
 
     def matvec(self,x,y,z,alpha,beta):
         fine=self.fine
-        wp.launch(kernel=apply_A_faces_3d_f64_kernel,dim=self.n,
+        _launch_kernel(kernel=apply_A_faces_3d_f64_kernel,dim=self.n,
             inputs=[x.reshape(shape=self.shape),*fine['faces'],fine['storage'],fine['active'],fine['bc_mask'],
                 self.product.reshape(shape=self.shape),fine['nx'],fine['ny'],fine['nz']],device=self.device)
-        wp.launch(kernel=scaled_vector,dim=self.n,
+        _launch_kernel(kernel=scaled_vector,dim=self.n,
             inputs=[self.product,self.scale,self.free,y,z,alpha,beta],device=self.device)
 
     def prepare_rhs(self):
-        wp.launch(kernel=scaled_vector,dim=self.n,
+        _launch_kernel(kernel=scaled_vector,dim=self.n,
             inputs=[self.fine['residual'].flatten(),self.scale,self.free,self.rhs,self.rhs,1.,0.],device=self.device)
 
     def update_head(self,*,free_count):
         self.updates.zero_()
-        wp.launch(kernel=add_increment,dim=self.n,
+        _launch_kernel(kernel=add_increment,dim=self.n,
             inputs=[self.fine['x'].flatten(),self.delta,self.free,self.updates,self.block_size],device=self.device)
         values=self.updates.numpy()
         return float(np.sqrt(np.sum(values[:,0])/free_count)),float(np.max(values[:,1]))

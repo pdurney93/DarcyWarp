@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Device-resident Newton trials on extruded rectangular leaf grids."""
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 import numpy as np
 import warp as wp
 
@@ -313,7 +314,7 @@ class LocalStep:
             diversion = router.connections.diversion_rates
             edges = router.connections.edge_rates
             n = router.count
-            wp.launch(
+            _launch_kernel(
                 _pack_stream,
                 dim=max(n, diversion.size, edges.size),
                 device=self.device,
@@ -373,7 +374,7 @@ class LocalStep:
 
     def evaluate(self, base, head, factor, anchored):
         linear = self.linear
-        wp.launch(
+        _launch_kernel(
             _trial,
             dim=linear.rhs.size,
             device=self.device,
@@ -403,7 +404,7 @@ class LocalStep:
                     failed=linear.flags,
                     reach_tangent=tangent,
                 )
-        wp.launch(
+        _launch_kernel(
             _balance,
             dim=self.partials.size * self.lanes,
             device=self.device,
@@ -424,14 +425,14 @@ class LocalStep:
         )
         if not anchored:
             groups = self.components[0].size - 1
-            wp.launch(
+            _launch_kernel(
                 _check_components,
                 dim=groups * self.lanes,
                 device=self.device,
                 block_dim=256,
                 inputs=[*self.components, linear.tangent, linear.flags, self.lanes],
             )
-        wp.launch(
+        _launch_kernel(
             _report,
             dim=self.lanes,
             device=self.device,
@@ -459,7 +460,7 @@ class LocalStep:
         if linear.confined:
             wp.copy(dest=trial, src=base)
         else:
-            wp.launch(
+            _launch_kernel(
                 _begin,
                 dim=base.size,
                 device=self.device,

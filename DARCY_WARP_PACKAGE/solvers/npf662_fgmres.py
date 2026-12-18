@@ -1,4 +1,7 @@
 """Persistent FP64 flexible GMRES on masked flat 3D NPF equations."""
+from DARCY_WARP_PACKAGE._rust.dispatch import capture_launch as _replay_graph
+from DARCY_WARP_PACKAGE._rust.dispatch import preload as _preload_kernels
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from time import perf_counter
 import numpy as np
 import warp as wp
@@ -424,47 +427,47 @@ class RestartedFGMRES3D:
             preconditioner.enqueue_apply(vector=vector, out=out,
                 diagonal=self.owner.scale, free=self.owner.free, rows=self.rows, slots=self.slots)
         elif self.compact:
-            wp.launch(kernel=scatter_vector, dim=self.vector_size, device=self.device,
+            _launch_kernel(kernel=scatter_vector, dim=self.vector_size, device=self.device,
                       inputs=[vector, self.grid_rhs, self.rows])
             preconditioner.enqueue_apply(vector=self.grid_rhs, out=self.grid_solution,
                                          diagonal=self.owner.scale, free=self.owner.free)
-            wp.launch(kernel=gather_vector, dim=self.vector_size, device=self.device,
+            _launch_kernel(kernel=gather_vector, dim=self.vector_size, device=self.device,
                       inputs=[self.grid_solution, out, self.rows])
         else:
             preconditioner.enqueue_apply(vector=vector, out=out,
                                          diagonal=self.owner.scale, free=self.owner.free)
         self._matvec(x=out, out=self.w)
         self._enqueue_orthogonalize(column=column)
-        wp.launch(kernel=rotate_column, dim=1,
+        _launch_kernel(kernel=rotate_column, dim=1,
                   inputs=[self.state, self.column_state, column], device=self.device)
 
     def _enqueue_next_column(self, *, column, preconditioner):
-        wp.launch(kernel=normalize_vector, dim=self.vector_size,
+        _launch_kernel(kernel=normalize_vector, dim=self.vector_size,
                   inputs=[self.w, self.V[column], self.mask, self.state.length, 0],
                   device=self.device)
         self._enqueue_column(column=column, preconditioner=preconditioner)
 
     def _enqueue_true_residual(self):
-        wp.launch(kernel=accumulate_correction, dim=self.vector_size,
+        _launch_kernel(kernel=accumulate_correction, dim=self.vector_size,
                   inputs=[self.delta, self.correction_basis, self.mask, self.state],
                   device=self.device)
         self._matvec(x=self.delta, out=self.Ax)
         self._load_rhs()
         self._axpy(y=self.r, x=self.Ax, alpha=-1.)
         self._dot_device(x=self.r, y=self.r)
-        wp.launch(kernel=finish_restart, dim=1, inputs=[self.scalar, self.state], device=self.device)
+        _launch_kernel(kernel=finish_restart, dim=1, inputs=[self.scalar, self.state], device=self.device)
 
     def _enqueue_restart(self, *, preconditioner):
         state = self.state
-        wp.launch(kernel=start_restart, dim=1, inputs=[state], device=self.device)
-        wp.launch(kernel=normalize_vector, dim=self.vector_size,
+        _launch_kernel(kernel=start_restart, dim=1, inputs=[state], device=self.device)
+        _launch_kernel(kernel=normalize_vector, dim=self.vector_size,
                   inputs=[self.r, self.V[0], self.mask, state.report, 3],
                   device=self.device)
         self._enqueue_column(column=0, preconditioner=preconditioner)
         for column in range(1, self.restart):
             wp.capture_if(condition=state.column_pending, on_true=self._enqueue_next_column,
                           column=column, preconditioner=preconditioner)
-        wp.launch(kernel=back_substitute, dim=1, inputs=[state], device=self.device)
+        _launch_kernel(kernel=back_substitute, dim=1, inputs=[state], device=self.device)
         wp.capture_if(condition=state.restart_pending, on_true=self._enqueue_true_residual)
 
     def _restart_graph(self, *, preconditioner):
@@ -472,7 +475,7 @@ class RestartedFGMRES3D:
             if self.compact and not preconditioner.compact_input and self.grid_rhs is None:
                 self.grid_rhs = wp.zeros_like(src=self.owner.rhs)
                 self.grid_solution = wp.zeros_like(src=self.owner.rhs)
-            wp.load_module(module=__name__, device=self.device)
+            _preload_kernels(module=__name__, device=self.device)
             try:
                 with wp.ScopedCapture(device=self.device) as capture:
                     self.owner.delta.zero_()
@@ -480,12 +483,12 @@ class RestartedFGMRES3D:
                         self.delta.zero_()
                     self._load_rhs()
                     self._dot_device(x=self.r, y=self.r)
-                    wp.launch(kernel=start_flexible_solve, dim=1,
+                    _launch_kernel(kernel=start_flexible_solve, dim=1,
                               inputs=[self.scalar, self.state], device=self.device)
                     wp.capture_while(condition=self.state.restart_pending,
                                      while_body=self._enqueue_restart, preconditioner=preconditioner)
                     if self.compact:
-                        wp.launch(kernel=scatter_vector, dim=self.vector_size, device=self.device,
+                        _launch_kernel(kernel=scatter_vector, dim=self.vector_size, device=self.device,
                                   inputs=[self.delta, self.owner.delta, self.rows])
                 if capture.graph is None:
                     raise RuntimeError('Empty FGMRES graph')
@@ -499,7 +502,7 @@ class RestartedFGMRES3D:
         self.host_settings.numpy()[:] = (absolute_tolerance, max_iterations, stagnation_restarts,
                                          stagnation_min_reduction)
         wp.copy(dest=self.state.settings, src=self.host_settings)
-        wp.capture_launch(graph=graph)
+        _replay_graph(graph=graph)
         start = perf_counter()
         wp.copy(dest=self.host_report, src=self.state.report)
         wp.synchronize_stream(stream_or_device=self.device)
@@ -523,33 +526,33 @@ class RestartedFGMRES3D:
         return used, beta, absolute_tolerance
 
     def _copy(self, *, src, dst, scale=1.):
-        wp.launch(kernel=masked_copy, dim=self.vector_size, inputs=[src, self.mask, dst, scale], device=self.device)
+        _launch_kernel(kernel=masked_copy, dim=self.vector_size, inputs=[src, self.mask, dst, scale], device=self.device)
 
     def _load_rhs(self):
         if self.compact:
-            wp.launch(kernel=gather_vector, dim=self.vector_size, device=self.device,
+            _launch_kernel(kernel=gather_vector, dim=self.vector_size, device=self.device,
                       inputs=[self.owner.rhs, self.r, self.rows])
         else:
             self._copy(src=self.owner.rhs, dst=self.r)
 
     def _axpy(self, *, y, x, alpha):
-        wp.launch(kernel=masked_axpy, dim=self.vector_size, inputs=[y, x, self.mask, wp.float64(alpha)], device=self.device)
+        _launch_kernel(kernel=masked_axpy, dim=self.vector_size, inputs=[y, x, self.mask, wp.float64(alpha)], device=self.device)
 
     def _dot_device(self, *, x, y):
         nz, ny, nx = self.shape
         tiled = not self.cpu and (self.compact or getattr(self.owner, 'device_tiled', False))
         if self.cpu:
-            wp.launch(kernel=masked_dot_blocks, dim=self.partials.size,
+            _launch_kernel(kernel=masked_dot_blocks, dim=self.partials.size,
                       inputs=[x, y, self.mask, self.partials, BLOCK_SIZE_3D], device=self.device)
         elif tiled:
-            wp.launch(kernel=masked_dot_tiles,dim=self.vector_size,inputs=[x,y,self.mask,self.partials,BLOCK_SIZE_3D],
+            _launch_kernel(kernel=masked_dot_tiles,dim=self.vector_size,inputs=[x,y,self.mask,self.partials,BLOCK_SIZE_3D],
                 device=self.device,block_dim=BLOCK_SIZE_3D)
         else:
             self.partials.zero_()
-            wp.launch(kernel=dot_partials_3d_f64_kernel, dim=self.n,
+            _launch_kernel(kernel=dot_partials_3d_f64_kernel, dim=self.n,
                 inputs=[x.reshape(shape=self.shape), y.reshape(shape=self.shape), self.active, self.fixed,
                         self.partials, nx, ny, nz, BLOCK_SIZE_3D], device=self.device)
-        wp.launch(kernel=combine_scalar_tiled if tiled else combine_partials_3d_f64_kernel, dim=256 if tiled else 1,
+        _launch_kernel(kernel=combine_scalar_tiled if tiled else combine_partials_3d_f64_kernel, dim=256 if tiled else 1,
                   inputs=[self.partials, self.scalar, self.partials.size], device=self.device, block_dim=256)
 
     def _dot(self, *, x, y):
@@ -572,18 +575,18 @@ class RestartedFGMRES3D:
                 norm = sweep == 1 and row == column
                 following = self.V[row + 1] if row < column else self.V[0]
                 if fused:
-                    wp.launch(kernel=project_and_dot, dim=self.partials.size * lanes,
+                    _launch_kernel(kernel=project_and_dot, dim=self.partials.size * lanes,
                               block_dim=BLOCK_SIZE_3D, device=self.device,
                               inputs=[self.w, self.V[row], following, self.mask, self.scalar,
                                       self.column_state, row, norm, self.partials, BLOCK_SIZE_3D, lanes])
-                    wp.launch(kernel=combine_partials_3d_f64_kernel if self.cpu else combine_scalar_tiled,
+                    _launch_kernel(kernel=combine_partials_3d_f64_kernel if self.cpu else combine_scalar_tiled,
                               dim=lanes, block_dim=BLOCK_SIZE_3D, device=self.device,
                               inputs=[self.partials, self.scalar, self.partials.size])
                 else:
-                    wp.launch(kernel=masked_axpy_device_scalar, dim=self.vector_size, device=self.device,
+                    _launch_kernel(kernel=masked_axpy_device_scalar, dim=self.vector_size, device=self.device,
                               inputs=[self.w, self.V[row], self.mask, self.scalar, self.column_state, row])
                     self._dot_device(x=self.w, y=self.w if norm else following)
-        wp.launch(kernel=record_column_norm, dim=1,
+        _launch_kernel(kernel=record_column_norm, dim=1,
             inputs=[self.scalar, self.column_state, column+1], device=self.device)
 
     def _orthogonalize_device(self, *, column):
@@ -598,7 +601,7 @@ class RestartedFGMRES3D:
                 except Exception:
                     self.arnoldi_graph_failed = True
             if not self.arnoldi_graph_failed:
-                wp.capture_launch(graph=self.arnoldi_graphs[column])
+                _replay_graph(graph=self.arnoldi_graphs[column])
             else:
                 self._enqueue_orthogonalize(column=column)
         else:
@@ -613,7 +616,7 @@ class RestartedFGMRES3D:
         if self.compact is None:
             self._set_layout(compact=False)
         if self.compact and x.size != self.vector_size:
-            wp.launch(kernel=gather_vector, dim=self.vector_size, device=self.device,
+            _launch_kernel(kernel=gather_vector, dim=self.vector_size, device=self.device,
                       inputs=[x, self.Ax, self.rows])
             x = self.Ax
         value = self._dot(x=x, y=x)
@@ -785,7 +788,7 @@ class RestartedFGMRES3D:
                                           target=absolute_tolerance)
                     break
         if self.compact:
-            wp.launch(scatter_vector, dim=self.vector_size, device=self.device,
+            _launch_kernel(scatter_vector, dim=self.vector_size, device=self.device,
                       inputs=[self.delta, self.owner.delta, self.rows])
         self._finish(used=used, beta=beta, absolute_tolerance=absolute_tolerance,
                      blocks=blocks, reason=reason, history=history, initial_residual=initial_residual,

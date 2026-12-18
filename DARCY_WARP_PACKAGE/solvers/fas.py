@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from DARCY_WARP_PACKAGE._rust.dispatch import capture_launch as _replay_graph
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 import time
 from typing import Any
 
@@ -17,7 +19,7 @@ from . import fas_kernels as _k
 
 
 def _launch_copy(level: FASLevelState, source: Any, target: Any, workspace: FASWorkspace) -> None:
-    wp.launch(
+    _launch_kernel(
         kernel=_k.fas_copy_kernel,
         dim=level.shape,
         inputs=[source, target, level.physical.nx, level.physical.ny],
@@ -36,7 +38,7 @@ def _norm(
     level.sum_sq.fill_(wp.float64(0.0))
     level.max_abs.fill_(wp.float64(0.0))
     operator = level.nonlinear_operator.operator
-    wp.launch(
+    _launch_kernel(
         kernel=_k.fas_norm_kernel,
         dim=level.shape,
         inputs=[
@@ -70,7 +72,7 @@ def _norm_pair(
     """Paired plain norms in one launch and one host read."""
     level.norm_pair_buf.fill_(wp.float64(0.0))
     operator = level.nonlinear_operator.operator
-    wp.launch(
+    _launch_kernel(
         kernel=_k.fas_norm_pair_kernel,
         dim=level.shape,
         inputs=[
@@ -108,7 +110,7 @@ def _jacobi_sweep_block(
     for _ in range(int(sweeps)):
         operator.evaluate_smooth_coefficients(head=level.head, state=level)
         workspace.kernel_launches += 3
-        wp.launch(
+        _launch_kernel(
             kernel=_k.fas_jacobi_update_kernel,
             dim=level.shape,
             inputs=[
@@ -207,7 +209,7 @@ def _smooth_coarsest(
             float(getattr(inner, "_dt", 0.0) or 0.0),
         )
         if workspace.coarse_smooth_graph is not None and workspace.coarse_smooth_graph_key == key:
-            wp.capture_launch(workspace.coarse_smooth_graph)
+            _replay_graph(workspace.coarse_smooth_graph)
             workspace.kernel_launches += int(sweeps) * 4
             operator.kernel_launches += int(sweeps) * 3
             workspace.coarse_sweeps[level_index] += int(sweeps)
@@ -224,7 +226,7 @@ def _smooth_coarsest(
                 )
             workspace.coarse_smooth_graph = cap.graph
             workspace.coarse_smooth_graph_key = key
-            wp.capture_launch(cap.graph)
+            _replay_graph(cap.graph)
     else:
         _jacobi_sweep_block(
             level=level,
@@ -255,7 +257,7 @@ def _smooth_coarsest(
 def _restrict_head(*, fine: FASLevelState, coarse: FASLevelState, workspace: FASWorkspace) -> None:
     fine_op = fine.nonlinear_operator.operator
     coarse_op = coarse.nonlinear_operator.operator
-    wp.launch(
+    _launch_kernel(
         kernel=_k.fas_restrict_head_kernel,
         dim=coarse.shape,
         inputs=[
@@ -287,7 +289,7 @@ def _restrict_integrated(
 ) -> None:
     fine_op = fine.nonlinear_operator.operator
     coarse_op = coarse.nonlinear_operator.operator
-    wp.launch(
+    _launch_kernel(
         kernel=_k.fas_restrict_integrated_kernel,
         dim=coarse.shape,
         inputs=[
@@ -332,7 +334,7 @@ def _apply_safeguarded_correction(
         level.change_sq.fill_(wp.float64(0.0))
         level.change_max.fill_(wp.float64(0.0))
         level.finite_flag.fill_(wp.int32(0))
-        wp.launch(
+        _launch_kernel(
             kernel=_k.fas_candidate_kernel,
             dim=level.shape,
             inputs=[
@@ -432,7 +434,7 @@ def _fas_vcycle(
         workspace=workspace,
     )
     coarse.nonlinear_operator.evaluate(head=coarse.head_initial, state=coarse)
-    wp.launch(
+    _launch_kernel(
         kernel=_k.fas_build_coarse_forcing_kernel,
         dim=coarse.shape,
         inputs=[
@@ -469,7 +471,7 @@ def _fas_vcycle(
         controls=controls,
         cycle_diagnostics=cycle_diagnostics,
     )
-    wp.launch(
+    _launch_kernel(
         kernel=_k.fas_difference_kernel,
         dim=coarse.shape,
         inputs=[
@@ -483,7 +485,7 @@ def _fas_vcycle(
         ],
         device=workspace.device,
     )
-    wp.launch(
+    _launch_kernel(
         kernel=_k.fas_prolong_correction_kernel,
         dim=level.shape,
         inputs=[
@@ -836,7 +838,7 @@ def solve_unconfined_fas(*, context: SolverContext, **kwargs: Any):
             workspace=workspace,
             head_equivalent=True,
         )
-        wp.launch(
+        _launch_kernel(
             kernel=_k.fas_difference_kernel,
             dim=fine.shape,
             inputs=[

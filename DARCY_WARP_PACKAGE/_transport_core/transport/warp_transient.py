@@ -16,6 +16,7 @@ host. Checkpoints use device copies and never download the accepted fields.
 
 from __future__ import annotations
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from typing import Any
 
 import numpy as np
@@ -590,7 +591,7 @@ class WarpTransientTransportBackend(WarpTransportBackend):
         self._prepared = False
 
     def _derive_concentration(self, mass: Any, output: Any) -> None:
-        wp.launch(
+        _launch_kernel(
             _concentration_from_mass,
             dim=self.size,
             inputs=[mass, self.candidate_water, self.active, output],
@@ -598,7 +599,7 @@ class WarpTransientTransportBackend(WarpTransportBackend):
         )
 
     def _reset_statistics(self) -> None:
-        wp.launch(
+        _launch_kernel(
             _reset_transient_statistics,
             dim=(self._statistic_rows, _STATISTIC_COUNT),
             inputs=[self._partials_a],
@@ -606,7 +607,7 @@ class WarpTransientTransportBackend(WarpTransportBackend):
         )
 
     def _launch_state_statistics(self, auxiliary: Any = None) -> None:
-        wp.launch(
+        _launch_kernel(
             _transient_statistics,
             dim=self._cell_blocks,
             inputs=[
@@ -628,7 +629,7 @@ class WarpTransientTransportBackend(WarpTransportBackend):
         count = self._statistic_rows
         while count > 1:
             next_count = (count + _BUDGET_CHUNK - 1) // _BUDGET_CHUNK
-            wp.launch(
+            _launch_kernel(
                 _reduce_transient_statistics,
                 dim=(next_count, _STATISTIC_COUNT),
                 inputs=[source, count, destination],
@@ -636,7 +637,7 @@ class WarpTransientTransportBackend(WarpTransportBackend):
             )
             source, destination = destination, source
             count = next_count
-        wp.launch(
+        _launch_kernel(
             _copy_statistics,
             dim=_STATISTIC_COUNT,
             inputs=[source, self.statistics],
@@ -647,7 +648,7 @@ class WarpTransientTransportBackend(WarpTransportBackend):
         self, concentration: Any, mass: Any, output: Any, *, muscl: bool
     ) -> None:
         self._launch_flux(concentration, muscl=muscl, affine=True)
-        wp.launch(
+        _launch_kernel(
             _mass_donor_factors,
             dim=self.size,
             inputs=[
@@ -664,7 +665,7 @@ class WarpTransientTransportBackend(WarpTransportBackend):
             ],
             device=self._device,
         )
-        wp.launch(
+        _launch_kernel(
             _scale_faces,
             dim=self.n_faces,
             inputs=[
@@ -678,7 +679,7 @@ class WarpTransientTransportBackend(WarpTransportBackend):
             device=self._device,
         )
         self._launch_budget(concentration, weight=0.5, limited=True)
-        wp.launch(
+        _launch_kernel(
             _mass_euler_update,
             dim=self.size,
             inputs=[
@@ -710,7 +711,7 @@ class WarpTransientTransportBackend(WarpTransportBackend):
             self.stage_two_mass,
             muscl=advection == "muscl",
         )
-        wp.launch(
+        _launch_kernel(
             _mass_blend,
             dim=self.size,
             inputs=[self.mass, self.stage_two_mass, self.candidate_mass],
@@ -721,7 +722,7 @@ class WarpTransientTransportBackend(WarpTransportBackend):
 
     def _apply_implicit(self, values: Any, output: Any) -> None:
         self._launch_flux(values, muscl=False, affine=False)
-        wp.launch(
+        _launch_kernel(
             _transient_action,
             dim=self.size,
             inputs=[
@@ -739,7 +740,7 @@ class WarpTransientTransportBackend(WarpTransportBackend):
         )
 
     def _apply_preconditioner(self, values: Any, output: Any) -> None:
-        wp.launch(
+        _launch_kernel(
             _transient_precondition,
             dim=self.size,
             inputs=[
@@ -772,7 +773,7 @@ class WarpTransientTransportBackend(WarpTransportBackend):
                 restart=restart,
             )
         self._launch_flux(self.zero, muscl=False, affine=True)
-        wp.launch(
+        _launch_kernel(
             _transient_rhs,
             dim=self.size,
             inputs=[
@@ -800,7 +801,7 @@ class WarpTransientTransportBackend(WarpTransportBackend):
         self._reset_statistics()
         self._launch_flux(auxiliary, muscl=False, affine=True)
         self._launch_budget(auxiliary, weight=1.0, limited=False)
-        wp.launch(
+        _launch_kernel(
             _implicit_inventory,
             dim=self.size,
             inputs=[

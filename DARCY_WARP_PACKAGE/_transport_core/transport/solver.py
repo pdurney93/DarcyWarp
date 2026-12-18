@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from DARCY_WARP_PACKAGE._rust.dispatch import transport_class
 import math
 from typing import Any
 
@@ -56,7 +57,7 @@ class TransportSolver:
     accounts. A rejected trial changes neither the accepted state nor its ledger.
 
     :param problem: Prepared three-dimensional :class:`TransportProblem`.
-    :param backend: ``numpy`` or ``warp``.
+    :param backend: ``numpy``, ``warp`` or ``rust``.
     :param device: Warp device identifier; NumPy requires ``cpu``.
     :param method: ``ssprk2`` or ``backward_euler``.
     :param advection: ``muscl`` or ``upwind``. Backward Euler requires upwind.
@@ -153,14 +154,14 @@ class TransportSolver:
             if device != "cpu":
                 raise ValueError("the numpy backend requires device='cpu'.")
             self.backend = NumpyTransportBackend(problem)
-        elif backend == "warp":
+        elif backend in ("warp", "rust"):
             from .warp_backend import WarpTransportBackend
 
-            self.backend = WarpTransportBackend(
+            self.backend = transport_class(WarpTransportBackend, backend, device)(
                 problem, device=device, use_cuda_graphs=use_cuda_graphs
             )
         else:
-            raise ValueError("backend must be numpy or warp.")
+            raise ValueError("backend must be numpy, warp or rust.")
         self.current_time = 0.0
         self.last_budget: TransportBudget | None = None
 

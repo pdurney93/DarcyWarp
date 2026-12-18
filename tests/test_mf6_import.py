@@ -10,6 +10,7 @@ import pytest
 
 flopy = pytest.importorskip("flopy")
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch
 from DARCY_WARP_PACKAGE.mf6_import import (
     UnsupportedMF6Model, import_simulation, load_mf6_workspace, run_mf6_model,
     timestep_lengths, _schedules, _stress_period, _add_array_recharge,
@@ -114,7 +115,7 @@ def _check_reducing_well_cubic_and_jacobian(solver_device):
         terms.diagonal, rtol=1e-7, atol=2e-5)
     realised = wp.empty(shape=len(entries), dtype=wp.float64, device=solver_device)
     totals = wp.zeros(shape=2, dtype=wp.float64, device=solver_device)
-    wp.launch(kernel=reducing_wel_budget, dim=len(entries), device=solver_device, inputs=[
+    launch(kernel=reducing_wel_budget, dim=len(entries), device=solver_device, inputs=[
         wp.array(data=head, dtype=wp.float64, device=solver_device),
         wp.array(data=entries.flat_cells.astype(np.int32), dtype=wp.int32, device=solver_device),
         wp.array(data=np.column_stack((entries.conductance, entries.second_level, entries.third_level)),
@@ -1698,9 +1699,9 @@ def _check_recharge_trial_preserves_representable_wet_head(solver_device, under_
     conductance = wp.zeros(shape=(3, 3), dtype=wp.float64, device=solver_device)
     source = wp.ones(shape=3, dtype=wp.float64, device=solver_device)
     trial = wp.empty_like(head)
-    wp.launch(kernel=candidate_head, dim=3, device=solver_device,
-              inputs=[head, delta, free, trial, 1., bottoms, free, int(under_relaxation),
-                      neighbors, neighbors, conductance, source])
+    launch(kernel=candidate_head, dim=3, device=solver_device,
+           inputs=[head, delta, free, trial, 1., bottoms, free, int(under_relaxation),
+                   neighbors, neighbors, conductance, source])
     np.testing.assert_array_equal(trial.numpy(), [wet, wet, wet if under_relaxation else drier])
 
 

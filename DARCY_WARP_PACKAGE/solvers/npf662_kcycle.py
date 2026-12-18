@@ -1,4 +1,6 @@
 """Persistent A0 plus optional storage inverse using the 3D face-array K-cycle."""
+from DARCY_WARP_PACKAGE._rust.dispatch import capture_launch as _replay_graph
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from dataclasses import dataclass
 from time import perf_counter
 
@@ -447,7 +449,7 @@ class NPF662KCycleWorkspace:
                 except Exception:
                     self.refresh_graph_failed = True
             if not self.refresh_graph_failed:
-                wp.capture_launch(graph=self.refresh_graphs[key])
+                _replay_graph(graph=self.refresh_graphs[key])
                 self.refresh_graph_replays += 1
             else:
                 self._enqueue_refresh(refresh_faces=refresh_faces)
@@ -462,14 +464,14 @@ class NPF662KCycleWorkspace:
             if index:
                 fine = self.levels[index-1]
                 if refresh_faces:
-                    wp.launch(kernel=coarsen_faces_device, dim=level['dim'], inputs=[
+                    _launch_kernel(kernel=coarsen_faces_device, dim=level['dim'], inputs=[
                         *fine['faces'], fine['active'], fine['bc_mask'], *level['faces'],
                         level['boundary_springs'], fine['coarsen_y'], fine['coarsen_x']], device=self.device)
-                wp.launch(kernel=coarsen_storage_device, dim=level['dim'], inputs=[
+                _launch_kernel(kernel=coarsen_storage_device, dim=level['dim'], inputs=[
                     fine['storage'], fine['active'], fine['bc_mask'], level['storage'],
                     level['boundary_springs'], level['active'], level['bc_mask'],
                     fine['coarsen_y'], fine['coarsen_x']], device=self.device)
-            wp.launch(kernel=refresh_storage_diagonal, dim=level['dim'], inputs=[
+            _launch_kernel(kernel=refresh_storage_diagonal, dim=level['dim'], inputs=[
                 level['storage'], *level['faces'], level['active'], level['diag']], device=self.device)
             if self.controls.cached_line_factors:
                 self._factor_lines(level=level)
@@ -488,7 +490,7 @@ class NPF662KCycleWorkspace:
             for level in (source, target):
                 inputs.extend(face.flatten() for face in level['faces'])
                 inputs.extend(level[name].flatten() for name in names)
-            wp.launch(kernel=mixed.cast_level, dim=source['n_cells'], device=self.device,
+            _launch_kernel(kernel=mixed.cast_level, dim=source['n_cells'], device=self.device,
                       inputs=[*inputs, self.mixed_invalid, refresh_faces])
 
     def _check_mixed_coefficients(self):
@@ -503,12 +505,12 @@ class NPF662KCycleWorkspace:
         :return: None.
         """
         fine = self.levels[0]
-        wp.launch(kernel=pass_through_preconditioner, dim=workspace.n, device=self.device,
+        _launch_kernel(kernel=pass_through_preconditioner, dim=workspace.n, device=self.device,
             inputs=[coefficients, workspace.left, workspace.right, workspace.shape[1] * workspace.shape[2],
                     fine['faces'][4].flatten(), fine['faces'][5].flatten(), fine['storage'].flatten()])
         if 'long_links' in fine:
             upper, _, values = fine['long_links']
-            wp.launch(kernel=gather_vertical_links, dim=upper.size, device=self.device,
+            _launch_kernel(kernel=gather_vertical_links, dim=upper.size, device=self.device,
                       inputs=[upper, coefficients, values])
 
     def refresh_current_operator(self, *, workspace, mode):
@@ -519,12 +521,12 @@ class NPF662KCycleWorkspace:
         """
         fine = self.levels[0]
         coefficients = workspace.c0 if mode == 2 else workspace.c
-        wp.launch(kernel=unpack_current_faces, dim=workspace.n,
+        _launch_kernel(kernel=unpack_current_faces, dim=workspace.n,
             inputs=[coefficients, workspace.left, *(face.flatten() for face in fine['faces'])], device=self.device)
         tangent = workspace.linear_operator_tangent
         if (mode == 1 and self.controls.coefficient_state == 'current'
                 and self.controls.newton_diagonal):
-            wp.launch(kernel=add_newton_diagonal, dim=workspace.n, device=self.device,
+            _launch_kernel(kernel=add_newton_diagonal, dim=workspace.n, device=self.device,
                       inputs=[tangent,workspace.left,workspace.c,workspace.dl,workspace.dr,
                               fine['storage'].flatten()])
         else:
@@ -541,9 +543,9 @@ class NPF662KCycleWorkspace:
             for target, source in zip(level['line_faces'], faces, strict=True):
                 wp.copy(dest=target, src=source)
             faces = level['line_faces']
-            wp.launch(kernel=scatter_vertical_line_coefficients, dim=level['long_links'][0].size,
+            _launch_kernel(kernel=scatter_vertical_line_coefficients, dim=level['long_links'][0].size,
                       inputs=[*level['long_links'], *(face.flatten() for face in faces)], device=self.device)
-        wp.launch(kernel=factor, dim=level['dim'][1:], inputs=[level['diag'],
+        _launch_kernel(kernel=factor, dim=level['dim'][1:], inputs=[level['diag'],
             *faces, level['active'], level['bc_mask'], level['line_inverse'],
             level['c_prime'], level['line_lower']], device=self.device)
 
@@ -555,7 +557,7 @@ class NPF662KCycleWorkspace:
             factors = [level[key].flatten() for key in ('line_inverse', 'c_prime', 'line_lower')]
             coefficients = [*level['flat_faces'][:4], level['diag'].flatten(), level['rhs'].flatten()]
             for step in range(sweeps):
-                wp.launch(kernel=short, dim=plane, device=self.device,
+                _launch_kernel(kernel=short, dim=plane, device=self.device,
                           inputs=[*coefficients, x.flatten(), *factors, work.flatten(),
                                   self.controls.omega, level['nx'], plane, start_zero and step == 0])
                 x, work = work, x
@@ -570,7 +572,7 @@ class NPF662KCycleWorkspace:
         if start_zero:
             if (sweeps and self.controls.cached_line_factors and self.controls.line_smoother == 'jacobi'
                     and 'long_links' not in level):
-                wp.launch(kernel=mixed.smooth_initial_lines, dim=level['dim'][1:], device=self.device,
+                _launch_kernel(kernel=mixed.smooth_initial_lines, dim=level['dim'][1:], device=self.device,
                           inputs=[level['rhs'], level['line_inverse'], level['c_prime'], level['line_lower'],
                                   level['d_prime'], work, wp.float64(omega)])
                 x, work = work, x
@@ -581,17 +583,17 @@ class NPF662KCycleWorkspace:
             if self.controls.cached_line_factors:
                 if self.controls.line_smoother == 'red_black':
                     for color in (0, 1):
-                        wp.launch(kernel=smoother,
+                        _launch_kernel(kernel=smoother,
                             dim=level['dim'][1:], inputs=[*level['faces'][:4], level['diag'], level['active'],
                                 level['bc_mask'], level['rhs'], x, level['line_inverse'], level['c_prime'],
                                 level['line_lower'], level['d_prime'], x, omega, color], device=self.device)
                     continue
-                wp.launch(kernel=smoother, dim=level['dim'][1:], inputs=[
+                _launch_kernel(kernel=smoother, dim=level['dim'][1:], inputs=[
                     *level['faces'][:4], level['diag'], level['active'], level['bc_mask'],
                     level['rhs'], x, level['line_inverse'], level['c_prime'], level['line_lower'],
                     level['d_prime'], work, omega, -1], device=self.device)
             else:
-                wp.launch(kernel=vertical_line_relaxation_7point_kernel, dim=level['nx'] * level['ny'],
+                _launch_kernel(kernel=vertical_line_relaxation_7point_kernel, dim=level['nx'] * level['ny'],
                     inputs=[*level['faces'], level['active'], level['bc_mask'], level['storage'],
                             level['rhs'], x, level['bc_values'], self.controls.omega,
                             level['c_prime'], level['d_prime'], level['nx'], level['ny'], level['nz'], work],
@@ -603,28 +605,28 @@ class NPF662KCycleWorkspace:
     def _residual(self, *, level, out=None):
         if out is None:
             out = level['residual']
-        wp.launch(kernel=mixed.residual_3d_kernel, dim=level['n_cells'], device=self.device,
+        _launch_kernel(kernel=mixed.residual_3d_kernel, dim=level['n_cells'], device=self.device,
             inputs=[level['x'].flatten(), level['rhs'].flatten(), *level['flat_faces'],
                     level['storage'].flatten(), *level['flat_masks'],
                     out.flatten(), level['nx'], level['nx'] * level['ny']])
         if 'long_links' in level:
-            wp.launch(kernel=add_vertical_link_residual, dim=level['long_links'][0].size, device=self.device,
+            _launch_kernel(kernel=add_vertical_link_residual, dim=level['long_links'][0].size, device=self.device,
                       inputs=[*level['long_links'], level['active'].flatten(), level['bc_mask'].flatten(),
                               level['x'].flatten(), out.flatten()])
 
     def _energy_add(self, *, level, base, correction, rhs):
         lanes = BLOCK_SIZE_3D if self.cuda else 1
-        wp.launch(kernel=mixed.energy_partials, dim=level['n_partials'] * lanes,
+        _launch_kernel(kernel=mixed.energy_partials, dim=level['n_partials'] * lanes,
                   device=self.device, block_dim=BLOCK_SIZE_3D,
                   inputs=[correction.flatten(), rhs.flatten(), *level['flat_faces'],
                           level['diag'].flatten(), *level['flat_masks'], level['partials_a'],
                           level['partials_b'], level['nx'], level['nx'] * level['ny'], BLOCK_SIZE_3D, lanes])
         if 'long_links' in level:
-            wp.launch(kernel=add_vertical_link_energy, dim=level['long_links'][0].size, device=self.device,
+            _launch_kernel(kernel=add_vertical_link_energy, dim=level['long_links'][0].size, device=self.device,
                       inputs=[*level['long_links'], correction.flatten(), level['partials_b'], BLOCK_SIZE_3D])
-        wp.launch(kernel=mixed.energy_weight, dim=lanes, device=self.device, block_dim=BLOCK_SIZE_3D,
+        _launch_kernel(kernel=mixed.energy_weight, dim=lanes, device=self.device, block_dim=BLOCK_SIZE_3D,
                   inputs=[level['partials_a'], level['partials_b'], level['alpha'], lanes])
-        wp.launch(kernel=mixed.axpy_active_device_scalar_3d_kernel if self.mixed else axpy_active_device_scalar_3d_kernel, dim=level['dim'],
+        _launch_kernel(kernel=mixed.axpy_active_device_scalar_3d_kernel if self.mixed else axpy_active_device_scalar_3d_kernel, dim=level['dim'],
             inputs=[base, correction, level['active'], level['bc_mask'], level['alpha'],
                     level['nx'], level['ny'], level['nz']], device=self.device)
 
@@ -643,14 +645,14 @@ class NPF662KCycleWorkspace:
                 and level['coarsen_y'] == 2 and level['coarsen_x'] == 2):
             # With no inactive rows or additional vertical edges this
             # residual is used only by the immediately following restriction.
-            wp.launch(kernel=mixed.restrict_residual, dim=coarse['dim'], device=self.device,
+            _launch_kernel(kernel=mixed.restrict_residual, dim=coarse['dim'], device=self.device,
                       inputs=[level['x'].flatten(), level['rhs'].flatten(), *level['flat_faces'],
                               level['storage'].flatten(), level['flat_masks'][1], coarse['rhs'],
                               level['nx'], level['ny']])
         else:
             self._residual(level=level)
             restrict = mixed.restrict_blockavg_axes_3d_kernel if self.mixed else restrict_blockavg_axes_3d_kernel
-            wp.launch(kernel=restrict, dim=coarse['dim'], device=self.device,
+            _launch_kernel(kernel=restrict, dim=coarse['dim'], device=self.device,
                       inputs=[level['residual'], level['active'], level['bc_mask'], coarse['rhs'],
                               level['nx'], level['ny'], level['nz'], coarse['nx'], coarse['ny'], coarse['nz'],
                               level['coarsen_y'], level['coarsen_x']])
@@ -664,7 +666,7 @@ class NPF662KCycleWorkspace:
             correction = coarse['z1']
         project = k_cycle and level['project_correction']
         target = level['correction'] if project else level['x']
-        wp.launch(kernel=mixed.prolong_correction, dim=level['dim'], device=self.device,
+        _launch_kernel(kernel=mixed.prolong_correction, dim=level['dim'], device=self.device,
                   inputs=[correction, target, level['active'], level['bc_mask'],
                           level['coarsen_y'], level['coarsen_x'], project])
         if project:
@@ -691,20 +693,20 @@ class NPF662KCycleWorkspace:
         """
         fine = self.work_levels[0]
         compact = rows is not None
-        wp.launch(kernel=mixed.scaled_rhs if self.mixed else scaled_rhs, dim=free.size,
+        _launch_kernel(kernel=mixed.scaled_rhs if self.mixed else scaled_rhs, dim=free.size,
                   inputs=[vector, diagonal, free, fine['rhs'].flatten(),
                           slots if compact else free, compact], device=self.device)
         if self.graph is not None and not enclosing_graph:
-            wp.capture_launch(graph=self.graph)
+            _replay_graph(graph=self.graph)
         else:
             self._enqueue()
         if self.mixed:
             source = fine['x'].flatten()
-            wp.launch(kernel=mixed.cast_correction, dim=out.size,
+            _launch_kernel(kernel=mixed.cast_correction, dim=out.size,
                       inputs=[source, out, rows if compact else free, compact,
                               saved if saved is not None else source, saved is not None], device=self.device)
         elif compact:
-            wp.launch(kernel=gather_correction, dim=out.size, inputs=[fine['x'].flatten(), out, rows],
+            _launch_kernel(kernel=gather_correction, dim=out.size, inputs=[fine['x'].flatten(), out, rows],
                       device=self.device)
         else:
             wp.copy(dest=out, src=fine['x'].flatten())

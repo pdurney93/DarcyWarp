@@ -24,6 +24,8 @@ cost:
 
 from __future__ import annotations
 
+from DARCY_WARP_PACKAGE._rust.dispatch import capture_launch as _replay_graph
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from dataclasses import dataclass, field
 from typing import Any
 from weakref import WeakValueDictionary
@@ -188,7 +190,7 @@ def _fill_face_level(faces: dict, level: Any, wp_dtype, device: str) -> None:
     """(Re)fill face-conductance arrays from a hierarchy level's current state."""
     nxL, nyL = int(level.nx), int(level.ny)
     build_kernel = mf3._mf3_build_faces_f32 if wp_dtype is wp.float32 else mf3._mf3_build_faces_f64
-    wp.launch(
+    _launch_kernel(
         kernel=build_kernel,
         dim=(nyL, nxL),
         inputs=[
@@ -290,7 +292,7 @@ def solve_kcycle_fast_device_buffers(
         x_in = level.x_wp
         x_out = level.Ax_wp
         for omega_step in omegas:
-            wp.launch(
+            _launch_kernel(
                 kernel=jacobi_k,
                 dim=dimL,
                 inputs=[
@@ -302,12 +304,12 @@ def solve_kcycle_fast_device_buffers(
             )
             x_in, x_out = x_out, x_in
         if x_in is not level.x_wp:
-            wp.launch(kernel=copy_field_kernel, dim=dimL,
+            _launch_kernel(kernel=copy_field_kernel, dim=dimL,
                       inputs=[x_in, level.x_wp, fl.nx, fl.ny], device=device)
 
     def residual(fl: FastLevel, x_arr, b_arr, r_arr) -> None:
         level = fl.level
-        wp.launch(
+        _launch_kernel(
             kernel=residual_k,
             dim=(fl.ny, fl.nx),
             inputs=[
@@ -336,7 +338,7 @@ def solve_kcycle_fast_device_buffers(
         nxC, nyC = fc.nx, fc.ny
         dimC = (nyC, nxC)
 
-        wp.launch(
+        _launch_kernel(
             kernel=restrict_blockavg_kernel,
             dim=dimC,
             inputs=[level.r_wp, level.active_wp, level.bc_mask_wp, coarse.b_wp,
@@ -348,17 +350,17 @@ def solve_kcycle_fast_device_buffers(
 
         coarse_is_coarsest = (level_id + 1) == len(fast_levels) - 1
         if coarse_is_coarsest:
-            wp.launch(kernel=copy_field_kernel, dim=dimC,
+            _launch_kernel(kernel=copy_field_kernel, dim=dimC,
                       inputs=[coarse.x_wp, coarse.e_wp, nxC, nyC], device=device)
             z1_wp = coarse.e_wp
         else:
-            wp.launch(kernel=copy_field_kernel, dim=dimC,
+            _launch_kernel(kernel=copy_field_kernel, dim=dimC,
                       inputs=[coarse.x_wp, coarse.z_wp, nxC, nyC], device=device)
             z1_wp = coarse.z_wp
 
         # r1 = b - A z1, then second descent on r1
         residual(fc, z1_wp, coarse.b_wp, coarse.r_wp)
-        wp.launch(kernel=copy_field_kernel, dim=dimC,
+        _launch_kernel(kernel=copy_field_kernel, dim=dimC,
                   inputs=[coarse.r_wp, coarse.b_wp, nxC, nyC], device=device)
 
         coarse.x_wp.fill_(WP_FLOAT(0.0))
@@ -366,18 +368,18 @@ def solve_kcycle_fast_device_buffers(
 
         # alpha = (r1 . z2) / (z2 . A z2); z1 += alpha * z2
         n_c = nxC * nyC
-        wp.launch(kernel=dot_k, dim=n_c,
+        _launch_kernel(kernel=dot_k, dim=n_c,
                   inputs=[coarse.b_wp, coarse.x_wp, coarse.active_wp,
                           coarse.bc_mask_wp, fc.partials, nxC, nyC, _BLOCK],
                   device=device)
         launch_combine_partials(partials=fc.partials, out=coarse.rho_buf, n_partials=fc.n_partials, device=device)
-        wp.launch(kernel=applyA_dot_k, dim=n_c,
+        _launch_kernel(kernel=applyA_dot_k, dim=n_c,
                   inputs=[coarse.x_wp, fc.Te, fc.Tw, fc.Tn, fc.Ts, fc.diag,
                           coarse.active_wp, coarse.bc_mask_wp, fc.partials,
                           nxC, nyC, _BLOCK],
                   device=device)
         launch_combine_partials(partials=fc.partials, out=coarse.pAp_buf, n_partials=fc.n_partials, device=device)
-        wp.launch(kernel=compute_safe_alpha_kernel, dim=1,
+        _launch_kernel(kernel=compute_safe_alpha_kernel, dim=1,
                   inputs=[coarse.rho_buf, coarse.pAp_buf, coarse.alpha_buf],
                   device=device)
 
@@ -385,14 +387,14 @@ def solve_kcycle_fast_device_buffers(
             _axpy_k = axpy_active_scalar_kernel
         else:
             _axpy_k = axpy_active_scalar_2dmask_kernel
-        wp.launch(kernel=_axpy_k, dim=dimC,
+        _launch_kernel(kernel=_axpy_k, dim=dimC,
                   inputs=[z1_wp, coarse.x_wp, coarse.active_wp, coarse.bc_mask_wp,
                           coarse.alpha_buf, nxC, nyC],
                   device=device)
 
-        wp.launch(kernel=prolong_bilinear_any_kernel, dim=dimL,
+        _launch_kernel(kernel=prolong_bilinear_any_kernel, dim=dimL,
                   inputs=[z1_wp, level.e_wp, nxL, nyL, nxC, nyC], device=device)
-        wp.launch(kernel=add_correction_kernel, dim=dimL,
+        _launch_kernel(kernel=add_correction_kernel, dim=dimL,
                   inputs=[level.x_wp, level.e_wp, level.active_wp, level.bc_mask_wp,
                           level.bc_values_wp, nxL, nyL],
                   device=device)
@@ -603,7 +605,7 @@ class MixedPrecisionFastSession(MixedPrecisionDefectCorrectionSession):
         from .mixed_precision import _mp_cast_r64_to_r32_kernel
 
         model = self.model
-        wp.launch(
+        _launch_kernel(
             kernel=_mp_cast_r64_to_r32_kernel,
             dim=(self.ny, self.nx),
             inputs=[self.r64, self.r32, self.nx, self.ny],
@@ -633,7 +635,7 @@ class MixedPrecisionFastSession(MixedPrecisionDefectCorrectionSession):
         )
         try:
             if self._correction_graph is not None and self._correction_graph_key == key:
-                wp.capture_launch(self._correction_graph)
+                _replay_graph(self._correction_graph)
                 self.graph_replays += 1
                 return
             # Capture once (launches do not execute during capture), restore
@@ -653,13 +655,13 @@ class MixedPrecisionFastSession(MixedPrecisionDefectCorrectionSession):
             # Capture disabled (e.g. launch-profiler null capture): the block
             # already executed eagerly inside the capture context.
             return
-        wp.capture_launch(self._correction_graph)
+        _replay_graph(self._correction_graph)
         self.graph_replays += 1
 
     def _true_residual(self) -> float:
         f0 = self.face0_f64
         n0 = self.nx * self.ny
-        wp.launch(
+        _launch_kernel(
             kernel=mf3._mf3_outer_residual_f64,
             dim=n0,
             inputs=[
@@ -674,7 +676,7 @@ class MixedPrecisionFastSession(MixedPrecisionDefectCorrectionSession):
 
     def _accumulate(self) -> tuple[float, float]:
         n0 = self.nx * self.ny
-        wp.launch(
+        _launch_kernel(
             kernel=mf3._mf3_accumulate_f64,
             dim=n0,
             inputs=[

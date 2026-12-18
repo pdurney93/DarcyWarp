@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Warp sparse Newton corrections for extruded, locally refined grids."""
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 import numpy as np
 import warp as wp
 
@@ -222,13 +223,13 @@ class FaceMatrix:
     def assemble(self):
         """Bind shared face derivatives and cell tangents to the sparse operator."""
         if self.dynamic is not None:
-            wp.launch(
+            _launch_kernel(
                 _assemble,
                 dim=self.nnz,
                 device=self.device,
                 inputs=[*self.dynamic, *self.variables, self.matrix.values],
             )
-        wp.launch(
+        _launch_kernel(
             _diagonal,
             dim=self.rhs.size,
             device=self.device,
@@ -267,7 +268,7 @@ class LocalLinear(FaceMatrix):
     def fluxes(self, head):
         self.flags.zero_()
         if self.flow.size:
-            wp.launch(
+            _launch_kernel(
                 _linearize,
                 dim=self.flow.size,
                 device=self.device,
