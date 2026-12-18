@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Native steady and transient 2D water table solve on a square finite-volume mesh.
 //! All arrays are row-major. Outside and inactive faces are impermeable.
-use super::{each, Cycle, CycleKind, Field, Grid, Result};
+use super::{each, fcg::Krylov, Cycle, CycleKind, Field, Grid, Result};
 
 pub struct Model {
     pub shape: [usize; 2],
@@ -14,6 +14,21 @@ pub struct Model {
     pub top: Field,
     pub recharge: Field,
     pub initial_head: Field,
+}
+
+/// Head-dependent general-head boundaries. Conductance equals local
+/// transmissivity times a nonnegative factor. Zero disables the cell.
+pub struct GeneralHead {
+    pub stage: Field,
+    pub factor: Field,
+}
+
+/// Optional per-solve terms. The steady and transient convenience methods
+/// remain available for models without general-head boundaries.
+#[derive(Clone, Copy, Default)]
+pub struct Conditions<'a> {
+    pub storage: Option<Storage>,
+    pub ghb: Option<&'a GeneralHead>,
 }
 
 /// One backward Euler step. Specific storage is per unit thickness.
@@ -36,9 +51,17 @@ impl Storage {
         (self.sy * ds, self.ss * (partial + full))
     }
 
-    fn coefficient(self, h: f64, old: f64, bottom: f64, top: f64) -> f64 {
+    fn coefficient(self, h: f64, old: f64, bottom: f64, top: f64, recharge: f64) -> f64 {
         if h == old {
-            let yield_term = if bottom < h && h < top { self.sy } else { 0. };
+            // At a contact use the one-sided derivative only for a forcing
+            // directed into the storage interval. A flat, unforced plateau
+            // must not masquerade as an anchor in a closed component.
+            let inward = (h == bottom && recharge > 0.) || (h == top && recharge < 0.);
+            let yield_term = if (bottom < h && h < top) || inward {
+                self.sy
+            } else {
+                0.
+            };
             return yield_term + self.ss * (h.clamp(bottom, top) - bottom);
         }
         let (sy, ss) = self.change(h, old, bottom, top);
@@ -49,6 +72,8 @@ impl Storage {
 #[derive(Clone, Debug)]
 pub struct Controls {
     pub kind: CycleKind,
+    /// Use each cycle as a flexible conjugate-gradient preconditioner.
+    pub fcg: bool,
     pub max_levels: usize,
     pub min_coarse_cells: usize,
     pub max_cycles: usize,
@@ -66,6 +91,9 @@ pub struct Controls {
     pub inner_head_residual_tol_min: f64,
     pub inner_head_residual_tol_max: f64,
     pub hclose: f64,
+    /// Absolute flow closure in volume per time, and dimensionless relative closure.
+    pub flow_atol: f64,
+    pub flow_rtol: f64,
     pub omega: f64,
     pub omega_min: f64,
     pub omega_max: f64,
@@ -83,6 +111,7 @@ impl Default for Controls {
     fn default() -> Self {
         Self {
             kind: CycleKind::V,
+            fcg: false,
             max_levels: 5,
             min_coarse_cells: 500,
             max_cycles: 80,
@@ -99,6 +128,8 @@ impl Default for Controls {
             inner_head_residual_tol_min: 1e-4,
             inner_head_residual_tol_max: 1e-2,
             hclose: 1e-4,
+            flow_atol: 1e-8,
+            flow_rtol: 1e-6,
             omega: 0.7,
             omega_min: 0.1,
             omega_max: 0.9,
@@ -121,9 +152,16 @@ pub struct Balance {
     pub outflow: f64,
     /// Positive rates correspond to water entering storage.
     pub sy_rate: f64,
+    /// Net rate entering free cells from general-head boundaries.
+    pub ghb_rate: f64,
     pub ss_rate: f64,
     pub residual_rms: f64,
     pub max_head_residual: f64,
+    pub max_cell_residual: f64,
+    /// Ratios of absolute error to permitted error. All must be at most one.
+    pub max_cell_ratio: f64,
+    pub max_component_ratio: f64,
+    pub budget_ratio: f64,
 }
 
 // Independent totals can exceed the residual by many orders of magnitude.
@@ -142,12 +180,86 @@ impl Total {
     }
 }
 
+#[derive(Default)]
+struct Ledger {
+    incoming: Total,
+    outgoing: Total,
+}
+impl Ledger {
+    fn book(&mut self, q: f64) {
+        if q > 0. {
+            self.incoming.add(q);
+        } else {
+            self.outgoing.add(-q);
+        }
+    }
+    fn ratio(&self, c: &Controls) -> Result<f64> {
+        let (a, b) = (self.incoming.sum, self.outgoing.sum);
+        let ratio = (a - b).abs() / (c.flow_atol + c.flow_rtol * (0.5 * a + 0.5 * b));
+        ensure!(ratio.is_finite(), "invalid component budget");
+        Ok(ratio)
+    }
+}
+
+struct Components {
+    free: usize,
+    id: Vec<usize>,
+    prescribed: Vec<bool>,
+}
+
+/// The same reserved dry and inactive marker range as the layered backend.
+pub fn valid_head(h: f64) -> bool {
+    h.is_finite() && h.abs() < 1e20
+}
+
 pub struct Solution {
     pub head: Field,
     pub balance: Balance,
     pub outer_iterations: usize,
     pub cycles: usize,
+    pub band_solves: usize,
     pub max_change: f64,
+}
+
+// All levels and scratch arrays belong to one nonlinear solve. Fixed
+// masks and a fixed hierarchy make the buffers safe to reuse across steps
+// of the Picard iteration. A new model or period gets a fresh workspace.
+struct Workspace {
+    accel: Krylov,
+    cycle: Cycle,
+    grids: Vec<Grid>,
+    checked: Field,
+    free: usize,
+}
+impl Workspace {
+    fn new(c: &Controls, free: usize) -> Self {
+        let smooth = |m| {
+            if c.jacobi {
+                return vec![c.omega as f32; m];
+            }
+            weights(m, c.cheby_lambda_min, c.cheby_lambda_max)
+                .iter()
+                .map(|v| *v as f32)
+                .collect()
+        };
+        let mut cycle = Cycle::new(smooth(c.nu_pre), smooth(c.nu_post), c.nu_coarse);
+        cycle.sweeps.kind = c.kind;
+        if c.fcg {
+            cycle.sweeps.after.reverse();
+        }
+        Self {
+            cycle,
+            grids: Vec::new(),
+            accel: Krylov::default(),
+            checked: Vec::new(),
+            free,
+        }
+    }
+    fn recycle(&mut self, head: Field) {
+        if let Some(level) = self.cycle.levels.first_mut() {
+            level.x = head;
+        }
+    }
 }
 
 struct Inner {
@@ -168,6 +280,7 @@ fn weights(order: usize, lo: f64, hi: f64) -> Field {
 impl Controls {
     /// Release CPU profile. Leave all acceptance thresholds unchanged.
     pub fn use_cpu_v(&mut self, transient: bool) {
+        self.fcg = false;
         self.kind = CycleKind::V;
         self.max_levels = 6;
         self.min_coarse_cells = 64;
@@ -180,6 +293,12 @@ impl Controls {
         self.cheby_lambda_max = 2.;
         self.omega = 1.;
         self.omega_max = 1.;
+    }
+
+    /// Two mirrored sweeps on either side of the coarse correction.
+    pub fn use_cpu_v_fcg(&mut self) {
+        self.use_cpu_v(true);
+        self.fcg = true;
     }
 
     fn validate(&self) -> Result<()> {
@@ -202,6 +321,7 @@ impl Controls {
                 self.inner_head_residual_tol_min,
                 self.inner_head_residual_tol_max,
                 self.hclose,
+                self.flow_atol,
                 self.omega,
                 self.omega_min,
                 self.omega_max,
@@ -215,6 +335,7 @@ impl Controls {
             .iter()
             .all(|&v| v.is_finite() && v > 0.)
                 && (0.0..1.).contains(&self.rel_tol)
+                && (0.0..1.).contains(&self.flow_rtol)
                 && self.omega_min <= self.omega
                 && self.omega <= self.omega_max
                 && self.omega_max <= 1.
@@ -240,7 +361,8 @@ fn neighbours(i: usize, w: usize, n: usize) -> impl Iterator<Item = usize> {
 impl Model {
     // Each connected component needs a prescribed head or positive
     // storage at the previous state. Storage anchors closed basins.
-    fn validate(&self, c: &Controls, storage: Option<Storage>) -> Result<usize> {
+    fn validate(&self, c: &Controls, conditions: Conditions<'_>) -> Result<Components> {
+        let Conditions { storage, ghb } = conditions;
         c.validate()?;
         let [height, w] = self.shape;
         let n = height.checked_mul(w).ok_or("mesh dimensions overflow")?;
@@ -262,10 +384,33 @@ impl Model {
                 .all(|v| v.len() == n),
             "invalid geometry or field dimensions"
         );
-        let mut reached = vec![false; n];
-        let mut stack = vec![];
+        if let Some(b) = ghb {
+            ensure!(
+                b.stage.len() == n && b.factor.len() == n,
+                "invalid general-head dimensions"
+            );
+            for (i, &factor) in b.factor.iter().enumerate() {
+                ensure!(
+                    factor.is_finite() && factor >= 0.,
+                    "invalid general-head factor"
+                );
+                if factor > 0. {
+                    ensure!(
+                        self.active[i] == 1 && self.fixed[i] == 0 && valid_head(b.stage[i]),
+                        "general-head boundary requires a free cell and valid stage"
+                    );
+                    let conductance =
+                        self.conductivity[i] * (self.top[i] - self.bottom[i]) * factor;
+                    ensure!(
+                        conductance.is_finite()
+                            && conductance > 0.
+                            && (conductance * b.stage[i]).is_finite(),
+                        "invalid general-head conductance"
+                    );
+                }
+            }
+        }
         let mut free = 0;
-        let mut count = 0;
         for i in 0..n {
             ensure!(
                 matches!(self.active[i], 0 | 1)
@@ -282,55 +427,72 @@ impl Model {
                     && thick >= c.min_saturated_thickness
                     && (self.conductivity[i] * thick).is_finite()
                     && (self.recharge[i] * self.dx * self.dx).is_finite()
-                    && self.initial_head[i].is_finite(),
+                    && valid_head(self.initial_head[i]),
                 "invalid active cell"
             );
             if self.fixed[i] != 0 {
-                ensure!(self.values[i].is_finite(), "invalid prescribed head");
-                reached[i] = true;
-                stack.push(i);
+                ensure!(valid_head(self.values[i]), "invalid prescribed head");
             } else {
                 free += 1;
-                let h = self.initial_head[i];
-                if storage
-                    .is_some_and(|sto| sto.coefficient(h, h, self.bottom[i], self.top[i]) > 0.)
-                {
-                    reached[i] = true;
-                } else {
-                    count += 1;
-                }
             }
         }
         ensure!(free > 0, "no free cells");
-        if count == 0 {
-            return Ok(free);
-        }
-        if storage.is_some() {
-            stack.extend((0..n).filter(|&i| self.fixed[i] == 0 && reached[i]));
-        }
-        while let Some(i) = stack.pop() {
-            for j in neighbours(i, w, n) {
-                if self.active[j] != 0 && !reached[j] {
-                    reached[j] = true;
-                    count -= 1;
-                    stack.push(j);
+        // Only unknowns connect equations. Two regions separated by fixed
+        // heads need separate budgets even if they share a prescribed cell.
+        let mut id = vec![usize::MAX; n];
+        let mut prescribed = Vec::new();
+        let mut stack = Vec::new();
+        for start in 0..n {
+            if self.active[start] == 0 || self.fixed[start] != 0 || id[start] != usize::MAX {
+                continue;
+            }
+            let label = prescribed.len();
+            let (mut fixed, mut stored) = (false, false);
+            id[start] = label;
+            stack.push(start);
+            while let Some(i) = stack.pop() {
+                fixed |= ghb.is_some_and(|b| b.factor[i] > 0.);
+                if let Some(sto) = storage {
+                    let h = self.initial_head[i];
+                    stored |=
+                        sto.coefficient(h, h, self.bottom[i], self.top[i], self.recharge[i]) > 0.;
+                }
+                for j in neighbours(i, w, n) {
+                    if self.active[j] == 0 {
+                        continue;
+                    }
+                    if self.fixed[j] != 0 {
+                        fixed = true;
+                    } else if id[j] == usize::MAX {
+                        id[j] = label;
+                        stack.push(j);
+                    }
                 }
             }
+            ensure!(fixed || stored, "unanchored active component");
+            prescribed.push(fixed);
         }
-        ensure!(count == 0, "unanchored active component");
-        Ok(free)
+        Ok(Components {
+            free,
+            id,
+            prescribed,
+        })
     }
 
     fn transmissivity(&self, h: &[f64], c: &Controls) -> Field {
         let mut t = vec![0.; h.len()];
-        each(&mut t, |i, v| {
+        self.fill_transmissivity(h, c, &mut t);
+        t
+    }
+
+    fn fill_transmissivity(&self, h: &[f64], c: &Controls, t: &mut [f64]) {
+        each(t, |i, v| {
             if self.active[i] != 0 {
                 let sat = (h[i] - self.bottom[i])
                     .clamp(c.min_saturated_thickness, self.top[i] - self.bottom[i]);
                 *v = self.conductivity[i] * sat;
             }
         });
-        t
     }
 
     // Reassemble from the accepted nonlinear heads. Sum each face as
@@ -339,37 +501,55 @@ impl Model {
         &self,
         h: &[f64],
         c: &Controls,
-        free: usize,
-        storage: Option<Storage>,
+        components: &Components,
+        conditions: Conditions<'_>,
     ) -> Result<Balance> {
+        let Conditions { storage, ghb } = conditions;
         let t = self.transmissivity(h, c);
         let (mut sum, mut max) = (0., 0_f64);
-        let (mut incoming, mut outgoing) = (Total::default(), Total::default());
+        let (mut max_cell_residual, mut max_cell_ratio) = (0_f64, 0_f64);
+        let mut total = Ledger::default();
+        let mut ghb_rate = Total::default();
+        let mut anchored = components.prescribed.clone();
+        let mut ledgers: Vec<_> = anchored.iter().map(|_| Ledger::default()).collect();
         let (mut sy_rate, mut ss_rate) = (Total::default(), Total::default());
-        let mut book = |q: f64| {
-            if q > 0. {
-                incoming.add(q);
-            } else {
-                outgoing.add(-q);
-            }
-        };
         for i in 0..h.len() {
             if self.active[i] == 0 || self.fixed[i] != 0 {
                 continue;
             }
+            ensure!(valid_head(h[i]), "invalid calculated head");
+            let component = components.id[i];
+            let mut book = |q| {
+                ledgers[component].book(q);
+                total.book(q);
+            };
             let mut r = self.recharge[i] * self.dx * self.dx;
+            let mut gross = r.abs();
             book(r);
             let mut d = 0.;
+            if let Some(b) = ghb.filter(|b| b.factor[i] > 0.) {
+                let cond = t[i] * b.factor[i];
+                let q = cond * (b.stage[i] - h[i]);
+                r += q;
+                gross += q.abs();
+                d += cond;
+                book(q);
+                ghb_rate.add(q);
+            }
             if let Some(sto) = storage {
                 let old = self.initial_head[i];
                 let (sy, ss) = sto.change(h[i], old, self.bottom[i], self.top[i]);
                 let scale = self.dx * self.dx / sto.dt;
                 sy_rate.add(sy * scale);
                 ss_rate.add(ss * scale);
+                anchored[component] |=
+                    h[i] > self.bottom[i] && (sto.ss > 0. || (sto.sy > 0. && h[i] < self.top[i]));
                 r -= (sy + ss) * scale;
+                gross += (sy.abs() + ss.abs()) * scale;
                 book(-sy * scale);
                 book(-ss * scale);
-                d += sto.coefficient(h[i], old, self.bottom[i], self.top[i]) * scale;
+                d += sto.coefficient(h[i], old, self.bottom[i], self.top[i], self.recharge[i])
+                    * scale;
             }
             for j in neighbours(i, self.shape[1], h.len()) {
                 if self.active[j] == 0 {
@@ -381,16 +561,28 @@ impl Model {
                     book(flux);
                 }
                 r += flux;
+                gross += flux.abs();
                 d += face;
             }
             ensure!(
-                d > 0. && d.is_finite() && r.is_finite(),
+                d > 0. && d.is_finite() && r.is_finite() && gross.is_finite(),
                 "invalid face flux"
             );
+            max_cell_residual = max_cell_residual.max(r.abs());
+            max_cell_ratio = max_cell_ratio.max(r.abs() / (c.flow_atol + c.flow_rtol * gross));
             sum += r * r;
             max = max.max(r.abs() / d);
         }
-        let (inflow, outflow) = (incoming.sum, outgoing.sum);
+        let (inflow, outflow) = (total.incoming.sum, total.outgoing.sum);
+        let mut max_component_ratio = 0_f64;
+        for (ledger, has_anchor) in ledgers.iter().zip(anchored) {
+            let ratio = if has_anchor {
+                ledger.ratio(c)?
+            } else {
+                f64::INFINITY
+            };
+            max_component_ratio = max_component_ratio.max(ratio);
+        }
         ensure!(
             sum.is_finite() && inflow.is_finite() && outflow.is_finite(),
             "invalid budget"
@@ -399,9 +591,102 @@ impl Model {
             inflow,
             outflow,
             sy_rate: sy_rate.sum,
+            ghb_rate: ghb_rate.sum,
             ss_rate: ss_rate.sum,
-            residual_rms: (sum / free as f64).sqrt(),
+            residual_rms: (sum / components.free as f64).sqrt(),
+            max_cell_residual,
+            max_cell_ratio,
+            max_component_ratio,
+            budget_ratio: total.ratio(c)?,
             max_head_residual: max,
+        })
+    }
+
+    // Fewer than seven rows or columns cannot produce even one 4x4
+    // coarse grid. Order across the short axis, then factor the resulting
+    // SPD band. Solve for a correction so the RHS uses head differences,
+    // not the subtraction of two large diagonal products.
+    fn band_step(
+        &self,
+        h: &[f64],
+        rhs: &[f64],
+        c: &Controls,
+        conditions: Conditions<'_>,
+    ) -> Result<Inner> {
+        let Conditions { storage, ghb } = conditions;
+        let [ny, nx] = self.shape;
+        let width = ny.min(nx);
+        let n = h.len();
+        let index = |k: usize| if ny < nx { (k % ny) * nx + k / ny } else { k };
+        let order = |i: usize| if ny < nx { (i % nx) * ny + i / nx } else { i };
+        let t = self.transmissivity(h, c);
+        // l[k][d] is L[k,k-d], including the diagonal at d=0.
+        let mut l = vec![[0.; 7]; n];
+        let mut delta = vec![0.; n];
+        for k in 0..n {
+            let i = index(k);
+            if self.active[i] == 0 || self.fixed[i] != 0 {
+                l[k][0] = 1.;
+                continue;
+            }
+            let mut r = rhs[i];
+            let mut diagonal = 0.;
+            if let Some(sto) = storage {
+                let old = self.initial_head[i];
+                let (bottom, top) = (self.bottom[i], self.top[i]);
+                let (sy, ss) = sto.change(h[i], old, bottom, top);
+                let scale = self.dx * self.dx / sto.dt;
+                r -= (sy + ss) * scale;
+                diagonal = scale * sto.coefficient(h[i], old, bottom, top, self.recharge[i]);
+            }
+            if let Some(b) = ghb.filter(|b| b.factor[i] > 0.) {
+                let cond = t[i] * b.factor[i];
+                r += cond * (b.stage[i] - h[i]);
+                diagonal += cond;
+            }
+            for j in neighbours(i, nx, n) {
+                if self.active[j] == 0 {
+                    continue;
+                }
+                let a = 2. / (1. / t[i] + 1. / t[j]);
+                r += a * (h[j] - h[i]);
+                diagonal += a;
+                let col = order(j);
+                if col < k && self.fixed[j] == 0 {
+                    l[k][k - col] = -a;
+                }
+            }
+            let start = k.saturating_sub(width);
+            for j in start..k {
+                let mut v = l[k][k - j];
+                for p in start..j {
+                    v -= l[k][k - p] * l[j][j - p];
+                }
+                v /= l[j][0];
+                l[k][k - j] = v;
+                diagonal -= v * v;
+                r -= v * delta[j];
+            }
+            ensure!(
+                diagonal > 0. && diagonal.is_finite(),
+                "singular or invalid band operator"
+            );
+            l[k][0] = diagonal.sqrt();
+            delta[k] = r / l[k][0];
+        }
+        let mut head = h.to_vec();
+        for k in (0..n).rev() {
+            for j in k + 1..n.min(k + width + 1) {
+                delta[k] -= l[j][j - k] * delta[j];
+            }
+            delta[k] /= l[k][0];
+            head[index(k)] += delta[k];
+            ensure!(delta[k].is_finite(), "invalid band correction");
+        }
+        Ok(Inner {
+            head,
+            cycles: 0,
+            usable: true,
         })
     }
 
@@ -411,63 +696,105 @@ impl Model {
         rhs: &[f64],
         c: &Controls,
         limit: usize,
-        free: usize,
-        storage: Option<Storage>,
+        work: &mut Workspace,
+        conditions: Conditions<'_>,
     ) -> Result<Inner> {
-        let smooth = |m| {
-            if c.jacobi {
-                return vec![c.omega as f32; m];
+        let Conditions { storage, ghb } = conditions;
+        if self.shape[0].min(self.shape[1]) <= 6 {
+            return self.band_step(h, rhs, c, conditions);
+        }
+        let Workspace {
+            cycle,
+            accel,
+            grids,
+            checked,
+            free,
+        } = work;
+        let free = *free;
+        let is_new = grids.is_empty();
+        if is_new {
+            let mut grid = Grid::steady(
+                self.shape,
+                vec![0.; h.len()],
+                self.active.clone(),
+                self.fixed.clone(),
+                self.values.clone(),
+            );
+            if let Some(b) = ghb {
+                for (i, &f) in b.factor.iter().enumerate() {
+                    grid.ghb[i] = i32::from(f > 0.);
+                    grid.factor[i] = f;
+                }
             }
-            weights(m, c.cheby_lambda_min, c.cheby_lambda_max)
-                .iter()
-                .map(|v| *v as f32)
-                .collect()
-        };
-        let mut cycle = Cycle::new(smooth(c.nu_pre), smooth(c.nu_post), c.nu_coarse);
-        cycle.sweeps.kind = c.kind;
-        let mut grid = Grid::steady(
-            self.shape,
-            self.transmissivity(h, c),
-            self.active.clone(),
-            self.fixed.clone(),
-            self.values.clone(),
-        );
-        let mut b = rhs.to_vec();
+            if storage.is_some() || ghb.is_some() {
+                grid.storage = Some(vec![0.; h.len()]);
+            }
+            grids.push(grid);
+        }
+        let fine = &mut grids[0];
+        self.fill_transmissivity(h, c, &mut fine.transmissivity);
         if let Some(sto) = storage {
-            let mut diagonal = vec![0.; h.len()];
-            each(&mut diagonal, |i, v| {
+            let diagonal = fine.storage.as_mut().unwrap();
+            each(diagonal, |i, v| {
                 if self.active[i] != 0 && self.fixed[i] == 0 {
-                    *v = sto.coefficient(h[i], self.initial_head[i], self.bottom[i], self.top[i])
-                        * self.dx
+                    *v = sto.coefficient(
+                        h[i],
+                        self.initial_head[i],
+                        self.bottom[i],
+                        self.top[i],
+                        self.recharge[i],
+                    ) * self.dx
                         * self.dx
                         / sto.dt;
                 }
             });
-            each(&mut b, |i, v| {
+        }
+        if is_new {
+            while grids.len() < c.max_levels {
+                let fine = grids.last().unwrap();
+                let [ny, nx] = fine.shape.map(|d| d.div_ceil(2));
+                if nx.min(ny) < 4 || nx * ny < c.min_coarse_cells {
+                    break;
+                }
+                grids.push(fine.coarsen([ny, nx]));
+            }
+            let mut state = Some((h.to_vec(), rhs.to_vec()));
+            for grid in grids.iter_mut() {
+                cycle.push_level(grid, state.take())?;
+            }
+        } else {
+            for level in 1..grids.len() {
+                let (fine, coarse) = grids.split_at_mut(level);
+                fine[level - 1].update_coarse(&mut coarse[0]);
+            }
+            for (level, grid) in cycle.levels.iter_mut().zip(grids.iter()) {
+                level.a.assemble(grid);
+            }
+            let fine = &mut cycle.levels[0];
+            fine.x.clone_from_slice(h);
+            if storage.is_some() || ghb.is_some() {
+                fine.rhs.copy_from_slice(rhs);
+            }
+        }
+        if let Some(diagonal) = &grids[0].storage {
+            each(&mut cycle.levels[0].rhs, |i, v| {
                 if diagonal[i] != 0. {
                     *v += diagonal[i] * self.initial_head[i];
                 }
-            });
-            grid.storage = Some(diagonal);
-        }
-        let mut state = Some((h.to_vec(), b));
-        loop {
-            let [ny, nx] = grid.shape.map(|d| d.div_ceil(2));
-            let next = (cycle.levels.len() + 1 < c.max_levels
-                && nx.min(ny) >= 4
-                && nx * ny >= c.min_coarse_cells)
-                .then(|| grid.coarsen([ny, nx]));
-            cycle.push(grid, state.take())?;
-            let a = &mut cycle.levels.last_mut().unwrap().a;
-            each(&mut a.inv, |i, v| {
-                if a.free[i] && a.diag[i] > 0. {
-                    *v = 1. / a.diag[i]
+                if let Some(b) = ghb.filter(|b| b.factor[i] > 0.) {
+                    *v += grids[0].transmissivity[i] * b.factor[i] * b.stage[i];
                 }
             });
-            match next {
-                Some(g) => grid = g,
-                None => break,
-            }
+        }
+        for level in &mut cycle.levels {
+            let a = &mut level.a;
+            each(&mut a.inv, |i, v| {
+                *v = if a.free[i] && a.diag[i] > 0. {
+                    1. / a.diag[i]
+                } else {
+                    1.
+                };
+            });
         }
         let rms = |v: &[f64]| (v.iter().map(|x| x * x).sum::<f64>() / free as f64).sqrt();
         let fine = &mut cycle.levels[0];
@@ -479,11 +806,17 @@ impl Model {
             abs /= fine.a.inv.iter().copied().fold(1., f64::max);
         }
         let tol = abs.max(initial * c.rel_tol);
+        accel.restart();
         let mut count = 0;
-        let mut checked = h.to_vec();
+        checked.resize(h.len(), 0.);
+        checked.copy_from_slice(h);
         loop {
             let batch = c.check_every_no.min(limit - count);
-            cycle.advance(batch)?;
+            if c.fcg {
+                accel.advance(cycle, batch)?;
+            } else {
+                cycle.advance(batch)?;
+            }
             count += batch;
             let f = &mut cycle.levels[0];
             f.residual();
@@ -494,7 +827,7 @@ impl Model {
             let converged = norm <= tol && {
                 let mut peak = 0_f64;
                 let mut sum = 0.;
-                for (&x, &old) in f.x.iter().zip(&checked) {
+                for (&x, &old) in f.x.iter().zip(checked.iter()) {
                     let change = x - old;
                     peak = peak.max(change.abs());
                     sum += change * change;
@@ -533,25 +866,35 @@ impl Model {
     /// Assemble, solve, and independently check the final fluxes. To use
     /// multiple workers call inside `dw_core::worker_pool(n)?.install(...)`.
     pub fn solve(&self, c: &Controls) -> Result<Solution> {
-        self.run(c, None)
+        self.solve_with(c, Conditions::default())
     }
 
     /// Use initial_head as the accepted previous state. Storage is evaluated
     /// at each Picard iterate, with the same old head for the entire step.
     pub fn solve_step(&self, c: &Controls, storage: Storage) -> Result<Solution> {
-        ensure!(
-            storage.dt.is_finite()
-                && storage.dt > 0.
-                && (0.0..=1.).contains(&storage.sy)
-                && storage.ss.is_finite()
-                && storage.ss >= 0.,
-            "invalid storage or step length"
-        );
-        self.run(c, Some(storage))
+        self.solve_with(
+            c,
+            Conditions {
+                storage: Some(storage),
+                ghb: None,
+            },
+        )
     }
 
-    fn run(&self, c: &Controls, storage: Option<Storage>) -> Result<Solution> {
-        let free = self.validate(c, storage)?;
+    /// Solve a steady or transient problem with optional general-head data.
+    pub fn solve_with(&self, c: &Controls, conditions: Conditions<'_>) -> Result<Solution> {
+        if let Some(storage) = conditions.storage {
+            ensure!(
+                storage.dt.is_finite()
+                    && storage.dt > 0.
+                    && (0.0..=1.).contains(&storage.sy)
+                    && storage.ss.is_finite()
+                    && storage.ss >= 0.,
+                "invalid storage or step length"
+            );
+        }
+        let components = self.validate(c, conditions)?;
+        let free = components.free;
         let n = self.active.len();
         let mut h = self.initial_head.clone();
         let mut rhs = vec![0.; n];
@@ -565,9 +908,10 @@ impl Model {
                 rhs[i] = self.recharge[i] * self.dx * self.dx;
             }
         }
-        let start = self.linear(&h, &rhs, c, c.max_cycles, free, storage)?;
+        let mut work = Workspace::new(c, free);
+        let start = self.linear(&h, &rhs, c, c.max_cycles, &mut work, conditions)?;
         let mut cycles = start.cycles;
-        h = start.head;
+        work.recycle(std::mem::replace(&mut h, start.head));
         for i in 0..n {
             if self.active[i] != 0 && self.fixed[i] == 0 {
                 h[i] = h[i].clamp(self.bottom[i] + c.min_saturated_thickness, self.top[i]);
@@ -577,6 +921,7 @@ impl Model {
         let mut prev = vec![0.; n];
         let mut update = vec![0.; n];
         let mut last = f64::INFINITY;
+        let mut failure = String::new();
         let mut accepted = 0;
         let mut streak = 0;
         let mut increases = 0;
@@ -590,7 +935,7 @@ impl Model {
             } else {
                 60
             };
-            let inner = self.linear(&h, &rhs, c, limit, free, storage)?;
+            let inner = self.linear(&h, &rhs, c, limit, &mut work, conditions)?;
             cycles += inner.cycles;
             if inner.usable {
                 accepted += 1;
@@ -620,6 +965,7 @@ impl Model {
                 }
                 break (max, clipped);
             };
+            work.recycle(inner.head);
             if change > c.chebyshev_rejection_factor * last {
                 omega = c.omega_min.max(0.5 * omega);
                 streak = 0;
@@ -645,21 +991,27 @@ impl Model {
             }
             last = change;
             if change < c.hclose && inner.usable {
-                let balance = self.balance(&h, c, free, storage)?;
+                let balance = self.balance(&h, c, &components, conditions)?;
                 let threshold = c.hclose.min(1e-6);
-                if balance.max_head_residual <= threshold {
+                if balance.max_head_residual <= threshold
+                    && balance.max_cell_ratio <= 1.
+                    && balance.max_component_ratio <= 1.
+                    && balance.budget_ratio <= 1.
+                {
                     return Ok(Solution {
                         head: h,
                         balance,
                         outer_iterations: outer,
                         cycles,
+                        band_solves: if cycles == 0 { outer + 1 } else { 0 },
                         max_change: change,
                     });
                 }
+                failure = format!(", last checked head residual {:e}, flow closure ratios (cell, component, model) {:e}, {:e}, {:e}",balance.max_head_residual,balance.max_cell_ratio,balance.max_component_ratio,balance.budget_ratio);
             }
         }
         Err(format!(
-            "Picard did not converge in {} iterations, last change {last:e}",
+            "Picard did not converge in {} iterations, last change {last:e}{failure}",
             c.max_outer_iterations
         ))
     }
@@ -688,13 +1040,25 @@ impl Grid {
     }
 
     fn coarsen(&self, shape: [usize; 2]) -> Self {
+        let n = shape[0] * shape[1];
+        let mut coarse = Self::steady(shape, vec![0.; n], vec![0; n], vec![0; n], vec![0.; n]);
+        coarse.storage = self.storage.as_ref().map(|_| vec![0.; n]);
+        self.update_coarse(&mut coarse);
+        coarse
+    }
+
+    fn update_coarse(&self, coarse: &mut Self) {
         let [h, w] = self.shape;
-        let [ch, cw] = shape;
-        let n = ch * cw;
-        let mut active = vec![0; n];
-        let mut fixed = vec![0; n];
-        let mut t = vec![0.; n];
-        let mut storage = self.storage.as_ref().map(|_| vec![0.; n]);
+        let [ch, cw] = coarse.shape;
+        let (active, fixed, t, storage) = (
+            &mut coarse.active,
+            &mut coarse.fixed,
+            &mut coarse.transmissivity,
+            &mut coarse.storage,
+        );
+        if let Some(s) = storage.as_mut() {
+            s.fill(0.);
+        }
         for j in 0..ch {
             for k in 0..cw {
                 let i = j * cw + k;
@@ -708,9 +1072,14 @@ impl Grid {
                             count += 1;
                             fixed[i] |= self.fixed[f];
                             row += 1. / self.transmissivity[f];
-                            // Sum integrated storage over the children.
-                            if let (Some(s), Some(coarse)) = (&self.storage, &mut storage) {
+                            // Sum the integrated storage and boundary diagonals.
+                            // Coarse levels solve a homogeneous correction, so no
+                            // prescribed stage belongs on their right-hand side.
+                            if let (Some(s), Some(coarse)) = (&self.storage, storage.as_mut()) {
                                 coarse[i] += s[f];
+                                if self.ghb[f] != 0 {
+                                    coarse[i] += self.transmissivity[f] * self.factor[f];
+                                }
                             }
                         }
                     }
@@ -724,15 +1093,43 @@ impl Grid {
                 }
             }
         }
-        let mut grid = Self::steady(shape, t, active, fixed, vec![0.; n]);
-        grid.storage = storage;
-        grid
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancellation_cannot_hide_a_cell_or_component_error() {
+        let mut m = Model {
+            shape: [1, 5],
+            dx: 1.,
+            active: vec![1; 5],
+            fixed: vec![1, 0, 1, 0, 1],
+            values: vec![5.; 5],
+            conductivity: vec![2.; 5],
+            bottom: vec![0.; 5],
+            top: vec![10.; 5],
+            recharge: vec![0., 1., 0., -1., 0.],
+            initial_head: vec![5.; 5],
+        };
+        let c = Controls::default();
+        for split in [true, false] {
+            m.fixed[2] = i32::from(split);
+            let components = m.validate(&c, Conditions::default()).unwrap();
+            let b = m
+                .balance(&m.initial_head, &c, &components, Conditions::default())
+                .unwrap();
+            assert_eq!(b.budget_ratio, 0.);
+            assert_eq!(b.max_component_ratio > 1., split);
+            assert!(b.max_cell_ratio > 1.);
+        }
+        m.recharge.fill(0.);
+        let b = m.solve(&c).unwrap().balance;
+        assert_eq!(b.max_cell_ratio, 0.);
+        assert_eq!(b.budget_ratio, 0.);
+    }
 
     #[test]
     fn v_transfer_is_adjoint_at_even_and_odd_edges() {

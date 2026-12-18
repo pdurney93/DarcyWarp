@@ -5,6 +5,7 @@
 use crate::{Field, Result};
 use rayon::prelude::*;
 
+mod fcg;
 pub mod unconfined;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,7 +104,7 @@ fn rows(out: &mut [f64], width: usize, op: impl Fn(usize, &mut [f64]) + Sync + S
 }
 
 impl Operator {
-    fn build(g: Grid) -> Result<Self> {
+    fn build(g: &mut Grid) -> Result<Self> {
         let [ny, nx] = g.shape;
         let n = nx.checked_mul(ny).ok_or("grid overflow")?;
         ensure!(
@@ -122,43 +123,7 @@ impl Operator {
                 && g.storage.as_ref().is_none_or(|s| s.len() == n),
             "inconsistent 2D operator fields"
         );
-        let t = &g.transmissivity;
-        let face = |i: usize, j: usize| {
-            if g.active[i] == 0 || g.active[j] == 0 || !(t[i] > 0. && t[j] > 0.) {
-                return 0.;
-            }
-            let lo = t[i].min(t[j]);
-            lo * (2. / (1. + lo / t[i].max(t[j])))
-        };
-        // A fixed head contributes to the neighbouring free equation.
-        // Store each face once and reuse it from both sides of that face.
-        let mut east = vec![0.; n];
-        let mut south = vec![0.; n];
-        each(&mut east, |i, e| {
-            if i % nx + 1 < nx {
-                *e = face(i, i + 1);
-            }
-        });
-        each(&mut south, |i, s| {
-            if i < n - nx {
-                *s = face(i, i + nx);
-            }
-        });
-        let mut diag = vec![0.; n];
-        each(&mut diag, |i, d| {
-            let west = if i > 0 { east[i - 1] } else { 0. };
-            let north = if i >= nx { south[i - nx] } else { 0. };
-            let gh = if g.ghb[i] != 0 && g.factor[i] > 0. {
-                t[i] * g.factor[i]
-            } else {
-                0.
-            };
-            *d = east[i] + west + north + south[i] + gh;
-            if let Some(s) = &g.storage {
-                *d += s[i];
-            }
-        });
-        let mut prescribed = g.values;
+        let mut prescribed = std::mem::take(&mut g.values);
         let free: Vec<bool> = (0..n)
             .map(|i| {
                 if g.active[i] == 0 {
@@ -167,9 +132,21 @@ impl Operator {
                 g.active[i] != 0 && g.fixed[i] == 0
             })
             .collect();
+        let mut a = Self {
+            regular: Vec::new(),
+            width: nx,
+            east: vec![0.; n],
+            south: vec![0.; n],
+            diag: vec![0.; n],
+            free,
+            prescribed,
+            inv: std::mem::take(&mut g.inverse),
+        };
+        a.assemble(g);
+        let (diag, free, east, south) = (&a.diag, &a.free, &a.east, &a.south);
         // For full interior rows all four neighbours are present. Checking
         // this once lets LLVM vectorize the row without masked loads.
-        let regular = (0..ny)
+        a.regular = (0..ny)
             .map(|j| {
                 let start = j * nx;
                 nx >= 8
@@ -185,16 +162,48 @@ impl Operator {
                     })
             })
             .collect();
-        Ok(Self {
-            regular,
-            width: nx,
-            east,
-            south,
-            diag,
-            free,
-            prescribed,
-            inv: g.inverse,
-        })
+        Ok(a)
+    }
+
+    // Native iterations keep topology and buffers, never a previous
+    // transmissivity, head-dependent storage coefficient or diagonal.
+    fn assemble(&mut self, g: &Grid) {
+        let nx = self.width;
+        let n = self.diag.len();
+        let t = &g.transmissivity;
+        let face = |i: usize, j: usize| {
+            if g.active[i] == 0 || g.active[j] == 0 || !(t[i] > 0. && t[j] > 0.) {
+                return 0.;
+            }
+            let lo = t[i].min(t[j]);
+            lo * (2. / (1. + lo / t[i].max(t[j])))
+        };
+        // A fixed head contributes to the neighbouring free equation.
+        // Store each face once and reuse it from both sides of that face.
+        let (east, south, diag) = (&mut self.east, &mut self.south, &mut self.diag);
+        each(east, |i, e| {
+            if i % nx + 1 < nx {
+                *e = face(i, i + 1);
+            }
+        });
+        each(south, |i, s| {
+            if i < n - nx {
+                *s = face(i, i + nx);
+            }
+        });
+        each(diag, |i, d| {
+            let west = if i > 0 { east[i - 1] } else { 0. };
+            let north = if i >= nx { south[i - nx] } else { 0. };
+            let gh = if g.ghb[i] != 0 && g.factor[i] > 0. {
+                t[i] * g.factor[i]
+            } else {
+                0.
+            };
+            *d = east[i] + west + north + south[i] + gh;
+            if let Some(s) = &g.storage {
+                *d += s[i];
+            }
+        });
     }
 
     // Both the general path and the contiguous inner loop subtract in
@@ -390,7 +399,7 @@ impl Level {
         let r = &self.tmp;
         rows(&mut coarser.rhs, cw, |j, b| {
             let y = 2 * j;
-            for (k, v) in b.iter_mut().enumerate() {
+            let point = |k: usize| {
                 let x = 2 * k;
                 let dot = |row: usize| {
                     let i = row * w + x;
@@ -412,7 +421,26 @@ impl Level {
                 } else {
                     0.5 * dot(y + 1)
                 };
-                *v = above + dot(y) + below;
+                above + dot(y) + below
+            };
+
+            if j == 0 || j + 1 == ch || cw < 3 {
+                for (k, v) in b.iter_mut().enumerate() {
+                    *v = point(k);
+                }
+                return;
+            }
+            b[0] = point(0);
+            b[cw - 1] = point(cw - 1);
+            // No repeated edges in this span. Process the same three
+            // horizontal taps in the same order as the boundary path.
+            let prev = &r[(y - 1) * w..y * w];
+            let mid = &r[y * w..(y + 1) * w];
+            let next = &r[(y + 1) * w..(y + 2) * w];
+            for (k, v) in b[1..cw - 1].iter_mut().enumerate() {
+                let x = 2 * k + 2;
+                let dot = |row: &[f64]| 0.5 * row[x - 1] + row[x] + 0.5 * row[x + 1];
+                *v = 0.5 * dot(prev) + dot(mid) + 0.5 * dot(next);
             }
         });
     }
@@ -430,11 +458,11 @@ impl Level {
             let j = row / 2;
             let below = (j + 1).min(ch - 1);
             let fy = (row & 1) as f64 * 0.5;
-            for (col, x) in line.iter_mut().enumerate() {
+            let point = |col: usize, x: &mut f64| {
                 let i = row * w + col;
                 if !self.a.free[i] {
                     *x = self.a.prescribed[i];
-                    continue;
+                    return;
                 }
                 let k = col / 2;
                 let right = (k + 1).min(cw - 1);
@@ -443,6 +471,34 @@ impl Level {
                     + fx * (1. - fy) * c[j * cw + right]
                     + (1. - fx) * fy * c[below * cw + k]
                     + fx * fy * c[below * cw + right];
+            };
+            if !self.a.regular[row] {
+                for (col, x) in line.iter_mut().enumerate() {
+                    point(col, x);
+                }
+                return;
+            }
+            point(0, &mut line[0]);
+            point(w - 1, &mut line[w - 1]);
+            // Interpolate odd/even pairs. On even rows only one coarse
+            // row contributes. Preserve the four-term sum order on odd rows.
+            let top = &c[j * cw..(j + 1) * cw];
+            let bottom = &c[below * cw..(below + 1) * cw];
+            let (pairs, tail) = line[1..w - 1].as_chunks_mut::<2>();
+            if row.is_multiple_of(2) {
+                for (k, pair) in pairs.iter_mut().enumerate() {
+                    pair[0] += 0.5 * top[k] + 0.5 * top[k + 1];
+                    pair[1] += top[k + 1];
+                }
+            } else {
+                for (k, pair) in pairs.iter_mut().enumerate() {
+                    pair[0] +=
+                        0.25 * top[k] + 0.25 * top[k + 1] + 0.25 * bottom[k] + 0.25 * bottom[k + 1];
+                    pair[1] += 0.5 * top[k + 1] + 0.5 * bottom[k + 1];
+                }
+            }
+            if let [x] = tail {
+                point(w - 2, x);
             }
         });
     }
@@ -510,7 +566,11 @@ impl Cycle {
         }
     }
 
-    pub fn push(&mut self, grid: Grid, state: Option<(Field, Field)>) -> Result<()> {
+    pub fn push(&mut self, mut grid: Grid, state: Option<(Field, Field)>) -> Result<()> {
+        self.push_level(&mut grid, state)
+    }
+
+    fn push_level(&mut self, grid: &mut Grid, state: Option<(Field, Field)>) -> Result<()> {
         if let Some(fine) = self.levels.last() {
             let nx = fine.a.width;
             let ny = fine.x.len() / nx;

@@ -115,10 +115,16 @@ fn no_false_success_for_invalid_or_unconverged_models() {
 
 #[test]
 fn v_cycle_parallel_is_bitwise_repeatable() {
+    for accelerated in [false, true] {
+        check_parallel(accelerated);
+    }
+}
+fn check_parallel(accelerated: bool) {
     let mut m = strip(173, 191);
     m.top.fill(8.);
     let mut c = Controls::default();
     c.use_cpu_v(true);
+    c.fcg = accelerated;
     let step = Storage {
         dt: 7.,
         sy: 0.2,
@@ -164,4 +170,149 @@ fn closed_basin_is_anchored_by_storage_only_for_transient_flow() {
         assert!((h - expected).abs() < 1e-8);
     }
     assert!((sol.balance.inflow - sol.balance.outflow).abs() < 1e-8);
+}
+
+#[test]
+fn contact_predictor_cannot_anchor_an_unforced_or_outward_step() {
+    let mut m = strip(8, 8);
+    m.fixed.fill(0);
+    let sto = Storage {
+        dt: 1.,
+        sy: 0.2,
+        ss: 0.,
+    };
+    for (start, recharge) in [(0., -0.1), (5., 0.1), (0., 0.), (5., 0.)] {
+        m.initial_head.fill(start);
+        m.recharge.fill(recharge);
+        assert!(m
+            .solve_step(&Controls::default(), sto)
+            .err()
+            .unwrap()
+            .contains("unanchored"));
+    }
+}
+
+#[test]
+fn thin_band_transpose_preserves_variable_faces_and_inactive_cells() {
+    let (h, w) = (5, 128);
+    let mut a = strip(h, w);
+    let mut b = strip(w, h);
+    for i in 0..h * w {
+        a.conductivity[i] += (i % 13) as f64;
+        if i == w * 2 + 5 {
+            a.active[i] = 0;
+            a.initial_head[i] = -1e30;
+        }
+        let j = i % w * h + i / w;
+        b.active[j] = a.active[i];
+        b.fixed[j] = a.fixed[i];
+        b.initial_head[j] = a.initial_head[i];
+        b.conductivity[j] = a.conductivity[i];
+    }
+    let c = precise(CycleKind::V);
+    let x = a.solve(&c).unwrap();
+    let y = b.solve(&c).unwrap();
+    assert!(x.band_solves > 0 && y.band_solves > 0);
+    for i in 0..h * w {
+        assert!((x.head[i] - y.head[i % w * h + i / w]).abs() < 1e-11);
+    }
+    a.values[0] = 1e20;
+    assert!(a.solve(&c).is_err());
+    a.values[0] = 5.;
+    a.initial_head[20] = -1e20;
+    assert!(a.solve(&c).is_err());
+}
+
+#[test]
+fn flow_checks_are_mandatory_without_a_reference() {
+    let mut m = strip(8, 101);
+    m.top.fill(120.);
+    m.initial_head.fill(100.);
+    m.values.fill(100.);
+    m.conductivity.fill(1000.);
+    let c = Controls {
+        max_levels: 1,
+        max_outer_iterations: 1,
+        max_cycles: 1,
+        nu_coarse: 1,
+        ..Controls::default()
+    };
+    // The small update and diagonal-scaled residual pass the old head gates.
+    let error = m.solve(&c).err().unwrap();
+    assert!(error.contains("flow closure"), "{error}");
+}
+
+#[test]
+fn accelerated_profiles_preserve_fixed_heads_across_a_conductive_channel() {
+    // Saturation and K are constant along each row, including the high-K
+    // channel. The exact head is linear even across the material interface.
+    let (ny, nx) = (33, 65);
+    let mut m = strip(ny, nx);
+    m.recharge.fill(0.);
+    for row in 0..ny {
+        m.values[row * nx] = 8.;
+    }
+    m.conductivity[16 * nx..17 * nx].fill(2000.);
+    for kind in [CycleKind::V, CycleKind::K] {
+        let mut c = Controls::default();
+        c.use_cpu_v_fcg();
+        c.kind = kind;
+        c.hclose = 1e-7;
+        let sol = m.solve(&c).unwrap();
+        assert!(sol.cycles > 0);
+        for (i, &h) in sol.head.iter().enumerate() {
+            let exact = 8. - 3. * (i % nx) as f64 / (nx - 1) as f64;
+            assert!((h - exact).abs() < 1e-6, "{kind:?} {i} {h} {exact}");
+            if m.fixed[i] != 0 {
+                assert_eq!(h, m.values[i]);
+            }
+        }
+        assert!(sol.balance.max_cell_ratio <= 1.);
+    }
+}
+
+#[test]
+fn general_head_can_anchor_and_close_a_transient_component() {
+    use dw_core::kcycle::unconfined::{Conditions, GeneralHead};
+
+    // Each free cell receives 1.4 volume/day. At h=3, GHB removes
+    // 2*3*0.2*(3-2.5)=0.6 and storage takes up 4*0.2*(3-2)=0.8.
+    for (ny, nx) in [(1, 1), (3, 31), (17, 19)] {
+        let n = ny * nx;
+        let mut m = strip(ny, nx);
+        m.initial_head.fill(2.);
+        m.fixed.fill(0);
+        m.recharge.fill(0.35);
+        let mut c = Controls::default();
+        c.use_cpu_v_fcg();
+        c.hclose = 1e-9;
+        let b = GeneralHead {
+            stage: vec![2.5; n],
+            factor: vec![0.2; n],
+        };
+        let terms = Conditions {
+            storage: Some(Storage {
+                dt: 1.,
+                sy: 0.2,
+                ss: 0.,
+            }),
+            ghb: Some(&b),
+        };
+        let sol = m.solve_with(&c, terms).unwrap();
+        assert!(sol.head.iter().all(|h| (h - 3.).abs() < 1e-8));
+        assert!((sol.balance.ghb_rate / n as f64 + 0.6).abs() < 1e-8);
+        assert!((sol.balance.sy_rate / n as f64 - 0.8).abs() < 1e-8);
+        let steady = m
+            .solve_with(
+                &c,
+                Conditions {
+                    storage: None,
+                    ghb: Some(&b),
+                },
+            )
+            .unwrap();
+        assert!((steady.balance.ghb_rate / n as f64 + 1.4).abs() < 1e-6);
+        m.fixed[0] = 1;
+        assert!(m.solve_with(&c, terms).is_err());
+    }
 }
