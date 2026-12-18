@@ -17,6 +17,8 @@ ensemble benchmarks.
 
 **Rust CPU backend** · [Install, run and verify](docs/rust_cpu.md) · [Benchmark records](benchmark_results/rust_cpu/)
 
+**High priority** · [Compare V-cycle and K-cycle on GPU for high-contrast transmissivity](docs/rust_dev_validation.md#gpu-cycle-comparison)
+
 For steady and transient 2D unconfined flow the [native command](docs/rust_cpu.md#native-2d-solver)
 builds and runs with Cargo alone. The default uses a multithreaded FP64
 V-cycle. Try the million-cell [MF6 comparison](docs/rust_dev_validation.md#native-2d-results)

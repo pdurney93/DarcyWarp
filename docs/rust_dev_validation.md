@@ -10,6 +10,29 @@ and MODFLOW 6.6.2. The MF6 executable had SHA-256
 The numerical runs used FP64 unless a case selected a mixed or single
 precision path. CUDA was unavailable.
 
+## GPU cycle comparison
+
+- [ ] **High priority.** On the next CUDA host, benchmark tuned V and
+  classic K in FP64 before choosing the GPU default or a fallback.
+  On the Rust CPU, tuned V was faster on the standard million-cell cases.
+  When we increased channel conductivity tenfold, classic K converged
+  and tuned V stalled.
+
+Use the [2D unconfined runner](../working_tests/run_2d_unconfined_warp_vs_mf6.py)
+with `ugly_t`, no GHB, seeds 42 and 123, and 250², 500² and 1,000² grids.
+For seed 42, multiply conductivity inside the existing diagonal channel
+by another 10 on 250² and 500², then by 100 from baseline on 250².
+Both CPU profiles failed the last case. Include the 250² ten-week replay.
+
+Compare the [production profiles](rust_cpu.md#solver-profiles) first.
+Then hold smoothing, relaxation and restriction constant while varying
+the cycle. Test two versus three steady post-sweeps and averaged versus
+transpose restriction separately. Record failures and iteration counts.
+Check heads, face flows and mass balance against strict MF6 at DarcyWarp
+`hclose` values of 1e-4 and 1e-6 m. Report native and strict MF6 timings
+separately. Record the GPU model and median of three synchronized solves
+after warm-up, with compilation and transfers timed separately.
+
 ## Native 2D results
 
 The [standalone command](rust_cpu.md#native-2d-solver) uses Rust for file
