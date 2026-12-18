@@ -88,6 +88,24 @@ fn assign(x: &mut [f64], f: impl Fn(usize) -> f64 + Sync) {
         }
     }
 }
+// Stream contiguous blocks for large vector updates. Each element keeps
+// the same evaluation order, with no parallel reduction of the residual.
+fn parallel_update(n: usize) -> bool {
+    n >= 4 * BLOCK && rayon::current_num_threads() > 1
+}
+fn update(x: &mut [f64], f: impl Fn(usize, f64) -> f64 + Sync) {
+    if parallel_update(x.len()) {
+        x.par_chunks_mut(BLOCK).enumerate().for_each(|(p, chunk)| {
+            for (i, v) in chunk.iter_mut().enumerate() {
+                *v = f(p * BLOCK + i, *v);
+            }
+        });
+    } else {
+        for (i, v) in x.iter_mut().enumerate() {
+            *v = f(i, *v);
+        }
+    }
+}
 fn relax<const D: usize>(x: &mut [f64], other: &[f64], b: &[f64], rows: &[Stencil<D>]) {
     if other.is_empty() {
         assign(x, |i| b[i] * rows[i].inv);
@@ -104,6 +122,7 @@ struct Level {
     red: usize,
     x: Vec<f64>,
     coarse_rhs: Vec<f64>,
+    red_residual: Vec<f64>,
     inverse: Vec<f64>,
     ops: Ops,
 }
@@ -122,6 +141,7 @@ impl Level {
             red,
             x: vec![0.; n],
             coarse_rhs: vec![],
+            red_residual: vec![],
             inverse: vec![0.; n],
             ops,
         }
@@ -164,6 +184,7 @@ impl Level {
     }
     fn restrict<const D: usize>(
         coarse: &mut [f64],
+        residual: &mut Vec<f64>,
         parent: &[usize],
         b: &[f64],
         red: &[f64],
@@ -175,8 +196,19 @@ impl Level {
             return;
         }
         // Black has just been overwritten. Only red has a residual.
-        for i in 0..red.len() {
-            coarse[parent[i]] += b[i] - rows[i].diag * red[i] + rows[i].sum(black);
+        let value = |i: usize| b[i] - rows[i].diag * red[i] + rows[i].sum(black);
+        if parallel_update(red.len()) {
+            // Compute stencils independently, then accumulate in the original
+            // order to preserve rounding even for partially active aggregates.
+            residual.resize(red.len(), 0.);
+            assign(residual, value);
+            for (&p, &v) in parent.iter().zip(residual.iter()) {
+                coarse[p] += v;
+            }
+        } else {
+            for i in 0..red.len() {
+                coarse[parent[i]] += value(i);
+            }
         }
     }
     fn cycle(levels: &mut [Self], b: &[f64]) {
@@ -188,18 +220,30 @@ impl Level {
         if !rest.is_empty() {
             let (red, black) = lev.x.split_at(lev.red);
             match &lev.ops {
-                Ops::Plane(rows) => {
-                    Self::restrict(&mut lev.coarse_rhs, &lev.parent, b, red, black, rows)
-                }
-                Ops::Volume(rows) => {
-                    Self::restrict(&mut lev.coarse_rhs, &lev.parent, b, red, black, rows)
-                }
+                Ops::Plane(rows) => Self::restrict(
+                    &mut lev.coarse_rhs,
+                    &mut lev.red_residual,
+                    &lev.parent,
+                    b,
+                    red,
+                    black,
+                    rows,
+                ),
+                Ops::Volume(rows) => Self::restrict(
+                    &mut lev.coarse_rhs,
+                    &mut lev.red_residual,
+                    &lev.parent,
+                    b,
+                    red,
+                    black,
+                    rows,
+                ),
             }
             Self::cycle(rest, &lev.coarse_rhs);
             // The reverse sweep overwrites black entries before reading them.
-            for i in 0..lev.red {
-                lev.x[i] += 1.7 * rest[0].x[lev.parent[i]];
-            }
+            update(&mut lev.x[..lev.red], |i, v| {
+                v + 1.7 * rest[0].x[lev.parent[i]]
+            });
             lev.sweep(b, false);
         } else {
             for _ in 0..3 {
@@ -358,18 +402,30 @@ impl Hierarchy {
                 p.copy_from_slice(z);
             } else {
                 let beta = next / rho;
-                for i in 0..n {
-                    p[i] = z[i] + beta * p[i];
-                }
+                update(&mut p, |i, v| z[i] + beta * v);
             }
             rho = next;
             self.multiply(&p, &mut a);
             let pap = dot(&p, &a);
             ensure!(pap > 0. && pap.is_finite(), "PCG lost positive curvature");
             let alpha = rho / pap;
-            for i in 0..n {
-                x[i] += alpha * p[i];
-                r[i] -= alpha * a[i];
+            let step = |x: &mut [f64], p: &[f64], r: &mut [f64], a: &[f64]| {
+                for (((x, p), r), a) in x.iter_mut().zip(p).zip(r).zip(a) {
+                    *x += alpha * p;
+                    *r -= alpha * a;
+                }
+            };
+            if parallel_update(n) {
+                (
+                    x.par_chunks_mut(BLOCK),
+                    p.par_chunks(BLOCK),
+                    r.par_chunks_mut(BLOCK),
+                    a.par_chunks(BLOCK),
+                )
+                    .into_par_iter()
+                    .for_each(|(x, p, r, a)| step(x, p, r, a));
+            } else {
+                step(&mut x, &p, &mut r, &a);
             }
             if self.scaled(&r) <= initial * tol || it == max {
                 self.multiply(&x, &mut a);
@@ -511,6 +567,47 @@ mod tests {
             .map(|(i, r)| r.diag * x[i] - (0..6).map(|j| r.w[j] * x[r.nb[j] as usize]).sum::<f64>())
             .collect()
     }
+    #[test]
+    fn parallel_cycle_and_pcg_preserve_serial_rounding() {
+        // Cross the parallel restriction threshold with a partial final block.
+        let (nx, ny) = (513, 512);
+        let n = nx * ny;
+        let mut ids: Vec<_> = (0..n).collect();
+        ids.sort_by_key(|&p| colour(p, nx, ny));
+        let mut slot = vec![0; n];
+        for (i, &p) in ids.iter().enumerate() {
+            slot[p] = i;
+        }
+        let mut mg = Hierarchy::new(ids, [1, ny, nx]);
+        mg.clear(&vec![20.; n]);
+        for p in 0..n {
+            if p % nx + 1 < nx {
+                mg.edge(slot[p], slot[p + 1], 0, 1., false);
+            }
+            if p + nx < n {
+                mg.edge(slot[p], slot[p + nx], 1, 0.7, false);
+            }
+        }
+        mg.finish().unwrap();
+        let rhs: Vec<_> = (0..n).map(|i| (i % 37) as f64 - 17.3).collect();
+        let mut solve = |threads| {
+            crate::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| mg.pcg(&rhs, 1e-9, 30).unwrap())
+        };
+        let serial = solve(1);
+        let parallel = solve(2);
+        assert!(serial.it > 1);
+        assert!(!mg.levels[0].red_residual.is_empty());
+        assert_eq!(serial.it, parallel.it);
+        assert_eq!(serial.relative.to_bits(), parallel.relative.to_bits());
+        for (x, y) in serial.x.iter().zip(&parallel.x) {
+            assert_eq!(x.to_bits(), y.to_bits());
+        }
+    }
+
     #[test]
     fn masked_galerkin_and_symmetric_positive_cycle() {
         for nz in [1, 3] {
