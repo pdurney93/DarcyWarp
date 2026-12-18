@@ -12,8 +12,9 @@ from time import perf_counter
 
 import numpy as np
 
-from ..physics.drn_riv_3d import validate_drn_fields, validate_riv_fields
-from ..physics.ghb_3d import validate_ghb_fields
+from ..physics.drn_riv_3d import _entry_records
+from ..physics.evt_3d import validate_evt_entries
+from ..physics.hfb_3d import validate_hfb_entries
 from ..physics.sfr import ChannelState
 from ..physics.wel import validate_well_entries
 from ..validation.npf662_matrix_free import NPF662MatrixFreeReference
@@ -25,75 +26,106 @@ def _array(x, shape, dtype=float):
     x = np.asarray(x)
     if x.ndim and x.shape != shape:
         raise ValueError(f"Expected {shape}, got {x.shape}")
-    if dtype != float and not np.isin(x, [0, 1]).all():
+    if x.dtype.kind not in "buif":
+        raise ValueError("Expected real numeric input")
+    if dtype != float and x.dtype.kind != "b" and not ((x == 0) | (x == 1)).all():
         raise ValueError("Expected a binary mask")
     return np.array(np.broadcast_to(x, shape), dtype=dtype, order="C", copy=True)
 
 
-def _stress(case):
-    rows = []
-    groups = {}
-    for kind, name in enumerate(("drn", "riv", "reducing_wel", "evt")):
-        start = len(rows)
-        entries = getattr(case, name + "_entries")
-        if entries is not None:
-            if kind == 3:
-                for j, i in enumerate(entries.cells):
-                    a, b = entries.knot_offsets[j : j + 2]
-                    rows.append(
-                        (
-                            int(i),
-                            kind,
-                            entries.parameters[j].tolist(),
-                            [tuple(row) for row in entries.knots[a:b]],
-                        )
-                    )
-            else:
-                for j, i in enumerate(entries.flat_cells):
-                    c = entries.conductance[j]
-                    if kind == 0:
-                        values = [c, entries.first_level[j], 0.0, 0.0]
-                    elif kind == 1:
-                        values = [
-                            c,
-                            entries.second_level[j],
-                            entries.third_level[j],
-                            0.0,
-                        ]
-                    else:
-                        values = [
-                            c,
-                            entries.third_level[j],
-                            entries.second_level[j],
-                            0.0,
-                        ]
-                    rows.append((int(i), kind, values, []))
-        elif kind < 2:
-            values = (
-                (case.drn_conductance, case.drn_elevation)
-                if not kind
-                else (case.riv_conductance, case.riv_stage, case.riv_bottom)
+def _parameter(value, shape, dtype=float):
+    """Retain scalar storage and cell-type inputs until native preparation."""
+    return _array(value, shape if np.ndim(value) else (), dtype)
+
+
+def _dense(native, name, shape, mask, *fields):
+    if mask is None and all(x is None for x in fields):
+        return (None,) * len(fields)
+    arrays = []
+    for x in fields:
+        a = np.asarray(x)
+        if a.dtype.kind not in "buif" or (a.ndim and a.shape != shape):
+            raise ValueError(f"{name} requires scalar or full-grid numeric fields")
+        arrays.append(np.ascontiguousarray(a, dtype=float).ravel())
+    if mask is not None:
+        if np.shape(mask) != shape:
+            raise ValueError(f"Expected {shape} for {name} mask")
+        mask = _array(mask, shape, bool).ravel()
+    return tuple(
+        v.reshape(shape)
+        for v in native.boundary(name, arrays, np.ndim(fields[0]) == 0, mask)
+    )
+
+
+def _indices(x):
+    return np.ascontiguousarray(x, dtype=np.int64).ravel()
+
+
+def _well_data(wells, rates=None):
+    if wells is None:
+        return None
+    return _indices(wells.cells), np.ascontiguousarray(
+        wells.rates if rates is None else rates, dtype=float
+    )
+
+
+def _prepare_stresses(native, case):
+    """Normalise public entry formats once. Rust compiles the CSR columns."""
+    args = {"shape": case.active.shape, "active": case.active, "fixed": case.fixed}
+    names = ("drn", "riv", "reducing_wel", "evt")
+    columns = []
+    for name, package in zip(names, ("DRN", "RIV", "WEL", "EVT"), strict=True):
+        key = name + "_entries"
+        raw = getattr(case, key)
+        if name == "evt":
+            entries = validate_evt_entries(entries=raw, **args)
+        elif raw is None:
+            entries = None
+        else:
+            # Own the Python input records for the independent audit.
+            # Native compilation validates and sorts its own copy.
+            levels = 1 if name == "drn" else 2
+            entries = tuple(_entry_records(raw, case.active.shape, levels)) or None
+            if entries and any(len(row) != levels + 2 for row in entries):
+                raise ValueError(f"Wrong number of {package} levels")
+        setattr(case, key, entries)
+        dense = None
+        if name == "drn" and case.drn_conductance is not None:
+            dense = [case.drn_conductance, case.drn_elevation]
+        if name == "riv" and case.riv_conductance is not None:
+            dense = [case.riv_conductance, case.riv_stage, case.riv_bottom]
+        if dense is not None:
+            if entries is not None:
+                raise ValueError(f"Both dense and sparse {package} supplied")
+            columns.append((None, [x.ravel() for x in dense], None))
+        elif entries is None:
+            columns.append(None)
+        elif name == "evt":
+            columns.append(
+                (
+                    _indices(entries.cells),
+                    [entries.parameters.ravel(), entries.knots.ravel()],
+                    _indices(entries.knot_offsets),
+                )
             )
-            if values[0] is not None:
-                for i in np.flatnonzero(values[0]):
-                    rows.append(
-                        (
-                            int(i),
-                            kind,
-                            [v.flat[i] for v in values] + [0.0] * (4 - len(values)),
-                            [],
-                        )
-                    )
-        groups[name] = slice(start, len(rows))
-    return rows, groups
+        else:
+            cells, *values = zip(*entries, strict=True)
+            columns.append(
+                (_indices(cells), [np.asarray(v, dtype=float) for v in values], None)
+            )
+    ends = native.prepare_stresses(columns)
+    return {
+        name: slice(start, stop)
+        for name, start, stop in zip(names, [0, *ends[:-1]], ends, strict=True)
+    }
 
 
-def _channels(packages, active, fixed, history, dt):
+def _channels(packages, history, dt, independent):
     if history and len(history) != len(packages):
         raise ValueError(
             "Stream schedule and accepted state have different package counts"
         )
-    records, order, physical = [], [], []
+    records, physical = [], []
     for p, pkg in enumerate(packages):
         net = pkg.network
         if net.diversions or np.any(pkg.reach_status != 1) or np.any(pkg.evaporation):
@@ -110,39 +142,43 @@ def _channels(packages, active, fixed, history, dt):
             replace(
                 pkg, previous=prev if stored else None, timestep=dt if stored else None
             )
+            if independent
+            else pkg
         )
-        cells = net.groundwater_mapping(active=active, fixed=fixed)
-        geometry = pkg.hydraulic_geometry()
-        weights = pkg.connection_weights()
-        ranks = {}
-        offset = len(order)
-        for level in net.levels:
-            for raw in level:
-                i = int(raw)
-                ranks[i] = len(records)
-                order.append(i + offset)
-                parents = [
-                    (ranks[int(parent)], float(weights[j]))
-                    for j, (parent, _, _) in enumerate(
-                        net.predecessors[i], int(net.connection_offsets[i])
-                    )
-                ]
-                old = [prev.upstream[i], prev.downstream[i]] if stored else [0.0, 0.0]
-                records.append(
-                    (
-                        int(cells[i]) if cells[i] >= 0 else None,
-                        geometry[i].tolist(),
-                        parents,
-                        [pkg.inflow[i], pkg.lateral[i], pkg.rainfall[i]],
-                        pkg.unit_conversion,
-                        old,
-                        dt if stored else 0.0,
-                        pkg.storage_weight if stored else 1.0,
-                        pkg.depth_tolerance,
-                        list(pkg.hydraulic_reach(index=i).cross_section),
-                    )
-                )
-    return records, np.array(order, dtype=int), tuple(physical)
+        axes = net._cell_axes if net._mapped_reaches.size else ((), (), ())
+        if axes is None or len(axes) != 3:
+            raise ValueError("SFR cell outside head grid")
+        points, offsets = pkg.packed_sections()
+        integer = [
+            net._mapped_reaches,
+            *axes,
+            net.connection_offsets,
+            net.connection_sources,
+            offsets,
+        ]
+        fields = [
+            pkg.hydraulic_geometry(),
+            points,
+            net.connection_fractions,
+            pkg.inflow,
+            pkg.lateral,
+            pkg.rainfall,
+        ]
+        records.append(
+            (
+                [_indices(v) for v in integer],
+                [np.ascontiguousarray(v, dtype=float).ravel() for v in fields],
+                pkg.upstream_fraction,
+                [prev.upstream, prev.downstream] if stored else None,
+                [
+                    pkg.unit_conversion,
+                    dt if stored else 0.0,
+                    pkg.storage_weight if stored else 1.0,
+                    pkg.depth_tolerance,
+                ],
+            )
+        )
+    return records, tuple(physical)
 
 
 class RustDarcySolver3D:
@@ -246,25 +282,32 @@ class RustDarcySolver3D:
         fixed = _array(bc_mask, shape, bool)
         passes = None if pass_through is None else _array(pass_through, shape, bool)
         masks = {"active": active, "fixed": fixed}
-        gc, gh = validate_ghb_fields(
-            **masks, conductance=ghb_conductance, head=ghb_head, mask=ghb_mask
-        )
-        dc, de = validate_drn_fields(
-            **masks, conductance=drn_conductance, elevation=drn_elevation, mask=drn_mask
-        )
-        rc, rs, rb = validate_riv_fields(
-            **masks,
-            conductance=riv_conductance,
-            stage=riv_stage,
-            bottom=riv_bottom,
-            mask=riv_mask,
-        )
         k = tuple(_array(v, shape) for v in (kx_field, ky_field, kz_field))
+        z = _array(z_interfaces, (nz + 1, ny, nx))
+        barriers = validate_hfb_entries(entries=hfb_entries, active=active)
+        grid_masks = [active.ravel(), fixed.ravel()]
+        if passes is not None:
+            grid_masks.append(passes.ravel())
+        native = self._engine_type(
+            shape,
+            self.dx,
+            self.dy,
+            z.ravel(),
+            grid_masks,
+            [a.ravel() for a in k],
+            list(barriers or ()),
+            self.threads,
+        )
+        gc, gh = _dense(native, "ghb", shape, ghb_mask, ghb_conductance, ghb_head)
+        dc, de = _dense(native, "drn", shape, drn_mask, drn_conductance, drn_elevation)
+        rc, rs, rb = _dense(
+            native, "riv", shape, riv_mask, riv_conductance, riv_stage, riv_bottom
+        )
         case = NPF662LayeredCase(
             **masks,
             dx=self.dx,
             dy=self.dy,
-            z_interfaces=_array(z_interfaces, (nz + 1, ny, nx)),
+            z_interfaces=z,
             kx=k[0],
             ky=k[1],
             kz=k[2],
@@ -283,49 +326,34 @@ class RustDarcySolver3D:
             riv_entries=riv_entries,
             reducing_wel_entries=reducing_wel_entries,
             evt_entries=evt_entries,
-            hfb_entries=hfb_entries,
+            hfb_entries=barriers,
             sfr_packages=tuple(sfr_packages),
         )
-        case.validate()
-        status = active.astype(np.int32) + fixed
-        if passes is not None:
-            status[passes] = -1
-        barriers = [
-            (
-                int(np.ravel_multi_index(i, shape)),
-                int(np.ravel_multi_index(j, shape)),
-                v,
-            )
-            for i, j, v in case.hfb_entries or ()
-        ]
+        for name in ("initial", "values", "source"):
+            native.check_field(name, getattr(case, name).ravel())
         wells = validate_well_entries(entries=wel_entries, shape=shape, active=active)
         recharge = _array(0.0 if R_field is None else R_field, (ny, nx))
-        native = self._engine_type(
-            shape,
-            self.dx,
-            self.dy,
-            case.z_interfaces.ravel(),
-            status.ravel(),
-            np.stack(k, axis=-1).ravel(),
-            barriers,
-            self.threads,
-        )
+        native.check_field("recharge", recharge.ravel())
+        groups = _prepare_stresses(native, case)
+        self._prepared_groups = groups
         self._native, self._case = native, case
-        self._reference_k = k
         self._wells, self._recharge = wells, recharge
-        self._area = self.dy[:, None] * self.dx
         self._history = ()
         self._invalidate()
 
     def update_K_fields(self, *, kx_field, ky_field, kz_field):
         k = [_array(x, self.shape) for x in (kx_field, ky_field, kz_field)]
-        self._native.update_k(np.stack(k, axis=-1).ravel())
+        self._native.update_k([v.ravel() for v in k])
         self._case = replace(self._case, kx=k[0], ky=k[1], kz=k[2])
         self._invalidate()
 
     def _change(self, **fields):
         case = replace(self._case, **fields)
-        case.validate()
+        for name in ("initial", "values", "source"):
+            if name in fields:
+                self._native.check_field(name, fields[name].ravel())
+        if any(name.endswith("_entries") for name in fields):
+            self._prepared_groups = _prepare_stresses(self._native, case)
         self._case = case
         self._invalidate()
 
@@ -334,10 +362,7 @@ class RustDarcySolver3D:
 
     def update_recharge(self, *, R_field):
         recharge = _array(R_field, self.shape[1:])
-        if not np.isfinite(recharge).all() or np.any(
-            recharge[~self._case.active.any(axis=0)]
-        ):
-            raise ValueError("Invalid recharge or missing receiver")
+        self._native.check_field("recharge", recharge.ravel())
         self._recharge = recharge
         self._invalidate()
 
@@ -376,12 +401,8 @@ class RustDarcySolver3D:
         self._wells = wells
 
     def update_ghb(self, *, ghb_conductance, ghb_head, ghb_mask=None):
-        c, h = validate_ghb_fields(
-            conductance=ghb_conductance,
-            head=ghb_head,
-            mask=ghb_mask,
-            active=self._case.active,
-            fixed=self._case.fixed,
+        c, h = _dense(
+            self._native, "ghb", self.shape, ghb_mask, ghb_conductance, ghb_head
         )
         self._change(ghb_conductance=c, ghb_head=h)
 
@@ -394,13 +415,16 @@ class RustDarcySolver3D:
     def sfr_state(self):
         return self._history
 
-    def _forcing(self, rhs, recharge, wells):
+    def _audit_forcing(self, rhs, recharge, wells):
+        """Reassemble from original fields for the independent physical audit."""
         active = self._case.active
         if np.any(recharge[~active.any(axis=0)] != 0):
             raise ValueError("No recharge receiver")
         top = active.argmax(axis=0)
         r = np.zeros_like(rhs)
-        np.put_along_axis(r, top[None], (recharge * self._area)[None], axis=0)
+        np.put_along_axis(
+            r, top[None], (recharge * (self.dy[:, None] * self.dx))[None], axis=0
+        )
         source = rhs + r
         gross = np.abs(rhs) + np.abs(r)
         if wells is not None:
@@ -431,6 +455,8 @@ class RustDarcySolver3D:
         krylov_restart=24,
         return_info=True,
         _forcing=None,
+        _factor=1.0,
+        _schedule=None,
     ):
         if self._native is None:
             raise RuntimeError("Build the model first")
@@ -454,48 +480,40 @@ class RustDarcySolver3D:
             )
         rhs, recharge, wells, packages, initial = _forcing
         duration = float(dt) if transient else 0.0
-        records, order, packages = _channels(
-            packages, base.active, base.fixed, self._history, duration
-        )
-        source, gross, r = self._forcing(rhs, recharge, wells)
-        types = _array(
+        independent = acceptance_mode == "independent"
+        records, packages = _channels(packages, self._history, duration, independent)
+        types = _parameter(
             int(unconfined) if npf_cell_type is None else npf_cell_type,
             self.shape,
             np.int32,
         )
         if types.any() and not unconfined:
             raise ValueError("Convertible cells require unconfined=True")
-        case = replace(
-            base,
-            cell_type=types,
-            initial=initial,
-            source=source,
-            source_gross=gross,
-            sfr_packages=packages,
-        )
-        case.validate()
-        stress, groups = _stress(case)
-        prev = _array(head_prev, self.shape) if transient else initial
-        ss, sy = _array(ss, self.shape), _array(sy, self.shape)
-        empty = np.zeros(self.shape)
+        groups = self._prepared_groups
+        prev = _array(head_prev, self.shape) if transient else None
+        ss, sy = _parameter(ss, self.shape), _parameter(sy, self.shape)
+        empty = np.empty(0)
         args = [
             initial,
-            case.values,
-            source,
-            case.ghb_conductance,
-            case.ghb_head,
+            base.values,
+            rhs,
+            base.ghb_conductance,
+            base.ghb_head,
             prev,
             ss,
             sy,
         ]
-        independent = acceptance_mode == "independent"
         old = self._native.checkpoint() if self._valid and independent else None
         clock = perf_counter()
         result = self._native.solve(
             [(empty if x is None else x).ravel() for x in args],
             types.ravel(),
             duration,
-            stress,
+            (
+                _factor,
+                np.ascontiguousarray(recharge, dtype=float).ravel(),
+                _well_data(wells),
+            ),
             records,
             [max_outer, max_cycles, krylov_restart],
             [
@@ -506,15 +524,46 @@ class RustDarcySolver3D:
                 polish_fraction,
             ],
             npf_krylov_method == "fgmres",
+            independent,
+            None if _schedule is None else _schedule[0],
         )
         audit = perf_counter()
-        head = result.pop("head").reshape(self.shape)
+        head = result.pop("head").reshape(
+            self.shape if _schedule is None else (-1, *self.shape)
+        )
+        r = result.pop("recharge").reshape(self.shape)
+        order = result.pop("order")
+        if _schedule is None:
+            periods = [result]
+            result["seconds"] = audit - clock
+        else:
+            periods = result["periods"]
+            result = periods[-1]
+            _, duration, wells = _schedule
         streams = np.empty((len(order), 6))
-        if order.size:
-            streams[order] = result.pop("streams")
+        streams[order] = result.pop("streams").reshape(-1, 6)
         checks = None
         try:
             if independent:
+                source, gross, audit_recharge = self._audit_forcing(
+                    rhs * _factor, recharge, wells
+                )
+                if not (
+                    np.array_equal(r, audit_recharge)
+                    and np.array_equal(source.ravel(), result.pop("source"))
+                    and np.array_equal(gross.ravel(), result.pop("gross"))
+                ):
+                    raise RuntimeError(
+                        "Native sources disagree with independent assembly"
+                    )
+                case = replace(
+                    base,
+                    cell_type=types,
+                    initial=initial,
+                    source=source,
+                    source_gross=gross,
+                    sfr_packages=packages,
+                )
                 ref = (
                     NPF662TransientReference(
                         case=case, previous=prev, dt=dt, ss=ss, sy=sy
@@ -552,55 +601,61 @@ class RustDarcySolver3D:
             else:
                 self._invalidate()
             raise
-        self._epoch += 1
         self._valid = True
         self._history = tuple(history)
         self._order, self._groups = order, groups
-        self._last = (case, head.copy(), streams, wells, r, duration)
-        result.update(
-            backend="rust",
-            npf_layout="packed",
-            converged=True,
-            stop_reason="accepted",
-            seconds=audit - clock,
-            numerical_setup_seconds=clock - start,
-            independent_acceptance_seconds=perf_counter() - audit,
-            independent_acceptance=checks,
-            revision=self._epoch,
-            streams=streams.copy(),
-            physical_acceptance={
-                k: result[k]
-                for k in (
-                    "physical_rms",
-                    "relative_cell_imbalance",
-                    "signed_imbalance",
-                    "max_cell_residual",
-                )
-            },
-        )
+        self._last = (streams, wells, r, duration)
+        for j, period in enumerate(periods):
+            self._epoch += 1
+            public = np.empty_like(streams)
+            if period is result:
+                public[:] = streams
+            else:
+                public[order] = period.pop("streams").reshape(-1, 6)
+            period.update(
+                backend="rust",
+                npf_layout="packed",
+                converged=True,
+                stop_reason="accepted",
+                numerical_setup_seconds=clock - start if not j else 0.0,
+                independent_acceptance_seconds=perf_counter() - audit
+                if independent
+                else 0.0,
+                independent_acceptance=checks,
+                revision=self._epoch,
+                streams=public,
+                physical_acceptance={
+                    k: period[k]
+                    for k in (
+                        "physical_rms",
+                        "relative_cell_imbalance",
+                        "signed_imbalance",
+                        "max_cell_residual",
+                    )
+                },
+            )
+        if _schedule is not None:
+            return head, {
+                "converged": True,
+                "accepted_steps": len(periods),
+                "periods": periods,
+                "backend": "rust",
+            }
         return (head, result) if return_info else head
 
     def budget(self):
         if not self._valid:
             raise RuntimeError("No accepted solution")
-        case, head, streams, wells, r, dt = self._last
+        streams, wells, r, dt = self._last
         data = self._native.budget()
-        flux = data["flux"].reshape(self.shape + (3,))
-        residual = data["residual"].reshape(self.shape)
-        ghb = (
-            np.zeros_like(head)
-            if case.ghb_conductance is None
-            else case.ghb_conductance * (head - case.ghb_head)
-        )
         return dict(
-            flux=flux,
-            storage=data["storage"].reshape(self.shape),
-            ghb=ghb,
-            source=case.source.copy(),
+            **{
+                k: data[k].reshape(self.shape)
+                for k in ("storage", "ghb", "source", "chd", "residual")
+            },
+            flux=data["flux"].reshape(self.shape + (3,)),
             recharge=r.copy(),
             streams=streams.copy(),
-            chd=np.where(case.fixed, residual, 0.0),
-            residual=np.where(case.fixed, 0.0, -residual),
             wel=np.empty(0) if wells is None else wells.rates.copy(),
             dt=dt,
             **{k: data["stress"][v] for k, v in self._groups.items()},
@@ -668,15 +723,40 @@ class RustDarcySolver3D:
         if len(wells) != n or len(packages) != n:
             raise ValueError("Schedule length mismatch")
         head = _array(head_prev, self.shape)
+        # Independent acceptance needs a callback after every physical state.
+        # A varying SFR package can also change the network between steps.
+        if sfr_forcing is None and kwargs.get("acceptance_mode") == "native":
+            depths = (
+                np.empty(0)
+                if rates.strides[0] == 0
+                else np.ascontiguousarray(rates).ravel()
+            )
+            schedule = (
+                [
+                    np.ascontiguousarray(times),
+                    np.ascontiguousarray(factors, dtype=float),
+                    depths,
+                ],
+                None if wel_rates is None else [_well_data(w) for w in wells],
+            )
+            return self.solve(
+                transient=True,
+                dt=times[0],
+                head_prev=head,
+                _forcing=(self._case.source, rates[0], wells[0], packages[0], head),
+                _schedule=(schedule, float(times[-1]), wells[-1]),
+                **kwargs,
+            )
         heads = []
         periods = []
         for j, t in enumerate(times):
             head, info = self.solve(
                 transient=True,
                 dt=t,
+                _factor=factors[j],
                 head_prev=head,
                 _forcing=(
-                    self._case.source * factors[j],
+                    self._case.source,
                     rates[j],
                     wells[j],
                     packages[j],
@@ -739,18 +819,16 @@ class RustDarcySolver3D:
             raise RuntimeError("Build the model first")
         if options.get("transient") or not options.get("return_info", True):
             raise ValueError("Use a steady solve with return_info=True")
-        z, w = (_array(x, self.shape) for x in (control, prior_weight))
-        if not np.isfinite(z).all() or not np.isfinite(w).all() or np.any(w < 0):
-            raise ValueError("Invalid control or prior")
-        with np.errstate(over="raise", invalid="raise", under="raise"):
-            factor = np.exp(z)
-            k = [a * factor for a in self._reference_k]
-            penalty = 0.5 * np.sum((w * z) ** 2)
-            pullback = w * w * z
-        self.update_K_fields(kx_field=k[0], ky_field=k[1], kz_field=k[2])
+        z, w = (_parameter(x, self.shape) for x in (control, prior_weight))
+        scaled, prior = self._native.log_update(z.ravel(), w.ravel())
+        kx, ky, kz = (v.reshape(self.shape) for v in scaled)
+        self._case = replace(self._case, kx=kx, ky=ky, kz=kz)
+        self._invalidate()
         head, info = self.solve(**options)
-        loss, g = self.log_k_gradient(observations)
-        return loss + penalty, g + pullback, head, info
+        loss, g = self._native.log_k_gradient(
+            [tuple(row) for row in observations], prior
+        )
+        return loss, g.reshape(self.shape), head, info
 
     def log_k_gradient(self, observations):
         """Observations are (flat cell, target, inverse standard deviation)."""
@@ -783,7 +861,7 @@ class RustLinearization:
         self._engine = s._native
         self._order = s._order
         self._groups = s._groups
-        self._wells = s._last[3]
+        self._wells = s._last[1]
         self._replay = None
 
     def close(self):
@@ -845,12 +923,15 @@ class RustLinearization:
         s = self.solver
         recharge = _array(data.pop("recharge", 0.0), s.shape[1:])
         source = _array(data.pop("source", 0.0), s.shape)
+        entries = None
         if "wel" in data:
             wells = data.pop("wel")
             if self._wells is None or np.shape(wells) != (len(self._wells),):
                 raise ValueError("Expected one signed rate per well")
-            np.add.at(source, tuple(self._wells.cells.T), wells)
-        data["source"] = s._forcing(source, recharge, None)[0]
+            entries = _well_data(self._wells, wells)
+        data["source"] = self._engine.forcing_direction(
+            source.ravel(), recharge.ravel(), entries
+        ).reshape(s.shape)
         return data
 
     def _controls(self, fields):
@@ -861,17 +942,13 @@ class RustLinearization:
 
     def _pullback(self, result, fields):
         """Transpose of recharge depth times area and additive signed wells."""
-        if "recharge" in fields:
-            s = self.solver
-            active = s._case.active
-            top = active.argmax(axis=0)
-            result["recharge"] = (
-                np.take_along_axis(result["source"], top[None], axis=0)[0]
-                * s._area
-                * active.any(axis=0)
-            )
-        if "wel" in fields:
-            result["wel"] = result["source"][tuple(self._wells.cells.T)]
+        if "recharge" in fields or "wel" in fields:
+            cells = _indices(self._wells.cells) if "wel" in fields else None
+            r, q = self._engine.forcing_transpose(result["source"].ravel(), cells)
+            if "recharge" in fields:
+                result["recharge"] = r.reshape(self.solver.shape[1:])
+            if "wel" in fields:
+                result["wel"] = q
         if "source" not in fields:
             result.pop("source", None)
         return result

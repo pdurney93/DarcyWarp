@@ -21,6 +21,14 @@ def run(size, variant, threads=1, mf6=None, output=None):
     nz, ny, nx = c.active.shape
     factors = np.repeat([1.0, 1.5, 0.25, 1.0], 5)
     controls = {"dt": 7.0, "ss": 1.0e-5, "sy": 0.15}
+    options = {
+        "unconfined": bool(spec["convertible"]),
+        "npf_cell_type": c.cell_types,
+        "npf_final_relative_tolerance": 1e-8,
+        "npf_final_head_tolerance_m": 1.0e-6,
+        "max_cycles": 800,
+        "krylov_restart": 16,
+    }
     times = []
     heads = []
     with create_solver(
@@ -54,12 +62,7 @@ def run(size, variant, threads=1, mf6=None, output=None):
                 transient=True,
                 head_prev=old,
                 **controls,
-                unconfined=bool(spec["convertible"]),
-                npf_cell_type=c.cell_types,
-                npf_final_relative_tolerance=1e-8,
-                npf_final_head_tolerance_m=1.0e-6,
-                max_cycles=800,
-                krylov_restart=16,
+                **options,
             )
             times.append(time.perf_counter() - start)
             assert info["independent_acceptance"]["independent_accepted"]
@@ -73,6 +76,18 @@ def run(size, variant, threads=1, mf6=None, output=None):
                 flush=True,
             )
             heads.append(old)
+        # Supply unscaled inputs to the separate native schedule path.
+        m.update_rhs(rhs=c.source)
+        batch, info = m.solve_transient_npf(
+            head_prev=c.initial,
+            source_factors=factors,
+            acceptance_mode="native",
+            **controls,
+            **options,
+        )
+        assert info["accepted_steps"] == len(factors)
+        np.testing.assert_array_equal(batch, np.asarray(heads))
+        print("Native schedule matched all checked heads", flush=True)
     print("Accepted", len(times), "in", sum(times), flush=True)
     if mf6 is not None:
         executable = Path(mf6).resolve()

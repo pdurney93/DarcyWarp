@@ -30,7 +30,7 @@ class Session:
         self.backend = backend
         self._terrain = self._native_flow = None
         if backend == "rust":
-            from .rust_backend import Groundwater, terrain
+            from .rust_backend import Groundwater, NativeRechargeMap, terrain
             self._native_flow = Groundwater(aquifer, threads)
             self._terrain = terrain(land.surface)
         self.land = land
@@ -53,7 +53,12 @@ class Session:
                 self.stage_ceiling[outlet.reach] = min(
                     self.stage_ceiling[outlet.reach], land.outlet_elevation(outlet)
                 )
-        self.mapping = RechargeMap(land.grid, aquifer.grid, land.active, aquifer.receivers)
+        if backend == "rust":
+            self.mapping = NativeRechargeMap(
+                land.grid, aquifer.grid, land.active, self._native_flow.receivers
+            )
+        else:
+            self.mapping = RechargeMap(land.grid, aquifer.grid, land.active, aquifer.receivers)
         soil, surface = land.soil, land.surface
         if soil.elapsed_seconds or soil._pending_acceptance is not None:
             raise ValueError("use a fresh land model for each session")
@@ -99,6 +104,10 @@ class Session:
             not np.isfinite(stage).all() or np.any(stage >= self.stage_ceiling)
         ):
             raise DomainError("stream stage submerges a one-way land outlet")
+        if self.backend == "rust":
+            if not self.mapping.clear(self, head):
+                raise DomainError("water table enters the excluded near-surface zone")
+            return
         aq = self.aquifer
         top = np.argmax(aq.active, axis=0).ravel()
         cols, pixels = self.mapping.weights.nonzero()

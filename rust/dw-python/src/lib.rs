@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The boundary always takes an owned copy before releasing the GIL.
 use dw_core::{
-    routing::{Network, Reach},
+    sequence::{Diagnostics, Schedule},
+    setup::{conductivity, Barrier, Columns, Layers, Package, Prior, StressTable},
+    setup::{Channels, Period},
     *,
 };
 use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1};
@@ -13,19 +15,92 @@ use pyo3::{
 use std::collections::HashMap;
 type Array<'a> = PyReadonlyArray1<'a, f64>;
 type Int<'a> = PyReadonlyArray1<'a, i32>;
-type Record = (usize, usize, [f64; 4], Vec<(f64, f64)>);
-type Channel = (
-    Option<usize>,
-    [f64; 7],
-    Vec<(usize, f64)>,
-    [f64; 3],
-    f64,
-    [f64; 2],
-    f64,
-    f64,
-    f64,
-    Vec<[f64; 3]>,
+type Indices<'a> = PyReadonlyArray1<'a, i64>;
+type Mask<'a> = PyReadonlyArray1<'a, bool>;
+type Pack<'a> = (Option<Indices<'a>>, Vec<Array<'a>>, Option<Indices<'a>>);
+type Wells<'a> = (Indices<'a>, Array<'a>);
+type Output<'a> = Bound<'a, PyArray1<f64>>;
+fn arrays<const N: usize>(raw: Vec<Array<'_>>) -> PyResult<[Field; N]> {
+    raw.into_iter()
+        .map(data)
+        .collect::<PyResult<Vec<_>>>()?
+        .try_into()
+        .map_err(|_| value(format!("expected {N} fields")))
+}
+fn indices(a: Indices<'_>) -> PyResult<Vec<i64>> {
+    Ok(a.as_slice()?.to_vec())
+}
+fn columns(raw: Pack<'_>) -> PyResult<Columns> {
+    let (cells, fields, offsets) = raw;
+    Ok(Columns {
+        cells: cells.map(indices).transpose()?,
+        fields: fields.into_iter().map(data).collect::<PyResult<_>>()?,
+        offsets: offsets.map(indices).transpose()?.unwrap_or_default(),
+    })
+}
+fn well_data(raw: Option<Wells<'_>>) -> PyResult<(Vec<i64>, Field)> {
+    match raw {
+        Some((c, r)) => Ok((indices(c)?, data(r)?)),
+        None => Ok((vec![], vec![])),
+    }
+}
+type Channel<'a> = (
+    Vec<Indices<'a>>,
+    Vec<Array<'a>>,
+    Option<Array<'a>>,
+    Option<Vec<Array<'a>>>,
+    [f64; 4],
 );
+fn channel(raw: Channel<'_>) -> PyResult<Channels> {
+    let (ii, ff, ust, old, [conversion, dt, weight, depth_tolerance]) = raw;
+    let [mapped, layers, rows, cols, offsets, parents, section_offsets]: [Vec<i64>; 7] = ii
+        .into_iter()
+        .map(indices)
+        .collect::<PyResult<Vec<_>>>()?
+        .try_into()
+        .map_err(|_| value("expected seven stream index columns".into()))?;
+    let [geometry, sections, fractions, q, lateral, rain] = arrays::<6>(ff)?;
+    Ok(Channels {
+        geometry,
+        mapped,
+        coordinates: [layers, rows, cols],
+        offsets,
+        parents,
+        fractions,
+        upstream_fraction: ust.map(data).transpose()?,
+        sections,
+        section_offsets,
+        forcing: [q, lateral, rain],
+        previous: old.map(arrays::<2>).transpose()?,
+        conversion,
+        dt,
+        weight,
+        depth_tolerance,
+    })
+}
+type ScheduleData<'py> = (Vec<Array<'py>>, Option<Vec<Option<Wells<'py>>>>);
+fn diagnostics(
+    py: Python<'_>,
+    dict: &Bound<'_, PyDict>,
+    d: Diagnostics,
+    rows: usize,
+) -> PyResult<()> {
+    let result = d.report;
+    dict.set_item("outer_iterations", result.outer)?;
+    dict.set_item("krylov_iterations", result.iterations)?;
+    dict.set_item("trials", result.trials)?;
+    dict.set_item("true_linear_relative", result.relative)?;
+    dict.set_item("krylov_method", if result.pcg { "PCG" } else { "FGMRES" })?;
+    dict.set_item("physical_rms", d.physical)?;
+    dict.set_item("relative_cell_imbalance", d.relative)?;
+    dict.set_item("head_rms", d.head_rms)?;
+    dict.set_item("max_cell_residual", d.worst)?;
+    dict.set_item("signed_imbalance", d.signed)?;
+    dict.set_item("free_rows", rows)?;
+    dict.set_item("seconds", d.seconds)?;
+    dict.set_item("streams", d.streams.into_pyarray(py))?;
+    Ok(())
+}
 fn runtime(e: String) -> PyErr {
     PyRuntimeError::new_err(e)
 }
@@ -45,6 +120,12 @@ fn fields<'py>(py: Python<'py>, a: Action) -> PyResult<Bound<'py, PyDict>> {
     Ok(dict)
 }
 #[pyclass]
+struct Regularization {
+    prior: Prior,
+    owner: u64,
+    epoch: u64,
+}
+#[pyclass]
 struct Checkpoint {
     snap: Snapshot,
     owner: u64,
@@ -60,6 +141,7 @@ impl Checkpoint {
 #[pyclass]
 struct Engine {
     model: Model,
+    stresses: StressTable,
     owner: u64,
     epoch: u64,
 }
@@ -73,36 +155,167 @@ impl Engine {
         dx: Array<'_>,
         dy: Array<'_>,
         interfaces: Array<'_>,
-        status: Int<'_>,
-        k: Array<'_>,
-        barriers: Vec<(usize, usize, f64)>,
+        masks: Vec<Mask<'_>>,
+        k: Vec<Array<'_>>,
+        barriers: Vec<Barrier>,
         threads: usize,
     ) -> PyResult<Self> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static ID: AtomicU64 = AtomicU64::new(1);
-        let grid = Grid {
+        if !(2..=3).contains(&masks.len()) {
+            return Err(value(
+                "expected active and fixed masks, optional pass-through".into(),
+            ));
+        }
+        let layers = Layers {
             shape,
             dx: data(dx)?,
             dy: data(dy)?,
             interfaces: data(interfaces)?,
-            status: status.as_slice()?.to_vec(),
+            active: masks[0].as_slice()?.to_vec(),
+            fixed: masks[1].as_slice()?.to_vec(),
+            pass_through: if masks.len() == 3 {
+                Some(masks[2].as_slice()?.to_vec())
+            } else {
+                None
+            },
             barriers,
         };
-        let k = data(k)?;
+        let k = arrays::<3>(k)?;
         let model = py
-            .detach(move || Model::new(grid, k, threads))
+            .detach(move || Model::from_layers(layers, k.each_ref().map(Vec::as_slice), threads))
             .map_err(value)?;
         Ok(Self {
             model,
             owner: ID.fetch_add(1, Ordering::Relaxed),
             epoch: 0,
+            stresses: StressTable::default(),
         })
     }
-    fn update_k(&mut self, py: Python<'_>, field: Array<'_>) -> PyResult<()> {
-        let k = data(field)?;
-        py.detach(|| self.model.update_k(k)).map_err(value)?;
+    fn receivers<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<bool>> {
+        self.model.recharge_receivers().into_pyarray(py)
+    }
+    fn column_values<'py>(&self, py: Python<'py>, field: Array<'py>) -> PyResult<Output<'py>> {
+        Ok(self
+            .model
+            .column_values(field.as_slice()?)
+            .map_err(value)?
+            .into_pyarray(py))
+    }
+    fn check_field(&self, name: &str, field: Array<'_>) -> PyResult<()> {
+        self.model
+            .check_field(name, field.as_slice()?)
+            .map_err(value)
+    }
+    fn boundary<'py>(
+        &self,
+        py: Python<'py>,
+        name: &str,
+        raw: Vec<Array<'py>>,
+        uniform: bool,
+        mask: Option<Mask<'py>>,
+    ) -> PyResult<Vec<Output<'py>>> {
+        let kind = match name {
+            "ghb" => Package::Ghb,
+            "drn" => Package::Drn,
+            "riv" => Package::Riv,
+            _ => return Err(value("invalid package".into())),
+        };
+        let fields = raw.into_iter().map(data).collect::<PyResult<Vec<_>>>()?;
+        let selected = if let Some(m) = mask {
+            Some(m.as_slice()?.to_vec())
+        } else {
+            None
+        };
+        let fields = py
+            .detach(|| {
+                self.model
+                    .boundary(kind, fields, uniform, selected.as_deref())
+            })
+            .map_err(value)?;
+        Ok(fields.into_iter().map(|v| v.into_pyarray(py)).collect())
+    }
+    fn prepare_stresses(
+        &mut self,
+        py: Python<'_>,
+        packages: Vec<Option<Pack<'_>>>,
+    ) -> PyResult<[usize; 4]> {
+        let raw = packages
+            .into_iter()
+            .map(|p| p.map(columns).transpose())
+            .collect::<PyResult<Vec<_>>>()?
+            .try_into()
+            .map_err(|_| value("expected four packages".into()))?;
+        self.stresses = py.detach(|| self.model.stress_table(raw)).map_err(value)?;
+        Ok(self.stresses.ends)
+    }
+    fn update_k(&mut self, py: Python<'_>, fields: Vec<Array<'_>>) -> PyResult<()> {
+        let k = arrays::<3>(fields)?;
+        py.detach(|| {
+            self.model.update_k(conductivity(
+                self.model.size(),
+                k.each_ref().map(Vec::as_slice),
+            )?)
+        })
+        .map_err(value)?;
         self.epoch += 1;
         Ok(())
+    }
+    fn log_update<'py>(
+        &mut self,
+        py: Python<'py>,
+        z: Array<'py>,
+        w: Array<'py>,
+    ) -> PyResult<(Vec<Output<'py>>, Regularization)> {
+        let (z, w) = (data(z)?, data(w)?);
+        let (k, prior) = py
+            .detach(|| -> dw_core::Result<_> {
+                let prior = self.model.update_log_k(&z, &w)?;
+                Ok((self.model.conductivity_fields(), prior))
+            })
+            .map_err(value)?;
+        self.epoch += 1;
+        Ok((
+            k.into_iter().map(|x| x.into_pyarray(py)).collect(),
+            Regularization {
+                prior,
+                owner: self.owner,
+                epoch: self.epoch,
+            },
+        ))
+    }
+    fn forcing_direction<'py>(
+        &self,
+        py: Python<'py>,
+        rhs: Array<'py>,
+        r: Array<'py>,
+        wells: Option<Wells<'py>>,
+    ) -> PyResult<Output<'py>> {
+        let (coords, q) = well_data(wells)?;
+        let (rhs, r) = (data(rhs)?, data(r)?);
+        let f = py
+            .detach(|| {
+                self.model
+                    .forcing(rhs, 1., &r, &self.model.well_cells(&coords)?, &q)
+            })
+            .map_err(value)?;
+        Ok(f.source.into_pyarray(py))
+    }
+    fn forcing_transpose<'py>(
+        &self,
+        py: Python<'py>,
+        source: Array<'py>,
+        coords: Option<Indices<'py>>,
+    ) -> PyResult<(Output<'py>, Output<'py>)> {
+        let coords = coords.map(indices).transpose()?.unwrap_or_default();
+        let s = data(source)?;
+        let (r, q) = py
+            .detach(|| {
+                self.model
+                    .forcing_transpose(&s, &self.model.well_cells(&coords)?)
+            })
+            .map_err(value)?;
+        Ok((r.into_pyarray(py), q.into_pyarray(py)))
     }
     #[getter]
     fn revision(&self) -> u64 {
@@ -118,6 +331,7 @@ impl Engine {
     fn workspace(&self, py: Python<'_>) -> PyResult<Self> {
         Ok(Self {
             model: py.detach(|| self.model.workspace()).map_err(runtime)?,
+            stresses: StressTable::default(),
             owner: self.owner,
             epoch: self.epoch,
         })
@@ -133,72 +347,36 @@ impl Engine {
     fn solve<'py>(
         &mut self,
         py: Python<'py>,
-        arrays: Vec<Array<'py>>,
+        raw: Vec<Array<'py>>,
         types: Int<'py>,
         dt: f64,
-        stresses: Vec<Record>,
-        channels: Vec<Channel>,
+        forcing: (f64, Array<'py>, Option<Wells<'py>>),
+        channels: Vec<Channel<'py>>,
         limits: [usize; 3],
         tolerances: [f64; 5],
         gmres: bool,
+        audit: bool,
+        schedule: Option<ScheduleData<'py>>,
     ) -> PyResult<Bound<'py, PyDict>> {
-        let [initial, fixed, source, ghb, ghb_head, previous, ss, sy]: [Field; 8] = arrays
-            .into_iter()
-            .map(data)
-            .collect::<PyResult<Vec<_>>>()?
-            .try_into()
-            .map_err(|_| value("expected eight fields".into()))?;
-        let convertible = types.as_slice()?.to_vec();
-        let reaches = channels
-            .into_iter()
-            .map(
-                |(
-                    cell,
-                    geometry,
-                    parents,
-                    forcing,
-                    conversion,
-                    old,
-                    dt,
-                    weight,
-                    depth_tolerance,
-                    section,
-                )| Reach {
-                    cell,
-                    geometry,
-                    parents,
-                    forcing,
-                    conversion,
-                    old,
-                    dt,
-                    weight,
-                    depth_tolerance,
-                    section,
-                },
-            )
-            .collect();
-        let stresses = stresses
-            .into_iter()
-            .map(|(cell, kind, values, knots)| Stress {
-                cell,
-                kind,
-                values,
-                knots,
-            })
-            .collect();
-        let s = Step {
+        let [initial, fixed, rhs, ghb, ghb_head, previous, ss, sy] = arrays::<8>(raw)?;
+        let (factor, r, entries) = forcing;
+        let (wells, rates) = well_data(entries)?;
+        let p = Period {
             initial,
             fixed,
-            source,
+            rhs,
+            factor: Some(factor),
+            depth: data(r)?,
+            wells,
+            rates,
             ghb,
             ghb_head,
             previous,
             ss,
             sy,
-            convertible,
+            convertible: types.as_slice()?.to_vec(),
             dt,
-            stresses,
-            streams: Network { reaches },
+            channels: channels.into_iter().map(channel).collect::<PyResult<_>>()?,
         };
         let [max_outer, max_linear, restart] = limits;
         let [relative, absolute, head_tol, linear_tol, polish_fraction] = tolerances;
@@ -213,44 +391,74 @@ impl Engine {
             force_gmres: gmres,
             polish_fraction,
         };
+        if let Some((fields, entries)) = schedule {
+            if audit {
+                return Err(value("independent checks require individual solves".into()));
+            }
+            let [times, factors, depths] = arrays::<3>(fields)?;
+            let wells = entries
+                .map(|v| v.into_iter().map(well_data).collect::<PyResult<_>>())
+                .transpose()?;
+            let config = Schedule {
+                times,
+                factors,
+                depths,
+                wells,
+            };
+            let trajectory = py
+                .detach(|| self.model.march(p, &self.stresses, opts, config))
+                .map_err(runtime)?;
+            let dict = PyDict::new(py);
+            let mut periods = Vec::with_capacity(trajectory.periods.len());
+            for d in trajectory.periods {
+                let record = PyDict::new(py);
+                diagnostics(py, &record, d, self.model.rows())?;
+                periods.push(record);
+            }
+            dict.set_item("periods", periods)?;
+            dict.set_item("head", trajectory.heads.into_pyarray(py))?;
+            dict.set_item("order", trajectory.order.into_pyarray(py))?;
+            dict.set_item("recharge", trajectory.last_recharge.into_pyarray(py))?;
+            return Ok(dict);
+        }
+        let prepared = py
+            .detach(|| self.model.prepare_period(p, &self.stresses))
+            .map_err(value)?;
+        let s = prepared.step;
+        let order = prepared.order;
+        let checked = audit.then(|| s.source.clone());
         let result = py.detach(|| self.model.solve(s, opts)).map_err(runtime)?;
         let a = self.model.state().map_err(runtime)?;
         let dict = PyDict::new(py);
         dict.set_item("head", a.head.clone().into_pyarray(py))?;
-        dict.set_item("outer_iterations", result.outer)?;
-        dict.set_item("krylov_iterations", result.iterations)?;
-        dict.set_item("trials", result.trials)?;
-        dict.set_item("true_linear_relative", result.relative)?;
-        dict.set_item("krylov_method", if result.pcg { "PCG" } else { "FGMRES" })?;
-        dict.set_item("physical_rms", a.physical)?;
-        dict.set_item("relative_cell_imbalance", a.relative)?;
-        dict.set_item("head_rms", a.head_rms)?;
-        dict.set_item("max_cell_residual", a.worst)?;
-        dict.set_item("signed_imbalance", -a.signed)?;
-        dict.set_item("free_rows", self.model.rows())?;
-        dict.set_item(
-            "streams",
-            a.route
-                .reaches
-                .iter()
-                .map(|r| [r.depth, r.out, r.gain, r.upstream, r.release, r.courant])
-                .collect::<Vec<_>>(),
+        dict.set_item("recharge", prepared.recharge.into_pyarray(py))?;
+        if let Some(source) = checked {
+            dict.set_item("source", source.into_pyarray(py))?;
+            dict.set_item("gross", prepared.gross.into_pyarray(py))?;
+        }
+        dict.set_item("order", order.into_pyarray(py))?;
+        diagnostics(
+            py,
+            &dict,
+            self.model.diagnostics(result, 0.).map_err(runtime)?,
+            self.model.rows(),
         )?;
         Ok(dict)
     }
     fn budget<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let a = self.model.state().map_err(runtime)?;
         let dict = PyDict::new(py);
-        let mut flux = vec![0.; 3 * self.model.size()];
-        for ((i, _, d), v) in self.model.faces().zip(&a.flux) {
-            flux[i * 3 + d] = *v;
-        }
-        dict.set_item("flux", flux.into_pyarray(py))?;
+        let e = py.detach(|| self.model.exchanges()).map_err(runtime)?;
         for (name, v) in [
-            ("residual", &a.residual),
-            ("storage", &a.storage),
-            ("stress", &a.stress),
+            ("flux", e.flux),
+            ("source", e.source),
+            ("ghb", e.ghb),
+            ("chd", e.chd),
+            ("residual", e.residual),
         ] {
+            dict.set_item(name, v.into_pyarray(py))?;
+        }
+        for (name, v) in [("storage", &a.storage), ("stress", &a.stress)] {
             dict.set_item(name, v.clone().into_pyarray(py))?;
         }
         Ok(dict)
@@ -308,13 +516,24 @@ impl Engine {
         d.set_item("worst_rms", x.worst_rms)?;
         Ok(d)
     }
+    #[pyo3(signature=(observations,prior=None))]
     fn log_k_gradient<'py>(
         &mut self,
         py: Python<'py>,
         observations: Vec<(usize, f64, f64)>,
-    ) -> PyResult<(f64, Bound<'py, PyArray1<f64>>)> {
+        prior: Option<&Regularization>,
+    ) -> PyResult<(f64, Output<'py>)> {
+        if prior.is_some_and(|p| p.owner != self.owner || p.epoch != self.epoch) {
+            return Err(value("stale prior".into()));
+        }
         let (cost, x) = py
-            .detach(|| self.model.log_k_gradient(&observations))
+            .detach(|| {
+                let (loss, g) = self.model.log_k_gradient(&observations)?;
+                match prior {
+                    Some(p) => p.prior.combine(loss, g),
+                    None => Ok((loss, g)),
+                }
+            })
             .map_err(runtime)?;
         Ok((cost, x.into_pyarray(py)))
     }
@@ -323,6 +542,7 @@ impl Engine {
 fn darcywarp_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Engine>()?;
     m.add_class::<Catchment>()?;
+    m.add_class::<Overlap>()?;
     m.add_function(wrap_pyfunction!(demand, m)?)?;
     m.add_class::<Checkpoint>()?;
     Ok(())
@@ -336,36 +556,39 @@ struct Catchment {
 #[pymethods]
 impl Catchment {
     #[new]
-    fn new(shape: [usize; 3], controls: [f64; 3], geometry: Vec<Array<'_>>) -> PyResult<Self> {
-        let [ny, nx, factor] = shape;
+    fn new(
+        py: Python<'_>,
+        shape: [usize; 3],
+        controls: [f64; 3],
+        geometry: Vec<Array<'_>>,
+        active: Mask<'_>,
+        bx: Indices<'_>,
+        by: Indices<'_>,
+    ) -> PyResult<Self> {
         let [dx, maximum_dt, cfl] = controls;
-        let [relief, levels, breaks, faces]: [Field; 4] = geometry
-            .into_iter()
-            .map(data)
-            .collect::<PyResult<Vec<_>>>()?
-            .try_into()
-            .map_err(|_| value("expected terrain geometry".into()))?;
-        let (lanes, tail) = faces.as_chunks::<3>();
-        if !tail.is_empty() {
-            return Err(value("invalid face dimensions".into()));
-        }
-        let terrain = land::Terrain {
-            nx,
-            ny,
-            factor,
-            dx,
-            maximum_dt,
-            cfl,
-            relief,
-            levels,
-            breaks,
-            lanes: lanes.to_vec(),
+        let [elevation, manning] = arrays::<2>(geometry)?;
+        let raster = terrain::Raster {
+            shape,
+            elevation,
+            manning,
+            active: active.as_slice()?.to_vec(),
+            boundaries: [indices(bx)?, indices(by)?],
         };
-        terrain.validate().map_err(value)?;
+        let terrain = py
+            .detach(|| land::Terrain::from_dem(raster, dx, maximum_dt, cfl))
+            .map_err(value)?;
         Ok(Self {
             terrain,
             trace: None,
         })
+    }
+    /// Diagnostic copies in the same order as the independent geometry.
+    fn geometry<'py>(&self, py: Python<'py>) -> Vec<Output<'py>> {
+        let t = &self.terrain;
+        [&t.relief[..], &t.levels, &t.breaks, t.lanes.as_flattened()]
+            .into_iter()
+            .map(|v| v.to_vec().into_pyarray(py))
+            .collect()
     }
     fn track_delay(&mut self) {
         self.trace = Some(land::DelayTrace::new(self.terrain.relief.len()));
@@ -452,4 +675,56 @@ fn demand<'py>(
         })
         .map_err(value)?;
     Ok((req.into_pyarray(py), alloc.into_pyarray(py)))
+}
+
+#[pyclass]
+struct Overlap {
+    map: projection::Projection,
+}
+#[pymethods]
+impl Overlap {
+    #[new]
+    fn new(
+        py: Python<'_>,
+        edges: Vec<Array<'_>>,
+        active: Mask<'_>,
+        receivers: Mask<'_>,
+    ) -> PyResult<Self> {
+        let edges = arrays::<4>(edges)?;
+        let (a, b) = (active.as_slice()?.to_vec(), receivers.as_slice()?.to_vec());
+        let map = py
+            .detach(|| projection::Projection::new(edges.each_ref().map(Vec::as_slice), a, b))
+            .map_err(value)?;
+        Ok(Self { map })
+    }
+    fn volumes<'py>(&self, py: Python<'py>, field: Array<'py>) -> PyResult<Output<'py>> {
+        let v = data(field)?;
+        Ok(py
+            .detach(|| self.map.volumes(&v))
+            .map_err(value)?
+            .into_pyarray(py))
+    }
+    fn transpose<'py>(&self, py: Python<'py>, field: Array<'py>) -> PyResult<Output<'py>> {
+        let v = data(field)?;
+        Ok(py
+            .detach(|| self.map.transpose(&v))
+            .map_err(value)?
+            .into_pyarray(py))
+    }
+    fn clear(
+        &self,
+        py: Python<'_>,
+        engine: &Engine,
+        raw: Vec<Array<'_>>,
+        convertible: Mask<'_>,
+        minimum: f64,
+    ) -> PyResult<bool> {
+        let [head, z, roots] = arrays::<3>(raw)?;
+        let c = convertible.as_slice()?.to_vec();
+        py.detach(|| {
+            self.map
+                .clear(&engine.model, &head, &c, &z, &roots, minimum)
+        })
+        .map_err(value)
+    }
 }

@@ -145,13 +145,9 @@ class Land:
 
     def outlet_elevation(self, outlet):
         """Lowest native sill on a hydraulic edge, in the DEM vertical datum."""
-        g = self.surface.geometry
-        return {
-            "west": g.face_z_min_x[:, 0],
-            "east": g.face_z_min_x[:, -1],
-            "north": g.face_z_min_y[0, :],
-            "south": g.face_z_min_y[-1, :],
-        }[outlet.side][outlet.index]
+        z = self.surface.dem
+        edge = {"west": z[:, 0], "east": z[:, -1], "north": z[0], "south": z[-1]}
+        return edge[outlet.side].reshape(-1, self.factor)[outlet.index].min()
 
     def _sum(self, field):
         f = self.factor

@@ -5,6 +5,8 @@ Storage is volume per plan area. Face transfers are accepted cubic metres.
 The caller owns coupled rollback. Only local trial arrays change on a CFL retry.
 """
 
+from functools import cached_property
+
 import numpy as np
 
 from ._vendor.overland_flow.kinematic_geometry import (
@@ -45,33 +47,52 @@ class Surface:
             or maximum_dt <= 0
         ):
             raise ValueError("positive Manning n, maximum_dt and 0 < cfl <= 0.4 required")
-        ny, nx = active.shape
-        self.geometry = build_subgrid_geometry(
-            ny=ny,
-            nx=nx,
-            dx=self.dx,
-            subgrid_bed_elevation=native,
-            subgrid_resolution_m=spacing,
-            active_mask=active,
-        )
-        self.reconstruction = None
-        if reconstruction == "inclined":
-            self.reconstruction = build_inclined_reconstruction(
-                native=native, geometry=self.geometry, active=active, spacing=self.dx
-            )
-            self.slopes = inclined_slopes(
-                reconstruction=self.reconstruction, factor=factor, spacing=self.dx
-            )
-            self.storage_geometry = self.reconstruction.storage_geometry
-            self.relief = self.reconstruction.residual
-        else:
+        if reconstruction != "inclined":
             raise ValueError("unknown surface reconstruction")
-        self.prepared = prepare_kinematic_faces(
-            geometry=self.geometry,
-            slopes=self.slopes,
-            boundary_x=bx,
-            boundary_y=by,
-            coarse_manning=self.roughness,
+        self.dem = np.array(native, dtype=float, copy=True, order="C")
+        self.spacing = spacing
+        if (not np.isfinite(self.dx) or self.dx <= 0 or
+                self.dem.shape != tuple(n * factor for n in active.shape) or
+                not np.isfinite(self.dem).all()):
+            raise ValueError("invalid DEM shape, elevations or spacing")
+        if not (np.isin(bx, [0, 1, 2]).all() and np.isin(by, [0, 1, 2]).all()):
+            raise ValueError("unsupported kinematic boundary")
+
+    # The NumPy backend and diagnostic callers prepare these on first use.
+    # A native session works directly on the unchanged DEM.
+    @cached_property
+    def geometry(self):
+        ny, nx = self.depth.shape
+        return build_subgrid_geometry(
+            ny=ny, nx=nx, dx=self.dx, subgrid_bed_elevation=self.dem,
+            subgrid_resolution_m=self.spacing, active_mask=self.active,
+        )
+
+    @cached_property
+    def reconstruction(self):
+        return build_inclined_reconstruction(
+            native=self.dem, geometry=self.geometry, active=self.active, spacing=self.dx
+        )
+
+    @cached_property
+    def slopes(self):
+        return inclined_slopes(
+            reconstruction=self.reconstruction, factor=self.factor, spacing=self.dx
+        )
+
+    @property
+    def storage_geometry(self):
+        return self.reconstruction.storage_geometry
+
+    @property
+    def relief(self):
+        return self.reconstruction.residual
+
+    @cached_property
+    def prepared(self):
+        return prepare_kinematic_faces(
+            geometry=self.geometry, slopes=self.slopes, boundary_x=self.bx,
+            boundary_y=self.by, coarse_manning=self.roughness,
         )
 
     def _mean(self, a):

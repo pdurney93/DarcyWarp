@@ -2,6 +2,7 @@
 """Translate the integrated model into Rust arrays and audit accepted exchanges."""
 
 from dataclasses import replace
+from functools import cached_property
 
 import numpy as np
 
@@ -17,43 +18,69 @@ def _flat(x):
     return np.ascontiguousarray(x, dtype=np.float64).reshape(-1)
 
 
-def _lanes(surface, axis):
-    """Cache fixed terrain and direction masks, including outlet restrictions."""
-    p = surface.prepared
-    s, t = p["s" + axis], p["t" + axis]
-    magnitude = np.hypot(s, t)
-    direction = np.divide(
-        s, np.sqrt(magnitude), out=np.zeros_like(s), where=magnitude > 0
-    )
-    permitted = np.where(
-        s >= 0, p["positive_" + axis][..., None], p["negative_" + axis][..., None]
-    )
-    coefficient = np.where(permitted, direction / p["rough_" + axis], 0.0)
-    reconstruction = surface.reconstruction
-    a, b = (
-        (reconstruction.left_x, reconstruction.right_x)
-        if axis == "x"
-        else (reconstruction.lower_y, reconstruction.upper_y)
-    )
-    z = getattr(surface.geometry, "face_z_" + axis)
-    return np.stack((coefficient, z, np.where(s >= 0, a, b)), axis=-1).ravel()
-
-
 def terrain(surface):
     from darcywarp_rust import Catchment
 
-    g = surface.storage_geometry
-    geom = [
-        surface.relief.transpose(0, 2, 1, 3),
-        g.cell_z,
-        g.cell_storage_breakpoints,
-        np.concatenate((_lanes(surface, "x"), _lanes(surface, "y"))),
-    ]
     return Catchment(
         (*surface.depth.shape, surface.factor),
         (surface.dx, surface.maximum_dt, surface.cfl),
-        [_flat(x) for x in geom],
+        [_flat(surface.dem), _flat(surface.roughness)],
+        np.ascontiguousarray(surface.active, dtype=bool).ravel(),
+        np.ascontiguousarray(surface.bx, dtype=np.int64).ravel(),
+        np.ascontiguousarray(surface.by, dtype=np.int64).ravel(),
     )
+
+
+class NativeRechargeMap:
+    """Build once from grid edges. Reuse for exchanges and their transposes."""
+
+    def __init__(self, source, target, active, receivers):
+        from darcywarp_rust import Overlap
+
+        self.source, self.target = source, target
+        self.active = np.array(active, bool, copy=True)
+        self.receivers = np.array(receivers, bool, copy=True)
+        if self.active.shape != source.shape or self.receivers.shape != target.shape:
+            raise ValueError("mask shape does not match grid")
+        self.native = Overlap(
+            [_flat(x) for x in (source.x, source.y, target.x, target.y)],
+            self.active.ravel(),
+            self.receivers.ravel(),
+        )
+
+    @cached_property
+    def weights(self):
+        """Reconstruct the public SciPy matrix only for diagnostic callers."""
+        from .mapping import RechargeMap
+
+        return RechargeMap(
+            self.source, self.target, self.active, self.receivers
+        ).weights
+
+    def volumes(self, recharge_m3):
+        v = np.asarray(recharge_m3, dtype=float)
+        if v.shape != self.source.shape:
+            raise ValueError("invalid soil recharge volume")
+        result = self.native.volumes(_flat(v)).reshape(self.target.shape)
+        paired("recharge projection", v.sum(), result.sum())
+        return result
+
+    def clear(self, session, head):
+        minimum = max(
+            session.controls.minimum_clearance_m,
+            session.schedule.profile.root_depth_m.max(),
+        )
+        fields = [
+            head,
+            session.land.elevation,
+            session.land.soil.coefficients["root_depth_m"],
+        ]
+        return self.native.clear(
+            session._native_flow.model._native,
+            [_flat(x) for x in fields],
+            np.ascontiguousarray(session.aquifer.convertible, dtype=bool).ravel(),
+            minimum,
+        )
 
 
 def decide(schedule, day, soil, days):
@@ -175,6 +202,8 @@ class Groundwater:
             pass_through=aq.pass_through,
         )
         self.model = model
+        self.receivers = model._native.receivers().reshape(aq.grid.shape)
+        self.area = aq.grid.area
 
     def solve(self, *, head, channel, seconds, recharge, wells, pumping, lateral):
         aq, m = self.aq, self.model
@@ -186,7 +215,7 @@ class Groundwater:
             not np.isfinite(dt)
             or dt <= 0.0
             or recharge.shape != aq.grid.shape
-            or np.any(recharge[~aq.receivers])
+            or np.any(recharge[~self.receivers])
             or np.shape(pumping) != (len(wells),)
             or np.shape(lateral) != (aq.nreach,)
             or any(
@@ -216,7 +245,7 @@ class Groundwater:
                 npf_cell_type=aq.convertible,
                 _forcing=(
                     m._case.source,
-                    recharge / aq.grid.area / dt,
+                    recharge / self.area / dt,
                     records,
                     packages,
                     head,
@@ -338,7 +367,6 @@ def delay_gradient(session, observations):
         seed = np.zeros_like(session.head)
         streams = np.zeros((aq.nreach, 4))
         delay = np.zeros(session.land.active.size)
-        top = aq.active.argmax(axis=0)
         while checkpoints:
             snap, seconds, release = checkpoints.pop()
             op.restore(snap)
@@ -352,8 +380,8 @@ def delay_gradient(session, observations):
             seed = g["previous"]
             streams[:, 3] = g["sfr"][:, 5]
             streams[:, 1] = g["sfr"][:, 6]
-            source = np.take_along_axis(g["source"], top[None], axis=0)
-            mapped = session.mapping.weights.T @ source.ravel()
+            source = m._native.column_values(g["source"].ravel())
+            mapped = session.mapping.native.transpose(source)
             delay += (
                 release * mapped * (session.land.soil_area / 1000) * (86400 / seconds)
             )

@@ -5,6 +5,7 @@ use crate::{
     Result,
 };
 use std::collections::HashMap;
+use std::sync::Arc;
 
 pub type Field = Vec<f64>;
 #[derive(Clone)]
@@ -143,6 +144,15 @@ pub(crate) struct Face {
     pub dk: [f64; 2],
     pub wall: Option<(usize, f64)>,
 }
+impl Face {
+    fn conductivity(&mut self, c: f64, dk: [f64; 2], dw: f64) {
+        self.c = c;
+        self.dk = dk;
+        if let Some(w) = &mut self.wall {
+            w.1 = dw;
+        }
+    }
+}
 pub struct Model {
     pub(crate) grid: Grid,
     pub(crate) ids: Vec<usize>,
@@ -150,12 +160,14 @@ pub struct Model {
     pub(crate) faces: Vec<Face>,
     pub(crate) height: Field,
     pub(crate) area: Field,
+    pub(crate) receivers: Vec<usize>,
     pub(crate) mg: Hierarchy,
     pub(crate) accepted: Option<State>,
     pub(crate) step: Option<Step>,
     pub(crate) opts: Controls,
     pub(crate) symmetric: bool,
-    k: Field,
+    pub(crate) k: Arc<Field>,
+    pub(crate) reference_k: Arc<Field>,
     pub(crate) pool: crate::ThreadPool,
     revision: u64,
 }
@@ -231,22 +243,33 @@ impl Model {
             "invalid grid geometry"
         );
         let mut slots = vec![usize::MAX; n];
-        let mut ids = Vec::new();
+        let active = grid.status.iter().filter(|&&s| s > 0).count();
+        ensure!(active > 0, "empty domain");
+        let mut ids = Vec::with_capacity(active);
+        let mut black = Vec::with_capacity(active / 2);
         let mut height = vec![0.; n];
         let mut area = vec![0.; n];
-        let mut faces = Vec::new();
+        let mut receivers = vec![n; nx * ny];
+        let dimensions = grid.shape.iter().filter(|&&v| v > 1).count();
+        let mut faces = Vec::with_capacity(active * dimensions);
         for i in 0..n {
             ensure!((-1..=2).contains(&grid.status[i]), "invalid status");
             if grid.status[i] <= 0 {
                 continue;
             }
             if grid.status[i] == 1 {
-                slots[i] = ids.len();
-                ids.push(i);
+                if crate::linear::colour(i, nx, ny) == 0 {
+                    ids.push(i);
+                } else {
+                    black.push(i);
+                }
             }
             height[i] = grid.interfaces[i] - grid.interfaces[i + nx * ny];
             area[i] = grid.dx[i % nx] * grid.dy[i / nx % ny];
-            ensure!(height[i] > 0. && area[i].is_finite(), "invalid active cell");
+            let v = height[i] * area[i];
+            ensure!(v > 0. && v.is_finite(), "invalid active cell");
+            let col = i % (nx * ny);
+            receivers[col] = receivers[col].min(i);
             for (d, stride) in [1, nx, nx * ny].into_iter().enumerate() {
                 if (d == 0 && i % nx == nx - 1) || (d == 1 && i / nx % ny == ny - 1) {
                     continue;
@@ -270,7 +293,6 @@ impl Model {
                 }
             }
         }
-        ensure!(grid.status.iter().any(|&v| v > 0), "empty domain");
         if !grid.barriers.is_empty() {
             let mut map = HashMap::new();
             for (id, &(i, j, a)) in grid.barriers.iter().enumerate() {
@@ -286,7 +308,7 @@ impl Model {
             }
             ensure!(map.is_empty(), "HFB requires active horizontal neighbours");
         }
-        ids.sort_by_key(|&p| crate::linear::colour(p, nx, ny));
+        ids.extend(black);
         for (i, &p) in ids.iter().enumerate() {
             slots[p] = i;
         }
@@ -302,16 +324,19 @@ impl Model {
             faces,
             height,
             area,
+            receivers,
             mg,
             accepted: None,
             step: None,
             opts: Controls::default(),
             symmetric: false,
-            k: vec![],
+            k: Arc::default(),
+            reference_k: Arc::default(),
             pool,
             revision: 0,
         };
         model.update_k(k)?;
+        model.reference_k = Arc::clone(&model.k);
         Ok(model)
     }
     pub fn state(&self) -> Result<&State> {
@@ -333,12 +358,15 @@ impl Model {
                     .0
                     .iter()
                     .zip(&self.grid.status)
-                    .all(|(v, &s)| s <= 0 || v.iter().all(|&a| a > 0. && a.is_finite())),
+                    .all(|(v, &s)| v.iter().all(|&a| a.is_finite() && (s <= 0 || a > 0.))),
             "invalid conductivity"
         );
         let [_, ny, nx] = self.grid.shape;
-        let mut values = Vec::with_capacity(self.faces.len());
-        for f in &self.faces {
+        // Initial construction has no prior state to preserve. Only warm
+        // replacements need a staging buffer for transactional validation.
+        let first = self.k.is_empty();
+        let mut values = Vec::with_capacity(if first { 0 } else { self.faces.len() });
+        for f in &mut self.faces {
             let (i, j, d) = (f.i, f.j, f.d);
             let half=|p:usize|match d{
                 0=>self.grid.dx[p%nx]/self.height[p],
@@ -367,20 +395,22 @@ impl Model {
             }
             let c = m * width / r;
             ensure!(c > 0. && c.is_finite(), "invalid conductivity on face");
-            values.push((
-                c,
-                [c * (a / r) / k[3 * i + d], c * (b / r) / k[3 * j + d]],
-                c * dw,
-            ));
-        }
-        for (f, (c, dk, dw)) in self.faces.iter_mut().zip(values) {
-            f.c = c;
-            f.dk = dk;
-            if let Some(w) = &mut f.wall {
-                w.1 = dw;
+            let dk = [c * (a / r) / k[3 * i + d], c * (b / r) / k[3 * j + d]];
+            let dw = c * dw;
+            ensure!(
+                dk.iter().all(|v| v.is_finite()) && dw.is_finite(),
+                "invalid face derivative"
+            );
+            if first {
+                f.conductivity(c, dk, dw);
+            } else {
+                values.push((c, dk, dw));
             }
         }
-        self.k = k;
+        for (f, (c, dk, dw)) in self.faces.iter_mut().zip(values) {
+            f.conductivity(c, dk, dw);
+        }
+        self.k = Arc::new(k);
         self.accepted = None;
         self.step = None;
         self.revision += 1;
@@ -431,6 +461,20 @@ impl Model {
                 "invalid storage or boundary"
             );
             ensure!(status > 0 || s.source[i] == 0., "inactive source");
+            ensure!(
+                status <= 0
+                    || s.initial[i].abs() < 1e20 && (s.dt == 0. || s.previous[i].abs() < 1e20),
+                "invalid active head"
+            );
+            ensure!(
+                status != 2 || s.fixed[i].abs() < 1e20,
+                "invalid prescribed head"
+            );
+            ensure!(
+                s.ghb[i] == 0.
+                    || s.ghb_head[i].abs() < 1e20 && (s.ghb[i] * s.ghb_head[i]).is_finite(),
+                "invalid GHB head"
+            );
             ensure!(status == 1 || s.ghb[i] == 0., "invalid GHB cell");
             ensure!(
                 s.convertible[i] == 0
@@ -439,12 +483,18 @@ impl Model {
                 "convertible boundary below bottom"
             );
         }
-        for t in &s.stresses {
+        self.check_stresses(&s.stresses)?;
+        s.streams.validate(&self.grid.status)
+    }
+    pub fn check_stresses(&self, stresses: &[Stress]) -> Result<()> {
+        let n = self.size();
+        for t in stresses {
             let [c, a, b, f] = t.values;
             ensure!(
                 t.cell < n
                     && self.grid.status[t.cell] == 1
                     && t.kind < 4
+                    && (t.kind == 3 || c == 0. || (a.abs() < 1e20 && b.abs() < 1e20))
                     && t.values.iter().all(|v| v.is_finite())
                     && c >= 0.,
                 "invalid stress"
@@ -465,7 +515,7 @@ impl Model {
                 "invalid stress thresholds"
             );
         }
-        s.streams.validate(&self.grid.status)
+        Ok(())
     }
 
     fn evaluate(&self, s: &Step, h: Field) -> Result<State> {
@@ -892,7 +942,7 @@ impl Model {
     pub fn workspace(&self) -> Result<Self> {
         Self::new(
             self.grid.clone(),
-            self.k.clone(),
+            (*self.k).clone(),
             self.pool.current_num_threads(),
         )
     }
