@@ -333,3 +333,52 @@ fn default_uses_the_standalone_accelerated_v_cycle() {
     );
     assert_eq!(a.head, b.head);
 }
+
+#[test]
+fn confined_uses_full_thickness_and_an_elastic_storage_datum() {
+    for (height, width) in [(3, 37), (33, 52)] {
+        let mut m = strip(height, width);
+        m.fixed.fill(0);
+        m.initial_head.fill(-2.);
+        let c = Controls::confined();
+        assert!(m.solve(&c).is_err());
+        for dt in [1., 7., 30.] {
+            let storage = Storage {
+                sy: 0.,
+                ss: 0.001,
+                dt,
+            };
+            let sol = m.solve_step(&c, storage).unwrap();
+            let dh = 0.001 * dt / (0.001 * 5.);
+            for (new, old) in sol.head.iter().zip(&m.initial_head) {
+                assert!((new - old - dh).abs() < 1e-8);
+            }
+            assert_eq!(sol.outer_iterations, 0);
+            assert_eq!(sol.balance.sy_rate, 0.);
+            assert!((sol.balance.ss_rate - 0.004 * (width * height) as f64).abs() < 1e-8);
+            m.initial_head = sol.head;
+        }
+        assert!(m
+            .solve_step(
+                &c,
+                Storage {
+                    sy: 0.1,
+                    ss: 0.001,
+                    dt: 1.
+                }
+            )
+            .is_err());
+    }
+}
+
+#[test]
+fn steady_confined_preserves_pressure_heads() {
+    let mut m = strip(25, 50);
+    m.values.fill(20.);
+    let sol = m.solve(&Controls::confined()).unwrap();
+    for (i, h) in sol.head.iter().enumerate() {
+        let x = (i % 50) as f64;
+        let expected = 20. + 0.001 * 4. * x * (49. - x) / (2. * 2. * 5.);
+        assert!((h - expected).abs() < 1e-8);
+    }
+}

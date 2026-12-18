@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""FP64 Warp CPU V-cycle preconditioner for the steady 2D Picard driver.
+"""FP64 Warp CPU V-cycle preconditioner for confined and Picard flow in 2D.
 
 All multigrid and flexible CG steps run in Warp. The driver owns the
 nonlinear iteration and independently checks the final water balance.
@@ -22,7 +22,16 @@ Mask = wp.array(dtype=wp.int32)
 
 
 @wp.kernel
-def _coarsen(t: Vector, fixed: Mask, w: int, h: int, coarse: Vector, bc: Mask):
+def _coarsen(
+    t: Vector,
+    fixed: Mask,
+    storage: Vector,
+    w: int,
+    h: int,
+    coarse: Vector,
+    bc: Mask,
+    diagonal: Vector,
+):
     i = wp.tid()
     cw = (w + 1) // 2
     x = 2 * (i % cw)
@@ -31,6 +40,7 @@ def _coarsen(t: Vector, fixed: Mask, w: int, h: int, coarse: Vector, bc: Mask):
     count = wp.int32(0)
     prescribed = wp.int32(0)
     denom = Real(0)
+    total = Real(0)
     for dy in range(2):
         row = Real(0)
         for dx in range(2):
@@ -39,9 +49,13 @@ def _coarsen(t: Vector, fixed: Mask, w: int, h: int, coarse: Vector, bc: Mask):
                 valid += 1
                 if t[j] > Real(0):
                     count += 1
+                    total += storage[j]
                     prescribed = wp.max(prescribed, fixed[j])
                     row += Real(1) / t[j]
         denom += row
+    # The equation is in volume per time, so a parent receives the sum.
+    # Only the fine system contains the previous-head RHS.
+    diagonal[i] = total
     if 2 * count >= valid:
         coarse[i] = Real(count) / denom
         bc[i] = prescribed
@@ -71,6 +85,7 @@ def _faces(t: Vector, east: Vector, south: Vector, w: int):
 def _diagonal(
     t: Vector,
     fixed: Mask,
+    storage: Vector,
     east: Vector,
     south: Vector,
     diag: Vector,
@@ -84,6 +99,7 @@ def _diagonal(
     if i >= w:
         d += south[i - w]
     d += south[i]
+    d += storage[i]
     # Zero inverse flags a homogeneous correction on fixed and inactive rows.
     # An isolated coarse unknown gets an identity row.
     diag[i] = d if d > Real(0) else Real(1)
@@ -244,10 +260,9 @@ def _axpy(a: Vector, b: Vector, scale: Real, out: Vector):
     out[i] = a[i] + scale * b[i]
 
 
-def v_fcg_options():
-    """Return the steady 2D tuning used by the native dw --cycle v-fcg."""
-    return {
-        "inner_implementation": "v-fcg",
+def v_fcg_options(*, confined=False, transient=False):
+    """Tuned 2D controls. A time step already has a physical starting head."""
+    common = {
         "max_levels": 6,
         "min_coarse_cells": 64,
         "nu_pre": 2,
@@ -258,11 +273,25 @@ def v_fcg_options():
         "smoother": "chebyshev",
         "cheby_lambda_min": 0.1,
         "cheby_lambda_max": 2.0,
+    }
+    if confined:
+        return dict(
+            common,
+            implementation="v-fcg",
+            rel_tol=1e-11,
+            abs_tol_min=1e-9,
+            dh_rms_tol=1e-7,
+        )
+    return {
+        **common,
+        "inner_implementation": "v-fcg",
         "omega": 1.0,
         "omega_max": 1.0,
         "omega_min": 0.1,
         "max_head_change_per_outer_iteration": 10.0,
-        "unconfined_startup_mode": "confined_pre_solve",
+        "unconfined_startup_mode": "initial_head"
+        if transient
+        else "confined_pre_solve",
         "initial_saturated_thickness": 100.0,
         "max_outer_iterations": 60,
         "hclose": 1e-4,
@@ -290,13 +319,14 @@ class _Level:
     def __init__(self, h, w):
         self.h, self.w, self.n = h, w, h * w
         self.x, self.tmp, self.rhs, self.t = (_zeros(self.n) for _ in range(4))
+        self.storage = _zeros(self.n)
         self.fixed = wp.zeros(self.n, dtype=wp.int32, device="cpu")
         self.east, self.south, self.diag, self.inv = (_zeros(self.n) for _ in range(4))
         self.operator = self.east, self.south, self.diag, self.inv, w
 
     def assemble(self):
         _run(_faces, self.n, self.t, self.east, self.south, self.w)
-        _run(_diagonal, self.n, self.t, self.fixed, *self.operator)
+        _run(_diagonal, self.n, self.t, self.fixed, self.storage, *self.operator)
 
     def smooth(self, weights):
         for weight in weights:
@@ -330,6 +360,7 @@ class WarpVFCG:
         if min(self.coarse_steps, self.check_every, levels, minimum) <= 0:
             raise ValueError("Expected positive V-cycle counts")
         self.total_cycles = 0
+        self.recharge = model.R_field_host * model.dx * model.dx
         self.native = kcycle.prepare_v_fcg(model, settings)
         if self.native is not None:
             return
@@ -342,7 +373,8 @@ class WarpVFCG:
             self.levels.append(_Level(h, w))
         fine = self.levels[0]
         fine.fixed = _view((model.bc_mask_host != 0).astype(np.int32), wp.int32)
-        self.source = _view(model.R_field_host * model.dx * model.dx)
+        self.source = _view(self.recharge)
+        self.storage_active = False
         self.r, self.p, self.ap = (_zeros(fine.n) for _ in range(3))
         self.cp, self.cap = (_zeros(self.levels[-1].n) for _ in range(2))
         self.scalar = _zeros(1)
@@ -386,13 +418,37 @@ class WarpVFCG:
         abs_tol_min,
         dh_rms_tol,
         dh_max_tol,
+        transient=False,
+        storage_coeff=None,
+        dt=None,
+        head_prev=None,
         **options,
     ):
         if max_cycles <= 0:
             raise ValueError("Expected positive max_cycles")
-        model._require_grounded_steady_components()
+        storage = None
+        if transient:
+            from DARCY_WARP_PACKAGE.warped_darcy import _prepare_5point_transient_terms
+
+            rhs, diag, _, _, _ = _prepare_5point_transient_terms(
+                self.recharge,
+                None,
+                model.active_host,
+                model.bc_mask_host,
+                model.bc_values_host,
+                True,
+                storage_coeff,
+                dt,
+                head_prev,
+                initial_head,
+                model.dx,
+            )
+            storage = (diag, rhs)
+            model._require_grounded_components(diag)
+        else:
+            model._require_grounded_steady_components()
         if self.native is not None:
-            info = self.native(model.T_field_host, initial_head, max_cycles)
+            info = self.native(model.T_field_host, initial_head, max_cycles, storage)
             head = info.pop("head").reshape(initial_head.shape)
             self.total_cycles += info["n_cycles_used"]
             info.update(
@@ -403,7 +459,14 @@ class WarpVFCG:
             )
             return (head, info) if return_info else head
         fine = self.levels[0]
-        fine.t = _view(model.T_field_host)
+        fine.t = _view(np.where(model.active_host, model.T_field_host, 0.0))
+        if storage is not None:
+            fine.storage = _view(diag)
+            self.source = _view(rhs)
+        elif self.storage_active:
+            fine.storage = _zeros(fine.n)
+            self.source = _view(self.recharge)
+        self.storage_active = storage is not None
         fine.assemble()
         for parent, child in zip(self.levels, self.levels[1:]):
             _run(
@@ -411,10 +474,12 @@ class WarpVFCG:
                 child.n,
                 parent.t,
                 parent.fixed,
+                parent.storage,
                 parent.w,
                 parent.h,
                 child.t,
                 child.fixed,
+                child.storage,
             )
             child.assemble()
 
@@ -483,3 +548,51 @@ class WarpVFCG:
             "dh_rms_lastcheck": rms,
             "dh_max_lastcheck": peak,
         }
+
+
+def solve_confined(model, *, before, after, settings):
+    """Solve fixed transmissivity with optional backward-Euler storage."""
+    opt = settings
+    shape = (model.ny, model.nx)
+    guess = opt["initial_head"]
+    initial = (
+        np.zeros(shape)
+        if guess is None
+        else np.array(guess, dtype=np.float64, copy=True)
+    )
+    if initial.shape != shape:
+        raise ValueError(f"initial_head must have shape {shape}")
+    fixed = model.bc_mask_host != 0
+    initial[fixed] = model.bc_values_host[fixed]
+    initial[model.active_host == 0] = 0.0
+    if not np.isfinite(initial).all():
+        raise ValueError("initial_head must be finite")
+    engine = WarpVFCG(model, before=before, after=after, settings=opt)
+    head, info = engine.solve(
+        model,
+        initial_head=initial,
+        return_info=True,
+        **{
+            key: opt[key]
+            for key in (
+                "transient",
+                "storage_coeff",
+                "head_prev",
+                "dt",
+                "max_cycles",
+                "rel_tol",
+                "abs_tol_min",
+                "dh_rms_tol",
+                "dh_max_tol",
+            )
+        },
+    )
+    info.update(
+        implementation="v-fcg",
+        transient=bool(opt["transient"]),
+        storage_active=bool(opt["transient"]),
+        n_levels=info["levels_used"],
+        max_cycles=opt["max_cycles"],
+        residual_converged=info["r_rms_end"] <= info["tol_abs"],
+    )
+    return (head, info) if opt["return_info"] else head

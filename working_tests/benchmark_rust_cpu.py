@@ -11,6 +11,7 @@ from importlib.metadata import version
 
 import numpy as np
 
+from DARCY_WARP_PACKAGE._rust import dispatch
 from DARCY_WARP_PACKAGE.solvers.npf662_adjoint import NPFLinearization
 from DARCY_WARP_PACKAGE.solvers.npf662_kcycle import NPF662KCycleControls
 from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662NewtonControls
@@ -26,8 +27,14 @@ def benchmark(
     threads=1,
     warp_cycle=None,
     warp_adjoint_rtol=1e-11,
+    transient=False,
+    automatic=False,
 ):
     """Use packed V by default, or choose dense Warp with warp_cycle='k' or 'v'."""
+    if dispatch._default != "warp" or dispatch._scope.get() is not None:
+        raise RuntimeError(
+            "Run the Warp comparison outside rust_cpu with DARCYWARP_CPU_BACKEND=warp"
+        )
     if warp_cycle not in (None, "v", "k"):
         raise ValueError("Expected a dense k or v cycle, or None for packed")
     if repeats < 1 or threads < 1:
@@ -47,6 +54,12 @@ def benchmark(
         "npf_cell_type": (z == 0) * int(mixed),
         "krylov_restart": 10,
     }
+    if automatic:
+        if warp_cycle is not None:
+            raise ValueError("Automatic layout cannot specify a dense cycle")
+        options.pop("npf_layout")
+    durations = (1.0, 7.0, 30.0) if transient else (None,)
+    forcing = [np.where(free & (z == 0), q, 0.0) for q in (0.0002, -0.001, 0.0006)]
     rng = np.random.default_rng(732)
     w = rng.normal(size=shape) * free
     v = rng.normal(size=shape) * free * 0.002
@@ -79,11 +92,45 @@ def benchmark(
                 start = time.perf_counter()
                 m.update_K_fields(kx_field=changed, ky_field=ky, kz_field=kz)
                 t = time.perf_counter()
-                head, info = m.solve(**(options | controls))
-                assert (
-                    info["converged"]
-                    and info["independent_acceptance"]["independent_accepted"]
-                )
+                previous = h
+                heads, iterations, relative = [], [], []
+                for step, dt in enumerate(durations):
+                    solve_options = options | controls
+                    if transient:
+                        m.update_initial_head(initial_head=previous)
+                        m.update_rhs(rhs=forcing[step])
+                        solve_options.update(
+                            transient=True,
+                            dt=dt,
+                            head_prev=previous,
+                            ss=1e-5,
+                            sy=0.15 if mixed else 0.0,
+                        )
+                    head, info = m.solve(**solve_options)
+                    if not (
+                        info["converged"]
+                        and info["independent_acceptance"]["independent_accepted"]
+                    ):
+                        raise ArithmeticError("Independent acceptance failed")
+                    heads.append(head)
+                    previous = head
+                    iterations.append(info["krylov_iterations"])
+                    relative.append(
+                        info["physical_acceptance"]["relative_cell_imbalance"]
+                    )
+                    if not native:
+                        mg = info["multigrid"]
+                        actual = mg.get("cycle_kind", mg["controls"].get("cycle_kind"))
+                        expected = "packed" if warp_cycle is None else "dense"
+                        if (
+                            info["npf_layout"] != expected
+                            or actual != (warp_cycle or "v")
+                            or info["sparse_recovery_solves"]
+                            or not mg["applications"]
+                        ):
+                            raise RuntimeError(f"Unexpected Warp solver path: {mg}")
+                    elif info["backend"] != "rust" or info["npf_layout"] != "packed":
+                        raise RuntimeError("Expected packed Rust NPF")
                 f = time.perf_counter()
                 op = (
                     m.linearize()
@@ -104,21 +151,12 @@ def benchmark(
                     else None,
                     "reverse": end - f,
                     "total": end - start,
-                    "krylov": info["krylov_iterations"],
+                    "krylov": sum(iterations),
+                    "step_iterations": iterations,
                     "loss": float(cost),
-                    "relative": info["physical_acceptance"]["relative_cell_imbalance"],
+                    "relative": max(relative),
                 }
                 if not native:
-                    mg = info["multigrid"]
-                    actual = mg.get("cycle_kind", mg["controls"].get("cycle_kind"))
-                    expected = "packed" if warp_cycle is None else "dense"
-                    if (
-                        info["npf_layout"] != expected
-                        or actual != (warp_cycle or "v")
-                        or info["sparse_recovery_solves"]
-                        or not mg["applications"]
-                    ):
-                        raise RuntimeError(f"Unexpected Warp solver path: {mg}")
                     stats.update(
                         layout=expected,
                         cycle=actual,
@@ -127,8 +165,6 @@ def benchmark(
                         levels=mg["actual_levels"],
                         applications=mg["applications"],
                     )
-                elif info["backend"] != "rust" or info["npf_layout"] != "packed":
-                    raise RuntimeError("Expected packed Rust NPF")
                 if i == 0:
                     dv = op.jvp({"source": v})
                     lhs, rhs = np.sum(dv * w**2 * residual), np.sum(g["source"] * v)
@@ -137,10 +173,10 @@ def benchmark(
                     )
                     assert stats["dot"] < 1e-8, stats
                 op.close()
-                data["rust" if native else "warp"] = (stats, head, g)
+                data["rust" if native else "warp"] = (stats, heads, g)
             a, ha, ga = data["rust"]
             b, hb, gb = data["warp"]
-            dh = np.max(abs(ha[free] - hb[free]))
+            dh = max(np.max(abs(x[free] - y[free])) for x, y in zip(ha, hb))
             dg = max(
                 np.linalg.norm(ga[key] - gb[key]) / max(np.linalg.norm(gb[key]), 1e-20)
                 for key in ga
@@ -159,6 +195,9 @@ def benchmark(
             "shape": shape,
             "fraction": fraction,
             "mixed": mixed,
+            "transient": transient,
+            "step_days": durations,
+            "automatic": automatic,
             "warp_profile": "packed-v" if warp_cycle is None else "dense-" + warp_cycle,
             "free": int(free.sum()),
             "threads": threads,
@@ -197,6 +236,15 @@ if __name__ == "__main__":
         choices=["k", "v"],
         help="Use dense Warp K or V instead of packed V",
     )
+    p.add_argument(
+        "--transient",
+        action="store_true",
+        help="Three storage steps and a final-step gradient with fixed previous heads",
+    )
+    p.add_argument("--confined", action="store_true", help="Keep every layer confined")
+    p.add_argument(
+        "--automatic", action="store_true", help="Check implicit packed V selection"
+    )
     p.add_argument("--warp-adjoint-rtol", type=float, default=1e-11)
     p.add_argument("--threads", type=int, default=1)
     p.add_argument("--repeats", type=int, default=10)
@@ -206,7 +254,9 @@ if __name__ == "__main__":
     result = benchmark(
         shape=(4, 192, 320) if args.layered else shape,
         fraction=0.65 if args.layered else 0.35,
-        mixed=args.layered,
+        mixed=args.layered and not args.confined,
+        transient=args.transient,
+        automatic=args.automatic,
         warp_cycle=args.warp_cycle,
         warp_adjoint_rtol=args.warp_adjoint_rtol,
         repeats=args.repeats,

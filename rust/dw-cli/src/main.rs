@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Native 2D unconfined flow driver. No Python interpreter or extension required.
+//! Native 2D confined and unconfined flow driver. No Python interpreter or extension required.
 #![forbid(unsafe_code)]
 
 use dw_core::kcycle::{
@@ -63,7 +63,7 @@ fn settings(ar: &mut Archive, key: &str) -> Result<Value> {
 
 struct Schedule {
     rates: Vec<f64>,
-    storage: Storage,
+    steps: Vec<Storage>,
 }
 
 fn scalar<T: npyz::Deserialize>(ar: &mut Archive, key: &str) -> Result<T> {
@@ -76,7 +76,7 @@ fn contains(ar: &Archive, key: &str) -> bool {
     ar.file_names().any(|name| name == key)
 }
 
-fn check_geometry(geo: &Value, dx: f64) -> Result<()> {
+fn check_geometry(geo: &Value, dx: f64, formulation: &str) -> Result<()> {
     for (key, value) in geo.as_object().ok_or("invalid geometry")? {
         let ok = match key.as_str() {
             "nx"
@@ -89,7 +89,7 @@ fn check_geometry(geo: &Value, dx: f64) -> Result<()> {
             | "description"
             | "metadata" => true,
             "dy" => value.as_f64() == Some(dx),
-            "formulation" => value == "unconfined",
+            "formulation" => value == formulation,
             "use_ghb" => value.is_boolean(),
             _ => false,
         };
@@ -200,10 +200,17 @@ fn boundary(
 
 fn load(ar: &mut Archive, kind: CycleKind) -> Result<Input> {
     let transient = contains(ar, "recharge_rates.npy");
+    let formulation = if transient || contains(ar, "formulation.npy") {
+        scalar::<String>(ar, "formulation")?
+    } else {
+        String::from("unconfined")
+    };
+    let confined = match formulation.as_str() {
+        "confined" => true,
+        "unconfined" => false,
+        _ => return Err("unknown flow formulation".into()),
+    };
     let geo = if transient {
-        if scalar::<String>(ar, "formulation")? != "unconfined" {
-            return Err("only unconfined schedules are supported".into());
-        }
         json!({"ny":scalar::<i32>(ar,"ny")?,"nx":scalar::<i32>(ar,"nx")?,"dx":scalar::<f64>(ar,"dx")?})
     } else {
         settings(ar, "constructor_settings")?
@@ -216,25 +223,19 @@ fn load(ar: &mut Archive, kind: CycleKind) -> Result<Input> {
         return Err("invalid model shape".into());
     }
     let dx = geo["dx"].as_f64().ok_or("invalid dx")?;
-    check_geometry(&geo, dx)?;
+    check_geometry(&geo, dx, &formulation)?;
     if contains(ar, "dy.npy") && scalar::<f64>(ar, "dy")? != dx {
         return Err("only square cells (dx == dy) are supported".into());
     }
     let mut enabled = geo["use_ghb"].as_bool();
     if transient && contains(ar, "constructor_settings.npy") {
         let other = settings(ar, "constructor_settings")?;
-        check_geometry(&other, dx)?;
+        check_geometry(&other, dx, &formulation)?;
         enabled = other["use_ghb"].as_bool();
         if other["dx"].as_f64() != Some(dx) || other["ny"] != geo["ny"] || other["nx"] != geo["nx"]
         {
             return Err("conflicting transient geometry".into());
         }
-    }
-    if !transient
-        && contains(ar, "formulation.npy")
-        && scalar::<String>(ar, "formulation")? != "unconfined"
-    {
-        return Err("only unconfined models are supported".into());
     }
     if contains(ar, "use_ghb.npy") {
         let flag = scalar::<bool>(ar, "use_ghb")?;
@@ -246,6 +247,13 @@ fn load(ar: &mut Archive, kind: CycleKind) -> Result<Input> {
         kind,
         ..Controls::input_defaults()
     };
+    if confined {
+        let profile = Controls::confined();
+        c.confined = true;
+        c.rel_tol = profile.rel_tol;
+        c.abs_tol_min = profile.abs_tol_min;
+        c.dh_rms_tol = profile.dh_rms_tol;
+    }
     let schedule = if transient {
         let periods = scalar::<i32>(ar, "n_periods")?;
         if periods < 1 || shape[0] * shape[1] > MAX_BYTES / 8 / periods as u64 {
@@ -254,13 +262,19 @@ fn load(ar: &mut Archive, kind: CycleKind) -> Result<Input> {
         c.max_outer_iterations = 100;
         c.inner_head_residual_tol_min = 2.5e-6;
         c.inner_head_residual_tol_max = 2e-4;
+        let sy = if confined && !contains(ar, "sy.npy") {
+            0.
+        } else {
+            scalar(ar, "sy")?
+        };
+        let ss = scalar(ar, "ss")?;
+        let dt = match scalar::<f64>(ar, "dt_days") {
+            Ok(dt) => vec![dt; periods as usize],
+            Err(_) => read(ar, "dt_days", &[periods as u64])?,
+        };
         Some(Schedule {
             rates: read(ar, "recharge_rates", &[periods as u64])?,
-            storage: Storage {
-                dt: scalar(ar, "dt_days")?,
-                sy: scalar(ar, "sy")?,
-                ss: scalar(ar, "ss")?,
-            },
+            steps: dt.into_iter().map(|dt| Storage { dt, sy, ss }).collect(),
         })
     } else {
         None
@@ -312,7 +326,7 @@ fn load(ar: &mut Archive, kind: CycleKind) -> Result<Input> {
     // the legacy driver, not an independent steady Picard stopping rule.
     for (key, v) in controls {
         let supported = match key.as_str() {
-            "formulation" => v == "unconfined",
+            "formulation" => v == &formulation,
             "unconfined_startup_mode" => v == "confined_pre_solve",
             "smoother" => {
                 c.jacobi = v == "jacobi";
@@ -434,7 +448,7 @@ fn main() -> Result<()> {
     for p in 0..periods {
         let storage = schedule.as_ref().map(|s| {
             model.recharge.fill(s.rates[p]);
-            s.storage
+            s.steps[p]
         });
         let sol = pool
             .install(|| {
@@ -515,6 +529,7 @@ fn main() -> Result<()> {
     println!(
         "{}",
         json!({
+            "formulation":if controls.confined {"confined"} else {"unconfined"},
             "shape":shape, "threads":threads,"profile":profile,"hclose":controls.hclose,"load_s":load_s,
             "solve_s":solve_s,"check_s":check_s,"write_s":t.elapsed().as_secs_f64(),"total_s":start.elapsed().as_secs_f64(),
             "outer_iterations":outer,"cycles":cycles,"band_solves":band_solves,
@@ -545,14 +560,16 @@ mod tests {
 
     #[test]
     fn conflicting_physics_must_not_be_ignored() {
-        assert!(check_geometry(&json!({"dy":2., "provenance":"fixture"}), 2.).is_ok());
+        assert!(
+            check_geometry(&json!({"dy":2., "provenance":"fixture"}), 2., "unconfined").is_ok()
+        );
         for spec in [
             json!({"dy":3.}),
             json!({"use_ghb":"yes"}),
             json!({"formulation":"confined"}),
             json!({"nz":2}),
         ] {
-            assert!(check_geometry(&spec, 2.).is_err());
+            assert!(check_geometry(&spec, 2., "unconfined").is_err());
         }
     }
 

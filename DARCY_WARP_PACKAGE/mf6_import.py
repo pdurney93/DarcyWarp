@@ -1698,10 +1698,10 @@ def _import_solver_options(*, model, device, precision, solver_options):
         options.pop("npf_final_relative_tolerance", None)
     options.update(overrides)
     # Leave the layout decision to the measured CPU policy for simple
-    # steady layered models. Saved GPU and mixed precision profiles retain
+    # layered models. Saved GPU and mixed precision profiles retain
     # their line controls, as do explicitly requested dense solves.
     cpu_auto = (str(device) == "cpu" and precision == "float64"
-                and steady_convertible and model.shape[0] > 1
+                and model.shape[0] > 1
                 and np.count_nonzero(model.active) >= 4096
                 and not np.any(model.pass_through)
                 and not kinds.intersection({"drn", "riv", "sfr", "evt", "evta"})

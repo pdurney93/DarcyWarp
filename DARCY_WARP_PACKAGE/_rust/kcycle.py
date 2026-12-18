@@ -116,6 +116,8 @@ def prepare_v_fcg(model, settings):
     except ImportError:
         return None
 
+    if settings.get("transient") and not getattr(VFCG2D, "SUPPORTS_STORAGE", False):
+        return None
     team = executor.team(executor.model_width(None, model.nx * model.ny))
     pool = team.pool if team else None
     fields = (model.active_host, model.bc_mask_host)
@@ -129,8 +131,9 @@ def prepare_v_fcg(model, settings):
         [settings["rel_tol"], settings["abs_tol_min"], dh],
     )
 
-    def solve(t, head, limit):
-        info = solver.solve(t.ravel(), head.ravel(), limit, pool)
+    def solve(t, head, limit, storage):
+        args = () if storage is None else (tuple(v.ravel() for v in storage),)
+        info = solver.solve(t.ravel(), head.ravel(), limit, pool, *args)
         report = dispatch._scope.get()
         if report is not None:
             report.native_cycles += info["n_cycles_used"]

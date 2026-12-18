@@ -788,7 +788,16 @@ def solve_multigrid_kcycle_backend(
     # Track whether a transient storage diagonal is in use so build_hierarchy
     # can skip per-level zero-storage device allocations for steady solves.
     storage_was_active = bool(self._storage_active)
-    self._storage_active = bool(transient)
+    # V-FCG owns its diagonal. Do not leave the shared K-cycle hierarchy
+    # flagged as having a transient diagonal that was never staged there.
+    uses_v = str(inner_implementation if unconfined else implementation).strip().lower() == "v-fcg"
+    if uses_v:
+        if self._clear_transient_storage_state():
+            self._update_fine_diag_preconditioner()
+            self._operator_dirty = True
+            self._invalidate_kcycle_graph()
+    else:
+        self._storage_active = bool(transient)
 
     # Normalize tolerances (treat None as disabled)
     dh_rms_tol_f = None if dh_rms_tol is None else float(dh_rms_tol)
@@ -809,9 +818,9 @@ def solve_multigrid_kcycle_backend(
         )
 
     implementation_mode = str(implementation).strip().lower()
-    if implementation_mode not in {"classic", "fast"}:
+    if implementation_mode not in {"classic", "fast", "v-fcg"} or (unconfined and implementation_mode == "v-fcg"):
         raise ValueError(
-            f"implementation must be 'classic' or 'fast', got {implementation!r}."
+            f"implementation must be 'classic' or 'fast' (also 'v-fcg' for confined), got {implementation!r}."
         )
     if not transient and not unconfined:
         self._require_grounded_steady_components()
@@ -891,6 +900,10 @@ def solve_multigrid_kcycle_backend(
             "(formulation='unconfined'); use implementation= for confined solves."
         )
 
+
+    if implementation_mode == "v-fcg":
+        from DARCY_WARP_PACKAGE.solvers.warp_v_fcg import solve_confined
+        return solve_confined(self, before=pre_omegas, after=post_omegas, settings=locals())
 
     if bool(transient):
         # --- TRANSIENT STORAGE PREP ---

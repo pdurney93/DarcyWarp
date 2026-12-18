@@ -161,7 +161,7 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     :param max_outer: Maximum nonlinear iterations.
     :param krylov_restart: Restart size for GMRES or FGMRES.
     :param npf_newton_controls: Nonlinear recovery and line-search controls.
-    :param npf_layout: 'dense', 'packed' free-row V-cycle or 'auto'. Steady CPU multigrid defaults to auto.
+    :param npf_layout: 'dense', 'packed' free-row V-cycle or 'auto'. CPU multigrid defaults to auto.
     :param npf_preconditioner: K-cycle or diagonal preconditioner.
     :param npf_kcycle_controls: Controls for the NPF K-cycle hierarchy.
     :param npf_krylov_method: Explicit GMRES or FGMRES selection.
@@ -197,8 +197,8 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     iteration_overrides = max_outer is not None or krylov_restart is not None
     if npf_layout is None:
         # Preserve explicit line and Krylov controls, imports with saved
-        # profiles, transient hierarchies and the existing GPU selection.
-        automatic = (str(model.device) == 'cpu' and not transient
+        # profiles and the existing GPU selection.
+        automatic = (str(model.device) == 'cpu'
                      and npf_kcycle_controls is None and npf_krylov_method is None
                      and npf_preconditioner in (None, 'kcycle'))
         npf_layout = 'auto' if automatic else 'dense'

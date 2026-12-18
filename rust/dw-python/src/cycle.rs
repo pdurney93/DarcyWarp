@@ -130,7 +130,10 @@ impl VFCG2D {
         Ok(Self { workspace })
     }
 
-    #[pyo3(signature = (t, head, limit, pool))]
+    #[classattr]
+    const SUPPORTS_STORAGE: bool = true;
+
+    #[pyo3(signature = (t, head, limit, pool, storage=None))]
     fn solve<'py>(
         &mut self,
         py: Python<'py>,
@@ -138,13 +141,18 @@ impl VFCG2D {
         head: Array<'_>,
         limit: usize,
         pool: Option<&KernelPool>,
+        storage: Option<(Array<'_>, Array<'_>)>,
     ) -> PyResult<Bound<'py, PyDict>> {
+        let storage = match storage {
+            Some((d, b)) => Some((data(d)?, data(b)?)),
+            None => None,
+        };
         let t = data(t)?;
         let head = data(head)?;
         let r = py
             .detach(|| {
                 super::coupled(pool.map(KernelPool::workers), || {
-                    self.workspace.solve(t, head, limit)
+                    self.workspace.solve_with_storage(t, head, limit, storage)
                 })
             })
             .map_err(value)?;

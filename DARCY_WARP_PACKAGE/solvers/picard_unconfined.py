@@ -271,9 +271,8 @@ def solve_unconfined_picard(*, model: Any, state: dict[str, Any]):
     if inner_implementation_mode == "v-fcg":
         from DARCY_WARP_PACKAGE.solvers.warp_v_fcg import WarpVFCG
 
-        if transient:
-            raise ValueError("Warp v-fcg is steady only")
-        v_fcg = WarpVFCG(self, before=pre_omegas, after=post_omegas, settings=kc_base_kwargs)
+        v_fcg = WarpVFCG(self, before=pre_omegas, after=post_omegas,
+                         settings=dict(kc_base_kwargs, transient=transient))
     if inner_implementation_mode == "fast":
         if bool(transient):
             raise ValueError(

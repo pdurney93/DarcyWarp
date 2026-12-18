@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Native steady and transient 2D water table solve on a square finite-volume mesh.
+//! Native steady and transient 2D confined and water table solves on a square finite-volume mesh.
 //! All arrays are row-major. Outside and inactive faces are impermeable.
 use super::{each, fcg::Krylov, Cycle, CycleKind, Field, Grid, Result};
 
@@ -42,7 +42,10 @@ pub struct Storage {
 impl Storage {
     // Exact integral of Sy * 1{bottom < h < top} + Ss * saturated_thickness.
     // Split the path at the two contacts to avoid cancellation in Phi(h)-Phi(old).
-    fn change(self, h: f64, old: f64, bottom: f64, top: f64) -> (f64, f64) {
+    fn change(self, h: f64, old: f64, bottom: f64, top: f64, confined: bool) -> (f64, f64) {
+        if confined {
+            return (0., self.ss * (top - bottom) * (h - old));
+        }
         let a = old.clamp(bottom, top);
         let b = h.clamp(bottom, top);
         let ds = b - a;
@@ -51,7 +54,18 @@ impl Storage {
         (self.sy * ds, self.ss * (partial + full))
     }
 
-    fn coefficient(self, h: f64, old: f64, bottom: f64, top: f64, recharge: f64) -> f64 {
+    fn coefficient(
+        self,
+        h: f64,
+        old: f64,
+        bottom: f64,
+        top: f64,
+        recharge: f64,
+        confined: bool,
+    ) -> f64 {
+        if confined {
+            return self.ss * (top - bottom);
+        }
         if h == old {
             // At a contact use the one-sided derivative only for a forcing
             // directed into the storage interval. A flat, unforced plateau
@@ -64,13 +78,15 @@ impl Storage {
             };
             return yield_term + self.ss * (h.clamp(bottom, top) - bottom);
         }
-        let (sy, ss) = self.change(h, old, bottom, top);
+        let (sy, ss) = self.change(h, old, bottom, top, false);
         (sy + ss) / (h - old)
     }
 }
 
 #[derive(Clone, Debug)]
 pub struct Controls {
+    /// Fixed saturated thickness and elastic storage only. No head clipping.
+    pub confined: bool,
     pub kind: CycleKind,
     /// Use each cycle as a flexible conjugate-gradient preconditioner.
     pub fcg: bool,
@@ -116,9 +132,22 @@ impl Default for Controls {
 }
 
 impl Controls {
+    /// Match the confined API. One linear solve must pass the physical
+    /// checks without relying on further nonlinear iterations for refinement.
+    pub fn confined() -> Self {
+        Self {
+            confined: true,
+            rel_tol: 1e-11,
+            abs_tol_min: 1e-9,
+            dh_rms_tol: 1e-7,
+            ..Self::default()
+        }
+    }
+
     /// Untuned controls for explicit input-driven V, K and K-FCG profiles.
     pub fn input_defaults() -> Self {
         Self {
+            confined: false,
             kind: CycleKind::V,
             fcg: false,
             max_levels: 5,
@@ -403,7 +432,7 @@ impl Workspace {
     }
 }
 
-/// Reuse the native hierarchy in a host-driven, steady Picard solve.
+/// Reuse the native hierarchy within a confined solve or Picard step.
 /// The host supplies fresh transmissivity and heads on each call and
 /// retains responsibility for the nonlinear acceptance and water ledger.
 pub struct FrozenVfcg {
@@ -465,8 +494,20 @@ impl FrozenVfcg {
         head: Field,
         limit: usize,
     ) -> Result<FrozenResult> {
-        let grid = &mut self.work.grids[0];
+        self.solve_with_storage(transmissivity, head, limit, None)
+    }
+
+    /// Supply the integrated storage diagonal and full effective RHS at
+    /// every linearisation. Keep the topology when the time term changes.
+    pub fn solve_with_storage(
+        &mut self,
+        transmissivity: Field,
+        head: Field,
+        limit: usize,
+        storage: Option<(Field, Field)>,
+    ) -> Result<FrozenResult> {
         let n = self.rhs.len();
+        let grid = &mut self.work.grids[0];
         ensure!(
             head.len() == n
                 && transmissivity.len() == n
@@ -476,8 +517,37 @@ impl FrozenVfcg {
                     && (grid.active[i] == 0 || transmissivity[i] > 0.)),
             "invalid frozen operator"
         );
+        let (diagonal, rhs) = match storage {
+            Some((diagonal, rhs)) => {
+                ensure!(
+                    diagonal.len() == n
+                        && rhs.len() == n
+                        && rhs.iter().all(|r| r.is_finite())
+                        && diagonal.iter().enumerate().all(|(i, &d)| d.is_finite()
+                            && d >= 0.
+                            && (d == 0. || (grid.active[i] != 0 && grid.fixed[i] == 0))),
+                    "invalid frozen storage or right-hand side"
+                );
+                (Some(diagonal), Some(rhs))
+            }
+            None => (None, None),
+        };
+        let changed_mode = grid.storage.is_some() != diagonal.is_some();
         grid.transmissivity = transmissivity;
-        self.work.refresh(&head, &self.rhs, &self.settings)?;
+        grid.storage = diagonal;
+        if changed_mode && !self.work.cycle.levels.is_empty() {
+            // The operators own the grid's inverse and prescribed buffers.
+            // Refresh their coefficients in place, resizing just the storage
+            // hierarchy. Steady refresh normally leaves the source untouched.
+            for coarse in &mut self.work.grids[1..] {
+                coarse.storage = rhs.as_ref().map(|_| vec![0.; coarse.active.len()]);
+            }
+            if rhs.is_none() {
+                self.work.cycle.levels[0].rhs.copy_from_slice(&self.rhs);
+            }
+        }
+        self.work
+            .refresh(&head, rhs.as_ref().unwrap_or(&self.rhs), &self.settings)?;
         let (inner, converged, residual, tolerance) =
             self.work.iterate(&head, &self.settings, limit)?;
         let fine = &self.work.cycle.levels[0];
@@ -602,6 +672,15 @@ fn neighbours(i: usize, w: usize, n: usize) -> impl Iterator<Item = usize> {
     .flatten()
 }
 
+impl Balance {
+    fn accepted(&self, c: &Controls) -> bool {
+        self.max_head_residual <= c.hclose.min(1e-6)
+            && self.max_cell_ratio <= 1.
+            && self.max_component_ratio <= 1.
+            && self.budget_ratio <= 1.
+    }
+}
+
 impl Model {
     // Each connected component needs a prescribed head or positive
     // storage at the previous state. Storage anchors closed basins.
@@ -668,7 +747,8 @@ impl Model {
             let thick = self.top[i] - self.bottom[i];
             ensure!(
                 self.conductivity[i] > 0.
-                    && thick >= c.min_saturated_thickness
+                    && thick > 0.
+                    && (c.confined || thick >= c.min_saturated_thickness)
                     && (self.conductivity[i] * thick).is_finite()
                     && (self.recharge[i] * self.dx * self.dx).is_finite()
                     && valid_head(self.initial_head[i]),
@@ -698,8 +778,14 @@ impl Model {
                 fixed |= ghb.is_some_and(|b| b.factor[i] > 0.);
                 if let Some(sto) = storage {
                     let h = self.initial_head[i];
-                    stored |=
-                        sto.coefficient(h, h, self.bottom[i], self.top[i], self.recharge[i]) > 0.;
+                    stored |= sto.coefficient(
+                        h,
+                        h,
+                        self.bottom[i],
+                        self.top[i],
+                        self.recharge[i],
+                        c.confined,
+                    ) > 0.;
                 }
                 for j in neighbours(i, w, n) {
                     if self.active[j] == 0 {
@@ -732,8 +818,12 @@ impl Model {
     fn fill_transmissivity(&self, h: &[f64], c: &Controls, t: &mut [f64]) {
         each(t, |i, v| {
             if self.active[i] != 0 {
-                let sat = (h[i] - self.bottom[i])
-                    .clamp(c.min_saturated_thickness, self.top[i] - self.bottom[i]);
+                let thickness = self.top[i] - self.bottom[i];
+                let sat = if c.confined {
+                    thickness
+                } else {
+                    (h[i] - self.bottom[i]).clamp(c.min_saturated_thickness, thickness)
+                };
                 *v = self.conductivity[i] * sat;
             }
         });
@@ -782,18 +872,24 @@ impl Model {
             }
             if let Some(sto) = storage {
                 let old = self.initial_head[i];
-                let (sy, ss) = sto.change(h[i], old, self.bottom[i], self.top[i]);
+                let (sy, ss) = sto.change(h[i], old, self.bottom[i], self.top[i], c.confined);
                 let scale = self.dx * self.dx / sto.dt;
                 sy_rate.add(sy * scale);
                 ss_rate.add(ss * scale);
-                anchored[component] |=
-                    h[i] > self.bottom[i] && (sto.ss > 0. || (sto.sy > 0. && h[i] < self.top[i]));
+                anchored[component] |= (c.confined || h[i] > self.bottom[i])
+                    && (sto.ss > 0. || (sto.sy > 0. && h[i] < self.top[i]));
                 r -= (sy + ss) * scale;
                 gross += (sy.abs() + ss.abs()) * scale;
                 book(-sy * scale);
                 book(-ss * scale);
-                d += sto.coefficient(h[i], old, self.bottom[i], self.top[i], self.recharge[i])
-                    * scale;
+                d += sto.coefficient(
+                    h[i],
+                    old,
+                    self.bottom[i],
+                    self.top[i],
+                    self.recharge[i],
+                    c.confined,
+                ) * scale;
             }
             for j in neighbours(i, self.shape[1], h.len()) {
                 if self.active[j] == 0 {
@@ -878,10 +974,11 @@ impl Model {
             if let Some(sto) = storage {
                 let old = self.initial_head[i];
                 let (bottom, top) = (self.bottom[i], self.top[i]);
-                let (sy, ss) = sto.change(h[i], old, bottom, top);
+                let (sy, ss) = sto.change(h[i], old, bottom, top, c.confined);
                 let scale = self.dx * self.dx / sto.dt;
                 r -= (sy + ss) * scale;
-                diagonal = scale * sto.coefficient(h[i], old, bottom, top, self.recharge[i]);
+                diagonal =
+                    scale * sto.coefficient(h[i], old, bottom, top, self.recharge[i], c.confined);
             }
             if let Some(b) = ghb.filter(|b| b.factor[i] > 0.) {
                 let cond = t[i] * b.factor[i];
@@ -980,8 +1077,8 @@ impl Model {
                         self.bottom[i],
                         self.top[i],
                         self.recharge[i],
-                    ) * self.dx
-                        * self.dx
+                        c.confined,
+                    ) * (self.dx * self.dx)
                         / sto.dt;
                 }
             });
@@ -997,7 +1094,12 @@ impl Model {
                 }
             });
         }
-        work.iterate(h, c, limit).map(|result| result.0)
+        let (inner, converged, _, _) = work.iterate(h, c, limit)?;
+        ensure!(
+            !c.confined || converged,
+            "confined linear solve did not converge"
+        );
+        Ok(inner)
     }
 
     /// Assemble, solve, and independently check the final fluxes. To use
@@ -1025,6 +1127,7 @@ impl Model {
                 storage.dt.is_finite()
                     && storage.dt > 0.
                     && (0.0..=1.).contains(&storage.sy)
+                    && (!c.confined || storage.sy == 0.)
                     && storage.ss.is_finite()
                     && storage.ss >= 0.,
                 "invalid storage or step length"
@@ -1049,6 +1152,28 @@ impl Model {
         let start = self.linear(&h, &rhs, c, c.max_cycles, &mut work, conditions)?;
         let mut cycles = start.cycles;
         work.recycle(std::mem::replace(&mut h, start.head));
+        if c.confined {
+            let balance = self.balance(&h, c, &components, conditions)?;
+            ensure!(
+                balance.accepted(c),
+                "confined solution failed physical acceptance"
+            );
+            let max_change = h
+                .iter()
+                .zip(&self.initial_head)
+                .enumerate()
+                .filter(|(i, _)| self.active[*i] != 0 && self.fixed[*i] == 0)
+                .map(|(_, (a, b))| (a - b).abs())
+                .fold(0., f64::max);
+            return Ok(Solution {
+                head: h,
+                balance,
+                cycles,
+                max_change,
+                outer_iterations: 0,
+                band_solves: usize::from(cycles == 0),
+            });
+        }
         for i in 0..n {
             if self.active[i] != 0 && self.fixed[i] == 0 {
                 h[i] = h[i].clamp(self.bottom[i] + c.min_saturated_thickness, self.top[i]);
@@ -1129,12 +1254,7 @@ impl Model {
             last = change;
             if change < c.hclose && inner.usable {
                 let balance = self.balance(&h, c, &components, conditions)?;
-                let threshold = c.hclose.min(1e-6);
-                if balance.max_head_residual <= threshold
-                    && balance.max_cell_ratio <= 1.
-                    && balance.max_component_ratio <= 1.
-                    && balance.budget_ratio <= 1.
-                {
+                if balance.accepted(c) {
                     return Ok(Solution {
                         head: h,
                         balance,

@@ -17,6 +17,7 @@ from .transient_experimental import solve_transient_unconfined_experimental
 def solve_transient_unconfined_backend(
         *,
         model: Any,
+        implicit_picard: bool = False,
         initial_head: np.ndarray,
         recharge_rates: np.ndarray,
         wel_rates=None,
@@ -2462,7 +2463,7 @@ def solve_transient_unconfined_backend(
                 period_head_old = head_prev
             period_t0 = time.perf_counter()
             head, info = self.solve(
-                solver="unconfined_picard_kcycle",
+                solver=None if implicit_picard else "unconfined_picard_kcycle",
                 formulation="unconfined",
                 initial_head=head_prev,
                 K_field=k,
@@ -2618,8 +2619,11 @@ def solve_transient_unconfined(
             f"production driver; choose one of: {capable}."
         )
     if backend.name == "unconfined_picard_kcycle":
-        # Production default: the Picard period driver, byte-for-byte unchanged.
-        result = solve_transient_unconfined_backend(model=context.model, **kwargs)
+        # Let the single-step driver choose its CPU algorithm only when
+        # the user left both the history backend and implementation open.
+        result = solve_transient_unconfined_backend(
+            model=context.model, implicit_picard=solver is None, **kwargs
+        )
     else:
         # Explicitly selected nonlinear backends run through the alternate
         # capability-gated driver (per-timestep solves, retry, fallback,
