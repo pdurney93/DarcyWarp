@@ -114,6 +114,61 @@ def test_storage_retains_small_head_change_near_top():
     np.testing.assert_allclose(ss / (new - old), [4.999995, 5.], rtol=2.e-15)
 
 
+def test_yield_retains_small_head_change_above_deep_bottom():
+    from DARCY_WARP_PACKAGE.physics.storage_2d import (
+        exact_unconfined_storage_terms, secant_specific_yield_coeff,
+    )
+    old = np.zeros(3)
+    new = np.array([1.000003e-9, -1.002e-9, 2.e-9])
+    top = np.array([1., 1., 1.e-9])
+    fields = dict(bottom=old - 1.e5, top=top, specific_yield=.2)
+    _, sy, _ = exact_unconfined_storage_terms(head_new=new, head_old=old, **fields,
+                                               specific_storage=0., dt=2.)
+    coefficient = secant_specific_yield_coeff(head_ref=new, head_old=old, **fields)
+    np.testing.assert_allclose(sy, .1 * np.minimum(new, top), rtol=2.e-15, atol=0.)
+    np.testing.assert_allclose(coefficient, [.2, .2, .1], rtol=2.e-15, atol=0.)
+
+
+def test_nonlinear_storage_and_picard_secants_use_the_same_path():
+    from DARCY_WARP_PACKAGE.nonlinear.context import from_arrays
+    from DARCY_WARP_PACKAGE.nonlinear.operator import NonlinearOperator2D
+    from DARCY_WARP_PACKAGE.nonlinear.reference import frozen_picard_operator_host
+
+    one = np.ones((1, 1))
+    # Each row gives the exact clipped head change and integral of thickness.
+    for bottom, old, new, rate, step, integral in [
+        (-1.e5, 0., 1.e-9, 0., 1.e-9, 1.e-9 * (1.e5 + .5e-9)),
+        (0., -1., 5., 0., 5., 12.5),
+        (0., 11., 5., 0., -5., -47.5),
+        (0., 10., 10., -.1, 0., 0.),
+        (0., 0., 0., .1, 0., 0.),
+    ]:
+        ctx = from_arrays(nx=1, ny=1, dx=2., K=one, zbot=bottom * one, ztop=10. * one,
+                          active=one, dirichlet_mask=0. * one, dirichlet_values=0. * one,
+                          R_field=rate * one, head_prev=old * one, dt=2., sy=.2,
+                          ss=1.e-4, transient=True, device="cpu")
+        h = new * one
+        with NonlinearOperator2D(ctx) as op:
+            flux = op.exact_storage_terms(h)
+            np.testing.assert_allclose(flux.sy, .4 * step, rtol=2.e-15, atol=0.)
+            np.testing.assert_allclose(flux.ss, 2.e-4 * integral, rtol=2.e-15, atol=0.)
+            np.testing.assert_allclose(op.residual(h).numpy(), flux.total - rate * 4.,
+                                       rtol=2.e-15, atol=0.)
+            slope = (0.2 if bottom < new < 10. else 0.) + 1.e-4 * (min(max(new, bottom), 10.) - bottom)
+            np.testing.assert_allclose(op.jacobian_vector(h, one).numpy(), 2. * slope,
+                                       rtol=2.e-15, atol=0.)
+            frozen = op.frozen_picard_operator(h)
+            expected = frozen_picard_operator_host(h, ctx)
+            for name in ("storage_diag", "sy_coeff", "ss_coeff"):
+                np.testing.assert_allclose(getattr(frozen, name), expected[name],
+                                           rtol=2.e-15, atol=0.)
+            if old == new:
+                np.testing.assert_allclose(frozen.sy_coeff, .2)
+            else:
+                np.testing.assert_allclose(frozen.storage_diag * (new - old), flux.total,
+                                           rtol=2.e-15, atol=0.)
+
+
 def test_device_diagonal_skips_host_build_and_can_switch_back(monkeypatch):
     from DARCY_WARP_PACKAGE import warped_darcy as wd
     original = wd.build_diag_preconditioner

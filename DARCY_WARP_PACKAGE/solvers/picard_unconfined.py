@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from DARCY_WARP_PACKAGE.physics.budgets_2d import evaluate_picard_transient_balance
-from DARCY_WARP_PACKAGE.physics.storage_2d import secant_specific_storage_coeff
+from DARCY_WARP_PACKAGE.physics.storage_2d import secant_specific_storage_coeff, secant_specific_yield_coeff
 
 from DARCY_WARP_PACKAGE.solvers.picard_band import solve_strip
 from DARCY_WARP_PACKAGE.validation.head_checks import invalid_head_values
@@ -285,22 +285,16 @@ def solve_unconfined_picard(*, model: Any, state: dict[str, Any]):
         head_ref64 = np.asarray(head_ref_arr, dtype=np.float64)
         if ztop_arr is None:
             raise ValueError("ztop_field is required for current Picard storage.")
-        full_thickness = np.maximum(ztop_arr - zbot_arr, 0.0)
         head_old64 = np.asarray(head_prev, dtype=np.float64)
-        sat_ref_zero = np.clip(head_ref64 - zbot_arr, 0.0, full_thickness)
-        sat_old_zero = np.clip(head_old64 - zbot_arr, 0.0, full_thickness)
-        sat_ref_ss = np.clip(head_ref64 - zbot_arr, 0.0, full_thickness)
-        sy_coeff = np.zeros(shape0, dtype=np.float64)
+        sy_coeff = secant_specific_yield_coeff(
+            head_ref=head_ref64, head_old=head_old64, bottom=zbot_arr,
+            top=ztop_arr, specific_yield=sy_f,
+        )
         ss_coeff = np.zeros(shape0, dtype=np.float64)
-        dh_ref = head_ref64 - head_old64
-        moving = np.abs(dh_ref) > 1.0e-12
-        sy_coeff[moving] = sy_f * ((sat_ref_zero[moving] - sat_old_zero[moving]) / dh_ref[moving])
-        fallback = (~moving) & (head_ref64 < ztop_arr) & (head_ref64 > zbot_arr)
         # At a storage contact only an inward source can mobilise Sy.
         inward = ((head_ref64 == zbot_arr) & (self.R_field_host > 0.)) | (
             (head_ref64 == ztop_arr) & (self.R_field_host < 0.))
-        sy_coeff[fallback | ((head_ref64 == head_old64) & inward)] = sy_f
-        sy_coeff = np.clip(sy_coeff, 0.0, sy_f)
+        sy_coeff[(head_ref64 == head_old64) & inward] = sy_f
         if ss_f:
             ss_coeff = secant_specific_storage_coeff(
                 head_ref=head_ref64, head_old=head_old64, bottom=zbot_arr,
@@ -313,20 +307,10 @@ def solve_unconfined_picard(*, model: Any, state: dict[str, Any]):
         ss_coeff = ss_coeff.astype(np.float64, copy=False)
         sy_coeff[~free_mask0] = 0.0
         ss_coeff[~free_mask0] = 0.0
-        sat_ref_zero = sat_ref_zero.astype(np.float64, copy=False)
-        sat_old_zero = sat_old_zero.astype(np.float64, copy=False)
-        sat_ref_ss = sat_ref_ss.astype(np.float64, copy=False)
-        sat_ref_zero[~free_mask0] = 0.0
-        sat_old_zero[~free_mask0] = 0.0
-        sat_ref_ss[~free_mask0] = 0.0
         return {
             "storage": storage,
             "sy_coeff": sy_coeff,
             "ss_coeff": ss_coeff,
-            "sat_ref_zero": sat_ref_zero,
-            "sat_old_zero": sat_old_zero,
-            "sat_ref_ss": sat_ref_ss,
-            "full_thickness": full_thickness.astype(np.float64, copy=False),
             "head_ref": head_ref64.astype(np.float64, copy=False),
         }
 

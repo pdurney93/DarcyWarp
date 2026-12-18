@@ -3928,9 +3928,11 @@ def update_secant_sy_storage_kernel(
     sat_ref_zero = wp.min(wp.max(head_ref[j, i] - bottom[j, i], WP_FLOAT(0.0)), full)
     dh = head_ref[j, i] - head_prev[j, i]
 
+    lo = wp.min(wp.max(head_prev[j, i], bottom[j, i]), top[j, i])
+    hi = wp.min(wp.max(head_ref[j, i], bottom[j, i]), top[j, i])
     sy_coeff = WP_FLOAT(0.0)
     if wp.abs(dh) > eps:
-        sy_coeff = sy * ((sat_ref_zero - sat_old) / dh)
+        sy_coeff = sy * ((hi - lo) / dh)
     elif head_ref[j, i] > bottom[j, i] and head_ref[j, i] < top[j, i]:
         sy_coeff = sy
     elif dh == WP_FLOAT(0.0):
@@ -3944,8 +3946,6 @@ def update_secant_sy_storage_kernel(
 
     ss_coeff = ss * sat_ref_zero
     if wp.abs(dh) > eps:
-        lo = wp.min(wp.max(head_prev[j, i], bottom[j, i]), top[j, i])
-        hi = wp.min(wp.max(head_ref[j, i], bottom[j, i]), top[j, i])
         partial = WP_FLOAT(0.5) * (sat_ref_zero + sat_old) * (hi - lo)
         above = wp.max(head_ref[j, i], top[j, i]) - wp.max(head_prev[j, i], top[j, i])
         ss_coeff = ss * (partial + full * above) / dh
@@ -4012,9 +4012,11 @@ def update_secant_sy_storage_block_kernel(
     sat_ref_zero = wp.min(wp.max(head_ref[j, i] - bottom[j, i], WP_FLOAT(0.0)), full)
     dh = head_ref[j, i] - head_prev[j, i]
 
+    lo = wp.min(wp.max(head_prev[j, i], bottom[j, i]), top[j, i])
+    hi = wp.min(wp.max(head_ref[j, i], bottom[j, i]), top[j, i])
     sy_coeff = WP_FLOAT(0.0)
     if wp.abs(dh) > eps:
-        sy_coeff = sy * ((sat_ref_zero - sat_old) / dh)
+        sy_coeff = sy * ((hi - lo) / dh)
     elif head_ref[j, i] > bottom[j, i] and head_ref[j, i] < top[j, i]:
         sy_coeff = sy
     elif dh == WP_FLOAT(0.0):
@@ -4027,8 +4029,6 @@ def update_secant_sy_storage_block_kernel(
 
     ss_coeff = ss * sat_ref_zero
     if wp.abs(dh) > eps:
-        lo = wp.min(wp.max(head_prev[j, i], bottom[j, i]), top[j, i])
-        hi = wp.min(wp.max(head_ref[j, i], bottom[j, i]), top[j, i])
         partial = WP_FLOAT(0.5) * (sat_ref_zero + sat_old) * (hi - lo)
         above = wp.max(head_ref[j, i], top[j, i]) - wp.max(head_prev[j, i], top[j, i])
         ss_coeff = ss * (partial + full * above) / dh
