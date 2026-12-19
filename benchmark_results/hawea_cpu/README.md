@@ -1,5 +1,12 @@
 # Hāwea on the packed Warp CPU V-cycle
 
+The [cold-start comparison](warp_cold/REPRODUCE.md) uses the initial heads
+from `model.dw`. It measures the original solver, conditional FGMRES replay
+with fewer V-cycle operations, and reuse of the signed Jacobian slopes.
+The current runner also accepts `--device cuda:0 --profile packed` for GPU tests.
+
+## Historical measurements
+
 [Three-page performance report](Hawea-CPU-report.pdf) · [All 13 full runs and their source records](timings.csv)
 
 The [independent audit](../rust_cpu/hawea/audit/README.md) compares fresh
@@ -84,7 +91,11 @@ the FP64 spacing of 5.68e-14 m at those heads. Direct recovery was blocked.
 The raw start passed the first four solves with the benchmark's explicit
 2e-6 setting. The import profile's acceptance limit is unchanged.
 
-## Reproduce
+## Reproducing the historical measurement
+
+Use the [historical checkout](https://github.com/pdurney93/DarcyWarp/tree/cd0588fb1115bea7fb35b7b4d889ca9cb901f759)
+for the following commands. Its driver used the published steady head as
+the initial guess. The current driver always starts from the original model.
 
 Use a CPU installation with the [recorded versions and input hashes](https://github.com/Lincoln-Environmental/DarcyWarp/blob/639612f36ab5563115b44ffe8dd2a4f24360a875/benchmark_results/hawea/results/rust_cpu/environment.json).
 Set `DW` to the root of this checkout. Run from the [Hāwea data folder](https://github.com/Lincoln-Environmental/DarcyWarp/tree/639612f36ab5563115b44ffe8dd2a4f24360a875/benchmark_results/hawea)
