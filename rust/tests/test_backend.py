@@ -998,6 +998,32 @@ def test_fixed_stage_stream_tangent_and_adjoint():
     np.testing.assert_allclose(tan["head"], (hp - hm) / (2 * eps), atol=1e-8)
 
 
+@pytest.mark.parametrize(
+    ("name", "options"), [("kcycle", {}), ("KCYCLE", {"dz": 1.0}), (" Kcycle ", {})]
+)
+def test_layered_factory_normalizes_before_native_dispatch(name, options):
+    from DARCY_WARP_PACKAGE.solvers.rust_cpu import RustDarcySolver3D
+
+    with create_solver(
+        dim=3,
+        nx=5,
+        ny=2,
+        nz=1,
+        dx=1.0,
+        device="cpu",
+        backend="rust",
+        solver=name,
+        **options,
+    ) as m:
+        assert type(m) is RustDarcySolver3D
+        m.build_from_layers(**setup(m.shape))
+        h, info = m.solve()
+        assert info["backend"] == "rust" and info["acceptance_mode"] == "native"
+        _, history = m.solve_transient_npf(dt=[0.1, 0.2], head_prev=h, ss=0.01)
+        assert history["accepted_steps"] == 2
+        assert all(step["backend"] == "rust" for step in history["periods"])
+
+
 def test_native_checks_by_default_for_layered_rust(monkeypatch):
     with model() as m:
         m.build_from_layers(**setup(m.shape))

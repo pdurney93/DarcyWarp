@@ -74,6 +74,9 @@ def create_solver(
         raise ValueError("Rust requires device='cpu'")
     if backend == "warp" and threads is not None:
         raise ValueError("threads is only available for a Rust CPU backend")
+    # Use the same spelling for native dispatch and 3D validation.
+    if dim == 3:
+        solver = str(solver).strip().lower()
     if (backend == "rust" and dim == 3 and solver == "kcycle"
             and kwargs.get("formulation", "mf6_6_6_2_npf") == "mf6_6_6_2_npf"
             and kwargs.get("implementation", "fast") == "fast"):
@@ -83,8 +86,7 @@ def create_solver(
     from ._rust.executor import model_width
 
     if dim == 3:
-        solver_norm = str(solver).strip().lower()
-        if solver_norm not in {"kcycle", "chebyshev"}:
+        if solver not in {"kcycle", "chebyshev"}:
             raise ValueError("3D solver must be 'kcycle' or 'chebyshev'")
         for argument in ("nz", "dz"):
             if kwargs.get(argument) is None:
@@ -96,7 +98,7 @@ def create_solver(
             WarpDarcySolver3D, model_width(threads, nx * ny * kwargs["nz"])
         )
         return cls(
-            nx=nx, ny=ny, dx=dx, dy=dy, device=device, solver=solver_norm, **kwargs
+            nx=nx, ny=ny, dx=dx, dy=dy, device=device, solver=solver, **kwargs
         )
     if dim != 2:
         raise ValueError("dim must be 2 or 3")

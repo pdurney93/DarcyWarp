@@ -23,6 +23,10 @@ Clean locked release builds used separate source trees and wheel directories. We
 
 **Some Rust interfaces run only the numerical kernels in Rust.** The environment switch and `rust_cpu()` select development kernels for the Python driver. Raw MF6 and prepared `.dw` imports, `Model3DInputs`, the Warp classes, 2D and explicit legacy configurations do not automatically enter the native layered solver. The import driver rejects an explicit backend keyword. A missing extension or an omitted CPU device on the Rust factory fails explicitly. At both audited tips even `solver="KCYCLE"` can bypass the standalone engine. See the [entry-point tests](SOURCE.md#public-entry-points-at-the-audited-commits).
 
+### Post-audit correction on dev
+
+After recording the audit in [473b0c6](https://github.com/pdurney93/DarcyWarp/commit/473b0c6), the factory now normalizes the 3D solver name before selecting a backend. The [repeat dispatch probe](results/dispatch-fixed.json) observed one native call and zero generated kernel launches for `KCYCLE`. The [regression test](../../../../rust/tests/test_backend.py) covers lowercase, uppercase and padded names for steady and batched transient solves. The original full runs all used the canonical spelling or omitted it. The change leaves that path, solver arithmetic, tolerances and import drivers unchanged.
+
 ## Numerical controls
 
 | Setting | Public layered solver | Published Hāwea runner |
