@@ -683,6 +683,7 @@ class RestartedFGMRES3D:
         last_progress = perf_counter()
         if progress_callback is not None:
             progress_callback("FGMRES started", residual=beta, target=absolute_tolerance)
+        estimate_target = absolute_tolerance
         while np.isfinite(beta) and beta > absolute_tolerance and used < max_iterations:
             count = min(self.restart, max_iterations - used)
             self._copy(src=self.r, dst=self.V[0], scale=1. / beta)
@@ -747,7 +748,7 @@ class RestartedFGMRES3D:
                 g[column + 1] = -sn[column] * g[column]
                 g[column] *= cs[column]
                 columns = column + 1
-                if abs(g[column + 1]) <= absolute_tolerance or happy:
+                if abs(g[column + 1]) <= estimate_target or happy:
                     reason = 'happy_breakdown' if happy else 'estimated_target'
                     break
             if columns:
@@ -773,6 +774,11 @@ class RestartedFGMRES3D:
                     last_progress = now
             if breakdown or not columns:
                 break
+            # An optimistic estimate can repeatedly stop a restart after
+            # one vector. Tighten only the estimate, never the true test.
+            if (packed and beta > absolute_tolerance
+                    and abs(g[columns]) <= estimate_target):
+                estimate_target *= 0.5
             # A restarted Krylov solve can repeat an invariant subspace
             # indefinitely. Use the already measured true residual, not the
             # Hessenberg estimate, and give the nonlinear driver its unused

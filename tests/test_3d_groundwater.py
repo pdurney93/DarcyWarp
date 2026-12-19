@@ -340,6 +340,8 @@ def _check_dry_face_cannot_share_a_strong_boundary_restraint(solver_device):
         right = left + source[0, 0, 1]/1000.
         assert info["converged"]
         np.testing.assert_allclose(head.ravel(), [left, right, 30.], rtol=0., atol=1e-6)
+        if solver_device == "cpu":
+            assert info["npf_layout"] == "packed"
 
 
 def strip_problem(shape=(2, 12, 20)):

@@ -65,10 +65,10 @@ def assert_budget(actual, native_q, *, atol=1.e-10):
     assert actual["net"] == pytest.approx(native_q.sum(), rel=0, abs=atol)
 
 
-def assert_npf(info, *, packed=False):
+def assert_npf(info, *, packed, symmetric=False):
     assert info["converged"], info.get("stop_reason")
     assert info["npf_preconditioner"] == ("packed_vcycle" if packed else "kcycle")
-    assert info["krylov_method"] == ("PCG" if packed else "FGMRES")
+    assert info["krylov_method"] == ("PCG" if packed and symmetric else "FGMRES")
     assert info["preconditioner_cycles"] > 0
 
 
@@ -218,7 +218,7 @@ def layered_history(pinned_mf6, solver_device, tmp_path_factory, request):
             npf_preconditioner="kcycle")
         assert info["accepted_steps"] == len(dt)
         for period in info["periods"]:
-            assert_npf(period, packed=solver_device == "cpu")
+            assert_npf(period, packed=solver_device == "cpu", symmetric=True)
         rates = [solver.accepted_wel_rates(head=h, info=p) for h, p in zip(heads, info["periods"], strict=True)]
     cbc["volume"] = np.broadcast_to(5. * np.outer(dy, dx), shape)
     return heads, info, rates, reference, cbc, active != 0, fixed != 0, dt
@@ -312,7 +312,7 @@ def switching(pinned_mf6, solver_device, tmp_path_factory):
             solver.update_riv_entries(entries=[(cell, *entry) for entry in rivers[i]])
             head, info = solver.solve(top_elevation=10., npf_preconditioner="kcycle",
                                       npf_roundoff_acceptance=True)
-            assert_npf(info)
+            assert_npf(info, packed=solver_device == "cpu")
             heads.append(head)
             infos.append(info)
             solver.update_initial_head(initial_head=head)
@@ -385,7 +385,7 @@ def convertible(pinned_mf6, solver_device, tmp_path_factory):
             bc_mask=np.array([[[1, 0, 1]]]), bc_values=np.array([[[9., 0., 4.]]]),
             initial_head=np.array([[[9., 6., 4.]]]), wel_entries=[((0, 0, 1), -2.)])
         head, info = solver.solve(unconfined=True, top_elevation=10., npf_preconditioner="kcycle")
-        assert_npf(info)
+        assert_npf(info, packed=solver_device == "cpu")
     return head.ravel(), info, native.ravel(), cbc["CHD"][0]
 
 

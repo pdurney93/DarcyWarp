@@ -91,7 +91,7 @@ def test_import_defaults_are_limited_to_eligible_cpu_models():
     m.periods = ((False, 1.0),)
     assert options()["npf_layout"] == "auto"
     m.pass_through = np.ones(shape, bool)
-    assert options().get("npf_layout", "dense") == "dense"
+    assert options()["npf_layout"] == "auto"
 
 
 @pytest.mark.parametrize("convertible", [False, True])

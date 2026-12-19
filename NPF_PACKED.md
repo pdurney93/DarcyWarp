@@ -3,7 +3,10 @@
 The native 3D NPF solver can store Newton corrections, the Krylov basis
 and multigrid levels on free cells. The physical model, accepted heads,
 fluxes, stresses and parameters still use the original DIS indices.
-Eligible FP64 CPU solves select the packed V-cycle automatically.
+Fast FP64 CPU NPF solves select the packed V-cycle by default. The
+`kcycle` constructor name selects the multigrid family. Inspect
+`info["multigrid"]["cycle_kind"]` and `info["npf_layout"]` for the actual
+cycle and layout.
 
 ```python
 head, info = model.solve(
@@ -33,10 +36,11 @@ for the actual backend and for `multigrid["hierarchy_reused"]`.
   steady and transient, confined and convertible models, including single
   layers. The memory check counts vertical rows, the flexible Krylov basis
   and row maps. It retains dense storage if the estimated saving vanishes.
-  Vertical pass-through and nonlinear boundary profiles also retain the
-  established path. Convertible problems with fewer than 128 free cells
-  have no coarse level. They keep dense multigrid to handle weak restraints
-  on components isolated by dry faces. Check `info["layout_reason"]`.
+  The same policy covers pass-through cells, specified and reducing wells,
+  drains, rivers, general and constant heads, recharge, barriers, segmented
+  evapotranspiration and routed or prescribed-stage streams. A grid with
+  no free cells, an invalid initial multigrid diagonal, or a conflicting
+  explicit option keeps the dense path. Check `info["layout_reason"]`.
 * The first transient period resolves this policy. Subsequent periods keep
   it and refresh the coefficient values. For direct uniform confined solves
   use `npf_layout="dense"`. Legacy level and convergence overrides remain
@@ -73,11 +77,25 @@ derivative actions retain their explicit stream orchestration.
   large nearly equal diagonals. Holes create no hydraulic edges. Long
   vertical links contribute diagonal restraint in the smoother. The
   physical Jacobian keeps the entire link.
+* For CPU head-dependent packages the inverse uses current face conductances,
+  local boundary and storage tangents, and the donor saturation derivative
+  on the Newton diagonal. The full Jacobian still applies stream routing
+  between reaches. A dry component can cause a zero pivot. In that case
+  the inverse retries with saturated conductances and the physical residual
+  check is unchanged.
+* In layered models with those packages the hierarchy coarsens horizontally.
+  Red and black columns alternate in the horizontal plane. Each sweep solves
+  the tridiagonal vertical segments within a column. The column is split at
+  inactive or fixed cells. The coarse correction gain is 1.5 for this path.
+* The default packed CPU stream solve requests inner forcing 1e-5 for steady
+  flow and 1e-8 for transient flow. Explicit Newton controls take precedence.
+  When an Arnoldi estimate passes but the true residual fails, the next
+  restart uses a tighter estimate with the same true convergence criterion.
 * Piecewise-constant prolongation and summed restriction are transposes.
   Red then black relaxation leaves zero black residual in exact
   arithmetic. Restriction therefore visits only red cells. The reverse
   sweep is black then red, including a symmetric bottom solve. A fixed
-  positive gain of 1.7 scales the coarse correction. Tests compare the
+  positive gain of 1.7 scales the point-smoothed coarse correction. Tests compare the
   hierarchy to `P.T @ A @ P` and check symmetry and positivity using
   independent probes.
 * PCG applies the unscaled operator. The row-scaled equation is generally

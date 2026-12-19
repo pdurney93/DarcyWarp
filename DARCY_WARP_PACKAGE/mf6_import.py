@@ -1701,8 +1701,6 @@ def _import_solver_options(*, model, device, precision, solver_options):
     # Saved GPU and mixed precision profiles retain
     # their line controls, as do explicitly requested dense solves.
     cpu_auto = (str(device) == "cpu" and precision == "float64"
-                and not np.any(model.pass_through)
-                and not kinds.intersection({"drn", "riv", "sfr", "evt", "evta"})
                 and not override_cycle
                 and overrides.get("npf_layout") in (None, "auto")
                 and not overrides.keys() & {"npf_kcycle_controls", "npf_krylov_method"}
@@ -1736,6 +1734,11 @@ def _import_solver_options(*, model, device, precision, solver_options):
             shift, thickness = _steady_continuation_scale(model=model)
             newton = replace(newton, steady_initial_shift=shift,
                              max_head_change_m=5. * thickness, inner_forcing=0.01)
+        if packed_profile and str(device) == "cpu" and "sfr" in kinds:
+            # Use the same stream forcing as direct CPU NPF calls. A leading
+            # steady period is handled separately from a transient schedule.
+            forcing = 1e-8 if any(t for t, _ in model.periods) else 1e-5
+            newton = replace(newton, inner_forcing=forcing)
         options["npf_newton_controls"] = newton
     if override_cudss_order:
         options["npf_newton_controls"] = replace(options["npf_newton_controls"], sfr_cudss_first=sfr_cudss_first)
@@ -1920,7 +1923,7 @@ def _mf6_backtracking(*, simulation):
 
 
 def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
-                  precision="mixed_fast", solver_options=None, reference_head_file=None,
+                  precision=None, solver_options=None, reference_head_file=None,
                   overwrite=False, ignore_inactive_boundaries=None, verbose=True,
                   acceptance_mode='device', acceptance_interval=None, sfr_routing_backend='device',
                   resume=False, existing_heads=None, resident_history=None,
@@ -1932,8 +1935,9 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
     :param model_directory: Directory containing mfsim.nam, or a prepared .dw file.
     :param output_directory: Separate directory for DarcyWarp outputs.
     :param device: Warp CPU or CUDA device.
-    :param precision: 'mixed_fast' (FP32 K-cycle, FP64 physical state) or
-        'float64' (FP64 K-cycle and physical state). Explicit solver options
+    :param precision: CPU defaults to 'float64' with packed multigrid.
+        CUDA defaults to 'mixed_fast' (FP32 multigrid, FP64 physical state).
+        Either precision may be selected explicitly. Explicit solver options
         override the corresponding profile controls.
     :param solver_options: Optional native NPF solver controls. Set
         ``sfr_cudss_first=True`` to try the checked routed SFR sparse direction
@@ -1972,6 +1976,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
     :return: Report containing run metadata and accepted-step diagnostics.
     """
     started = perf_counter()
+    if precision is None:
+        precision = "float64" if str(device) == "cpu" else "mixed_fast"
     progress = _ImportProgress(enabled=verbose)
     progress("Initialising Warp", device=device)
     from DARCY_WARP_PACKAGE.mf6_checkpoint import RunCheckpoint
@@ -2071,6 +2077,10 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
             raise ValueError("This prepared model has no IMS head-change limit. Recompile it for MF6 closure.")
         options["npf_newton_controls"] = replace(options["npf_newton_controls"], ims_outer_dvclose=outer_dvclose)
     steady_newton = options["npf_newton_controls"]
+    if (not explicit_newton and str(device) == "cpu"
+            and options.get("npf_layout") in ("auto", "packed")
+            and any(p.package_type == "sfr" for p in model.packages)):
+        steady_newton = replace(steady_newton, inner_forcing=1e-5)
     if leading_steady and convertible.any() and not explicit_newton:
         shift, _ = _steady_continuation_scale(model=model)
         # A leading steady period poses the same unconfined equilibrium
@@ -2388,6 +2398,10 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                                           info.get("physical_acceptance")),
                                       balanced_nullspace_datum=_serialisable_controls(
                                           info.get("balanced_nullspace_datum", [])),
+                                      npf_layout=info.get("npf_layout"),
+                                      layout_reason=info.get("layout_reason"),
+                                      multigrid_cycle=info.get("multigrid", {}).get("cycle_kind",
+                                          info.get("multigrid", {}).get("controls", {}).get("cycle_kind")),
                                       head_precision=info.get("precision"),
                                       preconditioner_precision=info.get("multigrid", {}).get("precision"),
                                       effective_solver_settings=_serialisable_controls(

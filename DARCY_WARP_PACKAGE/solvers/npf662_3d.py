@@ -337,7 +337,16 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
         if legacy_overrides:
             raise ValueError('NPF Newton/GMRES uses npf_newton_controls.inner_forcing and npf_kcycle_controls.levels/min_coarse_n; rel_tol/max_levels/min_coarse_n overrides are unsupported')
         from DARCY_WARP_PACKAGE.solvers.npf662_newton import solve_newton_device,NPF662NewtonControls
-        controls=NPF662NewtonControls() if npf_newton_controls is None else npf_newton_controls
+        controls = npf_newton_controls
+        if controls is None:
+            # Routed exchanges can amplify a loose correction at the next
+            # Newton step even when the estimated linear residual is small.
+            if (str(model.device) == 'cpu' and case.sfr_packages
+                    and npf_layout != 'dense' and npf_preconditioner == 'kcycle'
+                    and npf_kcycle_controls is None):
+                controls = NPF662NewtonControls(inner_forcing=1e-8 if transient else 1e-5)
+            else:
+                controls = NPF662NewtonControls()
         if not isinstance(controls,NPF662NewtonControls):raise ValueError('npf_newton_controls must be NPF662NewtonControls')
         preparation_seconds = perf_counter() - started
         head,info=solve_newton_device(model=model,case=case,reference=reference,max_outer=max_outer,
