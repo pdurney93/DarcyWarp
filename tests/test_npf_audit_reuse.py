@@ -8,6 +8,7 @@ import numpy as np
 from DARCY_WARP_PACKAGE.physics.ghb_3d import (
     _component_anchor_from_labels,
     npf_ghb_component_anchor,
+    permanent_face_partition,
 )
 from DARCY_WARP_PACKAGE.validation.npf662_metrics import stable_sum
 
@@ -53,3 +54,26 @@ def test_current_face_labels_keep_zero_component_and_isolate_dry_faces():
         component_count=int(labels.max()) + 1,
     )
     np.testing.assert_array_equal(reused, anchor)
+
+
+def test_permanent_faces_must_connect_every_possible_edge():
+    # A convertible top pair has a fixed detour through two confined rows
+    # connected by a pass-through face. Removing one link breaks the proof.
+    left = np.array([0, 0, 1, 4])
+    right = np.array([1, 4, 5, 5])
+    faces = np.ones(4)
+    types = np.array([1, 1, 0, 0, 0, 0])
+
+    def proven():
+        return permanent_face_partition(left=left, right=right, conductance=faces,
+                                        vertical=np.array([False, True, True, False]), types=types)
+
+    assert proven()
+    faces[3] = 0.
+    assert not proven()
+    faces[3] = 1.
+    types[4] = 1
+    assert not proven()
+    types[4] = 0
+    faces[1] = np.nan
+    assert not proven()

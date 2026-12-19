@@ -19,7 +19,7 @@ from DARCY_WARP_PACKAGE.validation.npf662_metrics import (
     balanced_nullspace_components, exact_zero_equation_rows, final_tolerances,
     stable_rms, stable_sum, acceptance_head_rms, local_balance_valid, unbalanced_ungrounded_components,
 )
-from DARCY_WARP_PACKAGE.physics.ghb_3d import npf_ghb_component_anchor
+from DARCY_WARP_PACKAGE.physics.ghb_3d import npf_ghb_component_anchor, permanent_face_partition
 
 
 @dataclass(frozen=True)
@@ -877,6 +877,12 @@ class NPF662Reference:
             np.add.at(target, entries.flat_cells, scale)
         return (drn_scale.reshape(self.shape), riv_scale.reshape(self.shape))
 
+    @cached_property
+    def _permanent_partition(self):
+        # Use only the independently assembled edges of this verified grid.
+        return permanent_face_partition(left=self.left, right=self.right, vertical=self.axes == 0,
+                                        conductance=self.c0, types=self.case.cell_types)
+
     def seed_unanchored_boundary_components(self, *, head):
         """Move only unanchored initial guesses to a needed switching threshold.
 
@@ -899,7 +905,7 @@ class NPF662Reference:
         if has_storage and not convertible and np.all(self.ss[self.free] > 0.):
             return candidate, []
         labels = self.potential_component_labels()
-        if convertible:
+        if convertible and not self._permanent_partition:
             current_conductance, unused_dl, unused_dr, unused_sat = self.face_terms(head=candidate)
             connected = current_conductance > 0.
             graph = sparse.coo_matrix((np.ones(int(np.sum(connected))),

@@ -34,15 +34,21 @@ def confined_right_derivative(c0: wp.array2d(dtype=wp.float64), dr: wp.array2d(d
         dr[i, axis] = -c0[i, axis]
 
 
+@wp.func
+def _active_row(slot: int, rows: wp.array(dtype=wp.int32)):
+    # An empty worklist denotes the dense layout. Nonempty lists contain
+    # both free and prescribed cells in the original grid order.
+    if rows.shape[0] > 0:
+        return rows[slot]
+    return slot
+
+
 @wp.kernel(enable_backward=False)
 def confined_fluxes(head: wp.array(dtype=wp.float64), right: wp.array2d(dtype=wp.int32),
                     c0: wp.array2d(dtype=wp.float64), flux: wp.array2d(dtype=wp.float64),
                     active_rows: wp.array(dtype=wp.int32)):
     """Update the three owned fluxes while retaining the saturated Jacobian."""
-    slot = wp.tid()
-    i = slot
-    if active_rows.shape[0]:
-        i = active_rows[slot]
+    i = _active_row(wp.tid(), active_rows)
     centre = head[i]
     for axis in range(3):
         j = right[i, axis]
@@ -58,10 +64,7 @@ def physical_faces(head:wp.array(dtype=wp.float64),bottom:wp.array(dtype=wp.floa
     flux:wp.array2d(dtype=wp.float64),conductance:wp.array2d(dtype=wp.float64),
     dl:wp.array2d(dtype=wp.float64),dr:wp.array2d(dtype=wp.float64),thickness:wp.array(dtype=wp.float64),linearize:int,
     active_rows: wp.array(dtype=wp.int32)):
-    slot = wp.tid()
-    i = slot
-    if active_rows.shape[0] > 0:
-        i = active_rows[slot]
+    i = _active_row(wp.tid(), active_rows)
     for axis in range(3):
         j=right[i,axis]
         C=c0[i,axis]
@@ -91,10 +94,7 @@ def storage_terms(head:wp.array(dtype=wp.float64),previous:wp.array(dtype=wp.flo
     ss:wp.array(dtype=wp.float64),sy:wp.array(dtype=wp.float64),free:wp.array(dtype=wp.int32),
     rate:wp.array(dtype=wp.float64),tangent:wp.array(dtype=wp.float64),factor:wp.float64,
     rows:wp.array(dtype=wp.int32)):
-    slot=wp.tid()
-    i=slot
-    if rows.shape[0]>0:
-        i=rows[slot]
+    i = _active_row(wp.tid(), rows)
     rate[i]=wp.float64(0.);tangent[i]=wp.float64(0.)
     if free[i]==0:return
     pair=saturation_pair(head[i],bottom[i],thickness[i],types[i])
@@ -369,6 +369,19 @@ def combine_roundoff(partials:wp.array(dtype=wp.float64), maximum:wp.array(dtype
 
 
 @wp.func
+def invalid_physical_row(i: int, head: wp.array(dtype=wp.float64), scale: wp.array(dtype=wp.float64),
+                         free: wp.array(dtype=wp.int32), fixed: wp.array(dtype=wp.int32),
+                         flux: wp.array2d(dtype=wp.float64), conductance: wp.array2d(dtype=wp.float64)):
+    """Preserve finite data checks even on rows outside the physical domain."""
+    invalid = (not wp.isfinite(head[i]) or not wp.isfinite(scale[i]) or scale[i] <= wp.float64(0.)
+               or ((free[i] != 0 or fixed[i] != 0) and wp.abs(head[i]) >= wp.float64(1e20)))
+    for axis in range(3):
+        if not wp.isfinite(flux[i, axis]) or not wp.isfinite(conductance[i, axis]):
+            invalid = True
+    return invalid
+
+
+@wp.func
 def physical_row_metrics_base(i:int,head:wp.array(dtype=wp.float64),source:wp.array(dtype=wp.float64),
     free:wp.array(dtype=wp.int32),fixed:wp.array(dtype=wp.int32),left:wp.array2d(dtype=wp.int32),
     right:wp.array2d(dtype=wp.int32),flux:wp.array2d(dtype=wp.float64),conductance:wp.array2d(dtype=wp.float64),
@@ -390,9 +403,7 @@ def physical_row_metrics_base(i:int,head:wp.array(dtype=wp.float64),source:wp.ar
     :param boundary_c: Combined active boundary tangent for the row diagonal.
     """
     metrics = NPFRowMetrics(wp.float64(0.))
-    invalid=not wp.isfinite(head[i]) or ((free[i]!=0 or fixed[i]!=0) and wp.abs(head[i])>=wp.float64(1e20)) or not wp.isfinite(scale[i]) or scale[i]<=wp.float64(0.)
-    for axis in range(3):
-        if not wp.isfinite(flux[i,axis]) or not wp.isfinite(conductance[i,axis]):invalid=True
+    invalid = invalid_physical_row(i, head, scale, free, fixed, flux, conductance)
     if invalid:metrics[6]=wp.float64(1.)
     if free[i]==0:
         residual[i]=wp.float64(0.);rhs[i]=wp.float64(0.)
@@ -889,6 +900,17 @@ def physical_rows_drn_riv(head:wp.array(dtype=wp.float64), source:wp.array(dtype
     start = block * span
     total = NPFRowMetrics(wp.float64(0.))
     for i in range(start, wp.min(start + span, head.shape[0])):
+        # Package validation excludes inactive rows. Their zero terms do
+        # not affect the ordered sum, but bad data must still fail acceptance.
+        if free[i] == 0 and fixed[i] == 0:
+            if invalid_physical_row(i, head, scale, free, fixed, flux, conductance):
+                total[6] += wp.float64(1.)
+            residual[i] = wp.float64(0.)
+            rhs[i] = wp.float64(0.)
+            boundary_throughput[i] = wp.float64(0.)
+            boundary_tangent[i] = wp.float64(0.)
+            operator_tangent[i] = wp.float64(0.)
+            continue
         drain = cell_boundary_flow(head[i], drn_offsets, drn_c, drn_elevation, drn_elevation,
             drn_elevation, 0, i, drn_entry_rate)
         river = cell_boundary_flow(head[i], riv_offsets, riv_c, riv_stage, riv_stage,
@@ -979,9 +1001,7 @@ def physical_rows_drn_riv_tiled(head:wp.array(dtype=wp.float64), source:wp.array
     :return: None; outputs are written in place.
     """
     slot = wp.tid()
-    i = slot
-    if active_rows.shape[0] > 0:
-        i = active_rows[slot]
+    i = _active_row(slot, active_rows)
     drain = cell_boundary_flow(head[i], drn_offsets, drn_c, drn_elevation, drn_elevation,
         drn_elevation, 0, i, drn_entry_rate)
     river = cell_boundary_flow(head[i], riv_offsets, riv_c, riv_stage, riv_stage,
@@ -1017,7 +1037,8 @@ def check_local_balance_drn_riv(head: wp.array(dtype=wp.float64), free: wp.array
     storage: wp.array(dtype=wp.float64), storage_tangent: wp.array(dtype=wp.float64),
     residual: wp.array(dtype=wp.float64), boundary_throughput: wp.array(dtype=wp.float64),
     boundary_tangent: wp.array(dtype=wp.float64), component_anchor: wp.array(dtype=wp.float64), absolute_tolerance: wp.float64,
-    relative_tolerance: wp.float64, anchored_head_tolerance: wp.float64, failed: wp.array(dtype=wp.float64)):
+    relative_tolerance: wp.float64, anchored_head_tolerance: wp.float64, failed: wp.array(dtype=wp.float64),
+    active_rows: wp.array(dtype=wp.int32)):
     """Check independently assembled cell balances including package flow.
 
     :param head: Accepted or trial groundwater heads.
@@ -1037,9 +1058,10 @@ def check_local_balance_drn_riv(head: wp.array(dtype=wp.float64), free: wp.array
     :param relative_tolerance: Throughput-relative balance tolerance.
     :param anchored_head_tolerance: Head-equivalent allowance for hydraulically anchored cells.
     :param failed: Scalar failure flag, updated in place.
+    :param active_rows: Optional worklist including prescribed cells.
     :return: None; ``failed`` is set when any free-cell balance fails.
     """
-    i = wp.tid()
+    i = _active_row(wp.tid(), active_rows)
     if free[i] == 0:
         return
     throughput = wp.abs(source[i]) + wp.abs(storage[i]) + boundary_throughput[i]
@@ -1074,32 +1096,20 @@ def check_local_balance_drn_riv(head: wp.array(dtype=wp.float64), free: wp.array
 @wp.kernel
 def sum_component_restraint(labels: wp.array(dtype=wp.int32), weights: wp.array(dtype=wp.float64),
     storage: wp.array(dtype=wp.float64), boundary: wp.array(dtype=wp.float64),
-    sums: wp.array(dtype=wp.float64)):
+    sums: wp.array(dtype=wp.float64),
+    active_rows: wp.array(dtype=wp.int32)):
     """Average actual external derivatives within each physical component."""
-    i = wp.tid()
+    i = _active_row(wp.tid(), active_rows)
     wp.atomic_add(sums, labels[i], weights[i] * (storage[i] + boundary[i]))
 
 
 @wp.kernel
 def share_component_restraint(labels: wp.array(dtype=wp.int32), sums: wp.array(dtype=wp.float64),
-    anchor: wp.array(dtype=wp.float64)):
+    anchor: wp.array(dtype=wp.float64),
+    active_rows: wp.array(dtype=wp.int32)):
     """Broadcast each component's common-head restraint to its local checks."""
-    i = wp.tid()
+    i = _active_row(wp.tid(), active_rows)
     anchor[i] = sums[labels[i]]
-
-
-@wp.kernel
-def detect_connectivity_change(conductance: wp.array2d(dtype=wp.float64),
-    right: wp.array2d(dtype=wp.int32), cached: wp.array2d(dtype=wp.int32),
-    changed: wp.array(dtype=wp.int32)):
-    """Update the conducting-face mask and reduce any change to one scalar."""
-    i, axis = wp.tid()
-    current = wp.int32(0)
-    if right[i, axis] >= 0 and conductance[i, axis] > wp.float64(0.):
-        current = wp.int32(1)
-    if cached[i, axis] != current:
-        cached[i, axis] = current
-        wp.atomic_max(changed, 0, wp.int32(1))
 
 
 @wp.kernel
@@ -1189,7 +1199,8 @@ def previous_restraint_diagonal(storage_tangent:wp.array(dtype=wp.float64),
     well_offsets:wp.array(dtype=wp.int32), well_entries:wp.array(dtype=wp.vec3d),
     evt: EvtData, sfr: wp.array(dtype=wp.vec4d), sfr_slots: wp.array(dtype=wp.int32),
     previous:wp.array(dtype=wp.float64), has_ghb:int, has_entries:int,
-    result:wp.array(dtype=wp.float64)):
+    result:wp.array(dtype=wp.float64),
+    active_rows: wp.array(dtype=wp.int32)):
     """Combine every previous-state restraint into one preconditioner diagonal.
 
     Systems constrained only by an active drain or a connected river must keep
@@ -1217,9 +1228,10 @@ def previous_restraint_diagonal(storage_tangent:wp.array(dtype=wp.float64),
     :param has_ghb: One when GHB arrays carry real fields.
     :param has_entries: One when CSR offsets are allocated.
     :param result: Combined previous-state restraint diagonal, written in place.
+    :param active_rows: Optional worklist including prescribed cells.
     :return: None; ``result`` is modified in place.
     """
-    i=wp.tid()
+    i = _active_row(wp.tid(), active_rows)
     tangent = wp.max(storage_tangent[i], activation_tangent[i])
     if has_ghb != 0:
         tangent = tangent + ghb_c[i]
@@ -1343,7 +1355,8 @@ def combine_physical_metrics(partials:wp.array2d(dtype=wp.float64),
 def mark_grounded_components(labels: wp.array(dtype=wp.int32), free: wp.array(dtype=wp.int32),
     fixed: wp.array(dtype=wp.int32), storage: wp.array(dtype=wp.float64),
     boundary: wp.array(dtype=wp.float64), has_boundary: bool, sfr: wp.array(dtype=wp.vec4d),
-    sfr_slots: wp.array(dtype=wp.int32), grounded: wp.array(dtype=wp.float64)):
+    sfr_slots: wp.array(dtype=wp.int32), grounded: wp.array(dtype=wp.float64),
+    active_rows: wp.array(dtype=wp.int32)):
     """Mark wet components with a prescribed head or positive physical tangent.
 
     :param labels: Current hydraulic component indices by cell.
@@ -1355,9 +1368,10 @@ def mark_grounded_components(labels: wp.array(dtype=wp.int32), free: wp.array(dt
     :param sfr_slots: Optional map from groundwater rows to stream accumulators.
     :param sfr: Per-cell SFR rate, tangent and gross exchange.
     :param grounded: Per-component flag, with 1 for SFR alone and 2 for other restraint.
+    :param active_rows: Optional worklist including prescribed cells.
     :return: None.
     """
-    i = wp.tid()
+    i = _active_row(wp.tid(), active_rows)
     local_boundary = wp.float64(0.0)
     if has_boundary:
         local_boundary = boundary[i]

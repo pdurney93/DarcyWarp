@@ -4,6 +4,7 @@
 Only corrections live on the reduced grid. Physical state, CHD fluxes, boundary
 packages, storage, observations and independent acceptance retain DIS indexing.
 """
+from DARCY_WARP_PACKAGE._rust.dispatch import capture_launch as _replay_graph
 from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from DARCY_WARP_PACKAGE._rust.dispatch import using_warp_cpu
 from dataclasses import dataclass, replace
@@ -16,6 +17,13 @@ from .npf662_fgmres import scatter_vector
 from DARCY_WARP_PACKAGE._rust import prepare as _prepare
 
 
+# Warp 1.17 invokes Clang directly. Enable loop and straight-line
+# vectorization for these FP64 kernels without fast math or reassociation.
+# Preserve explicit host compiler settings and leave CUDA options alone.
+if wp.config.cpu_compiler_flags is None:
+    wp.set_module_options({"cpu_compiler_flags": "-march=native -vectorize-loops -vectorize-slp"})
+
+
 I = wp.array(dtype=wp.int32)
 F = wp.array(dtype=wp.float64)
 Links = wp.array2d(dtype=wp.int32)
@@ -23,12 +31,13 @@ Weights = wp.array2d(dtype=wp.float64)
 _RowLinks = wp.types.vector(length=6, dtype=wp.int32)
 _RowWeights = wp.types.vector(length=6, dtype=wp.float64)
 _RowSlopes = wp.types.vector(length=14, dtype=wp.float64)
+_LineFactors = wp.types.vector(length=7, dtype=wp.float64)
 
 
 @wp.kernel(enable_backward=False)
 def _pack_jacobian(rows: I, slots: I, left: Links, right: Links, dl: Weights, dr: Weights,
                    c: Weights, c0: Weights, mode: I, tangent: F, scale: F,
-                   adjacent: Links, slopes: Weights):
+                   adjacent: Links, slopes: Weights, rhs: F, impossible: F):
     """Gather the exact signed face slopes once per Newton linear solve."""
     row = wp.tid()
     i = rows[row]
@@ -36,6 +45,8 @@ def _pack_jacobian(rows: I, slots: I, left: Links, right: Links, dl: Weights, dr
     # Do not fold them into a diagonal or multiply by a rounded reciprocal.
     slopes[row, 12] = tangent[i]
     slopes[row, 13] = scale[i]
+    diagonal = wp.float64(0.)
+    off = wp.float64(0.)
     for a in range(3):
         for side in range(2):
             j = right[i, a]
@@ -65,6 +76,12 @@ def _pack_jacobian(rows: I, slots: I, left: Links, right: Links, dl: Weights, dr
             adjacent[row, k] = neighbour
             slopes[row, 2*k] = centre
             slopes[row, 2*k+1] = other
+            diagonal += centre
+            off += wp.abs(other)
+    # Use the same signed face order and last diagonal term as
+    # impossible_linear_rows. Missing and prescribed neighbours have zero off.
+    if rhs[i] != wp.float64(0.) and wp.abs(diagonal + tangent[i]) + off == wp.float64(0.):
+        wp.atomic_add(impossible, 0, wp.float64(1.))
 
 
 @wp.kernel(enable_backward=False)
@@ -88,22 +105,23 @@ def _row_action(x: F, out: F, adjacent: wp.array(dtype=_RowLinks),
                 slopes: wp.array(dtype=_RowSlopes), mode: I, counter: wp.array(dtype=wp.int64)):
     # In row-major memory the entire stencil is contiguous. Use one address
     # per vector instead of carrying two runtime strides for every face.
-    row = wp.tid()
-    links = adjacent[row]
-    factors = slopes[row]
-    centre = x[row]
-    value = wp.float64(0.)
-    for k in range(6):
-        value += factors[2*k]*centre
-        value += factors[2*k+1]*x[links[k]]
-    out[row] = (value + factors[12]*centre)/factors[13]
-    if row == 0 and mode[0] == 1:
+    for row in range(out.shape[0]):
+        links = adjacent[row]
+        factors = slopes[row]
+        centre = x[row]
+        value = wp.float64(0.)
+        for k in range(6):
+            value += factors[2*k]*centre
+            value += factors[2*k+1]*x[links[k]]
+        out[row] = (value + factors[12]*centre)/factors[13]
+    if mode[0] == 1:
         wp.atomic_add(counter, 0, wp.int64(1))
 
 
 @wp.kernel(enable_backward=False)
 def _fine(rows: I, slots: I, left: Links, right: Links, c: Weights, restraint: F,
-          adj: Links, weights: Weights, anchor: F):
+          adj: Links, weights: Weights, anchor: F, diag: F, inv: F, invalid: I,
+          newton: bool, dl: Weights, dr: Weights):
     """Retain CHD terms and both ends of long vertical links on the diagonal.
 
     Pass-through edges can join equal colours. Drop only their off-diagonal
@@ -113,18 +131,43 @@ def _fine(rows: I, slots: I, left: Links, right: Links, c: Weights, restraint: F
     p = wp.tid()
     i = rows[p]
     value = restraint[i]
+    if newton:
+        # Same donor correction as add_newton_diagonal, on free rows only.
+        extra = wp.float64(0.)
+        for axis in range(3):
+            extra += dl[i, axis] - c[i, axis]
+            other = left[i, axis]
+            if other >= 0:
+                extra -= dr[other, axis] + c[other, axis]
+        value += wp.max(extra, wp.float64(0.))
     axes = weights.shape[1] // 2
     for a in range(axes):
         j = right[i, a]
+        outgoing = wp.float64(0.)
         if j >= 0:
             if slots[j] == adj[p, a]:
-                weights[p, a] = c[i, a]
+                outgoing = c[i, a]
             else:
                 value += c[i, a]
         k = left[i, a]
-        if k >= 0 and slots[k] != adj[p, a + axes]:
-            value += c[k, a]
+        incoming = wp.float64(0.)
+        if k >= 0:
+            if slots[k] == adj[p, a + axes]:
+                incoming = c[k, a]
+            else:
+                value += c[k, a]
+        weights[p, a] = outgoing
+        weights[p, a + axes] = incoming
     anchor[p] = value
+    # Finish the diagonal after summing all restraint terms, in the
+    # original axis order. Every slot above is written on every refresh.
+    for a in range(axes):
+        value += weights[p, a] + weights[p, a + axes]
+    diag[p] = value
+    if value <= wp.float64(0.) or not wp.isfinite(value):
+        wp.atomic_add(invalid, 0, 1)
+    else:
+        inv[p] = wp.float64(1.) / value
 
 
 @wp.kernel(enable_backward=False)
@@ -208,10 +251,12 @@ def _restrict_lines(x: F, adj: Links, w: Weights, children: Links, out: F):
 
 
 @wp.kernel(enable_backward=False)
-def _prolong(x: F, parent: I, correction: F, gain: wp.float64, red: I):
+def _prolong(x: F, parent: I, correction: F, gain: wp.float64, red: I, span: int):
     # The reverse sweep replaces every black value before it is needed.
-    i = red[wp.tid()]
-    x[i] += gain*correction[parent[i]]
+    start = wp.tid()*span
+    for k in range(start, wp.min(start+span, red.shape[0])):
+        i = red[k]
+        x[i] += gain*correction[parent[i]]
 
 
 @wp.kernel(enable_backward=False)
@@ -221,6 +266,24 @@ def _unscale(vector: F, rows: I, diagonal: F, b: F, out: F):
     # Missing faces use zero-weight self links. Never read uninitialized
     # correction storage (even a zero times a NaN would poison the sweep).
     out[i] = wp.float64(0.)
+
+
+@wp.kernel(enable_backward=False)
+def _normalize_rhs(src: F, norm: F, index: int, vector: F, rows: I, diagonal: F, b: F, out: F, span: int):
+    # Materialize the Arnoldi vector and the fine-grid RHS together. Do
+    # the reciprocal and both products in the same order as the two passes.
+    positive = norm[index] > wp.float64(0.)
+    inverse = wp.float64(0.)
+    if positive:
+        inverse = wp.float64(1.) / norm[index]
+    start = wp.tid()*span
+    for i in range(start, wp.min(start+span, rows.shape[0])):
+        value = wp.float64(0.)
+        if positive:
+            value = src[i] * inverse
+        vector[i] = value
+        b[i] = value * diagonal[rows[i]]
+        out[i] = wp.float64(0.)
 
 
 @wp.kernel(enable_backward=False)
@@ -260,6 +323,74 @@ def _solve_lines(starts: I, ids: I, adj: Links, w: Weights, inv: F, below: F,
         i = ids[k]
         prior = x[i] + below[i]*prior
         x[i] = prior
+
+
+@wp.kernel(enable_backward=False)
+def _pack_factors(ids: I, w: wp.array(dtype=_RowWeights), inv: F, below: F,
+                  factors: wp.array(dtype=_LineFactors), invalid: I):
+    # The four horizontal couplings and three Thomas coefficients are
+    # consumed together, in vertical segment order, throughout FGMRES.
+    if invalid[0] != 0:
+        # An incomplete factorization is rejected before applying the cycle.
+        return
+    for k in range(ids.shape[0]):
+        i = ids[k]
+        c = w[i]
+        factors[k] = _LineFactors(c[0], c[1], c[3], c[4], c[5], inv[i], below[i])
+
+
+@wp.func
+def _line_horizontal(x: F, a: wp.vec4i, c: _LineFactors):
+    return c[0]*x[a[0]] + c[1]*x[a[1]] + c[2]*x[a[2]] + c[3]*x[a[3]]
+
+
+@wp.kernel(enable_backward=False)
+def _restrict_short(x: F, adj: wp.array(dtype=wp.vec4i), factors: wp.array(dtype=_LineFactors),
+                    children: Links, out: F):
+    # Reuse the short red stencils. The two child slots retain the original
+    # order within each coarse aggregate.
+    for p in range(out.shape[0]):
+        value = wp.float64(0.)
+        for slot in range(2):
+            i = children[slot, p]
+            if i >= 0:
+                value += _line_horizontal(x, adj[i], factors[i])
+        out[p] = value
+
+
+@wp.kernel(enable_backward=False)
+def _short_lines(starts: I, ids: I, adj: wp.array(dtype=wp.vec4i),
+                 factors: wp.array(dtype=_LineFactors), b: F, x: F, zero: int):
+    # One lane owns one segment of length 1..3. The intermediates stay
+    # local until back substitution, including segments split by a CHD.
+    for segment in range(starts.shape[0]-1):
+        k = starts[segment]
+        end = starts[segment+1]
+        i = ids[k]
+        top = factors[k]
+        u = b[i] + top[4]*wp.float64(0.)
+        if zero == 0:
+            u += _line_horizontal(x, adj[k], top)
+        u *= top[5]
+        if k+1 < end:
+            j = ids[k+1]
+            middle = factors[k+1]
+            v = b[j] + middle[4]*u
+            if zero == 0:
+                v += _line_horizontal(x, adj[k+1], middle)
+            v *= middle[5]
+            if k+2 < end:
+                m = ids[k+2]
+                bottom = factors[k+2]
+                t = b[m] + bottom[4]*v
+                if zero == 0:
+                    t += _line_horizontal(x, adj[k+2], bottom)
+                t *= bottom[5]
+                x[m] = t
+                v += middle[6]*t
+            x[j] = v
+            u += top[6]*v
+        x[i] = u
 
 
 @wp.kernel(enable_backward=False)
@@ -303,6 +434,10 @@ class Level:
     black_starts: wp.array | None = None
     below: wp.array | None = None
     row_views: tuple | None = None
+    red_links: wp.array | None = None
+    black_links: wp.array | None = None
+    red_factors: wp.array | None = None
+    black_factors: wp.array | None = None
 
     @property
     def n(self):
@@ -313,7 +448,7 @@ def _indices(values, device):
     return wp.array(np.ascontiguousarray(values, dtype=np.int32), dtype=wp.int32, device=device)
 
 
-def _level(shape, rows, slots, device, direction_major, lines=False, *, prepared=None):
+def _level(shape, rows, slots, device, direction_major, lines=False, *, prepared=None, short_lines=False):
     """Row-major, four or six neighbours. A missing face points at its own row.
 
     A common zero index would read another thread's update during relaxation,
@@ -368,6 +503,13 @@ def _level(shape, rows, slots, device, direction_major, lines=False, *, prepared
         level.below = wp.empty_like(x)
         if not direction_major and wp.get_device(device).is_cpu and using_warp_cpu():
             level.row_views = (level.adj.view(_RowLinks), level.weights.view(_RowWeights))
+            if short_lines and shape[0] <= 3:
+                def buffers(order):
+                    links = np.ascontiguousarray(adj[order][:, [0, 1, 3, 4]])
+                    return (wp.array(links, device=device, dtype=wp.vec4i),
+                            wp.empty(order.size, device=device, dtype=_LineFactors))
+                level.red_links, level.red_factors = buffers(red)
+                level.black_links, level.black_factors = buffers(black)
     return level
 
 
@@ -378,13 +520,17 @@ class PackedHierarchy:
     packed = True
     device_seconds = 0.
 
-    def __init__(self, w, controls, *, direction_major=None):
+    def __init__(self, w, controls, *, direction_major=None, short_lines=False):
         started = perf_counter()
         self.device = w.device
         self.controls = controls
         if direction_major is None:
             direction_major = wp.get_device(w.device).is_cuda
         self.direction_major = direction_major
+        # Warp CPU generates a function call and thread-index computation
+        # for every lane. A single loop amortizes both across the array.
+        # CUDA and the development executor retain independent lanes.
+        self.serial_warp = wp.get_device(w.device).is_cpu and using_warp_cpu()
         self.cache_arnoldi = False
         self.action_links = self.action_slopes = self.action_views = None
         self.closed = False
@@ -396,8 +542,9 @@ class PackedHierarchy:
         # coarse term S P (gain B_c) P^T S^T, with S the post-smoother.
         self.lines = controls.coefficient_state == "current" and w.shape[0] > 1
         self.coarse_gain = 1.5 if self.lines else 1.7
-        self.newton_restraint = (wp.empty_like(w.previous_operator_tangent)
-                                 if controls.coefficient_state == "current" else None)
+        self.factor_graph = None
+        self.capture_factors = (controls.use_cuda_graph and
+                                (not wp.get_device(w.device).is_cpu or using_warp_cpu()))
         self.invalid = wp.zeros(1, dtype=wp.int32, device=w.device)
         shape = w.shape
         rows = np.flatnonzero((w.active_snapshot != 0) & (w.fixed_snapshot == 0)).astype(np.int32)
@@ -413,7 +560,8 @@ class PackedHierarchy:
             native = None if self.lines else _prepare.backend()
             if native is not None:
                 prepared = native.warp_packed(shape, rows, slots, more)
-            level = _level(shape, rows, slots, w.device, direction_major, lines=self.lines, prepared=prepared)
+            level = _level(shape, rows, slots, w.device, direction_major, lines=self.lines, prepared=prepared,
+                           short_lines=short_lines)
             self.levels.append(level)
             if not more:
                 break
@@ -430,9 +578,14 @@ class PackedHierarchy:
                     # A 2x2 horizontal aggregate has at most two red children,
                     # at its (0,0) and (1,1) corners. Build once with the topology.
                     _, y, x = coordinates
-                    red = np.flatnonzero(((y + x) & 1) == 0)
                     children = np.full((2, rows.size), -1, dtype=np.int32)
-                    children[y[red] & 1, parent[red]] = red
+                    if level.red_factors is None:
+                        red = np.flatnonzero(((y + x) & 1) == 0)
+                        children[y[red] & 1, parent[red]] = red
+                    else:
+                        # CPU-only segment table, indexed in sweep order.
+                        red = level.red.numpy()
+                        children[y[red] & 1, parent[red]] = np.arange(red.size)
                     level.red_children = _indices(children, w.device)
             shape = coarse
             level.parent = _indices(parent, w.device)
@@ -440,7 +593,7 @@ class PackedHierarchy:
         self.construction_seconds = perf_counter() - started
         self.cg = None
 
-    def prepare_arnoldi(self, w):
+    def prepare_arnoldi(self, w, *, impossible=None):
         """Refresh exact forward slopes even when the approximate inverse is reused."""
         if self.action_links is None:
             def table(width, dtype):
@@ -449,60 +602,77 @@ class PackedHierarchy:
                 return wp.empty((self.rows.size, width), dtype=dtype, device=self.device)
             self.action_links = table(6, wp.int32)
             self.action_slopes = table(14, wp.float64)
-            if not self.direction_major:
+            if not self.direction_major and self.serial_warp:
                 self.action_views = (self.action_links.view(_RowLinks), self.action_slopes.view(_RowSlopes))
+        if impossible is None:
+            impossible = wp.zeros(1, dtype=wp.float64, device=self.device)
         _launch_kernel(_pack_jacobian, dim=self.rows.size, device=self.device, record_tape=False,
                        inputs=[self.rows, self.slots, w.left, w.right, w.dl, w.dr, w.c, w.c0,
-                               w.mode, w.linear_operator_tangent, w.scale, self.action_links, self.action_slopes])
+                               w.mode, w.linear_operator_tangent, w.scale, self.action_links, self.action_slopes,
+                               w.rhs, impossible])
 
     def arnoldi_action(self, w, x, out):
         tables = self.action_views or (self.action_links, self.action_slopes)
-        _launch_kernel(_packed_action if self.direction_major else _row_action,
-                       dim=self.rows.size, device=self.device, record_tape=False,
+        _launch_kernel(_row_action if self.action_views else _packed_action,
+                       dim=1 if self.action_views else self.rows.size, device=self.device, record_tape=False,
                        inputs=[x, out, *tables, w.mode, w.jv_counter])
 
-    def refresh(self, w, restraint=None, *, coefficients=None):
-        """Recompute only numerical factors. No CPU transfer of face values."""
-        self.invalid.zero_()
-        if restraint is None:
-            restraint = w.previous_operator_tangent
-        self.restraint = restraint
-        if coefficients is None:
-            coefficients = w.c0
+    def _enqueue_factors(self):
+        # Only hierarchy-owned buffers are bound here. Current faces and
+        # boundary tangents can be replaced between solves without recapture.
         for depth, level in enumerate(self.levels):
-            level.weights.zero_()
-            if not depth:
-                _launch_kernel(_fine, dim=level.n, device=self.device,
-                          inputs=[self.rows, self.slots, w.left, w.right, coefficients, restraint,
-                                  level.adj, level.weights, level.anchor])
-            else:
+            if depth:
+                level.weights.zero_()
                 level.anchor.zero_()
                 child = self.levels[depth-1]
                 _launch_kernel(_aggregate, dim=child.n, device=self.device,
                           inputs=[child.parent, child.adj, child.weights, child.anchor,
                                   level.weights, level.anchor])
-            _launch_kernel(_finish_coefficients, dim=level.n, device=self.device,
-                      inputs=[level.adj, level.weights, level.anchor, level.diag, level.inv, self.invalid])
+                _launch_kernel(_finish_coefficients, dim=level.n, device=self.device,
+                          inputs=[level.adj, level.weights, level.anchor, level.diag, level.inv, self.invalid])
             if self.lines:
                 for starts, ids in ((level.red_starts, level.red), (level.black_starts, level.black)):
                     if ids.size:
                         _launch_kernel(_factor_lines, dim=starts.size-1, device=self.device,
                                   inputs=[starts, ids, level.weights, level.diag,
                                           level.inv, level.below, self.invalid])
+                        if level.red_factors is not None:
+                            factors = level.red_factors if ids is level.red else level.black_factors
+                            _launch_kernel(_pack_factors, dim=1, device=self.device,
+                                           inputs=[ids, level.row_views[1], level.inv, level.below, factors, self.invalid])
+
+    def refresh(self, w, restraint=None, *, coefficients=None, newton=False):
+        """Recompute numerical factors from the current faces and local tangents."""
+        self.invalid.zero_()
+        if restraint is None:
+            restraint = w.previous_operator_tangent
+        self.restraint = restraint
+        if coefficients is None:
+            coefficients = w.c0
+        fine = self.levels[0]
+        _launch_kernel(_fine, dim=fine.n, device=self.device,
+                       inputs=[self.rows, self.slots, w.left, w.right, coefficients, restraint,
+                               fine.adj, fine.weights, fine.anchor, fine.diag, fine.inv, self.invalid,
+                               newton, w.dl if newton else coefficients, w.dr if newton else coefficients])
+        if self.capture_factors and self.value_refresh_count and self.factor_graph is None:
+            try:
+                with wp.ScopedCapture(device=self.device) as capture:
+                    self._enqueue_factors()
+                self.factor_graph = capture.graph
+            except RuntimeError:
+                self.capture_factors = False
+        if self.factor_graph is None:
+            self._enqueue_factors()
+        else:
+            _replay_graph(self.factor_graph)
         self.invalid_count = int(self.invalid.numpy()[0])
         self.value_refresh_count += 1
 
     def refresh_current_operator(self, *, workspace, mode):
         """Keep the exact routed Jacobian in FGMRES and its local terms here."""
-        from .npf662_kcycle import add_newton_diagonal
-
         w = workspace
-        restraint = w.linear_operator_tangent
-        if mode == 1 and not w.confined:
-            _launch_kernel(add_newton_diagonal, dim=w.n, device=w.device,
-                      inputs=[restraint, w.left, w.c, w.dl, w.dr, self.newton_restraint])
-            restraint = self.newton_restraint
-        self.refresh(w, restraint, coefficients=w.c0 if mode == 2 else w.c)
+        self.refresh(w, w.linear_operator_tangent, coefficients=w.c0 if mode == 2 else w.c,
+                     newton=mode == 1 and not w.confined)
         if self.invalid_count:
             # An isolated dry row can have a zero current diagonal. Keep
             # the physical action, using saturated faces for this inverse.
@@ -514,7 +684,14 @@ class PackedHierarchy:
         if not ids.size:
             return
         if self.lines:
-            if level.row_views is not None:
+            if level.row_views is not None and level.red_factors is not None:
+                red = ids is level.red
+                starts = level.red_starts if red else level.black_starts
+                links = level.red_links if red else level.black_links
+                factors = level.red_factors if red else level.black_factors
+                _launch_kernel(_short_lines, dim=1, device=self.device, record_tape=False,
+                               inputs=[starts, ids, links, factors, level.b, x, int(zero)])
+            elif level.row_views is not None:
                 _launch_kernel(_sweep_rows, dim=1, device=self.device, record_tape=False,
                                inputs=[ids, *level.row_views, level.inv, level.below, level.b, x, int(zero)])
             else:
@@ -537,7 +714,10 @@ class PackedHierarchy:
         self._smooth(level, level.black, x)
         if level.parent is not None:
             coarse = self.levels[depth+1]
-            if self.lines:
+            if level.red_factors is not None:
+                _launch_kernel(_restrict_short, dim=1, device=self.device, record_tape=False,
+                               inputs=[x, level.red_links, level.red_factors, level.red_children, coarse.b])
+            elif self.lines:
                 _launch_kernel(_restrict_lines, dim=coarse.n, device=self.device, record_tape=False,
                                inputs=[x, level.adj, level.weights, level.red_children, coarse.b])
             else:
@@ -548,8 +728,9 @@ class PackedHierarchy:
                                            level.red, level.parent, coarse.b])
             self._cycle(depth+1)
             if level.red.size:
-                _launch_kernel(_prolong, dim=level.red.size, device=self.device, record_tape=False,
-                               inputs=[x, level.parent, coarse.x, self.coarse_gain, level.red])
+                _launch_kernel(_prolong, dim=1 if self.serial_warp else level.red.size, device=self.device, record_tape=False,
+                               inputs=[x, level.parent, coarse.x, self.coarse_gain, level.red,
+                                       level.red.size if self.serial_warp else 1])
             self._smooth(level, level.black, x)
         else:
             # Palindromic R,B,...,B,R also on the coarsest level.
@@ -557,6 +738,13 @@ class PackedHierarchy:
                 self._smooth(level, level.red, x)
                 self._smooth(level, level.black, x)
         self._smooth(level, level.red, x)
+
+    def enqueue_normalized(self, *, src, norm, index, vector, out, diagonal):
+        level = self.levels[0]
+        _launch_kernel(_normalize_rhs, dim=1 if self.serial_warp else level.n, device=self.device, record_tape=False,
+                       inputs=[src, norm, index, vector, self.rows, diagonal, level.b, out,
+                               level.n if self.serial_warp else 1])
+        self._cycle(0, out=out)
 
     def enqueue_apply(self, *, vector, out, diagonal, free, rows, slots):
         level = self.levels[0]
@@ -578,18 +766,18 @@ class PackedHierarchy:
         pass
 
     def allocated_bytes(self):
-        buffers = [self.rows, self.slots, self.invalid, self.newton_restraint,
+        buffers = [self.rows, self.slots, self.invalid,
                    self.action_links, self.action_slopes]
         for level in self.levels:
             buffers.extend(vars(level).values())
         # A transposed view's capacity can be its first-axis span only.
-        return sum(x.size*(4 if x.dtype == wp.int32 else 8)
+        return sum(x.size*wp.types.type_size_in_bytes(x.dtype)
                    for x in buffers if isinstance(x, wp.array))
 
     def close(self):
         self.levels.clear()
         self.action_links = self.action_slopes = self.action_views = None
-        self.rows = self.slots = self.invalid = self.cg = self.restraint = self.newton_restraint = None
+        self.rows = self.slots = self.invalid = self.cg = self.restraint = self.factor_graph = None
         self.closed = True
 
 
@@ -735,8 +923,6 @@ def _packed_saving(w, controls):
     if w.cpu:
         # Reserve up to three extra FP64 lanes per V column and for w and r.
         compact_bytes += 8*((-w.free_count) % 4)*(w.restart+3)
-    if w.has_head_dependent_boundary:
-        compact_bytes += 8*w.n  # Newton diagonal
     dense_bytes = w.n*(200 + basis)
     return dense_bytes - compact_bytes
 
@@ -781,10 +967,13 @@ def prepare_hierarchy(w, controls, method):
         if mg is not None:
             w.flexible.invalidate_graphs()
             mg.close()
-        mg = w.multigrid = PackedHierarchy(w, controls)
-        # Keep the layout decision independent of the optional exact face cache.
-        # Its six int32 links and fourteen FP64 coefficients cost 136 bytes per free row.
-        mg.cache_arnoldi = mg.lines and _packed_saving(w, controls) > 136*w.free_count
+        # Reserve the exact action first (six links and fourteen FP64
+        # entries). Short columns may also cache four links and seven FP64
+        # factors per level. No coarse grid has more rows than the fine one.
+        spare = _packed_saving(w, controls) - 136*w.free_count
+        short_lines = w.cpu and spare > 72*w.free_count*controls.levels
+        mg = w.multigrid = PackedHierarchy(w, controls, short_lines=short_lines)
+        mg.cache_arnoldi = mg.lines and spare > 0
     w.device_arnoldi = True
     # CPU graph recording has a fixed cost. Amortize it only when the
     # hierarchy survives a forcing update. CUDA retains its first-solve graph.

@@ -16,7 +16,7 @@ from DARCY_WARP_PACKAGE.solvers.npf662_relaxation import DeltaBarDelta
 from DARCY_WARP_PACKAGE.validation.head_checks import finite_diagnostics
 from DARCY_WARP_PACKAGE.solvers.work_counters_3d import increment_work
 from DARCY_WARP_PACKAGE.physics.inputs_3d import positive_integer
-from DARCY_WARP_PACKAGE.physics.ghb_3d import npf_ghb_component_anchor, validate_ghb_fields
+from DARCY_WARP_PACKAGE.physics.ghb_3d import npf_ghb_component_anchor, permanent_face_partition, validate_ghb_fields
 from DARCY_WARP_PACKAGE.physics.sfr import SFRConvergenceError
 
 
@@ -238,9 +238,9 @@ class NPF662Workspace:
         self.component_sums = wp.zeros(self.n + 1, dtype=wp.float64, device=self.device)
         self.active_component_anchor = wp.zeros(self.n, dtype=wp.float64, device=self.device)
         self.component_face_mask = wp.zeros(shape=(self.n, 3), dtype=wp.int32, device=self.device)
-        self.component_connectivity_changed = wp.zeros(1, dtype=wp.int32, device=self.device)
         self.device_components = None
-        self._component_layout_static = None
+        self._component_layout_static = self._wet_partition_fixed = None
+        self._types_snapshot = self._faces_snapshot = None
         self.connectivity_scalar_readbacks = 0
         self.connectivity_full_grid_readbacks = 0
         self.connectivity_label_rebuilds = 0
@@ -274,42 +274,39 @@ class NPF662Workspace:
             for name in ('c', 'trial_c', 'dl', 'trial_dl', 'trial_dr'):
                 setattr(self, name, wp.zeros_like(self.c0))
 
+    def _configure_components(self, *, case, coefficients):
+        # The production proof uses the actual solver links, including
+        # pass-through faces. Only the partition can be invariant. Current
+        # boundary/storage restraint is still reduced at each acceptance.
+        barriers = getattr(case, 'hfb_entries', None) or ()
+        self._component_layout_static = self.confined and all(
+            characteristic != 0. for first, second, characteristic in barriers)
+        fixed = self._component_layout_static
+        if not self.confined and self.shape[0] > 1:
+            cell, axis = np.nonzero(self._right_host >= 0)
+            fixed = permanent_face_partition(
+                left=cell, right=self._right_host[cell, axis], vertical=axis == 2,
+                conductance=coefficients[cell, axis], types=case.cell_types)
+        if fixed and self._wet_partition_fixed is not True:
+            self.component_labels.assign(self._static_component_labels)
+            self.component_weight.assign(self._static_component_weights)
+        elif not fixed and self._wet_partition_fixed is not False:
+            self.component_face_mask.fill_(-1)
+        self._wet_partition_fixed = fixed
+
     def _refresh_component_layout(self, *, conductance):
         """Refresh restraint components when the set of wet faces changes."""
-        if self._component_layout_static:
+        if self._wet_partition_fixed:
             return
-        if wp.get_device(ident=self.device).is_cuda:
-            if self.device_components is None:
-                from .npf662_connectivity import DeviceHydraulicComponents
+        if self.device_components is None:
+            from .npf662_connectivity import DeviceHydraulicComponents
 
-                self.device_components = DeviceHydraulicComponents(count=self.n, device=self.device)
-            self.connectivity_scalar_readbacks += 1
-            rebuilt = self.device_components.refresh(conductance=conductance, right=self.right,
-                mask=self.component_face_mask, free=self.free, fixed=self.fixed,
-                labels=self.component_labels, weights=self.component_weight)
-            self.connectivity_label_rebuilds += int(rebuilt)
-            return
-        self.component_connectivity_changed.zero_()
-        _launch_kernel(kernel=kernels.detect_connectivity_change, dim=(self.n, 3),
-            inputs=[conductance, self.right, self.component_face_mask,
-                    self.component_connectivity_changed], device=self.device)
-        if self.component_connectivity_changed.numpy()[0] == 0:
-            return
-        current = np.asarray(conductance.numpy(), dtype=np.float64).reshape((self.n, 3))
-        left = np.broadcast_to(
-            np.arange(self.n, dtype=np.int64)[:, None], (self.n, 3)).ravel()
-        unused_anchor, labels, weights = npf_ghb_component_anchor(
-            conductance=None,
-            active=self.active_snapshot,
-            fixed=self.fixed_snapshot,
-            left=left,
-            right=self._right_host.ravel(),
-            face_conductance=current.ravel(),
-            return_layout=True,
-        )
-        self.component_labels.assign(labels.ravel())
-        self.component_weight.assign(weights.ravel())
-        self.connectivity_label_rebuilds += 1
+            self.device_components = DeviceHydraulicComponents(count=self.n, device=self.device)
+        self.connectivity_scalar_readbacks += 1
+        rebuilt = self.device_components.refresh(conductance=conductance, right=self.right,
+            mask=self.component_face_mask, free=self.free, fixed=self.fixed,
+            labels=self.component_labels, weights=self.component_weight)
+        self.connectivity_label_rebuilds += int(rebuilt)
 
     def select_krylov(self,*,method,krylov_budget):
         """Own only the selected basis; share all hydraulic/operator buffers."""
@@ -415,24 +412,14 @@ class NPF662Workspace:
             self.bottom.assign(np.asarray(case.bottoms).ravel())
             self.thickness.assign(np.asarray(case.thicknesses).ravel())
         types_changed = (revisions.get('types') != reference.cell_type_revision if resident
-                         else not static_reused or not np.array_equal(self._types_snapshot, case.cell_type))
+                         else self._types_snapshot is None or not np.array_equal(self._types_snapshot, case.cell_type))
         if types_changed:
             # Keep the host representation for checkpoint compatibility. A
             # scalar type need not be expanded into another full DIS buffer.
             self.derivative_types = np.asarray(case.cell_type)
             self.types.assign(case.cell_types.astype(np.int32).ravel())
             self._types_snapshot = np.asarray(case.cell_type).copy() if not resident else None
-        if self.confined is None or types_changed or revisions.get('faces') != session.face_revision:
-            barriers = getattr(case, 'hfb_entries', None) or ()
             self._bind_faces(confined=not np.any(case.cell_types != 0))
-            static_connectivity = self.confined and all(
-                characteristic != 0. for first, second, characteristic in barriers)
-            if static_connectivity and self._component_layout_static is not True:
-                self.component_labels.assign(self._static_component_labels)
-                self.component_weight.assign(self._static_component_weights)
-            elif not static_connectivity and self._component_layout_static is not False:
-                self.component_face_mask.fill_(-1)
-            self._component_layout_static = static_connectivity
         if initial_head_device is None:
             self.head.assign(np.where(case.active,np.where(case.fixed,case.values,case.initial),0.).ravel())
         else:
@@ -441,12 +428,15 @@ class NPF662Workspace:
         # Production C0 comes from the Cartesian session, not the CPU oracle.
         faces=model._session.faces
         self.faces_changed = (revisions.get('faces') != session.face_revision if resident
-            else not static_reused or any(not np.array_equal(old, new)
+            else self._faces_snapshot is None or any(not np.array_equal(old, new)
                 for old, new in zip(self._faces_snapshot, faces)))
+        if self.faces_changed or types_changed:
+            coefficients = np.stack([faces[0].ravel(), faces[2].ravel(), faces[4].ravel()], axis=1)
+            self._configure_components(case=case, coefficients=coefficients)
         if self.faces_changed:
-            self.c0.assign(np.stack([faces[0].ravel(),faces[2].ravel(),faces[4].ravel()],axis=1))
+            self.c0.assign(coefficients)
             self.principal.assign(sum(faces).ravel())
-            self._faces_snapshot = tuple(face.copy() for face in faces) if native and not resident else None
+            self._faces_snapshot = tuple(face.copy() for face in faces) if not resident else None
         if self.confined and (self.faces_changed or types_changed):
             _launch_kernel(kernel=kernels.confined_right_derivative, dim=self.n, device=self.device,
                       inputs=[self.c0, self.dr])
@@ -907,14 +897,14 @@ class NPF662Workspace:
             if self.has_sfr:
                 self._route_sfr(head=head, parallel=True)
                 self.sfr_activation_routed = True
-            _launch_kernel(kernel=kernels.previous_restraint_diagonal, dim=self.n,
+            _launch_kernel(kernel=kernels.previous_restraint_diagonal, dim=self.active_rows.size or self.n,
                 inputs=[self.previous_storage_tangent, activation_tangent,
                     self.ghb_conductance if has_ghb else self.zero,
                     self.drn_offsets, self.drn_entry_c, self.drn_entry_elev,
                     self.riv_offsets, self.riv_entry_c, self.riv_entry_stage,
                     self.riv_entry_bottom, self.well_offsets, self.well_entries, self.evt, self.sfr_cells, self.sfr_slots,
                     head, has_ghb, int(self.has_head_dependent_boundary),
-                    self.previous_ghb_operator], device=self.device)
+                    self.previous_ghb_operator, self.active_rows], device=self.device)
 
     def boundary_budget(self, *, sfr_endpoint_ready=False):
         """Reduce the accepted groundwater boundary rates.
@@ -1097,16 +1087,16 @@ class NPF662Workspace:
             # components. An allocated but inactive package supplies no restraint.
             self._refresh_component_layout(conductance=c)
             self.component_sums.zero_()
-            _launch_kernel(kernel=kernels.sum_component_restraint, dim=self.n,
+            _launch_kernel(kernel=kernels.sum_component_restraint, dim=self.active_rows.size or self.n,
                 inputs=[self.component_labels, self.component_weight, tangent,
                     (self.trial_boundary_tangent if trial else self.boundary_tangent)
                     if self.has_head_dependent_boundary else (self.ghb_conductance if self.ghb_conductance is not None else self.zero),
-                    self.component_sums], device=self.device)
-            _launch_kernel(kernel=kernels.share_component_restraint, dim=self.n,
-                inputs=[self.component_labels, self.component_sums, self.active_component_anchor], device=self.device)
+                    self.component_sums, self.active_rows], device=self.device)
+            _launch_kernel(kernel=kernels.share_component_restraint, dim=self.active_rows.size or self.n,
+                inputs=[self.component_labels, self.component_sums, self.active_component_anchor, self.active_rows], device=self.device)
             self.maximum.zero_()
             if self.has_head_dependent_boundary:
-                _launch_kernel(kernel=kernels.check_local_balance_drn_riv, dim=self.n,
+                _launch_kernel(kernel=kernels.check_local_balance_drn_riv, dim=self.active_rows.size or self.n,
                     inputs=[head, self.free, self.fixed,
                         self.source, self.left, self.right, q, c,
                         storage, tangent, r,
@@ -1114,7 +1104,7 @@ class NPF662Workspace:
                         self.trial_boundary_tangent if trial else self.boundary_tangent,
                         self.active_component_anchor,
                         self.physical_tolerance, self.relative_tolerance,
-                        self.anchored_head_tolerance_m, self.maximum], device=self.device)
+                        self.anchored_head_tolerance_m, self.maximum, self.active_rows], device=self.device)
             else:
                 _launch_kernel(kernel=kernels.check_local_balance, dim=self.n,
                     inputs=[head, self.free, self.fixed,
@@ -1353,10 +1343,10 @@ class NPF662Workspace:
         """
         boundary = self.boundary_tangent if self.has_head_dependent_boundary else self.ghb_conductance
         self.component_sums.zero_()
-        _launch_kernel(kernel=kernels.mark_grounded_components, dim=self.n, device=self.device,
+        _launch_kernel(kernel=kernels.mark_grounded_components, dim=self.active_rows.size or self.n, device=self.device,
                   inputs=[self.component_labels, self.free, self.fixed, self.storage_tangent,
                           self.zero if boundary is None else boundary, boundary is not None,
-                          self.sfr_cells, self.sfr_slots, self.component_sums])
+                          self.sfr_cells, self.sfr_slots, self.component_sums, self.active_rows])
         self.certificate.zero_()
         _launch_kernel(kernel=kernels.final_storage_certificate,dim=self.n,
             inputs=[self.head,self.prescribed,self.free,self.fixed,self.storage_tangent,self.dl,self.dr,
@@ -1400,7 +1390,7 @@ class NPF662Workspace:
         self.relaxation = None
         self.transition_head = self.transition_original = self.transition_count = None
         self.commit_graph=None
-        self._native_state = self._faces_snapshot = self._types_snapshot = None
+        self._native_state = self._faces_snapshot = self._types_snapshot = self._right_host = None
         self._resident_session = None
         self.boundary_budget_rows = None
         self.principal = self.previous_storage_tangent = None
@@ -1431,7 +1421,7 @@ class NPF662Workspace:
         self.roundoff_partials = self.roundoff_zero = None
         self.linear_diagonal = None
         self.component_anchor = None
-        self.component_face_mask = self.component_connectivity_changed = None
+        self.component_face_mask = None
         for name in ('head','prescribed','trial','source','bottom','thickness','scale','rhs','trial_rhs','residual','trial_residual','delta',
             'c0','q','c','trial_q','trial_c','dl','dr','trial_dl','trial_dr','free','fixed','types','left','right','metrics','maximum','mode','jv_counter','preconditioner_counter',
             'storage_previous','storage_ss','storage_sy','storage_rate','storage_tangent','trial_storage_rate','trial_storage_tangent','certificate','metric_partials'):
@@ -2429,9 +2419,19 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             direction={1:'newton',0:'picard',2:'full_saturated_safeguard'}[mode]
             if mode!=1:fallbacks+=1
             workspace.maximum.zero_()
-            _launch_kernel(kernel=kernels.impossible_linear_rows,dim=workspace.n,inputs=[workspace.rhs,workspace.free,
-                workspace.left,workspace.right,workspace.dl,workspace.dr,workspace.c,workspace.c0,mode,workspace.maximum,
-                workspace.linear_operator_tangent],device=workspace.device)
+            workspace.mode.fill_(mode)
+            # The packed forward action gathers these exact derivatives.
+            # Count zero rows during that pass, before refreshing the inverse.
+            arnoldi_prepared = (packed and method == 'fgmres' and pc_choice != 'diagonal_retry'
+                                and workspace.flexible.packed_forward and flex_preconditioner.cache_arnoldi
+                                and not flex_preconditioner.use_cg)
+            if arnoldi_prepared:
+                flex_preconditioner.prepare_arnoldi(workspace, impossible=workspace.maximum)
+            else:
+                _launch_kernel(kernel=kernels.impossible_linear_rows, dim=workspace.n,
+                    inputs=[workspace.rhs, workspace.free, workspace.left, workspace.right,
+                            workspace.dl, workspace.dr, workspace.c, workspace.c0, mode,
+                            workspace.maximum, workspace.linear_operator_tangent], device=workspace.device)
             impossible=int(workspace.maximum.numpy()[0])
             if impossible:
                 attempts.append(dict(direction=direction,preconditioner=pc_choice,krylov=0,remaining=remaining,stopping='zero_row_nonzero_rhs',zero_rows=impossible))
@@ -2462,7 +2462,6 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                 allowance = max(1, remaining // 2)
             else:
                 allowance = remaining
-            workspace.mode.fill_(mode)
             # FGMRES and packed CG initialize their own correction buffers.
             if method == 'gmres':
                 workspace.delta.zero_()
@@ -2497,6 +2496,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                 used,error,target=workspace.flexible.solve(preconditioner=linear_pc,max_iterations=allowance,
                     absolute_tolerance=max(forcing*current['scaled_l2'],np.finfo(float).tiny),
                     progress_callback=progress_callback,
+                    arnoldi_prepared=arnoldi_prepared,
                     stagnation_restarts=controls.linear_stagnation_restarts,
                     stagnation_min_reduction=controls.linear_stagnation_min_reduction)
                 linear_history.append(dict(outer=outer+1,direction=direction,
@@ -3045,7 +3045,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     result['balanced_nullspace_datum'] = nullspace_datum
     result['component_datum_refined'] = datum_refined
     result['component_connectivity'] = dict(
-        static=bool(workspace._component_layout_static),
+        static=bool(workspace._wet_partition_fixed),
         scalar_device_to_host_transfers=workspace.connectivity_scalar_readbacks,
         full_grid_device_to_host_transfers=workspace.connectivity_full_grid_readbacks,
         label_rebuilds=workspace.connectivity_label_rebuilds,

@@ -65,12 +65,17 @@ is reused. CUDA requests them where supported. Set
 A replay returns one Krylov report per linear solve. Inspect
 `info["fgmres_graph_solves"]` and `info["krylov_scalar_readbacks"]`.
 The graph computes the true residual at each restart. Hierarchy value
-refresh checks a single invalid-diagonal counter on the host. Routed
-derivative actions retain their explicit stream orchestration.
+refresh checks a single invalid-diagonal counter on the host. Reused
+hierarchies can replay coarse assembly and line factorization as a separate
+graph. Only hierarchy-owned buffers are captured. The fine gather always
+uses the current faces and tangents, including the Newton donor correction.
+Routed derivative actions retain their explicit stream orchestration.
 
 Compact Warp CPU FGMRES processes four adjacent FP64 values per group.
-Projection and dot products retain the scalar summation order within
-each 256-row block. The basis, residual and work vectors have up to three
+Projection interleaves two independent 256-row blocks. Each dot product
+retains the original scalar order within its block. The packed and FGMRES
+modules enable Clang loop and straight-line vectorization when no custom
+CPU flags are set. The solver keeps strict FP64 arithmetic. The basis, residual and work vectors have up to three
 zero padding lanes, invisible to the physical operator. The correction
 basis uses grouped accumulation only for full groups in FP64. Masked
 vectors retain their original kernels. CUDA retains tile reductions.
@@ -100,9 +105,13 @@ vectors retain their original kernels. CUDA retains tile reductions.
   the tridiagonal vertical segments within a column. The column is split at
   inactive or fixed cells. Each colour stores row IDs in vertical order
   with a start offset per segment. Each coefficient refresh computes the
-  forward inverse and backward multiplier once. Warp CPU sweeps all rows
-  of one colour, using zero end coefficients to separate segments. CUDA
-  assigns a thread per segment. The coarse correction gain is 1.5.
+  forward inverse and backward multiplier once. With two or three layers
+  and enough memory, Warp CPU stores four horizontal links and seven
+  coefficients in sweep order (72 bytes per row per level). Short segments
+  retain their intermediate values through back substitution. Other Warp
+  CPU grids sweep all rows of one colour, using zero end coefficients to
+  separate segments. CUDA assigns a thread per segment. The coarse
+  correction gain is 1.5.
   Each coarse row gathers up to two red child contributions. A red line
   solved with zero black neighbours needs only its new horizontal coupling.
   Prolongation skips black values because the reverse sweep overwrites them.
@@ -112,8 +121,15 @@ vectors retain their original kernels. CUDA retains tile reductions.
   the face summation order and final division. This costs 136 bytes
   per row. The cache is enabled only if it fits within the estimated memory
   saving. Check `info["multigrid"]["packed_jacobian"]`. Every linear solve
-  refreshes the cache. The true residual, adjoint and physical checks use
-  the original operator.
+  refreshes the cache. The forward gather also checks for an impossible
+  equation with a nonzero right-hand side. The true residual, adjoint and
+  physical checks use the original operator.
+* A layered wet-cell partition is invariant when positive vertical and
+  confined horizontal faces alone connect both ends of every potential
+  edge. The solver checks this when types or faces change. The independent
+  activation check uses its own face data. Other grids update connectivity
+  when a wet edge opens or closes. Current storage and boundary restraint,
+  local balances and the final certificate are still checked on each step.
 * The default packed stream solve requests inner forcing 1e-5 for steady
   flow and 1e-8 for transient flow. It keeps the accepted trial flows,
   storage and derivatives. Parallel stream trials still require an ordered

@@ -67,6 +67,29 @@ def ghb_flux(*, head, conductance, boundary_head):
     return result
 
 
+def permanent_face_partition(*, left, right, vertical, conductance, types):
+    """Prove wetting and drying cannot split a potential component.
+
+    Vertical faces and confined horizontal faces have fixed conductance.
+    If even this subset connects both ends of *every* grid edge, the same
+    partition is valid at every saturation. A zero barrier or a missing
+    alternative path can only make this sufficient test more conservative.
+    """
+    from scipy import sparse
+    from scipy.sparse.csgraph import connected_components
+
+    cell_type = np.asarray(types).ravel()
+    if not np.all(np.isfinite(conductance)) or np.any(conductance < 0.):
+        return False
+    fixed = (conductance > 0.) & (vertical | ((cell_type[left] == 0) & (cell_type[right] == 0)))
+    if not np.any(fixed):
+        return False
+    edges = sparse.coo_matrix((np.ones(np.count_nonzero(fixed)), (left[fixed], right[fixed])),
+                              shape=(cell_type.size, cell_type.size))
+    _, labels = connected_components(csgraph=edges.tocsr(), directed=False)
+    return np.array_equal(labels[left], labels[right])
+
+
 def npf_ghb_component_anchor(*, conductance, active, fixed, left=None, right=None,
                              face_conductance=None, return_layout=False):
     """Share the GHB head restraint over each connected aquifer without a CHD.

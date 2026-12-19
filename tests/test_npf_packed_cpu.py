@@ -11,7 +11,7 @@ import warp as wp
 from DARCY_WARP_PACKAGE.solvers import npf662_fgmres as gm
 
 
-@pytest.mark.parametrize("n", [1, 2, 3, 4, 255, 256, 257, 258, 259, 260, 516])
+@pytest.mark.parametrize("n", [1, 2, 3, 4, 255, 256, 257, 258, 259, 260, 511, 512, 516, 1025, 1301])
 def test_cpu_groups_preserve_scalar_order(n):
     if not gm.using_warp_cpu():
         pytest.skip("Grouped execution is specific to the Warp CPU backend")

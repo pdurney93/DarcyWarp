@@ -27,7 +27,7 @@ def test_matrix_and_exact_actions(subtests):
         _check_pass_through_link_keeps_exact_action()
 
 
-def _check_galerkin_and_symmetric_inverse(nz, direction_major, *, lines=False):
+def _check_galerkin_and_symmetric_inverse(nz, direction_major, *, lines=False, short=False):
     # Odd extents, holes, two separate components, anisotropy, CHD rows.
     shape = (nz, 19, 27)
     grid = np.arange(np.prod(shape)).reshape(shape)
@@ -50,7 +50,7 @@ def _check_galerkin_and_symmetric_inverse(nz, direction_major, *, lines=False):
                         c0=wp.array(c, device="cpu"), left=wp.array(left, device="cpu"),
                         right=wp.array(right, device="cpu"), previous_operator_tangent=wp.array(anchor, device="cpu"))
     controls = NPF662KCycleControls(coefficient_state="current" if lines else "saturated")
-    mg = PackedHierarchy(w, controls, direction_major=direction_major)
+    mg = PackedHierarchy(w, controls, direction_major=direction_major, short_lines=short)
     assert mg.invalid_count == 0
     assert len(mg.levels) >= 3
     u = rng.normal(size=rows.size)
@@ -99,6 +99,14 @@ def _check_galerkin_and_symmetric_inverse(nz, direction_major, *, lines=False):
                 fine.b.assign(u)
                 mg._cycle(0)
                 grouped = fine.x.numpy().copy()
+                if short:
+                    # Includes different indices for red child restriction.
+                    assert fine.red_factors is not None
+                    plain = PackedHierarchy(w, controls, direction_major=True)
+                    plain.levels[0].b.assign(u)
+                    plain._cycle(0)
+                    assert plain.levels[0].x.numpy().tobytes() == grouped.tobytes()
+                    plain.close()
                 views = [level.row_views for level in mg.levels]
                 for level in mg.levels:
                     level.row_views = None
@@ -370,6 +378,11 @@ def test_packed_vertical_blocks_are_symmetric_and_galerkin(direction_major):
     _check_galerkin_and_symmetric_inverse(5, direction_major, lines=True)
 
 
+@pytest.mark.parametrize("nz", [2, 3])
+def test_short_columns_match_segment_solves_after_refresh(nz):
+    _check_galerkin_and_symmetric_inverse(nz, False, lines=True, short=True)
+
+
 @pytest.mark.parametrize("direction_major", [False, True])
 def test_cached_jacobian_matches_exact_faces(direction_major):
     from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662Workspace
@@ -401,6 +414,7 @@ def test_cached_jacobian_matches_exact_faces(direction_major):
         dl=data(rng.normal(size=left.shape)), dr=data(rng.normal(size=left.shape)),
         c=data(rng.random(left.shape)), c0=data(rng.random(left.shape)),
         scale=data(rng.uniform(.1, 5., cells.size)), mode=data(np.zeros(1, np.int32)),
+        rhs=data(np.ones(cells.size)),
         jv_counter=data(np.zeros(1, np.int64)),
         previous_operator_tangent=data(rng.random(cells.size)),
         linear_operator_tangent=data(rng.random(cells.size)),
@@ -419,12 +433,33 @@ def test_cached_jacobian_matches_exact_faces(direction_major):
         NPF662Workspace.compact_matvec(w, vector=x, out=reference, rows=mg.rows, slots=mg.slots)
         np.testing.assert_array_equal(actual.numpy(), reference.numpy())
     assert w.jv_counter.numpy()[0] == 4
+
+    # Include empty rows with a nonzero RHS, empty rows with a zero RHS,
+    # and rows with only the external tangent left. Count only free rows.
+    from DARCY_WARP_PACKAGE.solvers.npf662_kernels import impossible_linear_rows
+    for field in (w.dl, w.dr, w.c, w.c0):
+        field.zero_()
+    rhs = (cells.ravel() % 3 != 0).astype(float)
+    tangent = (cells.ravel() % 5 == 0).astype(float)
+    w.rhs.assign(rhs)
+    w.linear_operator_tangent.assign(tangent)
+    expected = np.count_nonzero(w.free.numpy() & (rhs != 0.) & (tangent == 0.))
+    assert expected > 0
+    for mode in (0, 1, 2):
+        w.mode.fill_(mode)
+        direct = data(np.zeros(1))
+        fused = data(np.zeros(1))
+        wp.launch(impossible_linear_rows, dim=cells.size, device="cpu",
+                  inputs=[w.rhs, w.free, w.left, w.right, w.dl, w.dr, w.c, w.c0,
+                          mode, direct, w.linear_operator_tangent])
+        mg.prepare_arnoldi(w, impossible=fused)
+        assert direct.numpy()[0] == fused.numpy()[0] == expected
     mg.close()
 
 
 @pytest.mark.parametrize("device,stage,masked", [
     ("cpu", "prescribed", False), ("cpu", "routed", False), ("cpu", "none", False),
-    ("cpu", "prescribed", True),
+    ("cpu", "prescribed", True), ("cpu", "prescribed", "sparse"),
     pytest.param("cuda:0", "prescribed", True, marks=pytest.mark.skipif(
         not wp.is_cuda_available(), reason="CUDA unavailable")),
 ])
@@ -433,7 +468,7 @@ def test_packed_mixed_boundaries(device, stage, masked):
     from DARCY_WARP_PACKAGE.physics.sfr import Reach, SFRNetwork, SFRPackage
     from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
 
-    nz, ny, nx = shape = (3, 9, 12)
+    nz, ny, nx = shape = (3, 17 if masked == "sparse" else 9, 12)
     z, _, x = np.indices(shape)
     active = np.ones(shape, bool)
     active[1, 4, 7] = False
@@ -477,12 +512,24 @@ def test_packed_mixed_boundaries(device, stage, masked):
         mg = info["multigrid"]
         assert mg["cycle_kind"] == "v" and mg["coefficient_state"] == "current"
         assert mg["smoother"] == "vertical_line_red_black"
-        assert mg["packed_jacobian"] == masked
+        assert mg["packed_jacobian"] == bool(masked)
         assert len(mg["dimensions"]) > 1 and all(d[0] == nz for d in mg["dimensions"])
         if streams:
             assert info["controls"]["inner_forcing"] == 1.e-8
             assert info["controls"]["reuse_trial_state"]
             assert info["independent_acceptance"]["sfr_independent_verification"][0]["accepted"]
+        if masked == "sparse":
+            w = model._session._npf662_workspace_holder["workspace"]
+            np.testing.assert_array_equal(w.active_rows.numpy(), np.flatnonzero(active))
+            # Inactive data must still be checked when package work is skipped.
+            i = np.flatnonzero(~active)[0]
+            for field in (w.head, w.scale, w.q, w.c):
+                array = field.numpy()
+                old = array[i].copy()
+                array[i] = np.nan
+                assert not w.evaluate(trial=False, linearize=True, ordered=True)["finite"]
+                array[i] = old
+            assert w.evaluate(trial=False, linearize=True, ordered=True)["finite"]
         # Change both a restraint and the time step without replacing topology.
         model.update_drn_entries(entries=[((0, 1, 3), .2, 8.2)])
         opts.update(head_prev=h, dt=.25)
@@ -565,3 +612,51 @@ def test_import_profiles_preserve_overrides_for_stream_models():
     assert profile(npf_layout="dense")["npf_layout"] == "dense"
     assert profile(npf_cycle_kind="k")["npf_kcycle_controls"].cycle_kind == "k"
     assert profile("mixed_fast")["npf_kcycle_controls"].preconditioner_precision == "float32"
+
+
+def test_current_connectivity_tracks_cell_type_updates():
+    """A confined route between wet cells can disappear on a reused grid."""
+    from working_tests.validate_npf662_confined import make_gpu_model
+
+    case = _case("heterogeneous")
+    types = np.zeros_like(case.active)
+    types[0] = 1
+    with make_gpu_model(case=case, device="cpu") as model:
+        for fixed_partition in (True, False, True):
+            types[1:] = 0 if fixed_partition else 1
+            head, info = model.solve(
+                unconfined=True, npf_cell_type=types, transient=True, top_elevation=case.top,
+                head_prev=case.initial, ss=1.e-4, sy=.1, dt=1.,
+                npf_layout="packed", npf_preconditioner="kcycle",
+                acceptance_mode="independent", npf_final_relative_tolerance=1.e-7)
+            assert info["converged"] and info["independent_acceptance"]["independent_accepted"]
+            layout = info["component_connectivity"]
+            assert layout["static"] is fixed_partition
+            assert (layout["label_rebuilds"] == 0) is fixed_partition
+            assert info["krylov_method"] == "FGMRES"
+
+
+@pytest.mark.parametrize("graded", [False, True])
+def test_previous_tangent_matches_independent_storage(graded):
+    from DARCY_WARP_PACKAGE.validation.npf662_transient_reference import NPF662TransientReference
+
+    case = _case("masked")
+    case.cell_type = np.zeros_like(case.active)
+    case.cell_type[0] = 1
+    if graded:
+        from DARCY_WARP_PACKAGE.validation.npf662_reference import NPF662LayeredCase
+
+        nz, ny, nx = case.active.shape
+        case = NPF662LayeredCase(
+            kx=case.kx, ky=case.ky, kz=case.kz, active=case.active, fixed=case.fixed,
+            source=case.source, initial=case.initial, values=case.values, cell_type=case.cell_type,
+            dx=np.linspace(1., 3., nx), dy=np.linspace(.75, 2., ny),
+            z_interfaces=np.broadcast_to(-np.arange(nz+1.)[:, None, None], (nz+1, ny, nx)))
+    rng = np.random.default_rng(301)
+    heads = case.bottoms + rng.uniform(-.1, 1.1, case.active.shape)
+    heads[0, 0, 1:5] = case.bottoms[0, 0, 1:5] + [0., 2.e-7, 1.-2.e-7, 1.]
+    ref = NPF662TransientReference(case=case, previous=heads, dt=.75, ss=.002, sy=.21)
+    for dt in (.75, 2.5):
+        ref.refresh_storage(previous=heads, dt=dt, ss=.002, sy=.21)
+        _, tangent = ref.storage(head=ref.previous)
+        np.testing.assert_array_equal(ref.preconditioner_storage, tangent)

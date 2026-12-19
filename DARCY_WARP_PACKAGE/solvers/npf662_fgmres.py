@@ -11,6 +11,13 @@ from .face_kernels_3d_f64 import dot_partials_3d_f64_kernel, combine_partials_3d
 from .npf662_kernels import combine_scalar_tiled
 
 
+# Warp 1.17 invokes Clang directly. Enable loop and straight-line
+# vectorization for these FP64 kernels without fast math or reassociation.
+# Preserve explicit host compiler settings and leave CUDA options alone.
+if wp.config.cpu_compiler_flags is None:
+    wp.set_module_options({"cpu_compiler_flags": "-march=native -vectorize-loops -vectorize-slp"})
+
+
 _BUDGET = wp.constant(0)
 _ESTIMATED = wp.constant(1)
 _HAPPY = wp.constant(2)
@@ -318,18 +325,40 @@ def _dot_groups(a: _Groups, b: _Groups, partials: wp.array(dtype=wp.float64)):
 def _project_groups(w: _Groups, basis: _Groups, following: _Groups,
                     scalar: wp.array(dtype=wp.float64), column: wp.array(dtype=wp.float64),
                     row: int, norm: bool, accumulate: bool, partials: wp.array(dtype=wp.float64)):
-    block = wp.tid()
-    first = block * (BLOCK_SIZE_3D // 4)
+    # Interleave independent blocks so the processor can overlap the
+    # dependent FP64 additions. Both partials keep their original order.
+    block = 2 * wp.tid()
+    width = BLOCK_SIZE_3D // 4
+    first = block * width
     coefficient = scalar[0]
-    total = wp.float64(0.)
-    for i in range(first, wp.min(first + BLOCK_SIZE_3D // 4, w.shape[0])):
-        value = w[i] - coefficient * basis[i]
-        other = following[i]
-        if norm:
-            other = value
-        total = _ordered_dot(total, value, other)
-        w[i] = value
-    partials[block] = total
+    if first + 2*width <= w.shape[0]:
+        a = wp.float64(0.)
+        b = wp.float64(0.)
+        for i in range(first, first + width):
+            u = w[i] - coefficient * basis[i]
+            v = w[i + width] - coefficient * basis[i + width]
+            x = following[i]
+            y = following[i + width]
+            if norm:
+                x = u
+                y = v
+            a = _ordered_dot(a, u, x)
+            b = _ordered_dot(b, v, y)
+            w[i] = u
+            w[i + width] = v
+        partials[block] = a
+        partials[block + 1] = b
+    else:
+        for k in range(block, wp.min(block + 2, partials.shape[0])):
+            total = wp.float64(0.)
+            for i in range(k*width, wp.min((k+1)*width, w.shape[0])):
+                value = w[i] - coefficient * basis[i]
+                other = following[i]
+                if norm:
+                    other = value
+                total = _ordered_dot(total, value, other)
+                w[i] = value
+            partials[k] = total
     if block == 0:
         if accumulate:
             column[row] += coefficient
@@ -545,7 +574,14 @@ class RestartedFGMRES3D:
 
     def _enqueue_column(self, *, column, preconditioner):
         vector, out = self.V[column], self.Z[column]
-        if self.mixed_corrections:
+        fused = self.compact and not self.mixed_corrections and hasattr(preconditioner, 'enqueue_normalized')
+        if not fused:
+            self._normalize(column)
+        if fused:
+            norm, index = (self.state.length, 0) if column else (self.state.report, 3)
+            preconditioner.enqueue_normalized(src=self.w if column else self.r, norm=norm, index=index,
+                                              vector=vector, out=out, diagonal=self.owner.scale)
+        elif self.mixed_corrections:
             # Ax is otherwise unused between true residual checks.
             out = self.Ax
             preconditioner.enqueue_apply(vector=vector, out=out, saved=self.Z[column],
@@ -586,10 +622,6 @@ class RestartedFGMRES3D:
             _launch_kernel(accumulate_correction, dim=self.vector_size, device=self.device,
                            inputs=[self.delta, self.correction_basis, self.mask, weights, columns])
 
-    def _enqueue_next_column(self, *, column, preconditioner):
-        self._normalize(column)
-        self._enqueue_column(column=column, preconditioner=preconditioner)
-
     def _enqueue_true_residual(self):
         self._accumulate(self.state.weights, self.state.columns)
         self._matvec(x=self.delta, out=self.Ax)
@@ -599,10 +631,9 @@ class RestartedFGMRES3D:
     def _enqueue_restart(self, *, preconditioner):
         state = self.state
         _launch_kernel(kernel=start_restart, dim=1, inputs=[state], device=self.device)
-        self._normalize(0)
         self._enqueue_column(column=0, preconditioner=preconditioner)
         for column in range(1, self.restart):
-            wp.capture_if(condition=state.column_pending, on_true=self._enqueue_next_column,
+            wp.capture_if(condition=state.column_pending, on_true=self._enqueue_column,
                           column=column, preconditioner=preconditioner)
         _launch_kernel(kernel=back_substitute, dim=1, inputs=[state], device=self.device)
         wp.capture_if(condition=state.restart_pending, on_true=self._enqueue_true_residual)
@@ -737,7 +768,7 @@ class RestartedFGMRES3D:
                 norm = sweep == 1 and row == column
                 next_row = row + 1 if row < column else 0
                 if self.grouped:
-                    _launch_kernel(_project_groups, dim=self.partials.size, device=self.device,
+                    _launch_kernel(_project_groups, dim=(self.partials.size + 1) // 2, device=self.device,
                                    inputs=[self.w4, self.V4[row], self.V4[next_row], self.scalar,
                                            self.column_state, row, norm, sweep != 0, self.partials])
                     self._combine_partials(tiled=False)
@@ -799,9 +830,10 @@ class RestartedFGMRES3D:
 
     def solve(self, *, preconditioner, max_iterations, absolute_tolerance,
               progress_callback=None, stagnation_restarts=0,
-              stagnation_min_reduction=1e-3):
+              stagnation_min_reduction=1e-3, arnoldi_prepared=False):
         """Solve with FP64 flexible Arnoldi and verify each block's true residual.
 
+        :param arnoldi_prepared: The caller packed this direction during its zero-row check.
         :param preconditioner: Selected right preconditioner.
         :param max_iterations: Total Arnoldi column budget.
         :param absolute_tolerance: Target for the true scaled residual norm.
@@ -824,7 +856,8 @@ class RestartedFGMRES3D:
         if packed:
             self.rows, self.slots = preconditioner.rows, preconditioner.slots
             if self.packed_forward and preconditioner.cache_arnoldi:
-                preconditioner.prepare_arnoldi(self.owner)
+                if not arnoldi_prepared:
+                    preconditioner.prepare_arnoldi(self.owner)
                 self.arnoldi_action = preconditioner.arnoldi_action
         # Warp 1.17 supports CPU conditional capture independently of the CUDA
         # driver query. Never replay a CPU graph in a Rust kernel scope.

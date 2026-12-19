@@ -27,6 +27,12 @@ def storage_previous_heads(*, case, previous, ss, sy):
     return head
 
 
+def _storage_tangent(ss, yield_coefficient, thickness, head, bottom, sat, derivative):
+    tangent = ss*thickness*(sat+derivative*(head-bottom-thickness*sat))
+    tangent += yield_coefficient*thickness*derivative
+    return tangent
+
+
 class NPF662TransientReference(NPF662Reference):
     def __init__(self, *, case, previous, dt, ss, sy, _face_arrays=None):
         super().__init__(case=case, _face_arrays=_face_arrays)
@@ -46,7 +52,24 @@ class NPF662TransientReference(NPF662Reference):
             raise ValueError('Specific yield must not exceed one')
         self.previous = storage_previous_heads(case=case, previous=previous, ss=self.ss, sy=self.sy)
         if np.any(case.cell_types != 0):
-            self.preconditioner_storage = self.storage(head=self.previous)[1]
+            # Only the previous tangent is required here. Evaluate the same
+            # derivative on free rows without forming a second saturation,
+            # the accumulation residual or an inactive grid of intermediates.
+            rows = np.flatnonzero(self.free)
+            h = self.previous.ravel()[rows]
+            bottom = case.bottoms.ravel()[rows]
+            thickness = case.thicknesses.ravel()[rows]
+            types = case.cell_types.ravel()[rows]
+            sat, derivative = quadratic_saturation_derivative(
+                head=h, bottom=bottom, thickness=thickness, cell_type=types)
+            yield_coefficient = np.where(types != 0, self.sy.ravel()[rows], 0.)
+            tangent = _storage_tangent(self.ss.ravel()[rows], yield_coefficient, thickness,
+                                       h, bottom, sat, derivative)
+            factor = cell_area(case.dx, case.dy, self.shape)/self.dt
+            if np.ndim(factor):
+                factor = np.broadcast_to(factor, self.shape).ravel()[rows]
+            self.preconditioner_storage = np.zeros(self.shape)
+            self.preconditioner_storage.ravel()[rows] = tangent*factor
         else:
             # Confined saturation is one with zero derivative. No need to
             # form two saturation fields and an unused accumulation rate.
@@ -69,8 +92,8 @@ class NPF662TransientReference(NPF662Reference):
         elastic = self.ss*c.thicknesses*(sat*(head-self.previous)
             +change*(self.previous-c.bottoms-.5*c.thicknesses*(sat+old)))
         gravity = yield_coefficient*c.thicknesses*change
-        tangent = self.ss*c.thicknesses*(sat+derivative*(head-c.bottoms-c.thicknesses*sat))
-        tangent += yield_coefficient*c.thicknesses*derivative
+        tangent = _storage_tangent(self.ss, yield_coefficient, c.thicknesses, head,
+                                   c.bottoms, sat, derivative)
         factor = cell_area(c.dx, c.dy, c.active.shape)/self.dt
         return np.where(self.free, (elastic+gravity)*factor, 0.), np.where(self.free, tangent*factor, 0.)
 
