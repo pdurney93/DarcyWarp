@@ -14,6 +14,7 @@ The [solver at 1c1afeb](https://github.com/pdurney93/DarcyWarp/commit/1c1afeb496
 | Rust with native checks, 4 threads | 266.33 | 264.20 | 258.58 |
 | Published Warp CPU runner with SuperLU | 1,666.74 | 1,651.47 | — |
 | Earlier Rust kernels with SuperLU | 1,481.83 | — | — |
+| Rust development kernels with iterative solves | 3,893.69 | — | — |
 
 ## Interpreting the timings
 
@@ -32,6 +33,8 @@ The four-thread replay took 266.33 s and averaged 0.99 cores. Its post-run compa
 Independent groundwater acceptance passed at every step. The maximum audited relative imbalance was 1.79e-06. The largest difference in per-reach exchange from the independent routing calculation was 9.09e-13 m³/day. The comparison to MF6 used all 8,400,924 active head values from the steady state and step five of 258 transient weeks. RMS difference was 0.3762 mm, with a maximum of 5.6590 mm and 0 wet or dry disagreements.
 
 The native and published Warp CPU trajectories differed by 0.0102 mm RMS and at most 5.378 mm across the same 259 saved states.
+
+The separate [Rust development run](https://github.com/Lincoln-Environmental/DarcyWarp/blob/hawea-mf6-adjoint/benchmark_results/hawea/results/rust_cpu/dev_comparison.json) used the Python driver with Rust kernels at `6361c08`. All 1,807 steps passed with zero sparse solves and zero retries. One top-layer cell at period 98 was dry in that run and wet in MF6. Their heads differed by 0.004 mm. All native runs agreed with MF6 on this classification.
 
 To repeat the run, follow the [Hāwea instructions](https://github.com/Lincoln-Environmental/DarcyWarp/blob/hawea-mf6-adjoint/benchmark_results/hawea/RUST.md) with this checkout on `PYTHONPATH` and its release extension installed. Set `--threads 1` or `--threads 4` and give each run a fresh output directory. All DarcyWarp runs use the MF6 steady solution as the initial Newton guess. Storage evolves from the previous DarcyWarp solution. No archived transient head enters the solve.
 
