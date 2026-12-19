@@ -39,10 +39,10 @@ def binary_digest(wheel):
     return hashlib.sha256(library.read_bytes()).hexdigest()
 
 
-def check_rust(dest, wheel=None):
+def check_rust(dest, binary_sha256):
     run, process = read(dest / "run.json"), read(dest / "rust.time.json")
     reference = read(RUST / "result.json")["solver"]
-    require(run["binary_sha256"] == binary_digest(wheel), "Rust binary changed")
+    require(run["binary_sha256"] == binary_sha256, "Rust binary changed")
     for key in ("controls", "all_heads", "all_reaches"):
         require(run[key] == reference[key], ("Rust", key))
     require(
@@ -128,7 +128,7 @@ def main():
         "Wrong column implementations",
     )
     require(before["sha256"] == after["sha256"], "Trajectory mismatch")
-    rust_s = check_rust(dest / "rust", args.wheel)
+    rust_s = check_rust(dest / "rust", binary_digest(args.wheel))
     profiles = {
         k: profile(dest / k, "rust" if k == "rust" else "warp")
         for k in ("before", "after", "rust")

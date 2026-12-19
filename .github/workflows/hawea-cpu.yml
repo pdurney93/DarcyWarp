@@ -2,6 +2,11 @@ name: Hāwea CPU comparison
 
 on:
   workflow_dispatch:
+    inputs:
+      reverse:
+        description: Run each new revision first
+        type: boolean
+        default: false
   push:
     branches: [dev]
     paths: ['.github/workflows/hawea-cpu.yml']
@@ -15,6 +20,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
+      REVERSE: ${{ inputs.reverse || contains(github.event.head_commit.message, '[reverse]') }}
       SUITE: benchmark_results/hawea_cpu/warp_cold/column_sweeps
       OMP_NUM_THREADS: '1'
       OPENBLAS_NUM_THREADS: '1'
@@ -33,6 +39,8 @@ jobs:
             /DARCY_WARP_PACKAGE/
             /benchmark_results/hawea_cpu/run_warp_v.py
             /benchmark_results/hawea_cpu/warp_cold/*.py
+            /benchmark_results/hawea_cpu/warp_cold/cpu_profile/*.py
+            /benchmark_results/hawea_cpu/warp_cold/cpu_profile/sample.c
             /benchmark_results/hawea_cpu/warp_cold/packed_cpu/verify.py
             /benchmark_results/hawea_cpu/warp_cold/column_sweeps/
             /benchmark_results/hawea_cpu/warp_cold/results/*.csv.gz
@@ -63,8 +71,29 @@ jobs:
           cpu=$(python -c 'import os; print(max(os.sched_getaffinity(0)))')
           taskset -c "$cpu" python "$here/probe.py" | tee evidence/before.json
           export WARP_CACHE_PATH="$RUNNER_TEMP/cache"
-          bash "$here/pinned.sh" --measure-pair model wheel comparison "$cpu"
+          order=--measure-pair
+          if [[ "$REVERSE" == true ]]; then order=--measure-reverse; fi
+          bash "$here/pinned.sh" "$order" model wheel comparison "$cpu"
           taskset -c "$cpu" python "$here/probe.py" | tee evidence/after.json
+      - name: Profile identical transient steps on the same vCPU
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          export WARP_CACHE_PATH="$RUNNER_TEMP/cache"
+          cpu=$(python -c 'import json; print(json.load(open("evidence/before.json"))["vcpu"])')
+          profile="$GITHUB_WORKSPACE/$SUITE/../cpu_profile"
+          gcc -O2 -std=c11 -Wall -Wextra -fPIC -shared "$profile/sample.c" -lrt -o sample.so
+          for source in current warp-before; do
+            ln -s "$GITHUB_WORKSPACE/benchmark_results" "comparison/sources/$source/benchmark_results"
+          done
+          measure_profile() {
+            PYTHONPATH="$RUNNER_TEMP/comparison/sources/$2:$RUNNER_TEMP/wheel" taskset -c "$cpu" \
+              python "$profile/profile_cpu.py" "$1" --inputs model --library "$RUNNER_TEMP/sample.so" \
+              --out "evidence/profiles/$3" --periods 20
+          }
+          measure_profile warp current after
+          measure_profile warp warp-before before
+          measure_profile rust current rust
       - name: Preserve timing traces and numerical checks
         if: always()
         uses: actions/upload-artifact@v4

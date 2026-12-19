@@ -14,7 +14,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from compare import HERE, check_rust, read, require, verify
+from compare import HERE, binary_digest, check_rust, read, require, verify
 
 AUDIT = HERE.parents[2] / "rust_cpu/hawea/audit"
 DRIVER = HERE.parents[1] / "run_warp_v.py"
@@ -196,10 +196,10 @@ def run(args, label):
             write(dest / "warp.json", read(raw / "warp.json"))
         print(label, "process finished", process, flush=True)
         if not args.pair:
-            print(label, check(dest, args.wheel), flush=True)
+            print(label, check(dest, binary_digest(args.wheel)), flush=True)
 
 
-def check(dest, wheel=None):
+def check(dest, binary_sha256):
     rust = dest.name.startswith("rust")
     proc = read(dest / ("rust.time.json" if rust else "after.time.json"))
     expected = (OLD_RUST if rust else OLD_WARP) if "before" in dest.name else CURRENT
@@ -208,7 +208,7 @@ def check(dest, wheel=None):
         "Wrong revision or failed run",
     )
     if rust:
-        driver = check_rust(dest, wheel)
+        driver = check_rust(dest, binary_sha256)
         require(read(dest / "run.json")["revision"] == expected, "Rust revision")
     else:
         warp = read(dest / "warp.json")
@@ -255,6 +255,32 @@ def check(dest, wheel=None):
     }
 
 
+def compare_blocks(root, before, after):
+    """Match six groups of 43 periods. These are observations within one run."""
+
+    def durations(label):
+        rows = verify.steps(root / label / "steps.csv.gz")
+        require(len(rows) == 1 + 6 * 301, "Unexpected number of steps")
+        totals = []
+        for i in range(6):
+            block = rows[1 + i * 301 : 1 + (i + 1) * 301]
+            require(
+                all(
+                    int(r["period"]) == 43 * i + 1 + j // 7 for j, r in enumerate(block)
+                ),
+                "Period mismatch",
+            )
+            totals.append(sum(float(r["seconds"]) for r in block))
+        return totals
+
+    a, b = durations(before), durations(after)
+    return {
+        "before_s": a,
+        "after_s": b,
+        "fraction_saved": [1 - y / x for x, y in zip(a, b, strict=True)],
+    }
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--results", type=Path, default=HERE / "pinned")
@@ -264,11 +290,35 @@ def main():
         action="store_true",
         help="One complete run of each revision per backend",
     )
+    cli.add_argument(
+        "--reverse",
+        action="store_true",
+        help="Run the new revision first for each pair",
+    )
     cli.add_argument("--cpu", type=int)
+    cli.add_argument(
+        "--build-log",
+        type=Path,
+        help="Verify a saved runner build against its sha256sum output",
+    )
     for key in ("inputs", "wheel", "sources"):
         cli.add_argument("--" + key, type=Path)
     args = cli.parse_args()
     order = tuple(k for k in ORDER if not args.pair or not k.endswith("-2"))
+    if args.reverse:
+        if not args.pair:
+            cli.error("--reverse needs --pair")
+        order = (order[1], order[0], order[3], order[2])
+    if args.build_log:
+        if args.measure or args.wheel is not None:
+            cli.error("--build-log is only for offline verification without a wheel")
+        (binary_sha256,) = (
+            line.split()[0]
+            for line in args.build_log.read_text().splitlines()
+            if "  wheel/darcywarp_rust/" in line and line.endswith(".so")
+        )
+    else:
+        binary_sha256 = binary_digest(args.wheel)
     if args.measure:
         if args.cpu is None or any(
             x is None for x in (args.inputs, args.wheel, args.sources)
@@ -283,13 +333,24 @@ def main():
         args.results.mkdir()
         for label in order:
             run(args, label)
-    data = {k: check(args.results / k, args.wheel) for k in order}
+    data = {k: check(args.results / k, binary_sha256) for k in order}
     require(len({d["cpu"] for d in data.values()}) == 1, "Changed CPU affinity")
     if args.measure:
         write(args.results / "summary.json", data)
     else:
         require(data == read(args.results / "summary.json"), "Summary mismatch")
     print(json.dumps(data, indent=2))
+    for before, after in [
+        ("rust-before-1", "rust-after-1"),
+        ("rust-before-2", "rust-after-2"),
+        ("warp-before", "warp-after"),
+    ]:
+        if before in data:
+            print(
+                before,
+                after,
+                json.dumps(compare_blocks(args.results, before, after), indent=2),
+            )
 
 
 if __name__ == "__main__":

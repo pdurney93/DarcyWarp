@@ -3,14 +3,17 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 if [[ $# -eq 0 ]]; then
-    exec python "$here/pinned.py"
+    python "$here/pinned.py"
+    exec python "$here/pinned.py" --pair --results "$here/runner" \
+        --build-log "$here/runner/environment.txt"
 fi
-if [[ $# -ne 5 || ( $1 != --measure && $1 != --measure-pair ) ]]; then
-    echo 'Usage: bash pinned.sh [--measure|--measure-pair INPUTS EXTRACTED_WHEEL NEW_DIRECTORY VCPU]' >&2
+if [[ $# -ne 5 || ( $1 != --measure && $1 != --measure-pair && $1 != --measure-reverse ) ]]; then
+    echo 'Usage: bash pinned.sh [--measure|--measure-pair|--measure-reverse INPUTS EXTRACTED_WHEEL NEW_DIRECTORY VCPU]' >&2
     exit 2
 fi
 extra=()
-if [[ $1 == --measure-pair ]]; then extra+=(--pair); fi
+if [[ $1 != --measure ]]; then extra+=(--pair); fi
+if [[ $1 == --measure-reverse ]]; then extra+=(--reverse); fi
 repo=$(git -C "$here" rev-parse --show-toplevel)
 inputs=$(realpath "$2")
 wheel=$(realpath "$3")
