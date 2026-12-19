@@ -1,8 +1,9 @@
 # Hāwea on the packed Warp CPU V-cycle
 
-The [cold-start comparison](warp_cold/REPRODUCE.md) uses the initial heads
-from `model.dw`. It measures the original solver, conditional FGMRES replay
-with fewer V-cycle operations, and reuse of the signed Jacobian slopes.
+The [cold-start comparison](warp_cold/README.md) reduced Warp CPU time
+from **1,041.06 to 635.08 seconds** for 1,807 steps starting from the
+initial heads in `model.dw`. [Read the stored results](warp_cold/REPRODUCE.md)
+to inspect any step or check the MODFLOW comparison without running the solvers.
 The current runner also accepts `--device cuda:0 --profile packed` for GPU tests.
 
 ## Historical measurements

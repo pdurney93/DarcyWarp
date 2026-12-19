@@ -1,5 +1,46 @@
 # Repeating the cold-start Warp tests
 
+## Read the saved results
+
+Run `bash benchmark_results/hawea_cpu/warp_cold/run.sh` without arguments
+to verify all four saved trajectories and recompute their errors against
+the saved MODFLOW observations. This uses Python 3.12, NumPy and the standard
+library. It does not load Warp, require the original inputs or solve any
+equations. To inspect one saved period and step from the repository root,
+use the following code.
+
+```python
+import numpy as np
+from benchmark_results.hawea_cpu.warp_cold.archive import load_step
+
+active, heads, exchange = load_step(47, 6, run="after")
+grid = np.full(active.shape, np.nan)
+grid[active] = heads
+_, model_head, model_rate = load_step(47, 4)
+_, mf6_head, mf6_rate = load_step(47, 4, run="mf6")
+print(np.max(abs(model_head - mf6_head)), np.max(abs(model_rate - mf6_rate)))
+```
+
+A request for an unsaved MODFLOW time raises an error. Its 259 head
+vectors and 259 sets of reach rates use the original output times.
+The Warp trajectories also include all intermediate timesteps.
+
+The four run names are listed below. The [archive](results/states/index.json)
+stores chunks of up to 96 consecutive steps. The first row holds the raw
+FP64 bits, followed by reversible unsigned differences. The encoder groups
+bytes by significance before compression. Identical trajectories share
+one copy. Any differences in another trajectory are saved as exact bit
+patterns at their flat indices. The decoder checks the chunk hashes. Full
+verification also checks independent SHA-256 digests for both output fields
+in each run.
+
+To extract the original comparison inputs use `python
+benchmark_results/hawea_cpu/warp_cold/archive.py --restore EMPTY_DIR`.
+Extract to a single filesystem that supports hard links. Shared states
+are linked, so treat the extracted arrays as read-only.
+
+## Recheck against an existing MODFLOW simulation
+
 Use a Linux checkout of [pdurney93/DarcyWarp](https://github.com/pdurney93/DarcyWarp)
 with the three Git commits below. Use a fresh Python 3.12 environment with
 the [audit dependencies](../../rust_cpu/hawea/audit/REPRODUCE.md). The tests
@@ -16,8 +57,19 @@ directory from the [independent audit](../../rust_cpu/hawea/audit/README.md).
 The script checks the prepared input SHA-256, all 1,807 budget times,
 the 259 saved head times and the 419 reach IDs at every saved time.
 
-From the repository root, with MODFLOW 6.6.2 on PATH, set up fresh outputs
-and run one job at a time. Allow several GB of scratch storage.
+With `INPUTS` pointing to the prepared model directory and `MODEL` to
+an existing MODFLOW output directory, recheck the saved results from
+the repository root without running either solver.
+
+```bash
+B="$PWD/benchmark_results/hawea_cpu"
+bash "$B/warp_cold/run.sh" --compare "$(mktemp -d)" "$INPUTS" "$MODEL"
+```
+
+## Measure a new run only when needed
+
+For fresh timing with MODFLOW 6.6.2 on PATH, set up fresh outputs and
+run one job at a time. Allow several GB of scratch storage.
 
 ```bash
 set -euo pipefail
@@ -26,10 +78,10 @@ work=$(mktemp -d)
 python -m zipfile -e "$INPUTS/hawea-mf6.zip" "$work"
 (cd "$work/model" && mf6 > ../mf6.log)
 grep "Normal termination" "$work/mf6.log"
-bash "$B/warp_cold/run.sh" "$work/jobs" "$INPUTS" "$work/model"
+bash "$B/warp_cold/run.sh" --measure "$work/jobs" "$INPUTS" "$work/model"
 ```
 
-[run.sh](run.sh) creates detached worktrees for the solver code. It runs
+The explicit `--measure` option in [run.sh](run.sh) creates detached worktrees for the solver code. It runs
 the same [cold driver](../run_warp_v.py) against each checkout with
 `PYTHONPATH` selecting the implementation. The compared runs are in this
 order.

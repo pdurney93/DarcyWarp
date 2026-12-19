@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+
 from benchmark_results.rust_cpu.hawea.audit.verify import (
     file_hash,
     mf6_observations,
@@ -40,6 +41,7 @@ def load_run(root, name, model, schedule, out):
         log.inner_forcing, np.where(log.period == 0, 1.0e-5, 1.0e-8)
     )
     require((log.sparse_solves == 0).all() and (log.fgmres > 0).all(), name)
+    require(log.head_residual_m.between(0, 1.e-6).all(), "head residual")
     np.testing.assert_array_equal(log.fgmres, log.mg_applications)
     require(
         np.isfinite(log[["physical", "net_exchange", "head_residual_m"]]).all().all(),
@@ -158,6 +160,18 @@ def verify(root, inputs, mf6, out):
     heads, gains, _, _, indices = mf6_observations(model, schedule, mf6)
     convertible = model.cell_type[model.active] != 0
     bottom = model.interfaces[1:][model.active]
+    # Keep every actual MODFLOW observation alongside the Warp trajectories.
+    # The offline reader needs neither a model reader nor a MODFLOW binary.
+    for start in range(0, len(heads), 65):
+        sl = slice(start, start + 65)
+        np.savez_compressed(
+            out / f"mf6_{start:03}.npz",
+            heads=heads[sl],
+            rates=gains[sl],
+            bottom=bottom,
+            convertible=convertible,
+            keys=schedule.iloc[indices[sl]][["period", "step"]].to_numpy(),
+        )
     results, steps = {}, {}
     end = 0.0
     for name in RUNS:
