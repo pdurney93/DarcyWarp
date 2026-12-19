@@ -3,6 +3,10 @@ name: Hāwea CPU comparison
 on:
   workflow_dispatch:
     inputs:
+      profiles_only:
+        description: Collect profiles without repeating full runs
+        type: boolean
+        default: false
       reverse:
         description: Run each new revision first
         type: boolean
@@ -20,6 +24,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
+      PROFILES_ONLY: ${{ inputs.profiles_only || contains(github.event.head_commit.message, '[profiles-only]') }}
       REVERSE: ${{ inputs.reverse || contains(github.event.head_commit.message, '[reverse]') }}
       SUITE: benchmark_results/hawea_cpu/warp_cold/column_sweeps
       OMP_NUM_THREADS: '1'
@@ -63,7 +68,7 @@ jobs:
           (cd "$GITHUB_WORKSPACE/rust/dw-python" && maturin build --release --locked --out "$RUNNER_TEMP/wheel")
           python -m zipfile -e wheel/*.whl wheel
           (uname -srmo; python -V; rustc -V; lscpu; python -m pip freeze; sha256sum wheel/darcywarp_rust/*.so) > evidence/environment.txt
-      - name: Check runner and execute four complete cold runs in sequence
+      - name: Check runner and prepare the selected cold comparison
         run: |
           set -euo pipefail
           here="$GITHUB_WORKSPACE/$SUITE"
@@ -71,6 +76,11 @@ jobs:
           cpu=$(python -c 'import os; print(max(os.sched_getaffinity(0)))')
           taskset -c "$cpu" python "$here/probe.py" | tee evidence/before.json
           export WARP_CACHE_PATH="$RUNNER_TEMP/cache"
+          if [[ "$PROFILES_ONLY" == true ]]; then
+            mkdir comparison
+            bash "$here/sources.sh" "$RUNNER_TEMP/comparison"
+            exit 0
+          fi
           order=--measure-pair
           if [[ "$REVERSE" == true ]]; then order=--measure-reverse; fi
           bash "$here/pinned.sh" "$order" model wheel comparison "$cpu"
@@ -87,13 +97,18 @@ jobs:
             ln -s "$GITHUB_WORKSPACE/benchmark_results" "comparison/sources/$source/benchmark_results"
           done
           measure_profile() {
-            PYTHONPATH="$RUNNER_TEMP/comparison/sources/$2:$RUNNER_TEMP/wheel" taskset -c "$cpu" \
+            local source="$RUNNER_TEMP/comparison/sources/$2"
+            if [[ "$1" == rust ]]; then source="$source:$RUNNER_TEMP/wheel"; fi
+            PYTHONPATH="$source" taskset -c "$cpu" \
               python "$profile/profile_cpu.py" "$1" --inputs model --library "$RUNNER_TEMP/sample.so" \
               --out "evidence/profiles/$3" --periods 20
           }
           measure_profile warp current after
           measure_profile warp warp-before before
           measure_profile rust current rust
+          if [[ "$PROFILES_ONLY" == true ]]; then
+            taskset -c "$cpu" python "$GITHUB_WORKSPACE/$SUITE/probe.py" | tee evidence/after.json
+          fi
       - name: Preserve timing traces and numerical checks
         if: always()
         uses: actions/upload-artifact@v4

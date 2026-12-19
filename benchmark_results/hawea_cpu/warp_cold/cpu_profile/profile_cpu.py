@@ -11,6 +11,8 @@ from contextlib import ExitStack
 from pathlib import Path
 
 import numpy as np
+from native_samples import Profile
+
 from benchmark_results.hawea_cpu.run_warp_v import WarpDarcySolver3D, iterative_only
 from DARCY_WARP_PACKAGE import create_solver
 from DARCY_WARP_PACKAGE.mf6_import import _update_forcing
@@ -18,8 +20,6 @@ from DARCY_WARP_PACKAGE.mf6_setup import PreparedSetup
 from DARCY_WARP_PACKAGE.solvers import npf662_fgmres as fg
 from DARCY_WARP_PACKAGE.solvers import npf662_newton as newton
 from DARCY_WARP_PACKAGE.solvers import npf662_packed as packed
-
-from native_samples import Profile
 
 ROOT = Path(newton.__file__).resolve().parents[2] / "benchmark_results"
 RUST = ROOT / "rust_cpu/hawea/defaults/dev_defaults_cold_0"
@@ -75,6 +75,7 @@ def configure(stack, profile, engine, params, record):
         ]:
             profile.time_method(stack, newton.NPF662Workspace, name, phase)
         record["warp_version"] = wp.__version__
+        record["preparation"] = os.environ["DARCYWARP_PREP"]
     return solver
 
 
@@ -82,6 +83,10 @@ def run(args):
     if not __debug__:
         raise RuntimeError("Enable Python assertions for measurement")
     engine = args.engine
+    if engine == "warp":
+        # Keep the same host preparation as the full Warp runs, even when
+        # the native comparison wheel is importable in this environment.
+        os.environ["DARCYWARP_PREP"] = "numpy"
     if os.environ.get("DARCYWARP_CPU_BACKEND", "warp") != "warp":
         raise ValueError("Unset DARCYWARP_CPU_BACKEND")
     path = (args.inputs / "model.dw").resolve()
@@ -208,7 +213,9 @@ def run(args):
                         info[field],
                         ref[key],
                     )
-                assert d["relative_cell_imbalance"] == float(ref["relative_imbalance"])
+                assert d["relative_cell_imbalance"] == float(ref["relative_imbalance"]), (
+                    p, s, d["relative_cell_imbalance"], ref["relative_imbalance"]
+                )
                 assert d["relative_cell_imbalance"] <= 2.0e-6
                 heads.update(head[m.active].tobytes())
                 flow.update(np.ascontiguousarray(q).tobytes())
