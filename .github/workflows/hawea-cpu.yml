@@ -62,7 +62,17 @@ jobs:
           mkdir model evidence wheel
           curl -fsSL --retry 3 https://raw.githubusercontent.com/Lincoln-Environmental/DarcyWarp/639612f36ab5563115b44ffe8dd2a4f24360a875/benchmark_results/hawea/model.dw -o model/model.dw
           echo '3f0cb887954db9fb0db93f15d4919f05b473d8e4ef0e81123028abd412adba2e  model/model.dw' | sha256sum -c
-          python -m pip install 'maturin>=1.8,<2' warp-lang==1.17.0 numpy==2.3.5 scipy==1.17.0 pandas==2.2.3 nvtx matplotlib flopy
+          python -m pip install 'maturin>=1.8,<2' warp-lang==1.17.0 numpy==2.3.5 scipy==1.17.0 pandas==2.2.3 nvtx matplotlib flopy threadpoolctl
+          # The exact FP64 reference is sensitive to the dynamically selected
+          # OpenBLAS kernel even with one thread. Preserve the actual selection.
+          python - <<'PYTHON' | tee evidence/blas.json
+          import json
+          import numpy
+          import scipy.linalg
+          from threadpoolctl import threadpool_info
+          fields = ("internal_api", "prefix", "version", "num_threads", "architecture")
+          print(json.dumps([{k: info.get(k) for k in fields} for info in threadpool_info()], indent=2))
+          PYTHON
           git -C "$GITHUB_WORKSPACE" diff --exit-code 54d3866 e0e1bd1 -- rust DARCY_WARP_PACKAGE/solvers/rust_cpu.py
           git -C "$GITHUB_WORKSPACE" diff --exit-code e0e1bd1 HEAD -- rust
           (cd "$GITHUB_WORKSPACE/rust/dw-python" && maturin build --release --locked --out "$RUNNER_TEMP/wheel")
