@@ -4,8 +4,9 @@ use crate::{
     routing::{Network, Route},
     Result,
 };
+use rayon::prelude::*;
 use std::collections::HashMap;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 
 pub type Field = Vec<f64>;
 
@@ -144,29 +145,43 @@ impl Default for Controls {
         }
     }
 }
-#[derive(Clone)]
+// The grid has at most i32::MAX cells. Keep endpoint IDs compact and
+// share immutable connectivity even across conductivity replacements.
+#[derive(Clone, Copy)]
+pub(crate) struct Link {
+    cells: [u32; 2],
+    axis: u8,
+    long: bool,
+    barrier: u32,
+}
+impl Link {
+    #[inline]
+    pub fn indices(&self) -> (usize, usize, usize) {
+        (
+            self.cells[0] as usize,
+            self.cells[1] as usize,
+            self.axis as usize,
+        )
+    }
+    #[inline]
+    pub fn wall(&self) -> Option<usize> {
+        (self.barrier != u32::MAX).then_some(self.barrier as usize)
+    }
+}
+
+#[derive(Clone, Copy, Default)]
 pub(crate) struct Face {
-    pub i: usize,
-    pub j: usize,
-    pub d: usize,
-    pub long: bool,
     pub c: f64,
     pub dk: [f64; 2],
-    pub wall: Option<(usize, f64)>,
-}
-impl Face {
-    fn conductivity(&mut self, c: f64, dk: [f64; 2], dw: f64) {
-        self.c = c;
-        self.dk = dk;
-        if let Some(w) = &mut self.wall {
-            w.1 = dw;
-        }
-    }
+    pub dw: f64,
 }
 pub struct Model {
     pub(crate) grid: Arc<Grid>,
     pub(crate) ids: Arc<Vec<usize>>,
     pub(crate) slots: Arc<Vec<usize>>,
+    pub(crate) links: Arc<Vec<Link>>,
+    has_long: bool,
+    incidence: Arc<OnceLock<Vec<Incident>>>,
     pub(crate) faces: Arc<Vec<Face>>,
     pub(crate) height: Arc<Field>,
     pub(crate) area: Arc<Field>,
@@ -189,6 +204,39 @@ struct LinearFace {
     slope: [f64; 2],
 }
 
+// A gather avoids racing the two scatter writes per face. The physical
+// grid enumerates incoming faces from above, north and west, followed
+// by outgoing east, south and below. Preserve that exact order for both
+// Jacobian actions, even across pass-through layers and fixed heads.
+struct Incident {
+    incoming: [u32; 3],
+    outgoing: [u32; 3],
+}
+impl Incident {
+    fn action(&self, faces: &[LinearFace], x: &[f64], v: f64, mut y: f64, transpose: bool) -> f64 {
+        for &e in &self.incoming {
+            if let Some(f) = faces.get(e as usize) {
+                let u = x.get(f.rows[0] as usize).copied().unwrap_or_default();
+                if transpose {
+                    y += f.slope[1] * (u - v);
+                } else {
+                    y -= f.slope[0] * u + f.slope[1] * v;
+                }
+            }
+        }
+        for &e in &self.outgoing {
+            if let Some(f) = faces.get(e as usize) {
+                let u = x.get(f.rows[1] as usize).copied().unwrap_or_default();
+                if transpose {
+                    y += f.slope[0] * (v - u);
+                } else {
+                    y += f.slope[0] * v + f.slope[1] * u;
+                }
+            }
+        }
+        y
+    }
+}
 pub struct State {
     pub head: Field,
     pub residual: Field,
@@ -287,7 +335,8 @@ impl Model {
         let mut area = vec![0.; n];
         let mut receivers = vec![n; nx * ny];
         let dimensions = grid.shape.iter().filter(|&&v| v > 1).count();
-        let mut faces = Vec::with_capacity(active * dimensions);
+        let mut links = Vec::with_capacity(active * dimensions);
+        let mut has_long = false;
         for i in 0..n {
             ensure!((-1..=2).contains(&grid.status[i]), "invalid status");
             if grid.status[i] <= 0 {
@@ -317,14 +366,13 @@ impl Model {
                     }
                 }
                 if j < n && grid.status[j] > 0 {
-                    faces.push(Face {
-                        i,
-                        j,
-                        d,
-                        long: j != i + stride,
-                        c: 0.,
-                        dk: [0.; 2],
-                        wall: None,
+                    let long = j != i + stride;
+                    has_long |= long;
+                    links.push(Link {
+                        cells: [i as u32, j as u32],
+                        axis: d as u8,
+                        long,
+                        barrier: u32::MAX,
                     });
                 }
             }
@@ -333,13 +381,17 @@ impl Model {
             let mut map = HashMap::new();
             for (id, &(i, j, a)) in grid.barriers.iter().enumerate() {
                 ensure!(
-                    a.is_finite() && a != 0. && map.insert((i.min(j), j.max(i)), id).is_none(),
+                    a.is_finite()
+                        && a != 0.
+                        && id < u32::MAX as usize
+                        && map.insert((i.min(j), j.max(i)), id as u32).is_none(),
                     "invalid barrier"
                 );
             }
-            for f in &mut faces {
-                if f.d < 2 {
-                    f.wall = map.remove(&(f.i, f.j)).map(|id| (id, 0.));
+            for link in &mut links {
+                let (i, j, d) = link.indices();
+                if d < 2 {
+                    link.barrier = map.remove(&(i, j)).unwrap_or(u32::MAX);
                 }
             }
             ensure!(map.is_empty(), "HFB requires active horizontal neighbours");
@@ -354,7 +406,10 @@ impl Model {
             grid: Arc::new(grid),
             ids: Arc::new(ids),
             slots: Arc::new(slots),
-            faces: Arc::new(faces),
+            links: Arc::new(links),
+            has_long,
+            incidence: Arc::default(),
+            faces: Arc::default(),
             height: Arc::new(height),
             area: Arc::new(area),
             receivers: Arc::new(receivers),
@@ -395,13 +450,11 @@ impl Model {
             "invalid conductivity"
         );
         let [_, ny, nx] = self.grid.shape;
-        // Initial construction has no prior state to preserve. Only warm
-        // replacements need a staging buffer for transactional validation.
-        let first = self.k.is_empty();
-        let mut values = Vec::with_capacity(if first { 0 } else { self.faces.len() });
-        let faces = Arc::make_mut(&mut self.faces);
-        for f in faces.iter_mut() {
-            let (i, j, d) = (f.i, f.j, f.d);
+        // Build a replacement in one pass. A failed update cannot change
+        // the prior operator, accepted state, or a shared replay workspace.
+        let mut faces = vec![Face::default(); self.links.len()];
+        let build = |(link, f): (&Link, &mut Face)| -> Result<()> {
+            let (i, j, d) = link.indices();
             let half = |p: usize| {
                 half_resistance(
                     d,
@@ -420,7 +473,7 @@ impl Model {
             let mut r = a + b;
             let mut m = 1.;
             let mut dw = 0.;
-            if let Some((id, _)) = f.wall {
+            if let Some(id) = link.wall() {
                 let v = self.grid.barriers[id].2;
                 if v > 0. {
                     let w = 2. / (v * (self.height[i] + self.height[j]));
@@ -439,15 +492,22 @@ impl Model {
                 dk.iter().all(|v| v.is_finite()) && dw.is_finite(),
                 "invalid face derivative"
             );
-            if first {
-                f.conductivity(c, dk, dw);
-            } else {
-                values.push((c, dk, dw));
-            }
+            *f = Face { c, dk, dw };
+            Ok(())
+        };
+        if faces.len() >= 65536 && self.pool.current_num_threads() > 1 {
+            self.pool.install(|| {
+                self.links
+                    .par_iter()
+                    .zip(&mut faces)
+                    .with_min_len(8192)
+                    .try_for_each(build)
+            })?;
+        } else {
+            self.links.iter().zip(&mut faces).try_for_each(build)?;
         }
-        for (f, (c, dk, dw)) in faces.iter_mut().zip(values) {
-            f.conductivity(c, dk, dw);
-        }
+        self.faces = Arc::new(faces);
+        self.mg.invalidate();
         self.k = Arc::new(k);
         self.accepted = None;
         self.step = None;
@@ -651,14 +711,14 @@ impl Model {
                 scale[i] += r.dgain[0];
             }
         }
-        for (e, f) in self.faces.iter().enumerate() {
-            let (i, j) = (f.i, f.j);
+        for (e, (link, f)) in self.links.iter().zip(self.faces.iter()).enumerate() {
+            let (i, j, axis) = link.indices();
             let diff = a.head[i] - a.head[j];
             let c = if pcg {
                 f.c
             } else {
-                let left = diff > 0. || (diff == 0. && f.d == 1);
-                let (v, d) = if f.d == 2 || !convertible {
+                let left = diff > 0. || (diff == 0. && axis == 1);
+                let (v, d) = if axis == 2 || !convertible {
                     (1., 0.)
                 } else {
                     a.sat[if left { i } else { j }]
@@ -705,15 +765,28 @@ impl Model {
         Ok(a)
     }
     fn prepare(&mut self, a: &State, check: bool) -> Result<()> {
-        let n = self.rows();
         let mut anchors: Field = self.ids.iter().map(|&i| a.diag[i].max(0.)).collect();
         for r in &a.route.reaches {
             if let Some(i) = r.cell {
                 anchors[self.slots[i]] += r.dgain[0].max(0.);
             }
         }
-        self.mg.clear(&anchors);
-        let mut labels: Vec<usize> = if check { (0..n).collect() } else { vec![] };
+        // Actual wet connectivity must still be checked independently of
+        // the cached saturated preconditioner. Positive storage or GHB in
+        // every row already grounds every possible component.
+        if check && anchors.iter().any(|&v| v <= 0.) {
+            self.check_grounding(a, &anchors)?;
+        }
+        let edges = self.links.iter().zip(self.faces.iter()).map(|(link, f)| {
+            let (i, j, d) = link.indices();
+            (self.slots[i], self.slots[j], d, f.c, link.long)
+        });
+        self.mg.prepare(anchors, edges)
+    }
+    fn check_grounding(&self, a: &State, anchors: &[f64]) -> Result<()> {
+        let n = self.rows();
+        let mut labels: Vec<usize> = (0..n).collect();
+        let mut grounded: Vec<bool> = anchors.iter().map(|&v| v > 0.).collect();
         fn root(p: &mut [usize], mut i: usize) -> usize {
             while i != p[i] {
                 p[i] = p[p[i]];
@@ -721,35 +794,32 @@ impl Model {
             }
             i
         }
-        for (e, f) in self.faces.iter().enumerate() {
-            let (i, j) = (self.slots[f.i], self.slots[f.j]);
-            self.mg.edge(i, j, f.d, f.c, f.long);
+        for (e, (link, f)) in self.links.iter().zip(self.faces.iter()).enumerate() {
+            let [i, j] = link.cells.map(|p| self.slots[p as usize]);
             let [l, r] = a.face_slope(e, f.c);
-            if check && l.min(-r) > 0. {
+            if l.min(-r) > 0. {
                 if i < n && j < n {
                     let l = root(&mut labels, i);
                     let r = root(&mut labels, j);
                     labels[l] = r;
                 } else if i.min(j) < n {
-                    anchors[i.min(j)] += f.c;
+                    grounded[i.min(j)] = true;
                 }
             }
         }
-        if check {
-            let mut ok = vec![false; n];
-            for (i, &v) in anchors.iter().enumerate() {
-                if v > 0. {
-                    ok[root(&mut labels, i)] = true;
-                }
-            }
-            for i in 0..n {
-                ensure!(
-                    ok[root(&mut labels, i)],
-                    "ungrounded or dry singular component"
-                );
+        let mut ok = vec![false; n];
+        for (i, &v) in grounded.iter().enumerate() {
+            if v {
+                ok[root(&mut labels, i)] = true;
             }
         }
-        self.mg.finish()
+        for i in 0..n {
+            ensure!(
+                ok[root(&mut labels, i)],
+                "ungrounded or dry singular component"
+            );
+        }
+        Ok(())
     }
     pub(crate) fn linear(
         &mut self,
@@ -759,14 +829,55 @@ impl Model {
         tol: f64,
     ) -> Result<Solution> {
         let opts = self.opts;
-        let mg = &mut self.mg;
         if self.symmetric {
-            return self.pool.install(|| mg.pcg(b, tol, opts.max_linear));
+            return self.pool.install(|| self.mg.pcg(b, tol, opts.max_linear));
         }
+        // Allocate a row index only when it can be used by a threaded
+        // nonsymmetric solve. The immutable topology is shared by replays.
+        let incidence = (self.ids.len() >= 65536
+            && self.pool.current_num_threads() > 1
+            && self.links.len() <= u32::MAX as usize)
+            .then(|| {
+                self.incidence.get_or_init(|| {
+                    let mut rows: Vec<_> = (0..self.ids.len())
+                        .map(|_| Incident {
+                            incoming: [u32::MAX; 3],
+                            outgoing: [u32::MAX; 3],
+                        })
+                        .collect();
+                    for (e, link) in self.links.iter().enumerate() {
+                        let (i, j, d) = link.indices();
+                        if let Some(r) = rows.get_mut(self.slots[i]) {
+                            r.outgoing[d] = e as u32;
+                        }
+                        if let Some(r) = rows.get_mut(self.slots[j]) {
+                            r.incoming[2 - d] = e as u32;
+                        }
+                    }
+                    rows
+                })
+            });
+        let mg = &mut self.mg;
         let (ids, slots) = (&self.ids, &self.slots);
         debug_assert_eq!(a.linear_faces.len(), self.faces.len());
         self.pool.install(|| {
             fgmres(mg, b, tol, opts.max_linear, opts.restart, |x, y| {
+                if let Some(rows) = incidence {
+                    y.par_iter_mut()
+                        .enumerate()
+                        .with_min_len(4096)
+                        .for_each(|(p, out)| {
+                            *out = rows[p].action(
+                                &a.linear_faces,
+                                x,
+                                x[p],
+                                a.diag[ids[p]] * x[p],
+                                transpose,
+                            );
+                        });
+                    a.route.action(slots, x, y, transpose);
+                    return;
+                }
                 for (p, &i) in ids.iter().enumerate() {
                     y[p] = a.diag[i] * x[p];
                 }
@@ -894,7 +1005,7 @@ impl Model {
         self.opts = opts;
         self.symmetric = !opts.force_gmres
             && !s.convertible.contains(&1)
-            && !self.faces.iter().any(|f| f.long)
+            && !self.has_long
             && s.streams.reaches.is_empty()
             && s.stresses.is_empty();
         match self.trial(&s) {
@@ -916,7 +1027,7 @@ impl Model {
         }
     }
     pub fn faces(&self) -> impl Iterator<Item = (usize, usize, usize)> + '_ {
-        self.faces.iter().map(|f| (f.i, f.j, f.d))
+        self.links.iter().map(Link::indices)
     }
 }
 
@@ -1016,11 +1127,14 @@ impl Model {
     /// New workspace for replay. Forward receipts and solver state stay intact.
     pub fn workspace(&self) -> Result<Self> {
         // Immutable geometry, K and accepted steps can be shared. Conductivity
-        // updates detach faces before writing. Krylov scratch is per workspace.
+        // updates replace only face coefficients. Krylov scratch is per workspace.
         Ok(Self {
             grid: Arc::clone(&self.grid),
             ids: Arc::clone(&self.ids),
             slots: Arc::clone(&self.slots),
+            links: Arc::clone(&self.links),
+            has_long: self.has_long,
+            incidence: Arc::clone(&self.incidence),
             faces: Arc::clone(&self.faces),
             height: Arc::clone(&self.height),
             area: Arc::clone(&self.area),

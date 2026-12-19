@@ -34,13 +34,12 @@ const INPUTS: &[&str] = &[
     "sfr",
 ];
 const OUTPUTS: &[&str] = &["head", "flux", "ghb", "stress", "sfr"];
-fn partial(g: &Model, a: &State, e: usize) -> f64 {
-    let f = &g.faces[e];
-    let dh = a.head[f.i] - a.head[f.j];
-    if f.d == 2 || a.sat.is_empty() {
+fn partial(a: &State, i: usize, j: usize, axis: usize) -> f64 {
+    let dh = a.head[i] - a.head[j];
+    if axis == 2 || a.sat.is_empty() {
         dh
     } else {
-        dh * a.sat[if dh > 0. { f.i } else { f.j }].0
+        dh * a.sat[if dh > 0. { i } else { j }].0
     }
 }
 
@@ -167,11 +166,12 @@ impl Model {
                 }
             }
             if let Some(weights) = flux {
-                for (e, f) in self.faces.iter().enumerate() {
+                for (e, (link, f)) in self.links.iter().zip(self.faces.iter()).enumerate() {
+                    let (i, j, axis) = link.indices();
                     let [l, r] = a.face_slope(e, f.c);
-                    let w = weights[3 * f.i + f.d];
-                    b[f.i] += w * l;
-                    b[f.j] += w * r;
+                    let w = weights[3 * i + axis];
+                    b[i] += w * l;
+                    b[j] += w * r;
                 }
             }
         } else {
@@ -192,15 +192,15 @@ impl Model {
             // Save the direct contribution in its output slot only if requested.
             let mut direct = out.get_mut("flux");
             if fixed.is_some() || k.is_some() || wall.is_some() {
-                for (e, f) in self.faces.iter().enumerate() {
-                    let (i, j) = (f.i, f.j);
+                for (e, (link, f)) in self.links.iter().zip(self.faces.iter()).enumerate() {
+                    let (i, j, axis) = link.indices();
                     let [l, r] = a.face_slope(e, f.c);
-                    let dc = f.dk[0] * val(k, 3 * i + f.d)
-                        + f.dk[1] * val(k, 3 * j + f.d)
-                        + f.wall.map_or(0., |(p, v)| v * val(wall, p));
-                    let part = dc * partial(self, a, e);
+                    let dc = f.dk[0] * val(k, 3 * i + axis)
+                        + f.dk[1] * val(k, 3 * j + axis)
+                        + link.wall().map_or(0., |p| f.dw * val(wall, p));
+                    let part = dc * partial(a, i, j, axis);
                     if let Some(x) = &mut direct {
-                        x[3 * i + f.d] = part;
+                        x[3 * i + axis] = part;
                     }
                     let q = part + l * h[i] + r * h[j];
                     b[i] -= q;
@@ -270,14 +270,14 @@ impl Model {
                 }
             }
             if k.is_some() || fixed.is_some() || wall.is_some() {
-                for (e, f) in self.faces.iter().enumerate() {
-                    let (i, j) = (f.i, f.j);
-                    let w = val(flux, 3 * i + f.d) - h[i] + h[j];
-                    let q = w * partial(self, a, e);
-                    add(&mut k, 3 * i + f.d, q * f.dk[0]);
-                    add(&mut k, 3 * j + f.d, q * f.dk[1]);
-                    if let Some((p, v)) = f.wall {
-                        add(&mut wall, p, q * v);
+                for (e, (link, f)) in self.links.iter().zip(self.faces.iter()).enumerate() {
+                    let (i, j, axis) = link.indices();
+                    let w = val(flux, 3 * i + axis) - h[i] + h[j];
+                    let q = w * partial(a, i, j, axis);
+                    add(&mut k, 3 * i + axis, q * f.dk[0]);
+                    add(&mut k, 3 * j + axis, q * f.dk[1]);
+                    if let Some(p) = link.wall() {
+                        add(&mut wall, p, q * f.dw);
                     }
                     if let Some(x) = &mut fixed {
                         let [l, r] = a.face_slope(e, f.c);
@@ -301,10 +301,11 @@ impl Model {
                 }
             }
             if let Some(x) = out.get_mut("flux") {
-                for (e, f) in self.faces.iter().enumerate() {
+                for (e, (link, f)) in self.links.iter().zip(self.faces.iter()).enumerate() {
+                    let (i, j, axis) = link.indices();
                     let [l, r] = a.face_slope(e, f.c);
-                    let pos = 3 * f.i + f.d;
-                    x[pos] = x[pos] + l * h[f.i] + r * h[f.j];
+                    let pos = 3 * i + axis;
+                    x[pos] = x[pos] + l * h[i] + r * h[j];
                 }
             }
         }

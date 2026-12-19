@@ -5,43 +5,81 @@ use crate::Result;
 use rayon::prelude::*;
 const BLOCK: usize = 32768;
 
+fn dot_part(a: &[f64], b: &[f64]) -> f64 {
+    let mut t = [0.; 4];
+    for (x, y) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0.iter()) {
+        for j in 0..4 {
+            t[j] += x[j] * y[j];
+        }
+    }
+    let i = a.len() / 4 * 4;
+    t.iter().sum::<f64>() + a[i..].iter().zip(&b[i..]).map(|(x, y)| x * y).sum::<f64>()
+}
 pub(crate) fn dot(a: &[f64], b: &[f64]) -> f64 {
     // Fixed blocks and a fixed reduction order across thread counts.
-    fn part(a: &[f64], b: &[f64]) -> f64 {
-        let mut t = [0.; 4];
-        for (x, y) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0.iter()) {
-            for j in 0..4 {
-                t[j] += x[j] * y[j];
-            }
-        }
-        let i = a.len() / 4 * 4;
-        t.iter().sum::<f64>() + a[i..].iter().zip(&b[i..]).map(|(x, y)| x * y).sum::<f64>()
-    }
     if a.len() >= BLOCK * 2 && rayon::current_num_threads() > 1 {
         a.par_chunks(BLOCK)
             .zip(b.par_chunks(BLOCK))
-            .map(|(x, y)| part(x, y))
+            .map(|(x, y)| dot_part(x, y))
             .collect::<Vec<_>>()
             .into_iter()
             .sum()
     } else {
         a.chunks(BLOCK)
             .zip(b.chunks(BLOCK))
-            .map(|(x, y)| part(x, y))
+            .map(|(x, y)| dot_part(x, y))
             .sum()
     }
 }
-fn norm(x: &[f64]) -> f64 {
-    dot(x, x).sqrt()
+// Modified Gram-Schmidt needs the updated residual before the next dot.
+// Fuse them while retaining the same four lanes, tail and block order as
+// dot(). The last projection computes the squared norm instead.
+fn project(r: &mut [f64], alpha: f64, basis: &[f64], next: Option<&[f64]>) -> f64 {
+    let part = |(block, values): (usize, &mut [f64])| {
+        let start = block * BLOCK;
+        let end = start + values.len();
+        let v = &basis[start..end];
+        let Some(next) = next else {
+            for (x, &b) in values.iter_mut().zip(v) {
+                *x -= alpha * b;
+            }
+            return dot_part(values, values);
+        };
+        let (x, xt) = values.as_chunks_mut::<4>();
+        let (y, yt) = v.as_chunks::<4>();
+        let (z, zt) = next[start..end].as_chunks::<4>();
+        let mut sum = [0.; 4];
+        for ((x, y), z) in x.iter_mut().zip(y).zip(z) {
+            for j in 0..4 {
+                x[j] -= alpha * y[j];
+                sum[j] += z[j] * x[j];
+            }
+        }
+        let tail = xt
+            .iter_mut()
+            .zip(yt)
+            .zip(zt)
+            .map(|((x, y), z)| {
+                *x -= alpha * y;
+                z * *x
+            })
+            .sum::<f64>();
+        sum.iter().sum::<f64>() + tail
+    };
+    if r.len() >= 2 * BLOCK && rayon::current_num_threads() > 1 {
+        r.par_chunks_mut(BLOCK)
+            .enumerate()
+            .map(part)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .sum()
+    } else {
+        r.chunks_mut(BLOCK).enumerate().map(part).sum()
+    }
 }
 
-#[derive(Default, Clone)]
-struct Row {
-    nb: [u32; 6],
-    w: [f64; 6],
-    anchor: f64,
-    diag: f64,
-    inv: f64,
+fn norm(x: &[f64]) -> f64 {
+    dot(x, x).sqrt()
 }
 
 // Split the bipartite grid by colour once. A horizontal-only row occupies
@@ -54,15 +92,52 @@ struct Stencil<const D: usize> {
     inv: f64,
 }
 impl<const D: usize> Stencil<D> {
-    fn pack(r: &Row, base: usize) -> Self {
-        let dir = |j: usize| if j < D / 2 { j } else { j + 3 - D / 2 };
-        Self {
-            nb: std::array::from_fn(|j| r.nb[dir(j)].saturating_sub(base as u32)),
-            w: std::array::from_fn(|j| r.w[dir(j)]),
-            diag: r.diag,
-            inv: r.inv,
+    const EMPTY: Self = Self {
+        nb: [0; D],
+        w: [0.; D],
+        diag: 0.,
+        inv: 0.,
+    };
+
+    // Write the two directed entries straight into the packed matrix.
+    // Missing neighbours keep a zero weight and a local index of zero.
+    fn edge(rows: &mut [Self], red: usize, i: usize, j: usize, d: usize, w: f64) {
+        debug_assert!(d < D / 2 && (i < red) != (j < red));
+        rows[i].nb[d] = (if j < red { j } else { j - red }) as u32;
+        rows[i].w[d] += w;
+        rows[j].nb[d + D / 2] = (if i < red { i } else { i - red }) as u32;
+        rows[j].w[d + D / 2] += w;
+    }
+
+    fn coarsen(rows: &[Self], red: usize, parent: &[usize], coarse: &mut Level) {
+        for (i, row) in rows.iter().enumerate() {
+            // Positive directions count each undirected edge exactly once.
+            let p = parent[i];
+            let base = if i < red { red } else { 0 };
+            for d in 0..D / 2 {
+                if row.w[d] != 0. {
+                    let q = parent[base + row.nb[d] as usize];
+                    if p != q {
+                        coarse.edge(p, q, d, row.w[d]);
+                    }
+                }
+            }
         }
     }
+
+    fn diagonal(rows: &mut [Self], anchors: &[f64], inverse: &mut [f64]) -> Result<()> {
+        for ((r, &a), inv) in rows.iter_mut().zip(anchors).zip(inverse) {
+            r.diag = a + r.w.iter().sum::<f64>();
+            ensure!(
+                r.diag > 0. && r.diag.is_finite(),
+                "nonpositive multigrid diagonal"
+            );
+            r.inv = 1. / r.diag;
+            *inv = r.inv;
+        }
+        Ok(())
+    }
+
     #[inline(always)]
     fn sum(&self, x: &[f64]) -> f64 {
         let mut sum = 0.;
@@ -117,7 +192,7 @@ pub(crate) fn colour(p: usize, nx: usize, ny: usize) -> usize {
     (p % nx + p / nx % ny + p / (nx * ny)) & 1
 }
 struct Level {
-    rows: Vec<Row>,
+    anchors: Vec<f64>,
     parent: Vec<usize>,
     red: usize,
     x: Vec<f64>,
@@ -136,7 +211,7 @@ impl Level {
             Ops::Volume(Vec::with_capacity(n))
         };
         Self {
-            rows: vec![Row::default(); n],
+            anchors: vec![],
             parent: vec![],
             red,
             x: vec![0.; n],
@@ -146,28 +221,25 @@ impl Level {
             ops,
         }
     }
-    fn refresh(&mut self) {
-        fn fill<const D: usize>(out: &mut Vec<Stencil<D>>, rows: &[Row], red: usize) {
-            out.clear();
-            out.extend(
-                rows.iter()
-                    .enumerate()
-                    .map(|(i, r)| Stencil::pack(r, if i < red { red } else { 0 })),
-            );
-        }
-        for (i, r) in self.rows.iter().enumerate() {
-            self.inverse[i] = r.inv;
-        }
+    fn clear_edges(&mut self) {
+        let n = self.x.len();
         match &mut self.ops {
-            Ops::Plane(rows) => fill(rows, &self.rows, self.red),
-            Ops::Volume(rows) => fill(rows, &self.rows, self.red),
+            Ops::Plane(rows) => {
+                rows.clear();
+                rows.resize(n, Stencil::EMPTY);
+            }
+            Ops::Volume(rows) => {
+                rows.clear();
+                rows.resize(n, Stencil::EMPTY);
+            }
         }
     }
+
     fn edge(&mut self, i: usize, j: usize, d: usize, w: f64) {
-        self.rows[i].nb[d] = j as u32;
-        self.rows[i].w[d] += w;
-        self.rows[j].nb[d + 3] = i as u32;
-        self.rows[j].w[d + 3] += w;
+        match &mut self.ops {
+            Ops::Plane(rows) => Stencil::edge(rows, self.red, i, j, d, w),
+            Ops::Volume(rows) => Stencil::edge(rows, self.red, i, j, d, w),
+        }
     }
 
     fn sweep(&mut self, b: &[f64], red: bool) {
@@ -197,7 +269,7 @@ impl Level {
         }
         // Black has just been overwritten. Only red has a residual.
         let value = |i: usize| b[i] - rows[i].diag * red[i] + rows[i].sum(black);
-        if parallel_update(red.len()) {
+        if red.len() >= BLOCK && rayon::current_num_threads() > 1 {
             // Compute stencils independently, then accumulate in the original
             // order to preserve rounding even for partially active aggregates.
             residual.resize(red.len(), 0.);
@@ -213,9 +285,7 @@ impl Level {
     }
     fn cycle(levels: &mut [Self], b: &[f64]) {
         let (lev, rest) = levels.split_first_mut().unwrap();
-        for ((x, &rhs), &inv) in lev.x[..lev.red].iter_mut().zip(b).zip(&lev.inverse) {
-            *x = rhs * inv;
-        }
+        assign(&mut lev.x[..lev.red], |i| b[i] * lev.inverse[i]);
         lev.sweep(b, false);
         if !rest.is_empty() {
             let (red, black) = lev.x.split_at(lev.red);
@@ -262,6 +332,10 @@ pub(crate) fn parent_cell(i: usize, nx: usize, ny: usize, cx: usize, cy: usize) 
 
 pub(crate) struct Hierarchy {
     levels: Vec<Level>,
+    // Fully saturated free-free edges only depend on the grid and K.
+    // Keep fixed and pass-through contributions in face order for rounding.
+    boundary: Vec<(usize, f64)>,
+    ready: bool,
 }
 impl Hierarchy {
     pub fn new(mut ids: Vec<usize>, [mut nz, mut ny, mut nx]: [usize; 3]) -> Self {
@@ -274,6 +348,7 @@ impl Hierarchy {
             }
             let (cx, cy, cz) = (nx.div_ceil(2), ny.div_ceil(2), nz.div_ceil(2));
             let mut map = vec![usize::MAX; cx * cy * cz];
+            lev.parent.reserve_exact(ids.len());
             let mut coarse = Vec::new();
             for i in ids.iter().copied() {
                 let p = parent_cell(i, nx, ny, cx, cy);
@@ -295,55 +370,71 @@ impl Hierarchy {
             ids = coarse;
             (nx, ny, nz) = (cx, cy, cz);
         }
-        Self { levels }
-    }
-    pub fn clear(&mut self, anchors: &[f64]) {
-        for (r, &a) in self.levels[0].rows.iter_mut().zip(anchors) {
-            *r = Row {
-                anchor: a,
-                ..Row::default()
-            };
+        Self {
+            levels,
+            boundary: vec![],
+            ready: false,
         }
     }
-    pub fn edge(&mut self, i: usize, j: usize, axis: usize, c: f64, long: bool) {
-        let l = &mut self.levels[0];
-        let n = l.rows.len();
-        if !long && i < n && j < n {
-            l.edge(i, j, axis, c);
-        } else {
-            for p in [i, j] {
-                if p < n {
-                    l.rows[p].anchor += c;
-                }
-            }
-        }
+    pub fn invalidate(&mut self) {
+        self.ready = false;
     }
-    pub fn finish(&mut self) -> Result<()> {
-        for k in 0..self.levels.len() {
-            let (fine, coarse) = self.levels[k..].split_first_mut().unwrap();
-            for row in &mut fine.rows {
-                row.diag = row.anchor + row.w.iter().sum::<f64>();
-                ensure!(
-                    row.diag > 0. && row.diag.is_finite(),
-                    "nonpositive multigrid diagonal"
-                );
-                row.inv = 1. / row.diag;
-            }
-            fine.refresh();
-            if let Some(c) = coarse.first_mut() {
-                c.rows.fill(Row::default());
-                for (i, row) in fine.rows.iter().enumerate() {
-                    let p = fine.parent[i];
-                    c.rows[p].anchor += row.anchor;
-                    for d in 0..3 {
-                        let q = fine.parent[row.nb[d] as usize];
-                        if q != p && row.w[d] != 0. {
-                            c.edge(p, q, d, row.w[d]);
+    pub fn prepare(
+        &mut self,
+        mut anchors: Vec<f64>,
+        edges: impl Iterator<Item = (usize, usize, usize, f64, bool)>,
+    ) -> Result<()> {
+        let n = anchors.len();
+        if !self.ready {
+            self.boundary.clear();
+            let fine = &mut self.levels[0];
+            fine.clear_edges();
+            for (i, j, axis, w, long) in edges {
+                if !long && i < n && j < n {
+                    fine.edge(i, j, axis, w);
+                } else {
+                    for p in [i, j] {
+                        if p < n {
+                            self.boundary.push((p, w));
                         }
                     }
                 }
             }
+            for k in 1..self.levels.len() {
+                let (left, right) = self.levels.split_at_mut(k);
+                let (f, c) = (&left[k - 1], &mut right[0]);
+                c.clear_edges();
+                match &f.ops {
+                    Ops::Plane(rows) => Stencil::coarsen(rows, f.red, &f.parent, c),
+                    Ops::Volume(rows) => Stencil::coarsen(rows, f.red, &f.parent, c),
+                }
+            }
         }
+        for &(i, w) in &self.boundary {
+            anchors[i] += w;
+        }
+        if self.ready && self.levels[0].anchors == anchors {
+            return Ok(());
+        }
+        // On any diagonal failure even a rollback to the old anchors must
+        // rebuild, since some levels may already have been refreshed.
+        self.ready = false;
+        self.levels[0].anchors = anchors;
+        for k in 0..self.levels.len() {
+            let (f, rest) = self.levels[k..].split_first_mut().unwrap();
+            match &mut f.ops {
+                Ops::Plane(rows) => Stencil::diagonal(rows, &f.anchors, &mut f.inverse)?,
+                Ops::Volume(rows) => Stencil::diagonal(rows, &f.anchors, &mut f.inverse)?,
+            }
+            if let Some(c) = rest.first_mut() {
+                c.anchors.resize(c.x.len(), 0.);
+                c.anchors.fill(0.);
+                for (&p, &a) in f.parent.iter().zip(&f.anchors) {
+                    c.anchors[p] += a;
+                }
+            }
+        }
+        self.ready = true;
         Ok(())
     }
     // The finest RHS belongs to the Krylov solver. Borrow it directly
@@ -379,6 +470,21 @@ impl Hierarchy {
             .map(|(v, k)| (v * k).powi(2))
             .sum::<f64>()
             .sqrt()
+    }
+    // A partial sum of squares can only increase. Stop scanning as soon
+    // as the recurrence cannot pass. Acceptance still evaluates the full
+    // true residual in scaled(), in the original serial order.
+    fn small_residual(&self, r: &[f64], threshold: f64) -> bool {
+        let mut sum: f64 = 0.;
+        for (chunk, inv) in r.chunks(256).zip(self.levels[0].inverse.chunks(256)) {
+            for (v, k) in chunk.iter().zip(inv) {
+                sum += (v * k).powi(2);
+            }
+            if sum.sqrt() > threshold {
+                return false;
+            }
+        }
+        sum.sqrt() <= threshold
     }
     pub fn pcg(&mut self, b: &[f64], tol: f64, max: usize) -> Result<Solution> {
         let n = b.len();
@@ -432,7 +538,7 @@ impl Hierarchy {
             } else {
                 step(&mut x, &p, &mut r, &a);
             }
-            if self.scaled(&r) <= initial * tol || it == max {
+            if it == max || self.small_residual(&r, initial * tol) {
                 self.multiply(&x, &mut a);
                 for i in 0..n {
                     r[i] = b[i] - a[i];
@@ -490,31 +596,36 @@ pub(crate) fn fgmres(
     while it < max {
         g.fill(0.);
         g[0] = norm(&r);
-        for i in 0..n {
-            v[0][i] = r[i] / g[0];
-        }
+        assign(&mut v[0], |i| r[i] / g[0]);
         let mut k = 0;
         for j in 0..m {
-            let correction = mg.apply(&v[j]);
+            // The next V-cycle overwrites both colours before use. Trade
+            // buffers instead of copying the entire fine-grid correction.
             if j == z.len() {
-                z.push(correction.to_vec());
-            } else {
-                z[j].copy_from_slice(correction);
+                z.push(vec![0.; n]);
             }
+            mg.apply(&v[j]);
+            std::mem::swap(&mut z[j], &mut mg.levels[0].x);
             action(&z[j], &mut r);
-            for a in 0..=j {
-                h[a][j] = 0.;
-            }
-            for _ in 0..2 {
+            let mut alpha = dot(&v[0], &r);
+            for pass in 0..2 {
                 for a in 0..=j {
-                    let alpha = dot(&v[a], &r);
-                    h[a][j] += alpha;
-                    for (x, &basis) in r.iter_mut().zip(&v[a]) {
-                        *x -= alpha * basis;
+                    if pass == 0 {
+                        h[a][j] = alpha;
+                    } else {
+                        h[a][j] += alpha;
                     }
+                    let next = if a < j {
+                        Some(v[a + 1].as_slice())
+                    } else if pass == 0 {
+                        Some(v[0].as_slice())
+                    } else {
+                        None
+                    };
+                    alpha = project(&mut r, alpha, &v[a], next);
                 }
             }
-            let beta = norm(&r);
+            let beta = alpha.sqrt();
             h[j + 1][j] = beta;
             for a in 0..j {
                 let (c, s) = cs[a];
@@ -538,22 +649,30 @@ pub(crate) fn fgmres(
                 if v.len() == j + 1 {
                     v.push(vec![0.; n]);
                 }
-                for (next, &x) in v[j + 1].iter_mut().zip(&r) {
-                    *next = x / beta;
-                }
+                assign(&mut v[j + 1], |i| r[i] / beta);
             }
         }
         for i in (0..k).rev() {
             let rest = (i + 1..k).map(|j| h[i][j] * g[j]).sum::<f64>();
             g[i] = (g[i] - rest) / h[i][i];
-            for p in 0..n {
-                x[p] += z[i][p] * g[i];
+        }
+        // Complete the triangular solve before streaming each output
+        // block once. Every element retains reverse column order.
+        let accumulate = |(p, dst): (usize, &mut [f64])| {
+            let start = p * BLOCK;
+            for i in (0..k).rev() {
+                for (x, &v) in dst.iter_mut().zip(&z[i][start..]) {
+                    *x += v * g[i];
+                }
             }
+        };
+        if parallel_update(n) {
+            x.par_chunks_mut(BLOCK).enumerate().for_each(accumulate);
+        } else {
+            x.chunks_mut(BLOCK).enumerate().for_each(accumulate);
         }
         action(&x, &mut r);
-        for i in 0..n {
-            r[i] = b[i] - r[i];
-        }
+        update(&mut r, |i, v| b[i] - v);
         let relative = mg.scaled(&r) / initial;
         if relative <= tol {
             return Ok(Solution { x, it, relative });
@@ -566,12 +685,46 @@ pub(crate) fn fgmres(
 mod tests {
     use super::*;
     fn matrix(lev: &Level, x: &[f64]) -> Vec<f64> {
-        lev.rows
-            .iter()
-            .enumerate()
-            .map(|(i, r)| r.diag * x[i] - (0..6).map(|j| r.w[j] * x[r.nb[j] as usize]).sum::<f64>())
-            .collect()
+        fn product<const D: usize>(rows: &[Stencil<D>], red: usize, x: &[f64]) -> Vec<f64> {
+            rows.iter()
+                .enumerate()
+                .map(|(i, row)| {
+                    let other = if i < red { &x[red..] } else { &x[..red] };
+                    row.diag * x[i] - if other.is_empty() { 0. } else { row.sum(other) }
+                })
+                .collect()
+        }
+        match &lev.ops {
+            Ops::Plane(rows) => product(rows, lev.red, x),
+            Ops::Volume(rows) => product(rows, lev.red, x),
+        }
     }
+    #[test]
+    fn projected_dots_preserve_reduction_and_tail_order() {
+        let field = |a| {
+            (0..2 * BLOCK + 3)
+                .map(|i| ((i * a) % 59) as f64 - 26.7)
+                .collect::<Vec<_>>()
+        };
+        let (v, w, r) = (field(3), field(5), field(8));
+        let alpha = 0.173;
+        let expected: Vec<_> = r.iter().zip(&v).map(|(x, b)| x - alpha * b).collect();
+        for workers in [1, 3] {
+            let pool = crate::worker_pool(workers).unwrap();
+            pool.install(|| {
+                for next in [Some(w.as_slice()), None] {
+                    let mut values = r.clone();
+                    let value = project(&mut values, alpha, &v, next);
+                    assert_eq!(
+                        value.to_bits(),
+                        dot(next.unwrap_or(&expected), &expected).to_bits()
+                    );
+                    assert!(values == expected);
+                }
+            });
+        }
+    }
+
     #[test]
     fn parallel_cycle_and_pcg_preserve_serial_rounding() {
         // Cross the parallel restriction threshold with a partial final block.
@@ -584,16 +737,16 @@ mod tests {
             slot[p] = i;
         }
         let mut mg = Hierarchy::new(ids, [1, ny, nx]);
-        mg.clear(&vec![20.; n]);
+        let mut edges = Vec::new();
         for p in 0..n {
             if p % nx + 1 < nx {
-                mg.edge(slot[p], slot[p + 1], 0, 1., false);
+                edges.push((slot[p], slot[p + 1], 0, 1., false));
             }
             if p + nx < n {
-                mg.edge(slot[p], slot[p + nx], 1, 0.7, false);
+                edges.push((slot[p], slot[p + nx], 1, 0.7, false));
             }
         }
-        mg.finish().unwrap();
+        mg.prepare(vec![20.; n], edges.into_iter()).unwrap();
         let rhs: Vec<_> = (0..n).map(|i| (i % 37) as f64 - 17.3).collect();
         let mut solve = |threads| {
             crate::ThreadPoolBuilder::new()
@@ -630,7 +783,6 @@ mod tests {
                 .iter()
                 .map(|&i| 0.3 + ((i * 61) % 31) as f64 / 11.)
                 .collect();
-            mg.clear(&anchors);
             let mut edges = vec![];
             for (i, &p) in ids.iter().enumerate() {
                 for (d, step) in [1, nx, nx * ny].into_iter().enumerate() {
@@ -643,16 +795,15 @@ mod tests {
                     let j = slot[p + step];
                     if j != usize::MAX {
                         let v = 0.2 + ((i * 73 + j * 41) % 83) as f64 / 30.;
-                        mg.edge(i, j, d, v, false);
-                        edges.push((i, j, v));
+                        edges.push((i, j, d, v, false));
                     }
                 }
             }
-            mg.finish().unwrap();
+            mg.prepare(anchors.clone(), edges.iter().copied()).unwrap();
             let x: Vec<_> = (0..size).map(|i| (i as f64).cos()).collect();
             let y: Vec<_> = (0..size).map(|i| (i as f64 * 2.6).sin()).collect();
             let mut expected: Vec<_> = x.iter().zip(anchors).map(|(x, a)| x * a).collect();
-            for (i, j, v) in edges {
+            for (i, j, _, v, _) in edges {
                 let q = v * (x[i] - x[j]);
                 expected[i] += q;
                 expected[j] -= q;
@@ -664,7 +815,7 @@ mod tests {
             }
             for pair in mg.levels.windows(2) {
                 let (fine, coarse) = (&pair[0], &pair[1]);
-                let len = coarse.rows.len();
+                let len = coarse.x.len();
                 let prolong: Vec<_> = fine.parent.iter().map(|&p| x[p]).collect();
                 let mut ptap = vec![0.; len];
                 for (&j, f) in fine.parent.iter().zip(matrix(fine, &prolong)) {
