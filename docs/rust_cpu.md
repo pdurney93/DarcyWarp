@@ -698,10 +698,25 @@ wetting transitions and other unqualified land controls.
 The dedicated layered entry point supports the fast layered `mf6_6_6_2_npf` formulation.
 It handles confined and convertible cells, anisotropy, nonuniform widths,
 inactive and pass-through cells, HFB, fixed and general heads, wells,
-drains, rivers, segmented EVT and acyclic stream routing. Streams require
-active reaches without diversions, prescribed stages or in-channel evaporation.
-The reach solve uses a bracketed implicit root. Inputs without a feasible
-nonnegative outflow fail. Gradients are local to the selected physical branches.
+drains, rivers, segmented EVT and acyclic stream routing. Each stream
+package can contain either active reaches or prescribed stages throughout
+(`reach_status=-1` for every reach). Active reaches use a bracketed
+implicit root. Prescribed stages require no channel storage. Groundwater
+exchange uses the wetted bed conductance and the head clipped at the bed
+bottom. Losing reaches can exhaust their supply. In that case the reach
+reports zero depth and zero discharge, and its exchange is limited to the
+available inflow. Both modes exclude diversions and in-channel evaporation.
+Gradients are local to the selected physical branches. Stage is a prescribed
+input outside the seven differentiable stream controls.
+
+For layered models with prescribed stages the native FGMRES preconditioner
+uses a vertical line V-cycle. It coarsens the horizontal directions, refreshes
+the face conductances at each Newton iterate and includes the donor derivative
+on the diagonal. Other models retain the cached saturated hierarchy. For Rust
+struct literals use `Channels.fixed_stage` with one stage per reach in public
+order, or `None` for the active routing mode. The corresponding `Reach`
+field is an optional scalar. Rebuild the Python extension before using this
+input. See the [Hāwea runner](https://github.com/Lincoln-Environmental/DarcyWarp/blob/hawea-mf6-adjoint/benchmark_results/hawea/run_rust.py).
 
 For 2D features outside the native solver, legacy formulations, complex stream networks,
 refinement, transport, heat and particle tracking, use the dev workflow

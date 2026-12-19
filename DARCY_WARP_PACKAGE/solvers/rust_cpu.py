@@ -129,9 +129,12 @@ def _channels(packages, history, dt, independent):
     records, physical = [], []
     for p, pkg in enumerate(packages):
         net = pkg.network
-        if net.diversions or np.any(pkg.reach_status != 1) or np.any(pkg.evaporation):
+        prescribed = np.all(pkg.reach_status == -1) and pkg.storage_weight is None
+        if (net.diversions or np.any(pkg.evaporation)
+                or (not prescribed and np.any(pkg.reach_status != 1))):
             raise NotImplementedError(
-                "Rust routing requires active reaches without diversions or in-channel evaporation"
+                "Rust routing requires active reaches or a fixed-stage package "
+                "without storage, diversions or in-channel evaporation"
             )
         stored = bool(dt and pkg.storage_weight is not None)
         prev = history[p] if history else None
@@ -165,6 +168,8 @@ def _channels(packages, history, dt, independent):
             pkg.lateral,
             pkg.rainfall,
         ]
+        if prescribed:
+            fields.append(pkg.constant_stage)
         records.append(
             (
                 [_indices(v) for v in integer],

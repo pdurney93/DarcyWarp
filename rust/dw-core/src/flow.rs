@@ -243,6 +243,7 @@ pub struct State {
     pub storage: Field,
     pub flux: Field,
     pub route: Route,
+    fixed_stage: bool,
     pub stress: Field,
     pub physical: f64,
     pub relative: f64,
@@ -631,6 +632,7 @@ impl Model {
             storage: vec![0.; n],
             flux: vec![0.; self.faces.len()],
             route: Route::default(),
+            fixed_stage: s.streams.reaches.iter().any(|r| r.fixed_stage.is_some()),
             stress: vec![],
             physical: 0.,
             relative: 0.,
@@ -777,10 +779,43 @@ impl Model {
         if check && anchors.iter().any(|&v| v <= 0.) {
             self.check_grounding(a, &anchors)?;
         }
-        let edges = self.links.iter().zip(self.faces.iter()).map(|(link, f)| {
-            let (i, j, d) = link.indices();
-            (self.slots[i], self.slots[j], d, f.c, link.long)
-        });
+        // Prescribed-stage layered flow can combine strong vertical
+        // coupling with nearly dry horizontal faces. Use line smoothing
+        // and refresh current coefficients only for this profile.
+        let lines = a.fixed_stage && self.grid.shape[0] > 1;
+        if self.mg.lines() != lines {
+            self.mg = Hierarchy::build((*self.ids).clone(), self.grid.shape, lines);
+        }
+        if lines {
+            self.mg.invalidate();
+            // Include the upstream Newton derivative on the donor diagonal.
+            // Check grounding above before adding these numerical restraints.
+            for face in &a.linear_faces {
+                let [l, r] = face.slope;
+                let c = l.min(-r).max(0.);
+                for (slot, extra) in face.rows.into_iter().zip([l - c, -r - c]) {
+                    if let Some(d) = anchors.get_mut(slot as usize) {
+                        *d += extra.max(0.);
+                    }
+                }
+            }
+        }
+        let edges = self
+            .links
+            .iter()
+            .zip(self.faces.iter())
+            .enumerate()
+            .map(|(e, (link, f))| {
+                let (i, j, d) = link.indices();
+                let c = if lines {
+                    // Upwind saturation changes only the donor slope.
+                    let [l, r] = a.face_slope(e, f.c);
+                    l.min(-r).max(0.)
+                } else {
+                    f.c
+                };
+                (self.slots[i], self.slots[j], d, c, link.long)
+            });
         self.mg.prepare(anchors, edges)
     }
     fn check_grounding(&self, a: &State, anchors: &[f64]) -> Result<()> {

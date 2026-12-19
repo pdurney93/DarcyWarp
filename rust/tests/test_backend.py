@@ -758,3 +758,104 @@ def test_coupled_audit_is_invariant_under_reflection(free):
     # Free cell has 120 recharge, 20 pumping and 100 net outward flux.
     # Fixed cell has 100 net inward flux and 100 of CHD extraction.
     np.testing.assert_allclose(b["gross"][0, 0, [free, 1 - free]], [240, 200])
+
+
+def test_fixed_stage_stream_supply_and_line_cycle():
+    """Reach 0 loses its entire supply. Reach 1 gains from the aquifer."""
+    shape = (3, 9, 11)
+    data = setup(shape)
+    data["kz_field"] *= 1e4
+    data["active"] = np.ones(shape, dtype=bool)
+    data["active"][1, 3, 3] = False
+    data["rhs"][~data["active"]] = 0
+    reaches = [
+        Reach(10.0, 2.0, 8.0, 0.5, 0.1, 0.001, 0.03, (0, 2, 2)),
+        Reach(10.0, 2.0, 7.0, 0.5, 0.01, 0.001, 0.03, (0, 2, 5)),
+    ]
+    pkg = SFRPackage(
+        SFRNetwork(reaches, [(0, 1, 1.0)]),
+        inflow=[0.1, 0.0],
+        lateral=[0.0, 0.0],
+        reach_status=[-1, -1],
+        constant_stage=[11.0, 8.0],
+    )
+    with model(shape) as s:
+        s.build_from_layers(**data, sfr_packages=(pkg,))
+        controls = dict(
+            unconfined=True,
+            transient=True,
+            ss=1e-4,
+            sy=0.2,
+            head_prev=8.5,
+            dt=0.7,
+            npf_final_relative_tolerance=1e-9,
+            npf_final_head_tolerance_m=1e-6,
+            linear_tolerance=1e-5,
+        )
+        h, info = s.solve(**controls)
+        assert info["krylov_method"] == "FGMRES"
+        assert info["independent_acceptance"]["independent_accepted"]
+        assert info["streams"][0, 0] == 0.0
+        assert info["streams"][0, 1] == 0.0
+        assert info["streams"][0, 2] == -0.1
+        assert info["streams"][1, 2] > 0.0
+        for stages in ([11.0, 8.0], [7.5, 8.2]):
+            updated = replace(pkg, constant_stage=stages)
+            s.update_sfr_packages(packages=(updated,))
+            h, info = s.solve(**controls)
+            ref = updated.evaluate(head=h, active=data["active"], fixed=data["bc_mask"])
+            np.testing.assert_allclose(
+                info["streams"][:, :4],
+                np.column_stack((ref.depth, ref.outflow, ref.exchange, ref.upstream)),
+                atol=1e-10,
+            )
+        assert info["streams"][0, 0] == info["streams"][0, 2] == 0.0
+        s.update_sfr_packages(packages=(replace(pkg, reach_status=[1, -1]),))
+        with pytest.raises(NotImplementedError):
+            s.solve(**controls)
+
+
+def test_fixed_stage_stream_tangent_and_adjoint():
+    # Downstream reach comes first in public order. The upstream reach is
+    # supply-limited. Its discharge and its discharge derivative are zero.
+    network = SFRNetwork(
+        [
+            Reach(10.0, 2.0, 7.0, 0.5, 0.01, 0.001, 0.03, (0, 0, 3)),
+            Reach(10.0, 2.0, 8.0, 0.5, 0.1, 0.001, 0.03, (0, 0, 2)),
+        ],
+        [(1, 0, 1.0)],
+    )
+    direction = np.zeros((2, 7))
+    direction[0, 3] = 0.003
+    direction[1, 0] = 0.01
+
+    def solve(t):
+        pkg = SFRPackage(
+            network,
+            inflow=[0.0, 0.1 + t * direction[1, 0]],
+            lateral=[0.0, 0.0],
+            bed_k_values=[0.01 + t * direction[0, 3], 0.1],
+            reach_status=[-1, -1],
+            constant_stage=[8.0, 11.0],
+        )
+        s = model((2, 2, 5))
+        s.build_from_layers(**setup(s.shape), sfr_packages=(pkg,))
+        h, info = s.solve()
+        return s, h, info["streams"][:, :4]
+
+    s, h, streams = solve(0.0)
+    op = s.linearize()
+    tan = op.action({"sfr": direction}, ["head", "sfr"])
+    rng = np.random.default_rng(472)
+    seeds = {"head": rng.normal(size=h.shape), "sfr": rng.normal(size=streams.shape)}
+    adj = op.action(seeds, ["sfr"], reverse=True)
+    np.testing.assert_allclose(
+        np.vdot(direction, adj["sfr"]),
+        sum(np.vdot(tan[k], seed) for k, seed in seeds.items()),
+        atol=1e-10,
+    )
+    eps = 1e-4
+    _, hp, fp = solve(eps)
+    _, hm, fm = solve(-eps)
+    np.testing.assert_allclose(tan["sfr"], (fp - fm) / (2 * eps), atol=1e-8)
+    np.testing.assert_allclose(tan["head"], (hp - hm) / (2 * eps), atol=1e-8)

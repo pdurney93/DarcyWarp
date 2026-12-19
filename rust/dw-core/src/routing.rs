@@ -75,6 +75,7 @@ pub struct Network {
 /// index of its parent and fraction of that parent's discharge.
 #[derive(Clone)]
 pub struct Reach {
+    pub fixed_stage: Option<f64>,
     pub cell: Option<usize>,
     pub geometry: [f64; 7],
     pub parents: Vec<(usize, f64)>,
@@ -129,6 +130,7 @@ impl Network {
                     && r.depth_tolerance.is_finite()
                     && r.old.iter().all(|&v| v >= 0.)
                     && r.dt.is_finite()
+                    && r.fixed_stage.is_none_or(|s| s.is_finite() && r.dt == 0.)
                     && r.section
                         .iter()
                         .all(|p| p.iter().all(|x| x.is_finite()) && p[2] > 0.)
@@ -252,6 +254,31 @@ impl Reach {
         };
         let exchange =
             |d: D| (smooth(d) * bed * self.section_terms(d, n).1 * (h - c(top) - d)).max(-total);
+        // SIMPLE reaches specify the water surface. Conserve the incoming
+        // supply through losing reaches, including the fully depleted branch.
+        if let Some(stage) = self.fixed_stage {
+            let mut d = c((stage - top).max(0.));
+            let mut g = smooth(d) * bed * self.section_terms(d, n).1 * (h - (c(top) + d));
+            if g.0 < -total.0 {
+                g = -total;
+                d = c(0.);
+            }
+            let out = total + g;
+            ensure!(out.0 >= 0. && out.0.is_finite(), "invalid fixed-stage flow");
+            return Ok(Endpoint {
+                cell: self.cell,
+                parents: self.parents.clone(),
+                upstream: up,
+                depth: d.0,
+                out: out.0,
+                gain: g.0,
+                release: 0.,
+                courant: 0.,
+                dgain: g.1,
+                dout: out.1,
+                ddepth: d.1,
+            });
+        }
         let half = c(0.5);
         let qa = var(self.old[0], 6);
         let qb = var(self.old[1], 7);

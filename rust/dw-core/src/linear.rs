@@ -191,6 +191,88 @@ fn relax<const D: usize>(x: &mut [f64], other: &[f64], b: &[f64], rows: &[Stenci
 pub(crate) fn colour(p: usize, nx: usize, ny: usize) -> usize {
     (p % nx + p / nx % ny + p / (nx * ny)) & 1
 }
+// Vertical tridiagonal blocks in horizontal checkerboard order. Each
+// half sweep is a block Gauss-Seidel update. Missing vertical faces
+// split a column at the corresponding zero coefficient.
+struct LineRow {
+    i: usize,
+    // Stencil neighbours are relative to the opposite 3-D colour.
+    base: usize,
+    inv: f64,
+    below: f64,
+}
+struct Lines {
+    rows: Vec<LineRow>,
+    red: usize,
+}
+impl Lines {
+    fn new(ids: &[usize], nx: usize, ny: usize, red3: usize) -> Self {
+        let plane = nx * ny;
+        let mut rows: Vec<_> = (0..ids.len())
+            .map(|i| LineRow {
+                i,
+                base: if i < red3 && red3 < ids.len() {
+                    red3
+                } else {
+                    0
+                },
+                inv: 0.,
+                below: 0.,
+            })
+            .collect();
+        let key = |i: usize| {
+            let p = ids[i] % plane;
+            ((p % nx + p / nx) % 2, p, ids[i] / plane)
+        };
+        rows.sort_unstable_by_key(|v| key(v.i));
+        let red = rows.partition_point(|v| key(v.i).0 == 0);
+        Self { rows, red }
+    }
+    fn factor(&mut self, rows: &[Stencil<6>]) -> Result<()> {
+        // Thomas factorization. A zero upward weight resets the recurrence
+        // across column boundaries and holes in the active mask.
+        let mut above = 0.;
+        for u in &mut self.rows {
+            let r = &rows[u.i];
+            let diag = r.diag - r.w[5] * above;
+            ensure!(diag > 0. && diag.is_finite(), "nonpositive line diagonal");
+            u.inv = 1. / diag;
+            above = r.w[2] * u.inv;
+            u.below = above;
+        }
+        Ok(())
+    }
+    #[inline]
+    fn horizontal(x: &[f64], r: &Stencil<6>, base: usize) -> f64 {
+        r.w[0] * x[base + r.nb[0] as usize]
+            + r.w[1] * x[base + r.nb[1] as usize]
+            + r.w[3] * x[base + r.nb[3] as usize]
+            + r.w[4] * x[base + r.nb[4] as usize]
+    }
+    fn sweep(&self, rows: &[Stencil<6>], x: &mut [f64], b: &[f64], red: bool, zero: bool) {
+        let line = if red {
+            &self.rows[..self.red]
+        } else {
+            &self.rows[self.red..]
+        };
+        let mut last = 0.;
+        for u in line {
+            let r = &rows[u.i];
+            let extra = if zero {
+                0.
+            } else {
+                Self::horizontal(x, r, u.base)
+            };
+            last = (b[u.i] + extra + r.w[5] * last) * u.inv;
+            x[u.i] = last;
+        }
+        last = 0.;
+        for u in line.iter().rev() {
+            last = x[u.i] + last * u.below;
+            x[u.i] = last;
+        }
+    }
+}
 struct Level {
     anchors: Vec<f64>,
     parent: Vec<usize>,
@@ -200,6 +282,7 @@ struct Level {
     red_residual: Vec<f64>,
     inverse: Vec<f64>,
     ops: Ops,
+    lines: Option<Lines>,
 }
 impl Level {
     fn new(ids: &[usize], nx: usize, ny: usize, nz: usize) -> Self {
@@ -219,6 +302,7 @@ impl Level {
             red_residual: vec![],
             inverse: vec![0.; n],
             ops,
+            lines: None,
         }
     }
     fn clear_edges(&mut self) {
@@ -283,6 +367,37 @@ impl Level {
             }
         }
     }
+    fn line_v(levels: &mut [Self], b: &[f64]) {
+        let (lev, rest) = levels.split_first_mut().unwrap();
+        let lines = lev.lines.as_ref().unwrap();
+        let Ops::Volume(rows) = &lev.ops else {
+            unreachable!()
+        };
+        let x = &mut lev.x;
+        lines.sweep(rows, x, b, true, true);
+        lines.sweep(rows, x, b, false, false);
+        if !rest.is_empty() {
+            let rhs = &mut lev.coarse_rhs;
+            rhs.fill(0.);
+            for u in &lines.rows[..lines.red] {
+                let i = u.i;
+                let r = &rows[i];
+                // Red lines were solved exactly with zero black neighbours.
+                rhs[lev.parent[i]] += Lines::horizontal(x, r, u.base);
+            }
+            Self::line_v(rest, rhs);
+            for u in &lines.rows[..lines.red] {
+                x[u.i] += 1.5 * rest[0].x[lev.parent[u.i]];
+            }
+            lines.sweep(rows, x, b, false, false);
+        } else {
+            for _ in 0..4 {
+                lines.sweep(rows, x, b, true, false);
+                lines.sweep(rows, x, b, false, false);
+            }
+        }
+        lines.sweep(rows, x, b, true, false);
+    }
     fn cycle(levels: &mut [Self], b: &[f64]) {
         let (lev, rest) = levels.split_first_mut().unwrap();
         assign(&mut lev.x[..lev.red], |i| b[i] * lev.inverse[i]);
@@ -338,20 +453,39 @@ pub(crate) struct Hierarchy {
     ready: bool,
 }
 impl Hierarchy {
-    pub fn new(mut ids: Vec<usize>, [mut nz, mut ny, mut nx]: [usize; 3]) -> Self {
+    pub fn new(ids: Vec<usize>, shape: [usize; 3]) -> Self {
+        Self::build(ids, shape, false)
+    }
+    pub fn lines(&self) -> bool {
+        self.levels[0].lines.is_some()
+    }
+    pub fn build(mut ids: Vec<usize>, [mut nz, mut ny, mut nx]: [usize; 3], lines: bool) -> Self {
+        debug_assert!(!lines || nz > 1);
         let mut levels = vec![];
         loop {
             let mut lev = Level::new(&ids, nx, ny, nz);
-            if ids.len() < 128 || levels.len() >= 8 {
+            if lines {
+                lev.lines = Some(Lines::new(&ids, nx, ny, lev.red));
+            }
+            if ids.len() < 128 || levels.len() >= 8 || (lines && nx == 1 && ny == 1) {
                 levels.push(lev);
                 break;
             }
-            let (cx, cy, cz) = (nx.div_ceil(2), ny.div_ceil(2), nz.div_ceil(2));
+            let (cx, cy, cz) = (
+                nx.div_ceil(2),
+                ny.div_ceil(2),
+                if lines { nz } else { nz.div_ceil(2) },
+            );
             let mut map = vec![usize::MAX; cx * cy * cz];
             lev.parent.reserve_exact(ids.len());
             let mut coarse = Vec::new();
             for i in ids.iter().copied() {
-                let p = parent_cell(i, nx, ny, cx, cy);
+                // Keep complete vertical columns on every line-smoothed level.
+                let p = if lines {
+                    i % nx / 2 + cx * (i / nx % ny / 2 + cy * (i / (nx * ny)))
+                } else {
+                    parent_cell(i, nx, ny, cx, cy)
+                };
                 if map[p] == usize::MAX {
                     map[p] = coarse.len();
                     coarse.push(p);
@@ -424,7 +558,12 @@ impl Hierarchy {
             let (f, rest) = self.levels[k..].split_first_mut().unwrap();
             match &mut f.ops {
                 Ops::Plane(rows) => Stencil::diagonal(rows, &f.anchors, &mut f.inverse)?,
-                Ops::Volume(rows) => Stencil::diagonal(rows, &f.anchors, &mut f.inverse)?,
+                Ops::Volume(rows) => {
+                    Stencil::diagonal(rows, &f.anchors, &mut f.inverse)?;
+                    if let Some(lines) = f.lines.as_mut() {
+                        lines.factor(rows)?;
+                    }
+                }
             }
             if let Some(c) = rest.first_mut() {
                 c.anchors.resize(c.x.len(), 0.);
@@ -440,7 +579,11 @@ impl Hierarchy {
     // The finest RHS belongs to the Krylov solver. Borrow it directly
     // and let PCG consume the correction before the next hierarchy call.
     fn apply(&mut self, b: &[f64]) -> &[f64] {
-        Level::cycle(&mut self.levels, b);
+        if self.lines() {
+            Level::line_v(&mut self.levels, b);
+        } else {
+            Level::cycle(&mut self.levels, b);
+        }
         &self.levels[0].x
     }
 
@@ -592,7 +735,7 @@ pub(crate) fn fgmres(
     let mut h = vec![vec![0.; m]; m + 1];
     let mut cs = vec![(0., 0.); m];
     let mut g = vec![0.; m + 1];
-    let target = tol * norm(b);
+    let mut target = tol * norm(b);
     while it < max {
         g.fill(0.);
         g[0] = norm(&r);
@@ -676,6 +819,12 @@ pub(crate) fn fgmres(
         let relative = mg.scaled(&r) / initial;
         if relative <= tol {
             return Ok(Solution { x, it, relative });
+        }
+        // The Arnoldi estimate is unscaled. Once it has passed but the
+        // true scaled check has failed, continuing to use the same estimate
+        // threshold can force every restart to stop after a single vector.
+        if g[k].abs() <= target {
+            target = (norm(&r) * (tol / relative).min(0.5)).min(target * 0.5);
         }
     }
     Err("FGMRES failed true scaled residual".into())
@@ -768,7 +917,7 @@ mod tests {
 
     #[test]
     fn masked_galerkin_and_symmetric_positive_cycle() {
-        for nz in [1, 3] {
+        for (nz, lines) in [(1, false), (3, false), (3, true)] {
             let (nx, ny) = (25, 27);
             let n = nx * ny * nz;
             let mut ids: Vec<_> = (0..n).filter(|&i| i % 13 != 2 && i % nx != 6).collect();
@@ -777,7 +926,7 @@ mod tests {
             for (i, &p) in ids.iter().enumerate() {
                 slot[p] = i;
             }
-            let mut mg = Hierarchy::new(ids.clone(), [nz, ny, nx]);
+            let mut mg = Hierarchy::build(ids.clone(), [nz, ny, nx], lines);
             let size = ids.len();
             let anchors: Vec<_> = ids
                 .iter()

@@ -62,8 +62,15 @@ fn channel(raw: Channel<'_>) -> PyResult<Channels> {
         .collect::<PyResult<Vec<_>>>()?
         .try_into()
         .map_err(|_| value("expected seven stream index columns".into()))?;
+    let mut ff = ff;
+    let fixed_stage = if ff.len() == 7 {
+        ff.pop().map(data).transpose()?
+    } else {
+        None
+    };
     let [geometry, sections, fractions, q, lateral, rain] = arrays::<6>(ff)?;
     Ok(Channels {
+        fixed_stage,
         geometry,
         mapped,
         coordinates: [layers, rows, cols],

@@ -102,6 +102,7 @@ fn malformed_fields_offsets_and_prior_are_rejected() {
 fn unsorted_split_network_and_cycle() {
     let m = model();
     let graph = || Channels {
+        fixed_stage: None,
         geometry: [12., 1.5, 8., 1., 0.1, 0.02, 0.04].repeat(3),
         mapped: vec![0, 1, 2],
         coordinates: [vec![0, 1, 1], vec![0, 0, 0], vec![0, 1, 2]],
@@ -124,6 +125,16 @@ fn unsorted_split_network_and_cycle() {
     assert_eq!(s.reaches[2].cell, Some(5));
     assert_eq!(s.reaches[1].parents, [(0, 0.75)]);
     assert_eq!(s.reaches[5].parents, [(3, 0.25)]);
+    let mut stages = graph();
+    stages.fixed_stage = Some(vec![8.2, 8.3, 8.4]);
+    let (s, _) = m.channels(vec![stages]).unwrap();
+    assert_eq!(s.reaches[0].fixed_stage, Some(8.4));
+    assert_eq!(s.reaches[2].fixed_stage, Some(8.3));
+    for invalid in [vec![8.], vec![f64::NAN; 3]] {
+        let mut p = graph();
+        p.fixed_stage = Some(invalid);
+        assert!(m.channels(vec![p]).is_err());
+    }
     let mut cycle = graph();
     cycle.offsets[3] = 3;
     cycle.parents.push(0);

@@ -542,8 +542,9 @@ impl Model {
 }
 
 /// Public order, with incoming connections and cross-sections in CSR order.
-/// Only active reaches without diversion edges are supported.
+/// Active or prescribed-stage packages without diversion edges.
 pub struct Channels {
+    pub fixed_stage: Option<Field>,
     pub geometry: Field,
     pub mapped: Vec<i64>,
     pub coordinates: [Vec<i64>; 3],
@@ -591,6 +592,9 @@ impl Model {
                     && p.parents.len() == p.fractions.len()
                     && p.upstream_fraction.as_ref().is_none_or(|v| v.len() == n)
                     && p.forcing.iter().all(|v| v.len() == n)
+                    && p.fixed_stage
+                        .as_ref()
+                        .is_none_or(|v| v.len() == n && p.dt == 0.)
                     && p.coordinates.iter().all(|v| v.len() == p.mapped.len())
                     && p.previous
                         .as_ref()
@@ -660,6 +664,7 @@ impl Model {
                     [p.section_offsets[i] as usize..p.section_offsets[i + 1] as usize]
                     .to_vec();
                 network.reaches.push(Reach {
+                    fixed_stage: p.fixed_stage.as_ref().map(|v| v[i]),
                     cell: cells[i],
                     geometry: geometry[i],
                     parents,
