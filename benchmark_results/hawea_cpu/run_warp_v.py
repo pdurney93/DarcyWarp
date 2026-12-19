@@ -216,6 +216,7 @@ def run(inputs, out, profile, stop, independent, *, device="cpu", all_steps=Fals
                     "reuse_trial_state": info["controls"]["reuse_trial_state"],
                     "graph_solves": info["fgmres_graph_solves"],
                     "graph_failed": grid["graph_capture_failed"],
+                    "packed_jacobian": grid.get("packed_jacobian", False),
                     "signed_imbalance": d["signed_imbalance"],
                     "restarts": info["krylov_restarts"],
                     "physical": d["physical_rms"],

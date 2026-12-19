@@ -340,12 +340,64 @@ def test_packed_vertical_blocks_are_symmetric_and_galerkin(direction_major):
     _check_galerkin_and_symmetric_inverse(5, direction_major, lines=True)
 
 
-@pytest.mark.parametrize("device,stage", [
-    ("cpu", "prescribed"), ("cpu", "routed"), ("cpu", "none"),
-    pytest.param("cuda:0", "prescribed", marks=pytest.mark.skipif(
+@pytest.mark.parametrize("direction_major", [False, True])
+def test_cached_jacobian_matches_exact_faces(direction_major):
+    from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662Workspace
+
+    # An irregular free-row map with CHDs, gaps and long vertical links.
+    rng = np.random.default_rng(691)
+    shape = (4, 9, 8)
+    cells = np.arange(np.prod(shape)).reshape(shape)
+    active = cells % 13 != 5
+    active[1, 0, 0] = False
+    fixed = active & (cells % 9 == 1)
+    left = np.full((cells.size, 3), -1, dtype=np.int32)
+    right = left.copy()
+    for a in range(3):
+        along = np.moveaxis(cells, 2-a, 0)
+        i, j = along[:-1], along[1:]
+        both = active.ravel()[i] & active.ravel()[j]
+        right[i[both], a] = j[both]
+        left[j[both], a] = i[both]
+    right[0, 2] = cells[2, 0, 0]
+    left[cells[2, 0, 0], 2] = 0
+
+    def data(values):
+        return wp.array(values, device="cpu")
+
+    w = SimpleNamespace(
+        shape=shape, device="cpu", active_snapshot=active, fixed_snapshot=fixed,
+        left=data(left), right=data(right), free=data((active & ~fixed).ravel().astype(np.int32)),
+        dl=data(rng.normal(size=left.shape)), dr=data(rng.normal(size=left.shape)),
+        c=data(rng.random(left.shape)), c0=data(rng.random(left.shape)),
+        scale=data(rng.uniform(.1, 5., cells.size)), mode=data(np.zeros(1, np.int32)),
+        jv_counter=data(np.zeros(1, np.int64)),
+        previous_operator_tangent=data(rng.random(cells.size)),
+        linear_operator_tangent=data(rng.random(cells.size)),
+    )
+    mg = PackedHierarchy(w, NPF662KCycleControls(coefficient_state="current"),
+                         direction_major=direction_major)
+    x = data(rng.normal(size=mg.rows.size))
+    actual, reference = wp.empty_like(x), wp.empty_like(x)
+    for mode in (1, 0, 2, 1):
+        w.mode.fill_(mode)
+        w.dl.assign(rng.normal(size=left.shape))
+        w.linear_operator_tangent.assign(rng.random(cells.size))
+        mg.prepare_arnoldi(w)
+        mg.arnoldi_action(w, x, actual)
+        NPF662Workspace.compact_matvec(w, vector=x, out=reference, rows=mg.rows, slots=mg.slots)
+        np.testing.assert_array_equal(actual.numpy(), reference.numpy())
+    assert w.jv_counter.numpy()[0] == 4
+    mg.close()
+
+
+@pytest.mark.parametrize("device,stage,masked", [
+    ("cpu", "prescribed", False), ("cpu", "routed", False), ("cpu", "none", False),
+    ("cpu", "prescribed", True),
+    pytest.param("cuda:0", "prescribed", True, marks=pytest.mark.skipif(
         not wp.is_cuda_available(), reason="CUDA unavailable")),
 ])
-def test_packed_mixed_boundaries(device, stage):
+def test_packed_mixed_boundaries(device, stage, masked):
     from DARCY_WARP_PACKAGE._rust.dispatch import using_warp_cpu
     from DARCY_WARP_PACKAGE.physics.sfr import Reach, SFRNetwork, SFRPackage
     from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
@@ -355,6 +407,8 @@ def test_packed_mixed_boundaries(device, stage):
     active = np.ones(shape, bool)
     active[1, 4, 7] = False
     active[1, 4, 8] = False
+    if masked:
+        active[:, 5:, 1:-1] = False
     through = np.zeros_like(active)
     through[1, 4, 7] = True
     head = 8.6 - 0.02*x
@@ -375,7 +429,7 @@ def test_packed_mixed_boundaries(device, stage):
             kz_field=np.full(shape, 40.), active=active, pass_through=through,
             bc_mask=x == 0, bc_values=head, initial_head=head,
             ghb_conductance=np.where(x == nx-1, 1., 0.), ghb_head=np.full(shape, 8.),
-            R_field=np.where(x[0] == 0, 0., .0001), wel_entries=[((1, 2, 3), -.05)],
+            R_field=np.where((x[0] == 0) | ~active[0], 0., .0001), wel_entries=[((1, 2, 3), -.05)],
             reducing_wel_entries=[((0, 1, 3), .1, 9., 8.)],
             drn_entries=[((0, 1, 3), .1, 8.)],
             riv_entries=[((1, 1, 3), .2, 7.3, 5.8)],
@@ -392,6 +446,7 @@ def test_packed_mixed_boundaries(device, stage):
         mg = info["multigrid"]
         assert mg["cycle_kind"] == "v" and mg["coefficient_state"] == "current"
         assert mg["smoother"] == "vertical_line_red_black"
+        assert mg["packed_jacobian"] == masked
         assert len(mg["dimensions"]) > 1 and all(d[0] == nz for d in mg["dimensions"])
         if streams:
             assert info["controls"]["inner_forcing"] == 1.e-8
@@ -411,6 +466,14 @@ def test_packed_mixed_boundaries(device, stage):
         assert all(row["true_residual"] <= row["target"] for row in second["linear_history"])
         assert second["multigrid"]["value_refresh_count"] > mg["value_refresh_count"]
         from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662NewtonControls
+        if masked:
+            eager, plain = model.solve(npf_layout="packed",
+                npf_newton_controls=NPF662NewtonControls(inner_forcing=1.e-8),
+                npf_kcycle_controls=NPF662KCycleControls(use_cuda_graph=False), **opts)
+            assert plain["converged"] and plain["fgmres_graph_solves"] == 0
+            assert plain["multigrid"]["packed_jacobian"]
+            assert not plain["controls"]["reuse_trial_state"]
+            np.testing.assert_allclose(h2[active], eager[active], rtol=0., atol=1.e-8)
         dense, reference = model.solve(npf_layout="dense",
             npf_newton_controls=NPF662NewtonControls(inner_forcing=1.e-8),
             npf_kcycle_controls=NPF662KCycleControls(cycle_kind="v", coefficient_state="current",

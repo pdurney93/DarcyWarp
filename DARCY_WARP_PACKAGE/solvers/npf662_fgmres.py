@@ -348,12 +348,15 @@ def masked_dot_tiles(a: wp.array(dtype=wp.float64), b: wp.array(dtype=wp.float64
 
 
 class RestartedFGMRES3D:
-    def __init__(self, *, workspace, restart, iteration_capacity=0):
+    def __init__(self, *, workspace, restart, iteration_capacity=0, packed_forward=False):
         self.owner = workspace
         self.device = workspace.device
         self.cpu = wp.get_device(ident=self.device).is_cpu
         self.restart = restart
         self.iteration_capacity = iteration_capacity
+        # Forward and adjoint workspaces can share a V-cycle, never the
+        # cached forward face action. The binding is fixed for graph replay.
+        self.packed_forward = packed_forward
         self.shape = workspace.shape
         self.n = workspace.n
         self.compact = None
@@ -368,6 +371,7 @@ class RestartedFGMRES3D:
         self.synchronization_seconds = 0.
         self.preconditioner_seconds = 0.
         self.arnoldi_graphs = {}
+        self.arnoldi_action = None
         self.arnoldi_graph_failed = False
         self.restart_graphs = {}
         self.failed_restart_graphs = {}
@@ -475,7 +479,7 @@ class RestartedFGMRES3D:
         else:
             preconditioner.enqueue_apply(vector=vector, out=out,
                                          diagonal=self.owner.scale, free=self.owner.free)
-        self._matvec(x=out, out=self.w)
+        self._matvec(x=out, out=self.w, arnoldi=True)
         self._enqueue_orthogonalize(column=column, record_norm=False)
         _launch_kernel(kernel=rotate_column, dim=1,
                   inputs=[self.state, self.column_state, self.scalar, column], device=self.device)
@@ -678,8 +682,11 @@ class RestartedFGMRES3D:
         value = self._dot(x=x, y=x)
         return np.sqrt(value) if np.isfinite(value) and value >= 0. else np.nan
 
-    def _matvec(self, *, x, out):
-        if self.compact:
+    def _matvec(self, *, x, out, arnoldi=False):
+        # Recompute true residuals with the original full-grid face data.
+        if arnoldi and self.arnoldi_action is not None:
+            self.arnoldi_action(self.owner, x, out)
+        elif self.compact:
             self.owner.compact_matvec(vector=x, out=out, rows=self.rows, slots=self.slots)
         else:
             self.owner.matvec(x=x, y=out, z=out, alpha=1., beta=0.)
@@ -707,8 +714,12 @@ class RestartedFGMRES3D:
             if preconditioner.cg is None:
                 preconditioner.cg = PackedCG(preconditioner)
             return preconditioner.cg.solve(self, max_iterations, absolute_tolerance, progress_callback)
+        self.arnoldi_action = None
         if packed:
             self.rows, self.slots = preconditioner.rows, preconditioner.slots
+            if self.packed_forward and preconditioner.cache_arnoldi:
+                preconditioner.prepare_arnoldi(self.owner)
+                self.arnoldi_action = preconditioner.arnoldi_action
         # Warp 1.17 supports CPU conditional capture independently of the CUDA
         # driver query. Never replay a CPU graph in a Rust kernel scope.
         if getattr(self.owner, 'fgmres_graphs', False) and (
@@ -768,7 +779,7 @@ class RestartedFGMRES3D:
                     preconditioner.apply(vector=self.V[column], out=out,
                                          diagonal=self.owner.scale, free=self.owner.free)
                 self.preconditioner_seconds += perf_counter() - start
-                self._matvec(x=out, out=self.w)
+                self._matvec(x=out, out=self.w, arnoldi=True)
                 # Reorthogonalized MGS is robust for nonsymmetric scaled J.
                 if getattr(self.owner, 'device_arnoldi', False):
                     values = self._orthogonalize_device(column=column)
@@ -893,5 +904,5 @@ class RestartedFGMRES3D:
             self.correction_basis = self.state = self.host_settings = self.host_report = None
             self.rows = self.slots = self.grid_rhs = self.grid_solution = self.mask = self.delta = None
             self.r = self.w = self.Ax = self.partials = self.scalar = self.column_state = self.eager_columns = None
-            self.active = self.fixed = self.owner = None
+            self.active = self.fixed = self.owner = self.arnoldi_action = None
             self.closed = True

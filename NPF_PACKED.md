@@ -57,9 +57,14 @@ direction. CPU uses contiguous per-cell stencils. Both use FP64 weights
 and 32-bit indices. A fine face stencil takes 48 bytes per free row in
 one layer and 72 in 3D, excluding vectors and maps. FP32 weights would
 reduce these to 32 and 48 bytes. Packed weights stay FP64 pending
-mixed-precision validation. CUDA requests conditional restart graphs
-where supported. Set `use_cuda_graph=False` to disable packed captures.
-The existing device reductions report true residuals. Hierarchy value
+mixed-precision validation.
+
+Warp CPU records conditional FGMRES graphs when the packed hierarchy
+is reused. CUDA requests them where supported. Set
+`NPF662KCycleControls(use_cuda_graph=False)` to disable packed captures.
+A replay returns one Krylov report per linear solve. Inspect
+`info["fgmres_graph_solves"]` and `info["krylov_scalar_readbacks"]`.
+The graph computes the true residual at each restart. Hierarchy value
 refresh checks a single invalid-diagonal counter on the host. Routed
 derivative actions retain their explicit stream orchestration.
 
@@ -77,7 +82,7 @@ derivative actions retain their explicit stream orchestration.
   large nearly equal diagonals. Holes create no hydraulic edges. Long
   vertical links contribute diagonal restraint in the smoother. The
   physical Jacobian keeps the entire link.
-* For CPU head-dependent packages the inverse uses current face conductances,
+* For head-dependent packages the packed inverse uses current face conductances,
   local boundary and storage tangents, and the donor saturation derivative
   on the Newton diagonal. The full Jacobian still applies stream routing
   between reaches. A dry component can cause a zero pivot. In that case
@@ -87,8 +92,19 @@ derivative actions retain their explicit stream orchestration.
   Red and black columns alternate in the horizontal plane. Each sweep solves
   the tridiagonal vertical segments within a column. The column is split at
   inactive or fixed cells. The coarse correction gain is 1.5 for this path.
-* The default packed CPU stream solve requests inner forcing 1e-5 for steady
-  flow and 1e-8 for transient flow. Explicit Newton controls take precedence.
+  Each coarse row gathers up to two red child contributions. A red line
+  solved with zero black neighbours needs only its new horizontal coupling.
+  Prolongation skips black values because the reverse sweep overwrites them.
+* A layered forward solve can cache the six exact neighbour indices and
+  twelve signed face derivatives for each free cell. This costs 120 bytes
+  per row. The cache is enabled only if it fits within the estimated memory
+  saving. Check `info["multigrid"]["packed_jacobian"]`. Every linear solve
+  refreshes the cache. The true residual, adjoint and physical checks use
+  the original operator.
+* The default packed stream solve requests inner forcing 1e-5 for steady
+  flow and 1e-8 for transient flow. It keeps the accepted trial flows,
+  storage and derivatives. Parallel stream trials still require an ordered
+  endpoint. Explicit Newton controls take precedence.
   When an Arnoldi estimate passes but the true residual fails, the next
   restart uses a tighter estimate with the same true convergence criterion.
   For routed reaches, an accepted solution within the last 10% of the

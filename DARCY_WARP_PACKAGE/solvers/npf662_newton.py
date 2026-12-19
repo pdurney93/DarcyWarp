@@ -321,7 +321,7 @@ class NPF662Workspace:
             if not reused:
                 from .npf662_fgmres import RestartedFGMRES3D
                 self.flexible=RestartedFGMRES3D(
-                    workspace=self, restart=self.restart, iteration_capacity=krylov_budget)
+                    workspace=self, restart=self.restart, iteration_capacity=krylov_budget, packed_forward=True)
         else:
             if self.flexible is not None:self.flexible.close()
             self.flexible=None
@@ -3162,6 +3162,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                 unknowns=[level.n for level in mg.levels], actual_levels=len(mg.levels),
                 construction_seconds=mg_seconds, hierarchy_reused=mg_reused,
                 coefficients_refreshed=mg_values_refreshed, value_refresh_count=mg.value_refresh_count,
+                packed_jacobian=mg.action_links is not None,
                 allocated_device_bytes=mg.allocated_bytes(), applications=mg.applications-mg_start[0],
                 cycles=mg.cycles-mg_start[1], graph_replays=result['fgmres_graph_solves'],
                 graph_capture_failed=bool(workspace.flexible.failed_restart_graphs),

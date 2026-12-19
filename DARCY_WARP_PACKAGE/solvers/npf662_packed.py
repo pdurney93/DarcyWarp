@@ -22,6 +22,59 @@ Weights = wp.array2d(dtype=wp.float64)
 
 
 @wp.kernel(enable_backward=False)
+def _pack_jacobian(rows: I, slots: I, left: Links, right: Links, dl: Weights, dr: Weights,
+                   c: Weights, c0: Weights, mode: I, adjacent: Links, slopes: Weights):
+    """Gather the exact signed face slopes once per Newton linear solve."""
+    row = wp.tid()
+    i = rows[row]
+    for a in range(3):
+        for side in range(2):
+            j = right[i, a]
+            face = i
+            if side == 1:
+                j = left[i, a]
+                face = j
+            centre = wp.float64(0.)
+            other = wp.float64(0.)
+            neighbour = row
+            if j >= 0:
+                l = dl[face, a]
+                r = dr[face, a]
+                if mode[0] == 0:
+                    l = c[face, a]
+                    r = -l
+                elif mode[0] == 2:
+                    l = c0[face, a]
+                    r = -l
+                centre = l if side == 0 else -r
+                # Fixed heads contribute to the centre only. Use the full
+                # grid links here, including edges across pass-through layers.
+                if slots[j] >= 0:
+                    neighbour = slots[j]
+                    other = r if side == 0 else -l
+            k = 2*a + side
+            adjacent[row, k] = neighbour
+            slopes[row, 2*k] = centre
+            slopes[row, 2*k+1] = other
+
+
+@wp.kernel(enable_backward=False)
+def _packed_action(x: F, out: F, rows: I, adjacent: Links, slopes: Weights,
+                   tangent: F, scale: F, mode: I, counter: wp.array(dtype=wp.int64)):
+    row = wp.tid()
+    i = rows[row]
+    centre = x[row]
+    value = wp.float64(0.)
+    # Match jacobian_action's FP64 face order, without forming a summed diagonal.
+    for k in range(6):
+        value += slopes[row, 2*k]*centre
+        value += slopes[row, 2*k+1]*x[adjacent[row, k]]
+    out[row] = (value + tangent[i]*centre)/scale[i]
+    if row == 0 and mode[0] == 1:
+        wp.atomic_add(counter, 0, wp.int64(1))
+
+
+@wp.kernel(enable_backward=False)
 def _fine(rows: I, slots: I, left: Links, right: Links, c: Weights, restraint: F,
           adj: Links, weights: Weights, anchor: F):
     """Retain CHD terms and both ends of long vertical links on the diagonal.
@@ -268,6 +321,8 @@ class PackedHierarchy:
         if direction_major is None:
             direction_major = wp.get_device(w.device).is_cuda
         self.direction_major = direction_major
+        self.cache_arnoldi = False
+        self.action_links = self.action_slopes = None
         self.closed = False
         self.levels = []
         self.value_refresh_count = self.applications = self.cycles = 0
@@ -320,6 +375,24 @@ class PackedHierarchy:
         self.refresh(w)
         self.construction_seconds = perf_counter() - started
         self.cg = None
+
+    def prepare_arnoldi(self, w):
+        """Refresh exact forward slopes even when the approximate inverse is reused."""
+        if self.action_links is None:
+            def table(width, dtype):
+                if self.direction_major:
+                    return wp.empty((width, self.rows.size), dtype=dtype, device=self.device).transpose()
+                return wp.empty((self.rows.size, width), dtype=dtype, device=self.device)
+            self.action_links = table(6, wp.int32)
+            self.action_slopes = table(12, wp.float64)
+        _launch_kernel(_pack_jacobian, dim=self.rows.size, device=self.device, record_tape=False,
+                       inputs=[self.rows, self.slots, w.left, w.right, w.dl, w.dr, w.c, w.c0,
+                               w.mode, self.action_links, self.action_slopes])
+
+    def arnoldi_action(self, w, x, out):
+        _launch_kernel(_packed_action, dim=self.rows.size, device=self.device, record_tape=False,
+                       inputs=[x, out, self.rows, self.action_links, self.action_slopes,
+                               w.linear_operator_tangent, w.scale, w.mode, w.jv_counter])
 
     def refresh(self, w, restraint=None, *, coefficients=None):
         """Recompute only numerical factors. No CPU transfer of face values."""
@@ -431,7 +504,8 @@ class PackedHierarchy:
         pass
 
     def allocated_bytes(self):
-        buffers = [self.rows, self.slots, self.invalid, self.newton_restraint]
+        buffers = [self.rows, self.slots, self.invalid, self.newton_restraint,
+                   self.action_links, self.action_slopes]
         for level in self.levels:
             buffers.extend(vars(level).values())
         # A transposed view's capacity can be its first-axis span only.
@@ -440,6 +514,7 @@ class PackedHierarchy:
 
     def close(self):
         self.levels.clear()
+        self.action_links = self.action_slopes = None
         self.rows = self.slots = self.invalid = self.cg = self.restraint = self.newton_restraint = None
         self.closed = True
 
@@ -559,6 +634,36 @@ class PackedCG:
         return used, error, absolute_tolerance
 
 
+def _packed_saving(w, controls):
+    """Bytes available for optional caches after reserving packed working storage."""
+    # Estimate one parent per free cell and six face slots until
+    # the hierarchy reaches a single layer. Each row stores five FP64
+    # vectors, colour and parent indices, and one index/weight per face.
+    nz, ny, nx = w.shape
+    lines = w.has_head_dependent_boundary and nz > 1
+    hierarchy_bytes = 0
+    for depth in range(controls.levels if controls is not None else 9):
+        rows = min(w.free_count, nz*ny*nx)
+        hierarchy_bytes += rows * (120 if nz > 1 else 96)
+        if lines:
+            hierarchy_bytes += 4*rows  # segment indices
+            if depth:  # two red child slots per coarse row
+                hierarchy_bytes += 8*rows
+        if rows < 128 or (lines and nx == 1 and ny == 1):
+            break
+        if not lines:
+            nz = (nz+1)//2
+        ny, nx = (ny+1)//2, (nx+1)//2
+    # Count the flexible Arnoldi basis even when PCG might be available.
+    # Both the multigrid and Krylov workspaces can own a row/slot map.
+    basis = 8*(2*w.restart+4)
+    compact_bytes = 8*w.n + (8+basis)*w.free_count + hierarchy_bytes
+    if w.has_head_dependent_boundary:
+        compact_bytes += 8*w.n  # Newton diagonal
+    dense_bytes = w.n*(200 + basis)
+    return dense_bytes - compact_bytes
+
+
 def layout_reason(w, layout, preconditioner, controls):
     """Return a documented reason for retaining the established solver."""
     if layout == "dense":
@@ -577,32 +682,7 @@ def layout_reason(w, layout, preconditioner, controls):
     if layout == "auto":
         if not w.cpu:
             return "automatic packed selection is CPU only"
-        # Estimate one parent per free cell and six face slots until
-        # the hierarchy reaches a single layer. Each row stores five FP64
-        # vectors, colour and parent indices, and one index/weight per face.
-        nz, ny, nx = w.shape
-        lines = w.has_head_dependent_boundary and nz > 1
-        hierarchy_bytes = 0
-        for depth in range(controls.levels if controls is not None else 9):
-            rows = min(w.free_count, nz*ny*nx)
-            hierarchy_bytes += rows * (120 if nz > 1 else 96)
-            if lines:
-                hierarchy_bytes += 4*rows  # segment indices
-                if depth:  # two red child slots per coarse row
-                    hierarchy_bytes += 8*rows
-            if rows < 128 or (lines and nx == 1 and ny == 1):
-                break
-            if not lines:
-                nz = (nz+1)//2
-            ny, nx = (ny+1)//2, (nx+1)//2
-        # Count the flexible Arnoldi basis even when PCG might be available.
-        # Both the multigrid and Krylov workspaces can own a row/slot map.
-        basis = 8*(2*w.restart+4)
-        compact_bytes = 8*w.n + (8+basis)*w.free_count + hierarchy_bytes
-        if w.has_head_dependent_boundary:
-            compact_bytes += 8*w.n  # Newton diagonal
-        dense_bytes = w.n*(200 + basis)
-        if compact_bytes >= dense_bytes:
+        if _packed_saving(w, controls) <= 0:
             return "no estimated memory saving"
     # Nonlocal boundary terms and long vertical links stay in the
     # exact Jacobian. Only the multigrid inverse is approximate.
@@ -625,6 +705,9 @@ def prepare_hierarchy(w, controls, method):
             w.flexible.invalidate_graphs()
             mg.close()
         mg = w.multigrid = PackedHierarchy(w, controls)
+        # Keep the layout decision independent of the optional exact face cache.
+        # Its six int32 links and twelve FP64 slopes cost 120 bytes per free row.
+        mg.cache_arnoldi = mg.lines and _packed_saving(w, controls) > 120*w.free_count
     w.device_arnoldi = True
     # CPU graph recording has a fixed cost. Amortize it only when the
     # hierarchy survives a forcing update. CUDA retains its first-solve graph.
