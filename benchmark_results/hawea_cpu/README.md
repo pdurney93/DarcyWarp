@@ -1,5 +1,30 @@
 # Hāwea on the packed Warp CPU V-cycle
 
+[Three-page performance report](Hawea-CPU-report.pdf) · [All 13 full runs and their source records](timings.csv)
+
+For a layered Hāwea CPU run, the **native Rust solver** was fastest.
+With the other local simulations and tests finished, the public Rust
+default completed 1,807 steps in **249.58 s** on one requested worker.
+The earlier 284.23 s figure covered only the first 1,541 steps of a
+different run that took 328.75 s overall.
+
+| Full run, one worker | Elapsed (s) | Process CPU (s) | Time / MF6 |
+| --- | ---: | ---: | ---: |
+| Rust default, repeat | 249.58 | 248.67 | 0.39× |
+| Rust default, concurrent work | 328.75 | 292.73 | 0.52× |
+| Rust with independent checks | 507.48 | 496.87 | 0.80× |
+| MODFLOW 6.6.2 | 637.46 | 611.69 | 1.00× |
+| Packed Warp CPU | 1,079.01 | 1,020.98 | 1.69× |
+| Packed Warp CPU with independent checks | 1,226.06 | 1,166.92 | 1.92× |
+| Original Warp CPU with SuperLU | 1,666.74 | 1,651.47 | 2.61× |
+
+The [native Rust runner](https://github.com/pdurney93/DarcyWarp/tree/feature/rust-cpu/benchmark_results/rust_cpu/hawea)
+calls the compiled solver directly. The Warp path separately implements
+the vertical line V-cycle in Warp kernels. Native Rust took 142,170 FGMRES
+iterations and Warp took 94,465. In the separate Warp profile the V-cycle
+accounted for 6.22 of 24.75 process CPU seconds. The projection and reduction
+kernels used 5.88 s and the Jacobian action took 3.81 s.
+
 The packed Warp CPU solver completed all 1,807 steps in **1,079.01 s** with
 device checks, or **1,226.06 s** with independent groundwater and stream
 checks at every step. Both runs retained the original 419 prescribed-stage
