@@ -68,6 +68,13 @@ The graph computes the true residual at each restart. Hierarchy value
 refresh checks a single invalid-diagonal counter on the host. Routed
 derivative actions retain their explicit stream orchestration.
 
+Compact Warp CPU FGMRES processes four adjacent FP64 values per group.
+Projection and dot products retain the scalar summation order within
+each 256-row block. The basis, residual and work vectors have up to three
+zero padding lanes, invisible to the physical operator. The correction
+basis uses grouped accumulation only for full groups in FP64. Masked
+vectors retain their original kernels. CUDA retains tile reductions.
+
 ## Equations and safeguards
 
 * The solver computes the physical residual and accepted budgets using
@@ -91,12 +98,18 @@ derivative actions retain their explicit stream orchestration.
 * In layered models with those packages the hierarchy coarsens horizontally.
   Red and black columns alternate in the horizontal plane. Each sweep solves
   the tridiagonal vertical segments within a column. The column is split at
-  inactive or fixed cells. The coarse correction gain is 1.5 for this path.
+  inactive or fixed cells. Each colour stores row IDs in vertical order
+  with a start offset per segment. Each coefficient refresh computes the
+  forward inverse and backward multiplier once. Warp CPU sweeps all rows
+  of one colour, using zero end coefficients to separate segments. CUDA
+  assigns a thread per segment. The coarse correction gain is 1.5.
   Each coarse row gathers up to two red child contributions. A red line
   solved with zero black neighbours needs only its new horizontal coupling.
   Prolongation skips black values because the reverse sweep overwrites them.
-* A layered forward solve can cache the six exact neighbour indices and
-  twelve signed face derivatives for each free cell. This costs 120 bytes
+* A layered forward solve can cache the six exact neighbour indices,
+  twelve signed face derivatives, local tangent and scale for each free
+  cell. Contiguous CPU views share the original storage. The kernel keeps
+  the face summation order and final division. This costs 136 bytes
   per row. The cache is enabled only if it fits within the estimated memory
   saving. Check `info["multigrid"]["packed_jacobian"]`. Every linear solve
   refreshes the cache. The true residual, adjoint and physical checks use

@@ -294,6 +294,68 @@ def project_and_dot(w: wp.array(dtype=wp.float64), basis: wp.array(dtype=wp.floa
             column[row] = coefficient
 
 
+# Four adjacent FP64 values share one address calculation. Keep the original
+# reduction order, including the 256-row boundary between partial sums.
+_Groups = wp.array(dtype=wp.vec4d)
+
+
+@wp.func
+def _ordered_dot(total: wp.float64, a: wp.vec4d, b: wp.vec4d):
+    return total + a[0]*b[0] + a[1]*b[1] + a[2]*b[2] + a[3]*b[3]
+
+
+@wp.kernel(enable_backward=False)
+def _dot_groups(a: _Groups, b: _Groups, partials: wp.array(dtype=wp.float64)):
+    block = wp.tid()
+    first = block * (BLOCK_SIZE_3D // 4)
+    total = wp.float64(0.)
+    for i in range(first, wp.min(first + BLOCK_SIZE_3D // 4, a.shape[0])):
+        total = _ordered_dot(total, a[i], b[i])
+    partials[block] = total
+
+
+@wp.kernel(enable_backward=False)
+def _project_groups(w: _Groups, basis: _Groups, following: _Groups,
+                    scalar: wp.array(dtype=wp.float64), column: wp.array(dtype=wp.float64),
+                    row: int, norm: bool, accumulate: bool, partials: wp.array(dtype=wp.float64)):
+    block = wp.tid()
+    first = block * (BLOCK_SIZE_3D // 4)
+    coefficient = scalar[0]
+    total = wp.float64(0.)
+    for i in range(first, wp.min(first + BLOCK_SIZE_3D // 4, w.shape[0])):
+        value = w[i] - coefficient * basis[i]
+        other = following[i]
+        if norm:
+            other = value
+        total = _ordered_dot(total, value, other)
+        w[i] = value
+    partials[block] = total
+    if block == 0:
+        if accumulate:
+            column[row] += coefficient
+        else:
+            column[row] = coefficient
+
+
+@wp.kernel(enable_backward=False)
+def _normalize_groups(src: _Groups, dst: _Groups, norm: wp.array(dtype=wp.float64), index: int):
+    i = wp.tid()
+    value = wp.vec4d(wp.float64(0.))
+    if norm[index] > wp.float64(0.):
+        value = src[i] * (wp.float64(1.) / norm[index])
+    dst[i] = value
+
+
+@wp.kernel(enable_backward=False)
+def _accumulate_groups(delta: _Groups, basis: wp.array2d(dtype=wp.vec4d),
+                       weights: wp.array(dtype=wp.float64), columns: wp.array(dtype=wp.int32)):
+    i = wp.tid()
+    value = delta[i]
+    for col in range(columns[0]):
+        value += weights[col] * basis[col, i]
+    delta[i] = value
+
+
 @wp.kernel
 def record_column_norm(scalar: wp.array(dtype=wp.float64),
     column: wp.array(dtype=wp.float64), row: int):
@@ -400,14 +462,30 @@ class RestartedFGMRES3D:
             self.delta = wp.empty(shape=self.vector_size, dtype=wp.float64, device=self.device)
         else:
             self.grid_rhs = self.grid_solution = None
-        # Normalisation and preconditioning write every entry, including
-        # masked cells. Only completed columns enter the correction.
-        self.V = [wp.empty(shape=self.vector_size, dtype=wp.float64, device=self.device)
-                  for _ in range(self.restart + 1)]
-        self.correction_basis = None
+        # Allocate the compact CPU vectors as aligned groups. The scalar
+        # views expose exactly the physical rows to the operator. Up to three
+        # padding entries start at zero and stay zero under projection and
+        # normalization. Neither the masked nor CUDA tile paths use padding.
+        self.grouped = self.cpu and compact and self.vector_size > 0 and using_warp_cpu()
+        self.V4 = self.r4 = self.w4 = None
+        if self.grouped:
+            groups = (self.vector_size + 3) // 4
+            self.w4 = wp.zeros(groups, dtype=wp.vec4d, device=self.device)
+            self.r4 = wp.zeros_like(self.w4)
+            self.V4 = [wp.zeros_like(self.w4) for _ in range(self.restart + 1)]
+
+            def scalar(v):
+                return v.view(wp.float64).flatten()[:self.vector_size]
+
+            self.w, self.r = scalar(self.w4), scalar(self.r4)
+            self.V = [scalar(v) for v in self.V4]
+        else:
+            self.V = [wp.empty(shape=self.vector_size, dtype=wp.float64, device=self.device)
+                      for _ in range(self.restart + 1)]
+            self.r = wp.zeros(shape=self.vector_size, dtype=wp.float64, device=self.device)
+            self.w = wp.zeros_like(src=self.r)
+        self.correction_basis = self.corrections4 = self.delta4 = None
         self.Z = []
-        self.r = wp.zeros(shape=self.vector_size, dtype=wp.float64, device=self.device)
-        self.w = wp.zeros_like(src=self.r)
         self.Ax = wp.zeros_like(src=self.r)
         partial_count = (self.vector_size + BLOCK_SIZE_3D - 1) // BLOCK_SIZE_3D
         self.partials = wp.zeros(shape=partial_count, dtype=wp.float64, device=self.device)
@@ -424,6 +502,13 @@ class RestartedFGMRES3D:
         self.correction_basis = wp.empty(shape=(self.restart, self.vector_size), dtype=dtype,
                                          device=self.device)
         self.Z = [self.correction_basis[index] for index in range(self.restart)]
+        self.corrections4 = self.delta4 = None
+        if self.grouped and not self.mixed_corrections and self.vector_size % 4 == 0:
+            # The correction basis can be mixed precision or have an unaligned
+            # row stride. Use the original scalar accumulation in those cases.
+            n = self.vector_size // 4
+            self.corrections4 = self.correction_basis.reshape((self.restart, n, 4)).view(wp.vec4d)
+            self.delta4 = self.delta.reshape((n, 4)).view(wp.vec4d)
 
     def invalidate_graphs(self):
         """Discard captures whose operator or preconditioner bindings changed."""
@@ -484,16 +569,29 @@ class RestartedFGMRES3D:
         _launch_kernel(kernel=rotate_column, dim=1,
                   inputs=[self.state, self.column_state, self.scalar, column], device=self.device)
 
+    def _normalize(self, column):
+        norm, index = (self.state.length, 0) if column else (self.state.report, 3)
+        if self.grouped:
+            _launch_kernel(_normalize_groups, dim=self.w4.size, device=self.device,
+                           inputs=[self.w4 if column else self.r4, self.V4[column], norm, index])
+        else:
+            _launch_kernel(normalize_vector, dim=self.vector_size, device=self.device,
+                           inputs=[self.w if column else self.r, self.V[column], self.mask, norm, index])
+
+    def _accumulate(self, weights, columns):
+        if self.corrections4 is not None:
+            _launch_kernel(_accumulate_groups, dim=self.delta4.size, device=self.device,
+                           inputs=[self.delta4, self.corrections4, weights, columns])
+        else:
+            _launch_kernel(accumulate_correction, dim=self.vector_size, device=self.device,
+                           inputs=[self.delta, self.correction_basis, self.mask, weights, columns])
+
     def _enqueue_next_column(self, *, column, preconditioner):
-        _launch_kernel(kernel=normalize_vector, dim=self.vector_size,
-                  inputs=[self.w, self.V[column], self.mask, self.state.length, 0],
-                  device=self.device)
+        self._normalize(column)
         self._enqueue_column(column=column, preconditioner=preconditioner)
 
     def _enqueue_true_residual(self):
-        _launch_kernel(kernel=accumulate_correction, dim=self.vector_size,
-                  inputs=[self.delta, self.correction_basis, self.mask, self.state.weights, self.state.columns],
-                  device=self.device)
+        self._accumulate(self.state.weights, self.state.columns)
         self._matvec(x=self.delta, out=self.Ax)
         self._enqueue_residual(initial=False)
         _launch_kernel(kernel=finish_restart, dim=1, inputs=[self.scalar, self.state], device=self.device)
@@ -501,9 +599,7 @@ class RestartedFGMRES3D:
     def _enqueue_restart(self, *, preconditioner):
         state = self.state
         _launch_kernel(kernel=start_restart, dim=1, inputs=[state], device=self.device)
-        _launch_kernel(kernel=normalize_vector, dim=self.vector_size,
-                  inputs=[self.r, self.V[0], self.mask, state.report, 3],
-                  device=self.device)
+        self._normalize(0)
         self._enqueue_column(column=0, preconditioner=preconditioner)
         for column in range(1, self.restart):
             wp.capture_if(condition=state.column_pending, on_true=self._enqueue_next_column,
@@ -624,7 +720,12 @@ class RestartedFGMRES3D:
         return value
 
     def _enqueue_orthogonalize(self, *, column, record_norm=True):
-        self._dot_device(x=self.w, y=self.V[0])
+        if self.grouped:
+            _launch_kernel(_dot_groups, dim=self.partials.size, device=self.device,
+                           inputs=[self.w4, self.V4[0], self.partials])
+            self._combine_partials(tiled=False)
+        else:
+            self._dot_device(x=self.w, y=self.V[0])
         # Keep both modified Gram-Schmidt passes in order. The last
         # projection of the first pass starts the second pass at V[0].
         fused = self.cpu or self.compact or getattr(self.owner, 'device_tiled', False)
@@ -634,17 +735,22 @@ class RestartedFGMRES3D:
         for sweep in range(2):
             for row in range(column + 1):
                 norm = sweep == 1 and row == column
-                following = self.V[row + 1] if row < column else self.V[0]
-                if fused:
+                next_row = row + 1 if row < column else 0
+                if self.grouped:
+                    _launch_kernel(_project_groups, dim=self.partials.size, device=self.device,
+                                   inputs=[self.w4, self.V4[row], self.V4[next_row], self.scalar,
+                                           self.column_state, row, norm, sweep != 0, self.partials])
+                    self._combine_partials(tiled=False)
+                elif fused:
                     _launch_kernel(kernel=project_and_dot, dim=self.partials.size * lanes,
                               block_dim=BLOCK_SIZE_3D, device=self.device,
-                              inputs=[self.w, self.V[row], following, self.mask, self.scalar,
+                              inputs=[self.w, self.V[row], self.V[next_row], self.mask, self.scalar,
                                       self.column_state, row, norm, sweep != 0, self.partials, BLOCK_SIZE_3D, lanes])
                     self._combine_partials(tiled=not self.cpu)
                 else:
                     _launch_kernel(kernel=masked_axpy_device_scalar, dim=self.vector_size, device=self.device,
                               inputs=[self.w, self.V[row], self.mask, self.scalar, self.column_state, row])
-                    self._dot_device(x=self.w, y=self.w if norm else following)
+                    self._dot_device(x=self.w, y=self.w if norm else self.V[next_row])
         if record_norm:
             _launch_kernel(kernel=record_column_norm, dim=1,
                            inputs=[self.scalar, self.column_state, column+1], device=self.device)
@@ -831,9 +937,7 @@ class RestartedFGMRES3D:
                 # basis accumulation rather than streaming delta once per weight.
                 self.column_state[:columns].assign(weights)
                 self.eager_columns.fill_(columns)
-                _launch_kernel(kernel=accumulate_correction, dim=self.vector_size, device=self.device,
-                               inputs=[self.delta, self.correction_basis, self.mask,
-                                       self.column_state, self.eager_columns])
+                self._accumulate(self.column_state, self.eager_columns)
             self._matvec(x=self.delta, out=self.Ax)
             beta = self._residual_norm(initial=False)
             blocks += 1
@@ -901,6 +1005,7 @@ class RestartedFGMRES3D:
         if not self.closed:
             self.invalidate_graphs()
             self.V = self.Z = []
+            self.V4 = self.w4 = self.r4 = self.corrections4 = self.delta4 = None
             self.correction_basis = self.state = self.host_settings = self.host_report = None
             self.rows = self.slots = self.grid_rhs = self.grid_solution = self.mask = self.delta = None
             self.r = self.w = self.Ax = self.partials = self.scalar = self.column_state = self.eager_columns = None

@@ -78,6 +78,36 @@ def _check_galerkin_and_symmetric_inverse(nz, direction_major, *, lines=False):
     mv = fine.x.numpy().copy()
     assert u @ mu > 0. and v @ mv > 0.
     np.testing.assert_allclose(u @ mv, v @ mu, rtol=1.e-12, atol=1.e-13)
+    if lines:
+        for _ in range(2):
+            for level in mg.levels:
+                adj = level.adj.numpy()
+                weights = level.weights.numpy()
+                np.testing.assert_array_equal(level.below.numpy(), weights[:, 2]*level.inv.numpy())
+                for indices, offsets in ((level.red, level.red_starts), (level.black, level.black_starts)):
+                    ordered = indices.numpy()
+                    bounds = offsets.numpy()
+                    assert bounds[0] == 0 and bounds[-1] == len(ordered)
+                    assert (np.diff(bounds) > 0).all()
+                    first, last = ordered[bounds[:-1]], ordered[bounds[1:]-1]
+                    assert not np.any(weights[first, 5]) and not np.any(level.below.numpy()[last])
+                    for lo, hi in zip(bounds[:-1], bounds[1:], strict=True):
+                        block = ordered[lo:hi]
+                        np.testing.assert_array_equal(adj[block[:-1], 2], block[1:])
+            if fine.row_views is not None:
+                # Same V-cycle with a separate thread per segment as on CUDA.
+                fine.b.assign(u)
+                mg._cycle(0)
+                grouped = fine.x.numpy().copy()
+                views = [level.row_views for level in mg.levels]
+                for level in mg.levels:
+                    level.row_views = None
+                mg._cycle(0)
+                assert fine.x.numpy().tobytes() == grouped.tobytes()
+                for level, view in zip(mg.levels, views, strict=True):
+                    level.row_views = view
+            w.c0.assign(rng.uniform(.1, 5., c.shape))
+            mg.refresh(w)
     mg.close()
 
 
@@ -382,6 +412,7 @@ def test_cached_jacobian_matches_exact_faces(direction_major):
     for mode in (1, 0, 2, 1):
         w.mode.fill_(mode)
         w.dl.assign(rng.normal(size=left.shape))
+        w.scale.assign(rng.uniform(.1, 5., cells.size))
         w.linear_operator_tangent.assign(rng.random(cells.size))
         mg.prepare_arnoldi(w)
         mg.arnoldi_action(w, x, actual)
