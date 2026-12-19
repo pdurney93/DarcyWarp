@@ -619,7 +619,8 @@ pub fn demand(
         "demand dimensions"
     );
     ensure!(
-        area > 0.
+        controls.iter().all(|v| v.is_finite())
+            && area > 0.
             && trigger >= target
             && (0.0..=1.).contains(&trigger)
             && target >= 0.
@@ -641,29 +642,38 @@ pub fn demand(
     let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     let mut request = vec![0.; n];
     let mut allocation = shares;
+    // Still validate the full schedule out of season. No well can then
+    // request water, so avoid building and scanning priority groups.
+    if !in_season {
+        allocation.fill(0.);
+        return Ok((request, allocation));
+    }
     for i in 0..n {
-        let net = if in_season && days[i] >= interval && smd[i] > trigger * paw[i] {
+        let net = if days[i] >= interval && smd[i] > trigger * paw[i] {
             (smd[i] - target * paw[i]).max(0.)
         } else {
             0.
         };
         let gross = (net / efficiency).min(maximum) * area / 1000.;
+        ensure!(gross.is_finite(), "irrigation volume overflow");
         let mut irrigated = false;
         for j in 0..limits.len() {
             let v = &mut allocation[j * n + i];
             irrigated |= *v > 0.;
             *v *= gross;
         }
-        if irrigated {
+        if irrigated && net > 0. {
             request[i] = net * area / 1000.;
+            ensure!(request[i].is_finite(), "irrigation request overflow");
             groups.entry(priority[i]).or_default().push(i);
         }
     }
     // Quotas for different wells are independent. The priority groups
     // and their floating-point sums retain the original allocation order.
-    let allocate = |(row, mut remaining): (&mut [f64], f64)| {
+    let allocate = |(row, mut remaining): (&mut [f64], f64)| -> Result<()> {
         for ids in groups.values() {
             let total = ids.iter().map(|&i| row[i]).sum::<f64>();
+            ensure!(total.is_finite(), "irrigation allocation overflow");
             if total > remaining {
                 for &i in ids {
                     row[i] *= remaining / total;
@@ -671,11 +681,18 @@ pub fn demand(
             }
             remaining = (remaining - total).max(0.);
         }
+        Ok(())
     };
     if n > 0 && parallel(allocation.len()) && limits.len() > 1 {
-        allocation.par_chunks_mut(n).zip(limits).for_each(allocate);
+        allocation
+            .par_chunks_mut(n)
+            .zip(limits)
+            .try_for_each(allocate)?;
     } else if n > 0 {
-        allocation.chunks_mut(n).zip(limits).for_each(allocate);
+        allocation
+            .chunks_mut(n)
+            .zip(limits)
+            .try_for_each(allocate)?;
     }
     Ok((request, allocation))
 }
@@ -756,6 +773,25 @@ mod tests {
             .unwrap()
         };
         assert_eq!(allocate(), pool.install(allocate));
+    }
+
+    #[test]
+    fn demand_rejects_invalid_volumes_even_when_quota_would_cap_them() {
+        let run = |area, share, season| {
+            demand(
+                [vec![40.; 2], vec![100.; 2], vec![3.; 2]],
+                &[0, 0],
+                vec![share; 2],
+                vec![100.],
+                [area, 0.3, 0.2, 3., 0.5, 50.],
+                season,
+            )
+        };
+        assert!(run(f64::INFINITY, 1., false).is_err());
+        assert!(run(1e308, 1., true).is_err());
+        assert!(run(1000., f64::MAX, true).is_err());
+        assert!(run(1000., f64::NAN, false).is_err());
+        assert_eq!(run(1000., 1., false).unwrap(), (vec![0.; 2], vec![0.; 2]));
     }
 
     #[test]
