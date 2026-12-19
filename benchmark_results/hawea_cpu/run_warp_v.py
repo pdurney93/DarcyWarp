@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Time continuous Warp CPU flow with the original Hāwea SIMPLE stream network."""
+"""Time continuous Warp flow from model initial heads with the original Hāwea SIMPLE stream network."""
 
 import argparse
 import csv
@@ -45,7 +45,7 @@ def iterative_only():
         yield
 
 
-def run(inputs, out, profile, stop, independent):
+def run(inputs, out, profile, stop, independent, *, device="cpu", all_steps=False):
     if os.environ.get("DARCYWARP_CPU_BACKEND", "warp") != "warp":
         raise ValueError("Set DARCYWARP_CPU_BACKEND=warp for this timing")
     setup = PreparedSetup(path=(inputs / "model.dw").resolve())
@@ -55,8 +55,7 @@ def run(inputs, out, profile, stop, independent):
         and m.active.sum() == 32436
         and sum(len(x[1]) for x in m.periods) == 1807
     )
-    with np.load(inputs / "steady_seed.npz") as seed:
-        head = np.where(m.active, seed["head"], m.initial)
+    head = m.initial.copy()
     out.mkdir(exist_ok=False, parents=True)
     np.save(out / "active.npy", m.active)
     prev = None
@@ -72,7 +71,7 @@ def run(inputs, out, profile, stop, independent):
             nz=nz,
             dx=m.dx,
             dy=m.dy,
-            device="cpu",
+            device=device,
             solver="kcycle",
             formulation="mf6_6_6_2_npf",
             implementation="fast",
@@ -176,6 +175,16 @@ def run(inputs, out, profile, stop, independent):
                     and abs(result[m.active]).max() < 1e5
                 )
                 d = info["device_final_metrics"]
+                (route,) = info["sfr_results"]
+                exchange = np.asarray(route.exchange)
+                assert exchange.shape == (419,) and np.isfinite(exchange).all()
+                if all_steps:
+                    np.save(out / f"t{p:03}_{s}.npy", result[m.active])
+                    np.save(out / f"q{p:03}_{s}.npy", exchange)
+                if not d["finite"] or d["relative_cell_imbalance"] > 2.0e-6:
+                    raise RuntimeError((p, s, d))
+                if str(info["device"]) != device:
+                    raise RuntimeError(f"Expected {device}, found {info['device']}")
                 row = {
                     "period": p,
                     "step": s,
@@ -198,6 +207,19 @@ def run(inputs, out, profile, stop, independent):
                     else None,
                     "head_residual_m": d["acceptance_head_residual_rms"],
                     "audit_s": info["independent_acceptance_seconds"],
+                    "readbacks": info["krylov_scalar_readbacks"],
+                    "linear_solves": len(info["linear_history"]),
+                    "linear_misses": sum(
+                        not r["converged"] for r in info["linear_history"]
+                    ),
+                    "jacobian_products": info["jacobian_vector_products"],
+                    "reuse_trial_state": info["controls"]["reuse_trial_state"],
+                    "graph_solves": info["fgmres_graph_solves"],
+                    "graph_failed": grid["graph_capture_failed"],
+                    "signed_imbalance": d["signed_imbalance"],
+                    "restarts": info["krylov_restarts"],
+                    "physical": d["physical_rms"],
+                    "net_exchange": float(exchange.sum()),
                     "seconds": time.perf_counter() - t,
                 }
                 if p == s == 0:
@@ -217,6 +239,10 @@ def run(inputs, out, profile, stop, independent):
         "process_cpu_s": time.process_time() - cpu,
         "backend": "warp",
         "profile": profile,
+        "initial_head": "model.initial",
+        "device": device,
+        "relative_imbalance_limit": 2.0e-6,
+        "save_all_steps": all_steps,
         "acceptance_mode": "independent" if independent else "device",
         "periods": p + 1,
         "method": "FGMRES",
@@ -237,5 +263,23 @@ if __name__ == "__main__":
         action="store_true",
         help="Also check groundwater and streams on the host every step",
     )
+    parser.add_argument(
+        "--device", default="cpu", help="Warp device, e.g. cuda:0 with --profile packed"
+    )
+    parser.add_argument(
+        "--all-steps",
+        action="store_true",
+        help="Also save every active head and reach exchange",
+    )
     args = parser.parse_args()
-    run(args.inputs, args.out, args.profile, args.stop, args.independent)
+    if args.device != "cpu" and args.profile != "packed":
+        parser.error("Use --profile packed for the CUDA V-cycle benchmark")
+    run(
+        args.inputs,
+        args.out,
+        args.profile,
+        args.stop,
+        args.independent,
+        device=args.device,
+        all_steps=args.all_steps,
+    )
