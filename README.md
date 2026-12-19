@@ -35,7 +35,9 @@ For layered CPU groundwater flow, install the extension below and use
 `create_solver(dim=3, device="cpu", backend="rust", ...)`. The dedicated
 solver uses its native physical checks by default, including for transient
 schedules. Select `acceptance_mode="independent"` on a solve for a second
-groundwater check. See the [Hāwea results](benchmark_results/rust_cpu/hawea/README.md).
+groundwater check. The [Hāwea audit](benchmark_results/rust_cpu/hawea/audit/README.md)
+compares both Rust branches with MODFLOW and Warp CPU and documents the
+explicit benchmark tolerances, cold starts and import paths.
 
 For the full development workflow, install the current Rayon extension with
 `python -m pip install ./rust/dw-python`. Keep `rustc` on `PATH` and set

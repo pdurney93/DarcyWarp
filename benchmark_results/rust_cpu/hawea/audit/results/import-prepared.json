@@ -1,0 +1,18 @@
+{
+  "input": "model.dw",
+  "attempts": [
+    {
+      "driver": "WarpDarcySolver3D",
+      "transient": false,
+      "relative_target": 1e-07,
+      "reach_count": 419
+    }
+  ],
+  "direct_recovery_blocked": true,
+  "error": "Sparse direct solver is disabled",
+  "at_recovery": {
+    "physical_rms": 1.924304048241326e-05,
+    "relative_cell_imbalance": 1.2946224361059898e-07,
+    "acceptance_head_residual_rms": 1.185274448664981e-13
+  }
+}

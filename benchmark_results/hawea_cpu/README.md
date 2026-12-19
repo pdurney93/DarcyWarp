@@ -2,16 +2,21 @@
 
 [Three-page performance report](Hawea-CPU-report.pdf) · [All 13 full runs and their source records](timings.csv)
 
+The [independent audit](../rust_cpu/hawea/audit/README.md) compares fresh
+full runs on both Rust branches with MODFLOW and the two Warp CPU paths.
+It distinguishes the historical benchmark controls from the defaults.
+
 For a layered Hāwea CPU run, the **native Rust solver** was fastest.
-With the other local simulations and tests finished, the public Rust
-default completed 1,807 steps in **249.58 s** on one requested worker.
+With other local simulations and tests finished, native acceptance
+and the published solver controls completed 1,807 steps in **249.58 s**
+on one requested worker.
 The earlier 284.23 s figure covered only the first 1,541 steps of a
 different run that took 328.75 s overall.
 
 | Full run, one worker | Elapsed (s) | Process CPU (s) | Time / MF6 |
 | --- | ---: | ---: | ---: |
-| Rust default, repeat | 249.58 | 248.67 | 0.39× |
-| Rust default, concurrent work | 328.75 | 292.73 | 0.52× |
+| Rust native acceptance, repeat | 249.58 | 248.67 | 0.39× |
+| Rust native acceptance, concurrent work | 328.75 | 292.73 | 0.52× |
 | Rust with independent checks | 507.48 | 496.87 | 0.80× |
 | MODFLOW 6.6.2 | 637.46 | 611.69 | 1.00× |
 | Packed Warp CPU | 1,079.01 | 1,020.98 | 1.69× |

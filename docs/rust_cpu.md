@@ -606,6 +606,17 @@ cells at or below one millionth of thickness above the bottom), `seeded_cells`
 See the [Hāwea comparison](../benchmark_results/rust_cpu/hawea/WARM_START.md)
 for checks against MODFLOW and the original solver.
 
+The [Hāwea audit](../benchmark_results/rust_cpu/hawea/audit/README.md)
+separates solver selection from numerical controls. The historical benchmark
+uses native acceptance with explicit tolerances. For example, its relative
+imbalance limit is `2e-6`, while the public layered solver defaults to
+`1e-10`. The latter rejects this model's steady state. The audit includes
+the measured roundoff contribution from the high-conductance GHB cells.
+The [dispatch trace](../benchmark_results/rust_cpu/hawea/audit/SOURCE.md)
+explains which calls run the standalone layered solver. The MF6 import
+driver constructs a Warp solver even when `DARCYWARP_CPU_BACKEND=rust`
+routes its CPU kernels through Rust.
+
 ### Tangent, adjoint and transient history
 
 After an accepted solve, `op = m.linearize()` binds the physical Jacobian.

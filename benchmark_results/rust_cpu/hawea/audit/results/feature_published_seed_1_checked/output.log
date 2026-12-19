@@ -1,0 +1,22 @@
+CUDA driver unavailable (libcuda.so.1): libcuda.so.1: cannot open shared object file: No such file or directory. CPU solvers remain available with device='cpu'.
+cuda_device_found = False
+Loaded 051360c01d928ab7b83f6ef497d6ca5b1305a12a 323cd6089e472ab4ea6e2891f23de5df2f86f84e73e140f34d404d3125e08b9c 1 {'npf_krylov_method': 'fgmres', 'linear_tolerance': 1e-05, 'krylov_restart': 40, 'max_cycles': 1500, 'npf_final_relative_tolerance': 2e-06, 'npf_final_head_tolerance_m': 1e-06, 'max_outer': 80, 'npf_final_physical_tolerance': 1e-12, 'polish_fraction': 0.9, 'npf_layout': 'packed', 'acceptance_mode': 'independent'}
+Warp CUDA warning: Could not find or load the NVIDIA CUDA driver. GPU execution will not be available.
+Warp 1.17.0 initialized:
+   CUDA Toolkit 12.9, CUDA driver not available (NVRTC compilation available)
+   Devices:
+     "cpu"      : "CPU"
+   Kernel cache:
+     <warp-cache>/1.17.0
+Period 0 steps 1 elapsed 0.741
+Period 25 steps 176 elapsed 40.606
+Period 50 steps 351 elapsed 84.455
+Period 75 steps 526 elapsed 124.106
+Period 100 steps 701 elapsed 163.193
+Period 125 steps 876 elapsed 207.404
+Period 150 steps 1051 elapsed 247.245
+Period 175 steps 1226 elapsed 291.838
+Period 200 steps 1401 elapsed 330.83
+Period 225 steps 1576 elapsed 372.195
+Period 250 steps 1751 elapsed 408.265
+Period 258 steps 1807 elapsed 420.758

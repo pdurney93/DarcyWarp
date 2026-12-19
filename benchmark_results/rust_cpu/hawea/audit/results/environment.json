@@ -1,0 +1,70 @@
+{
+  "cpu": "AMD EPYC 9V74 80-Core Processor",
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "python": "3.12.14",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+  "packages": {
+    "warp-lang": "1.17.0",
+    "numpy": "2.3.5",
+    "scipy": "1.17.0",
+    "pandas": "2.2.3",
+    "flopy": "3.12.0",
+    "maturin": "1.16.0",
+    "pytest": "9.2.0"
+  },
+  "mf6": "mf6: 6.6.2 05/12/2025",
+  "mf6_sha256": "9acdb07cae589555355b5d25b5ec1a7af7a0127ff95339ee14971ec7df6641ab",
+  "inputs": {
+    "model.dw": {
+      "git": "77eadeacd7ce8789f827a1abfa3c91f96305de42",
+      "sha256": "3f0cb887954db9fb0db93f15d4919f05b473d8e4ef0e81123028abd412adba2e"
+    },
+    "hawea-mf6.zip": {
+      "git": "14a0f50139915cb6002eeefa6c58cd3761a23024",
+      "sha256": "22f98ca7ee30ffd9ca71e009520596e46f371422e26f91f357bc3063c54c5f37"
+    },
+    "steady_seed.npz": {
+      "git": "772734bd1f8b5d996389b815361202b1b722f316",
+      "sha256": "c07b7f2b29f524f9f979c3124a49a625dfdb7e5069845e115275b9eb5a7980bc"
+    },
+    "results/rust_cpu/native_4_steps.csv": {
+      "git": "7a94398fee1f4b96f9a8fe0c06718114f594b35f",
+      "sha256": "96f3c96bef2a09d3c1ad1449955b87436ea27f98b751a7bcfaf69a6ba033daf0"
+    }
+  },
+  "cpu_max": "400000 100000",
+  "upstream": "639612f36ab5563115b44ffe8dd2a4f24360a875",
+  "feature": "051360c01d928ab7b83f6ef497d6ca5b1305a12a",
+  "dev": "e326b09b989aeb9a2e594a1d09ab283873bff9c8",
+  "feature_binary": "323cd6089e472ab4ea6e2891f23de5df2f86f84e73e140f34d404d3125e08b9c",
+  "feature_libs": [
+    "libgcc_s.so.1",
+    "libm.so.6",
+    "libc.so.6"
+  ],
+  "dev_binary": "6eae8e7e15ca12b36bf61a38acfea664bf72fc7db300c9d3fb5b75afc203f3c1",
+  "dev_libs": [
+    "libgcc_s.so.1",
+    "libm.so.6",
+    "libc.so.6"
+  ],
+  "rust_heads": {
+    "heads_000_039.npz": "408912c1ef883d7775e70d4f1ed163fdbf0efc117400c8dda07167fbf06641bf",
+    "heads_040_079.npz": "13d8130bc54a408ccc544afbca4d6ad274122d3b421ab372c2fddb81a01aa54b",
+    "heads_080_119.npz": "7e25064630609272d5c6bcacc3f40a8b0d51ede8930575d99e13e9aef9d2766c",
+    "heads_120_159.npz": "b6b42149cfbaaa315b052a38da360311008c74b09eb941b7dab28fab28e07885",
+    "heads_160_199.npz": "477ae2b98b43a883d0ef13c2edc1734a8f4ac4bbbcbea81f95935903b3a4d833",
+    "heads_200_239.npz": "b2277f660075138911af986e386b07ce8d1b13aa9bc1a37bb550800b6ef4feca",
+    "heads_240_258.npz": "a6c14df2aac2a46359274f21edd70152fc3a352062fc7a317a13d926a6099838"
+  },
+  "packed_heads": {
+    "heads_000_039.npz": "375f8af50a87e629f9ca767735e4ea30470de66bc7299c6ece1fd988303f6699",
+    "heads_040_079.npz": "72a74007983e047639679ade6115d9d7e20aa84a36d0859d4d91cbbe1fc769ee",
+    "heads_080_119.npz": "d758ebc1aaa186c3af719e1b904ce201f8057bb92944863a63edb18423d546cb",
+    "heads_120_159.npz": "80c4eb20f967b80e843bb9925acf5848393cd0bdcdd124cef6038b0333a0cbe0",
+    "heads_160_199.npz": "cc31b1058b873b2c89c99856f7f16970140e9236db9565c894c85f47579900fc",
+    "heads_200_239.npz": "febbf795bbf2a697945e8ecdcf7b3a4c510d49415c7ab2c54c21485ae12126b5",
+    "heads_240_258.npz": "d2a2befeb924fcbd0e17373822962adc0755a28550a39c35547cc6aeacba9ea2"
+  }
+}

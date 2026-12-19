@@ -1,0 +1,129 @@
+{
+  "repository": "pdurney93/DarcyWarp",
+  "event": "push",
+  "checked_utc": "2026-12-19 09:20:57 UTC",
+  "revisions": {
+    "dev": {
+      "sha": "e326b09b989aeb9a2e594a1d09ab283873bff9c8",
+      "runs": [
+        {
+          "name": "Native transport wheel",
+          "status": "completed",
+          "conclusion": "success",
+          "id": 50468099814,
+          "url": "https://github.com/pdurney93/DarcyWarp/actions/runs/50468099814",
+          "jobs": [
+            {
+              "id": 155722728424,
+              "name": "isolated-cpu",
+              "status": "completed",
+              "conclusion": "success",
+              "failed": []
+            }
+          ]
+        },
+        {
+          "name": "Numerical regression suite",
+          "status": "completed",
+          "conclusion": "success",
+          "id": 50468099793,
+          "url": "https://github.com/pdurney93/DarcyWarp/actions/runs/50468099793",
+          "jobs": [
+            {
+              "id": 155722728640,
+              "name": "cpu",
+              "status": "completed",
+              "conclusion": "success",
+              "failed": []
+            }
+          ]
+        },
+        {
+          "name": "Rust CPU regression suite",
+          "status": "completed",
+          "conclusion": "success",
+          "id": 50468099803,
+          "url": "https://github.com/pdurney93/DarcyWarp/actions/runs/50468099803",
+          "jobs": [
+            {
+              "id": 155722728976,
+              "name": "cpu",
+              "status": "completed",
+              "conclusion": "success",
+              "failed": []
+            }
+          ]
+        }
+      ]
+    },
+    "feature": {
+      "sha": "051360c01d928ab7b83f6ef497d6ca5b1305a12a",
+      "runs": []
+    },
+    "olddev": {
+      "sha": "fae064147a0f8326a562645cb4b0ddc104f717df",
+      "runs": [
+        {
+          "name": "Native transport wheel",
+          "status": "completed",
+          "conclusion": "success",
+          "id": 50466109989,
+          "url": "https://github.com/pdurney93/DarcyWarp/actions/runs/50466109989"
+        },
+        {
+          "name": "Numerical regression suite",
+          "status": "completed",
+          "conclusion": "success",
+          "id": 50466109970,
+          "url": "https://github.com/pdurney93/DarcyWarp/actions/runs/50466109970"
+        }
+      ]
+    },
+    "featureSource": {
+      "sha": "ae823eeab693f7d441ee13b293a06754d504f2aa",
+      "runs": []
+    },
+    "original": {
+      "sha": "1c1afeb496da683714c2d435e6f4164018b6a404",
+      "runs": [
+        {
+          "name": "Rust CPU regression suite",
+          "status": "completed",
+          "conclusion": "success",
+          "id": 50458204571,
+          "url": "https://github.com/pdurney93/DarcyWarp/actions/runs/50458204571",
+          "jobs": [
+            {
+              "id": 155691482504,
+              "name": "cpu",
+              "status": "completed",
+              "conclusion": "success",
+              "failed": []
+            }
+          ]
+        }
+      ]
+    },
+    "featureRunner": {
+      "sha": "313c1961457836801b7606974d51bee84d66415d",
+      "runs": [
+        {
+          "name": "Rust CPU regression suite",
+          "status": "completed",
+          "conclusion": "success",
+          "id": 50465073640,
+          "url": "https://github.com/pdurney93/DarcyWarp/actions/runs/50465073640",
+          "jobs": [
+            {
+              "id": 155713182308,
+              "name": "cpu",
+              "status": "completed",
+              "conclusion": "success",
+              "failed": []
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

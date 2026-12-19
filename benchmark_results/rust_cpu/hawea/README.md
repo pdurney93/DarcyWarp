@@ -1,5 +1,12 @@
 # Hāwea on the native CPU solver
 
+The [independent audit](audit/README.md) replays both branch tips and the
+original MF6 model sequentially. The historical 249.58 s run used native
+acceptance **with explicit Hāwea settings**. Its relative imbalance limit
+was `2e-6`. The public layered solver uses `1e-10` and rejects the steady
+step on this model, even with the pilot head. See the
+[entry-point trace](audit/SOURCE.md) and [run instructions](audit/REPRODUCE.md).
+
 [Transient warm starts on dev](WARM_START.md) reduced Newton iterations from
 9,235 to 5,035 and FGMRES iterations from 142,170 to 74,494. Both runs passed
 independent groundwater and stream checks at all 1,807 steps. Both agree
@@ -15,8 +22,8 @@ The [solver at 1c1afeb](https://github.com/pdurney93/DarcyWarp/commit/1c1afeb496
 | Workflow | Elapsed (s) | Process CPU (s) | Native solve calls (s) |
 | --- | ---: | ---: | ---: |
 | MODFLOW 6.6.2 | 637.46 | 611.69 | — |
-| Rust default, 1 worker, repeat | 249.58 | 248.67 | 241.92 |
-| Rust default, 1 worker, concurrent work | 328.75 | 292.73 | 319.69 |
+| Rust native acceptance, 1 worker, repeat | 249.58 | 248.67 | 241.92 |
+| Rust native acceptance, 1 worker, concurrent work | 328.75 | 292.73 | 319.69 |
 | Packed Warp CPU, 1 worker | 1,079.01 | 1,020.98 | — |
 | Packed Warp CPU, independent checks, 1 worker | 1,226.06 | 1,166.92 | — |
 | Rust with independent checks, 4 threads, first run | 545.60 | 481.84 | 314.02 |
@@ -28,7 +35,7 @@ The [solver at 1c1afeb](https://github.com/pdurney93/DarcyWarp/commit/1c1afeb496
 | Earlier Rust kernels with SuperLU | 1,481.83 | — | — |
 | Rust development kernels with iterative solves | 3,893.69 | — | — |
 
-## Earlier native default
+## Earlier native acceptance timings
 
 [CPU performance report](https://github.com/pdurney93/DarcyWarp/blob/dev/benchmark_results/hawea_cpu/Hawea-CPU-report.pdf) · [Combined timing register](https://github.com/pdurney93/DarcyWarp/blob/dev/benchmark_results/hawea_cpu/timings.csv)
 

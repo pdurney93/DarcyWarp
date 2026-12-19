@@ -1,0 +1,21 @@
+{
+  "state": "dev_one-ppm_cold_1_probe",
+  "cells": 375,
+  "conductances": [
+    10000000000.0
+  ],
+  "rate_increment_m3_d": [
+    0.0005684341886080801
+  ],
+  "relative": 1.3003617883868144e-07,
+  "head_rms_m": 1.7229390835943656e-10,
+  "strict_accepted": false,
+  "max_abs_cell_m3_d": 0.00028404769185774725,
+  "share_sum_squares_ghb": 0.9999454553288977,
+  "share_l1_ghb": 0.9806845520157167,
+  "relative_from_nearest_ghb_with_other_flows_held": 1.275244717902479e-07,
+  "throughput_m3_d": 401966.6952929113,
+  "strict_l1_budget_m3_d": 4.019666952929113e-05,
+  "nearest_ghb_l1_m3_d": 0.05126059049450005,
+  "nearest_ghb_rms_over_grid_m3_d": 1.9243152676734294e-05
+}

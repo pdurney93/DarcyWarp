@@ -1,0 +1,16 @@
+CUDA driver unavailable (libcuda.so.1): libcuda.so.1: cannot open shared object file: No such file or directory. CPU solvers remain available with device='cpu'.
+cuda_device_found = False
+Loaded e326b09b989aeb9a2e594a1d09ab283873bff9c8 6eae8e7e15ca12b36bf61a38acfea664bf72fc7db300c9d3fb5b75afc203f3c1 1 {'npf_krylov_method': 'fgmres', 'linear_tolerance': 1e-05, 'krylov_restart': 40, 'max_cycles': 1500, 'npf_final_relative_tolerance': 1e-10, 'npf_final_head_tolerance_m': 1e-06, 'max_outer': 80, 'npf_final_physical_tolerance': 1e-12, 'polish_fraction': 0.9, 'npf_layout': 'packed', 'acceptance_mode': 'native'}
+Traceback (most recent call last):
+  File "<audit>/native.py", line 387, in main
+    simulate(args, log)
+  File "<audit>/native.py", line 263, in simulate
+    head, info = solver.solve(
+                 ^^^^^^^^^^^^^
+  File "<experiment>/dev/DARCY_WARP_PACKAGE/solvers/rust_cpu.py", line 513, in solve
+    result = self._native.solve(
+             ^^^^^^^^^^^^^^^^^^^
+  File "<audit>/native.py", line 102, in counted
+    return original(engine, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+RuntimeError: Newton line search stalled at RMS 1.9243e-5, relative 1.2945e-7

@@ -1,0 +1,43 @@
+{
+  "process": {
+    "start_utc": "2026-12-19T10:09:26.016086+00:00",
+    "exit_code": 0,
+    "wall_s": 1391.353901212,
+    "cpu_s": 1386.8559109999999,
+    "mean_cores": 0.9967671846766794,
+    "peak_rss_kib": 603360,
+    "max_process_threads_sampled": 1,
+    "sampled_thread_cpu_s": [
+      1386.27
+    ]
+  },
+  "solver": {
+    "workflow_s": 1388.52,
+    "acceptance": "independent",
+    "linear": "SuperLU"
+  },
+  "diagnostics": {
+    "steps": 1807,
+    "newton": 5017,
+    "max_abs_relative_imbalance": 1.9986740890825768e-06,
+    "max_abs_head_residual": 9.94942367494509e-07,
+    "exact_steps_vs_direct": 1807
+  },
+  "head_sha256": "c1f17e2ae188d0a1bf5ab47fef3468ae0ba10b559b200b3b8386e1f476a9d9f0",
+  "mf6": {
+    "values": 8400924,
+    "convertible_classifications": 2800308,
+    "rms_mm": 0.3764263302157834,
+    "max_abs_mm": 5.660868340100933,
+    "argmax_period_step_layer_row_column": [
+      3,
+      4,
+      0,
+      58,
+      39
+    ],
+    "wet_dry_disagreements": 0,
+    "dry_total": 244132,
+    "reference_dry_total": 244132
+  }
+}

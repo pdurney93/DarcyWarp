@@ -1,0 +1,158 @@
+{
+  "process": {
+    "start_utc": "2026-12-19T09:22:02.952634+00:00",
+    "exit_code": 0,
+    "wall_s": 239.90024409899888,
+    "cpu_s": 239.630059,
+    "mean_cores": 0.9988737606332431,
+    "peak_rss_kib": 274644,
+    "max_process_threads_sampled": 5,
+    "sampled_thread_cpu_s": [
+      158.78,
+      78.94,
+      0.28,
+      0.25,
+      0.0
+    ]
+  },
+  "solver": {
+    "revision": "051360c01d928ab7b83f6ef497d6ca5b1305a12a",
+    "module": "darcywarp_rust/darcywarp_rust.cpython-312-x86_64-linux-gnu.so",
+    "binary_sha256": "323cd6089e472ab4ea6e2891f23de5df2f86f84e73e140f34d404d3125e08b9c",
+    "wheel_sha256": "89569b7fd4642b3304cfbe67a1bcf68d7d7746ed2f20d9571193e3401721192a",
+    "mapped_from_wheel": true,
+    "env": {
+      "DARCY_FLOAT": "float64",
+      "DARCYWARP_CPU_BACKEND": "rust",
+      "DARCYWARP_CPU_THREADS": "4",
+      "OPENBLAS_NUM_THREADS": "1",
+      "OMP_NUM_THREADS": "1",
+      "WARP_DEVICE": "cpu"
+    },
+    "start": "seed",
+    "profile": "published",
+    "overrides": {
+      "npf_krylov_method": "fgmres",
+      "linear_tolerance": 1e-05,
+      "krylov_restart": 40,
+      "max_cycles": 1500,
+      "npf_final_relative_tolerance": 2e-06,
+      "npf_final_head_tolerance_m": 1e-06
+    },
+    "workers_requested": 4,
+    "completed_steps": 1807,
+    "steady_only": false,
+    "accepted": true,
+    "engine_calls": 1807,
+    "forbidden_calls": 0,
+    "guarded": [
+      "scipy.sparse.linalg.spsolve",
+      "scipy.sparse.linalg.splu",
+      "scipy.sparse.linalg.spilu",
+      "scipy.sparse.linalg.factorized",
+      "scipy.sparse.linalg.spsolve_triangular",
+      "scipy.sparse.linalg._dsolve.linsolve.spsolve",
+      "scipy.sparse.linalg._dsolve.linsolve.splu",
+      "scipy.sparse.linalg._dsolve.linsolve.spilu",
+      "scipy.sparse.linalg._dsolve.linsolve.factorized",
+      "scipy.sparse.linalg._dsolve._superlu.gstrf",
+      "scipy.sparse.linalg._dsolve._superlu.gssv",
+      "scipy.sparse.linalg._dsolve._superlu.gstrs",
+      "DARCY_WARP_PACKAGE.solvers.npf662_newton.assign_sparse_correction",
+      "DARCY_WARP_PACKAGE.solvers.npf662_newton.solve_newton_device",
+      "WarpDarcySolver3D.solve",
+      "WarpDarcySolver3D.solve_transient_npf"
+    ],
+    "workers": 4,
+    "class": "RustDarcySolver3D",
+    "controls": {
+      "npf_krylov_method": "fgmres",
+      "linear_tolerance": 1e-05,
+      "krylov_restart": 40,
+      "max_cycles": 1500,
+      "npf_final_relative_tolerance": 2e-06,
+      "npf_final_head_tolerance_m": 1e-06,
+      "max_outer": 80,
+      "npf_final_physical_tolerance": 1e-12,
+      "polish_fraction": 0.9,
+      "npf_layout": "packed",
+      "acceptance_mode": "native"
+    },
+    "at": [
+      258,
+      6
+    ],
+    "workflow_s": 237.62721063199933,
+    "process_cpu_s": 237.397944727,
+    "all_heads": "2a1ad83560af3bf4054ea17784d4ca9d84c3e7555a0de46c3ca369325a94d033",
+    "all_reaches": "8104bc93d2d052945a078be2cc64eda865f86c895978ed728b8136bc2a3cffef"
+  },
+  "diagnostics": {
+    "steps": 1807,
+    "fgmres": 142170,
+    "newton": 9235,
+    "trials": 9392,
+    "native_s": 230.67975025499072,
+    "max_abs_linear_relative": 9.992419576309106e-06,
+    "max_abs_relative_imbalance": 1.7904601629106421e-06,
+    "max_abs_physical_rms": 0.008532804153376523,
+    "max_abs_head_rms": 9.433076445537108e-07,
+    "max_abs_max_cell_residual": 1.153755382842803,
+    "max_abs_signed_imbalance": 0.6598955584017316,
+    "signed_balance_volume_m3": -3.870669088322512,
+    "absolute_net_balance_volume_m3": 15.219413219870827,
+    "net_sfr_gain_volume_m3": 281075865.17922795,
+    "steps_above_one_ppm": 89,
+    "steps_above_production_head_threshold": 342,
+    "steps_outside_production_acceptance": 1807,
+    "max_abs_net_sfr_difference_vs_mf6_budget_m3_d": 1.9097083587403176,
+    "delta_net_sfr_volume_vs_mf6_m3": 544.6743160338983,
+    "exact_steps_vs_original": 1807,
+    "exact_steps_vs_dev": 1
+  },
+  "head_sha256": "e7e9791f0041f6a33355aa66363d9c833fd2d5a998ab602aa602634bbaeeb309",
+  "mf6": {
+    "values": 8400924,
+    "convertible_classifications": 2800308,
+    "rms_mm": 0.3761870093788071,
+    "max_abs_mm": 5.658974969946939,
+    "argmax_period_step_layer_row_column": [
+      3,
+      4,
+      0,
+      58,
+      39
+    ],
+    "wet_dry_disagreements": 0,
+    "dry_total": 244132,
+    "reference_dry_total": 244132,
+    "reach_values": 108521,
+    "reach_rms_m3_d": 0.006812256726841489,
+    "reach_max_abs_m3_d": 0.16161134178560133,
+    "max_abs_net_difference_m3_d": 1.3570626232259304
+  },
+  "archive": "upstream/results/rust_cpu/heads",
+  "archive_p": {
+    "vectors": 259,
+    "exact": 259,
+    "rms_mm": 0.0,
+    "max_abs_mm": 0.0,
+    "wet_dry_disagreements": 0
+  },
+  "archive_end": {
+    "vectors": 259,
+    "exact": 259,
+    "rms_mm": 0.0,
+    "max_abs_mm": 0.0,
+    "wet_dry_disagreements": 0
+  },
+  "archive_both": {
+    "vectors": 518,
+    "exact": 518,
+    "rms_mm": 0.0,
+    "max_abs_mm": 0.0,
+    "wet_dry_disagreements": 0
+  },
+  "digest_matches_before": true,
+  "digest_matches_after": false
+}

@@ -1,0 +1,163 @@
+CUDA driver unavailable (libcuda.so.1): libcuda.so.1: cannot open shared object file: No such file or directory. CPU solvers remain available with device='cpu'.
+cuda_device_found = False
+[DarcyWarp MF6 +    0.00s] Initialising Warp: device=cpu
+[DarcyWarp MF6 +    0.00s] Opening DarcyWarp setup: path=<inputs>/model.dw
+[DarcyWarp MF6 +    0.03s] Imported model: name=hawea shape=(3, 235, 170) cells=119850 active=32436 convertible=10812 spacing=(100.0, 100.0) periods=259 steps=1807 units=meters/days packages=GHB,RCHA,SFR,WEL
+[DarcyWarp MF6 +    0.03s] Initial hydraulic state: head_min=227.408 head_max=493.462 thickness_min=1 thickness_max=171.066 conductivity_min=0.0043666 conductivity_max=1524.15 initially_dry=0 initially_saturated=10812
+[DarcyWarp MF6 +    0.09s] Benchmark profile: file=npf_ghb_five_level_controls.json precision=float64
+[DarcyWarp MF6 +    0.09s] Resolved solver controls: krylov=None preconditioner=kcycle restart=8 krylov_per_outer=4000 max_outer=240 sfr_cudss_first=False initial_linear_shift=0
+[DarcyWarp MF6 +    0.09s] Reading stress-period schedules
+[DarcyWarp MF6 +    0.09s] Stress-period schedules ready
+[DarcyWarp MF6 +    0.09s] Translating stress period: period=1/259 mode=steady steps=1
+[DarcyWarp MF6 +    0.10s] Boundary translation complete: chd=0 ghb=375 wel=534 drn=0 riv=0 evt=0 excluded={}
+[DarcyWarp MF6 +    0.10s] Building layered operator
+[DarcyWarp MF6 +    0.17s] Operator ready: seconds=0.0716722
+[DarcyWarp MF6 +    0.17s] Solving step: period=1 step=1 global_step=1/1807 dt=1 totim=1 device_native=False
+[DarcyWarp MF6 +    0.18s] Preparing NPF physical inputs
+[DarcyWarp MF6 +    0.18s] Preparing NPF reference/state: device_native=False
+[DarcyWarp MF6 +    0.20s] Checking hydraulic components: reference_seconds=0.0177565 reference_reused=False
+[DarcyWarp MF6 +    0.21s] Preparing Newton workspace: reused=False method=FGMRES restart=8 max_outer=240 krylov_per_outer=4000
+Warp CUDA warning: Could not find or load the NVIDIA CUDA driver. GPU execution will not be available.
+Warp 1.17.0 initialized:
+   CUDA Toolkit 12.9, CUDA driver not available (NVRTC compilation available)
+   Devices:
+     "cpu"      : "CPU"
+   Kernel cache:
+     <warp-cache>/1.17.0
+Module DARCY_WARP_PACKAGE.physics.sfr_kernels 47d5ef4 load on device 'cpu' took 2.65 ms  (cached)
+Module DARCY_WARP_PACKAGE.solvers.npf662_kernels 9976e38 load on device 'cpu' took 0.48 ms  (cached)
+[DarcyWarp MF6 +    0.51s] Preparing packed V-cycle hierarchy: free_rows=32436
+Module DARCY_WARP_PACKAGE.solvers.npf662_packed 3b70bd7 load on device 'cpu' took 0.36 ms  (cached)
+[DarcyWarp MF6 +    0.53s] Solver setup complete: seconds=0.327358 hierarchy_reused=False hierarchy_shapes=[(3, 235, 170), (3, 118, 85), (3, 59, 43), (3, 30, 22), (3, 15, 11), (3, 8, 6)]
+[DarcyWarp MF6 +    0.53s] Evaluating initial residual
+[DarcyWarp MF6 +    0.54s] Newton outer: outer=1 max_outer=240 head_rms=16.8266 relative_imbalance=1.00268 scaled_l2=3030.47 linear_shift=149.939
+[DarcyWarp MF6 +    0.55s] Linear solve: direction=newton preconditioner=packed_vcycle budget=3000 target=0.0303047
+Module DARCY_WARP_PACKAGE.solvers.npf662_kcycle 7397fc7 load on device 'cpu' took 0.88 ms  (cached)
+Module DARCY_WARP_PACKAGE.solvers.npf662_fgmres 0258313 load on device 'cpu' took 0.41 ms  (cached)
+Module DARCY_WARP_PACKAGE.solvers.face_kernels_3d_f64 e2acfa1 load on device 'cpu' took 0.29 ms  (cached)
+[DarcyWarp MF6 +    0.56s] FGMRES started: residual=3030.47 target=0.0303047
+[DarcyWarp MF6 +    0.61s] FGMRES progress: iterations=8 budget=3000 residual=1.30309 target=0.0303047
+[DarcyWarp MF6 +    0.67s] Linear solve complete: krylov=18 residual=0.0230183 target=0.0303047 stopping=target relative_reduction=0.999992
+[DarcyWarp MF6 +    0.69s] Line search: direction=newton accepted=True mode=physical_descent alpha=0.385846 maximum_correction=129.585
+[DarcyWarp MF6 +    0.69s] Newton update: outer=1 accepted=True krylov_total=18 head_rms=12.7135 relative_imbalance=1.00268
+[DarcyWarp MF6 +    0.69s] Newton outer: outer=2 max_outer=240 head_rms=12.7135 relative_imbalance=1.00268 scaled_l2=2032.37 linear_shift=92.1512
+[DarcyWarp MF6 +    0.69s] Linear solve: direction=newton preconditioner=packed_vcycle budget=3000 target=0.0203237
+[DarcyWarp MF6 +    0.70s] FGMRES started: residual=2032.37 target=0.0203237
+[DarcyWarp MF6 +    0.74s] FGMRES progress: iterations=8 budget=3000 residual=0.713133 target=0.0203237
+[DarcyWarp MF6 +    0.79s] Linear solve complete: krylov=17 residual=0.0148349 target=0.0203237 stopping=target relative_reduction=0.999993
+[DarcyWarp MF6 +    0.80s] Line search: direction=newton accepted=True mode=physical_descent alpha=0.713012 maximum_correction=70.125
+[DarcyWarp MF6 +    0.80s] Newton update: outer=2 accepted=True krylov_total=35 head_rms=6.50773 relative_imbalance=1.00269
+[DarcyWarp MF6 +    0.80s] Newton outer: outer=3 max_outer=240 head_rms=6.50773 relative_imbalance=1.00269 scaled_l2=963.862 linear_shift=26.4921
+[DarcyWarp MF6 +    0.80s] Linear solve: direction=newton preconditioner=packed_vcycle budget=3000 target=0.00963862
+[DarcyWarp MF6 +    0.81s] FGMRES started: residual=963.862 target=0.00963862
+[DarcyWarp MF6 +    0.85s] FGMRES progress: iterations=8 budget=3000 residual=0.182419 target=0.00963862
+[DarcyWarp MF6 +    0.89s] Linear solve complete: krylov=16 residual=0.00530553 target=0.00963862 stopping=target relative_reduction=0.999994
+[DarcyWarp MF6 +    0.90s] Line search: direction=newton accepted=True mode=physical_descent alpha=1 maximum_correction=49.6409
+[DarcyWarp MF6 +    0.90s] Newton update: outer=3 accepted=True krylov_total=51 head_rms=3.20849 relative_imbalance=1.01496
+[DarcyWarp MF6 +    0.91s] Newton outer: outer=4 max_outer=240 head_rms=3.20849 relative_imbalance=1.01496 scaled_l2=6.09637e+07 linear_shift=0
+[DarcyWarp MF6 +    0.92s] Linear solve: direction=newton preconditioner=packed_vcycle budget=4000 target=609.637
+[DarcyWarp MF6 +    0.92s] FGMRES started: residual=6.09637e+07 target=609.637
+[DarcyWarp MF6 +    0.96s] FGMRES progress: iterations=8 budget=4000 residual=24546.4 target=609.637
+[DarcyWarp MF6 +    1.38s] Linear solve complete: krylov=91 residual=530.715 target=609.637 stopping=target relative_reduction=0.999991
+[DarcyWarp MF6 +    1.39s] Line search: direction=newton accepted=True mode=physical_descent alpha=0.0233713 maximum_correction=2139.37
+[DarcyWarp MF6 +    1.40s] Newton update: outer=4 accepted=True krylov_total=142 head_rms=3.11615 relative_imbalance=1.02974
+[DarcyWarp MF6 +    1.40s] Newton outer: outer=5 max_outer=240 head_rms=3.11615 relative_imbalance=1.02974 scaled_l2=5.95541e+07 linear_shift=0
+[DarcyWarp MF6 +    1.40s] Linear solve: direction=newton preconditioner=packed_vcycle budget=3000 target=595.541
+[DarcyWarp MF6 +    1.40s] FGMRES started: residual=5.95541e+07 target=595.541
+[DarcyWarp MF6 +    1.44s] FGMRES progress: iterations=8 budget=3000 residual=19347.6 target=595.541
+[DarcyWarp MF6 +    1.58s] Linear solve complete: krylov=36 residual=554.57 target=595.541 stopping=target relative_reduction=0.999991
+[DarcyWarp MF6 +    1.60s] Line search: direction=newton accepted=True mode=physical_descent alpha=0.240389 maximum_correction=207.996
+[DarcyWarp MF6 +    1.60s] Newton update: outer=5 accepted=True krylov_total=178 head_rms=2.33604 relative_imbalance=1.03933
+[DarcyWarp MF6 +    1.60s] Newton outer: outer=6 max_outer=240 head_rms=2.33604 relative_imbalance=1.03933 scaled_l2=4.52526e+07 linear_shift=0
+[DarcyWarp MF6 +    1.60s] Linear solve: direction=newton preconditioner=packed_vcycle budget=3000 target=452.526
+[DarcyWarp MF6 +    1.60s] FGMRES started: residual=4.52526e+07 target=452.526
+[DarcyWarp MF6 +    1.64s] FGMRES progress: iterations=8 budget=3000 residual=4423.6 target=452.526
+[DarcyWarp MF6 +    1.71s] Linear solve complete: krylov=19 residual=440.585 target=452.526 stopping=target relative_reduction=0.99999
+[DarcyWarp MF6 +    1.72s] Line search: direction=newton accepted=True mode=physical_descent alpha=0.323804 maximum_correction=154.415
+[DarcyWarp MF6 +    1.72s] Newton update: outer=6 accepted=True krylov_total=197 head_rms=1.58818 relative_imbalance=1.03797
+[DarcyWarp MF6 +    1.72s] Newton outer: outer=7 max_outer=240 head_rms=1.58818 relative_imbalance=1.03797 scaled_l2=3.05991e+07 linear_shift=0
+[DarcyWarp MF6 +    1.72s] Linear solve: direction=newton preconditioner=packed_vcycle budget=3000 target=305.991
+[DarcyWarp MF6 +    1.73s] FGMRES started: residual=3.05991e+07 target=305.991
+[DarcyWarp MF6 +    1.77s] FGMRES progress: iterations=8 budget=3000 residual=1391.42 target=305.991
+[DarcyWarp MF6 +    1.80s] Linear solve complete: krylov=14 residual=256.899 target=305.991 stopping=target relative_reduction=0.999992
+[DarcyWarp MF6 +    1.81s] Line search: direction=newton accepted=True mode=physical_descent alpha=0.477662 maximum_correction=104.676
+[DarcyWarp MF6 +    1.81s] Newton update: outer=7 accepted=True krylov_total=211 head_rms=0.84433 relative_imbalance=1.03697
+[DarcyWarp MF6 +    1.81s] Newton outer: outer=8 max_outer=240 head_rms=0.84433 relative_imbalance=1.03697 scaled_l2=1.5983e+07 linear_shift=0
+[DarcyWarp MF6 +    1.81s] Linear solve: direction=newton preconditioner=packed_vcycle budget=3000 target=159.83
+[DarcyWarp MF6 +    1.82s] FGMRES started: residual=1.5983e+07 target=159.83
+[DarcyWarp MF6 +    1.86s] FGMRES progress: iterations=8 budget=3000 residual=685.754 target=159.83
+[DarcyWarp MF6 +    1.89s] Linear solve complete: krylov=14 residual=120.949 target=159.83 stopping=target relative_reduction=0.999992
+[DarcyWarp MF6 +    1.90s] Line search: direction=newton accepted=True mode=physical_descent alpha=0.928264 maximum_correction=53.864
+[DarcyWarp MF6 +    1.90s] Newton update: outer=8 accepted=True krylov_total=225 head_rms=0.153113 relative_imbalance=1.05994
+[DarcyWarp MF6 +    1.90s] Newton outer: outer=9 max_outer=240 head_rms=0.153113 relative_imbalance=1.05994 scaled_l2=1.14903e+06 linear_shift=0
+[DarcyWarp MF6 +    1.90s] Linear solve: direction=newton preconditioner=packed_vcycle budget=3000 target=11.4903
+[DarcyWarp MF6 +    1.91s] FGMRES started: residual=1.14903e+06 target=11.4903
+[DarcyWarp MF6 +    1.95s] FGMRES progress: iterations=8 budget=3000 residual=194.213 target=11.4903
+[DarcyWarp MF6 +    2.00s] Linear solve complete: krylov=17 residual=8.47512 target=11.4903 stopping=target relative_reduction=0.999993
+[DarcyWarp MF6 +    2.01s] Line search: direction=newton accepted=True mode=physical_descent alpha=1 maximum_correction=25.4845
+[DarcyWarp MF6 +    2.01s] Newton update: outer=9 accepted=True krylov_total=242 head_rms=0.103188 relative_imbalance=0.617301
+[DarcyWarp MF6 +    2.01s] Newton outer: outer=10 max_outer=240 head_rms=0.103188 relative_imbalance=0.617301 scaled_l2=42560.3 linear_shift=0
+[DarcyWarp MF6 +    2.01s] Linear solve: direction=newton preconditioner=packed_vcycle budget=4000 target=0.425603
+[DarcyWarp MF6 +    2.02s] FGMRES started: residual=42560.3 target=0.425603
+[DarcyWarp MF6 +    2.06s] FGMRES progress: iterations=8 budget=4000 residual=81.3763 target=0.425603
+[DarcyWarp MF6 +    2.12s] Linear solve complete: krylov=21 residual=0.389397 target=0.425603 stopping=target relative_reduction=0.999991
+[DarcyWarp MF6 +    2.13s] Line search: direction=newton accepted=True mode=physical_descent alpha=1 maximum_correction=14.9564
+[DarcyWarp MF6 +    2.14s] Newton update: outer=10 accepted=True krylov_total=263 head_rms=0.0508165 relative_imbalance=0.137762
+[DarcyWarp MF6 +    2.14s] Newton outer: outer=11 max_outer=240 head_rms=0.0508165 relative_imbalance=0.137762 scaled_l2=11388.3 linear_shift=0
+[DarcyWarp MF6 +    2.14s] Linear solve: direction=newton preconditioner=packed_vcycle budget=4000 target=0.113883
+[DarcyWarp MF6 +    2.14s] FGMRES started: residual=11388.3 target=0.113883
+[DarcyWarp MF6 +    2.18s] FGMRES progress: iterations=8 budget=4000 residual=28.0437 target=0.113883
+[DarcyWarp MF6 +    2.25s] Linear solve complete: krylov=22 residual=0.101301 target=0.113883 stopping=target relative_reduction=0.999991
+[DarcyWarp MF6 +    2.26s] Line search: direction=newton accepted=True mode=physical_descent alpha=1 maximum_correction=2.96664
+[DarcyWarp MF6 +    2.27s] Newton update: outer=11 accepted=True krylov_total=285 head_rms=0.0140016 relative_imbalance=0.0256076
+[DarcyWarp MF6 +    2.27s] Newton outer: outer=12 max_outer=240 head_rms=0.0140016 relative_imbalance=0.0256076 scaled_l2=2202.51 linear_shift=0
+[DarcyWarp MF6 +    2.27s] Linear solve: direction=newton preconditioner=packed_vcycle budget=4000 target=0.0220251
+[DarcyWarp MF6 +    2.27s] FGMRES started: residual=2202.51 target=0.0220251
+[DarcyWarp MF6 +    2.31s] FGMRES progress: iterations=8 budget=4000 residual=3.73691 target=0.0220251
+[DarcyWarp MF6 +    2.39s] Linear solve complete: krylov=23 residual=0.02036 target=0.0220251 stopping=target relative_reduction=0.999991
+[DarcyWarp MF6 +    2.41s] Line search: direction=newton accepted=True mode=physical_descent alpha=1 maximum_correction=0.638791
+[DarcyWarp MF6 +    2.41s] Newton update: outer=12 accepted=True krylov_total=308 head_rms=0.00143793 relative_imbalance=0.00196262
+[DarcyWarp MF6 +    2.41s] Newton outer: outer=13 max_outer=240 head_rms=0.00143793 relative_imbalance=0.00196262 scaled_l2=207.046 linear_shift=0
+[DarcyWarp MF6 +    2.41s] Linear solve: direction=newton preconditioner=packed_vcycle budget=4000 target=0.00207046
+[DarcyWarp MF6 +    2.41s] FGMRES started: residual=207.046 target=0.00207046
+[DarcyWarp MF6 +    2.45s] FGMRES progress: iterations=8 budget=4000 residual=0.44307 target=0.00207046
+[DarcyWarp MF6 +    2.52s] Linear solve complete: krylov=22 residual=0.00158303 target=0.00207046 stopping=target relative_reduction=0.999992
+[DarcyWarp MF6 +    2.54s] Line search: direction=newton accepted=True mode=physical_descent alpha=1 maximum_correction=0.0377713
+[DarcyWarp MF6 +    2.54s] Newton update: outer=13 accepted=True krylov_total=330 head_rms=1.47606e-05 relative_imbalance=2.09652e-05
+[DarcyWarp MF6 +    2.54s] Newton outer: outer=14 max_outer=240 head_rms=1.47606e-05 relative_imbalance=2.09652e-05 scaled_l2=2.33926 linear_shift=0
+[DarcyWarp MF6 +    2.54s] Linear solve: direction=newton preconditioner=packed_vcycle budget=4000 target=2.33926e-05
+[DarcyWarp MF6 +    2.54s] FGMRES started: residual=2.33926 target=2.33926e-05
+[DarcyWarp MF6 +    2.59s] FGMRES progress: iterations=8 budget=4000 residual=0.00467067 target=2.33926e-05
+[DarcyWarp MF6 +    2.64s] Linear solve complete: krylov=18 residual=2.33562e-05 target=2.33926e-05 stopping=target relative_reduction=0.99999
+[DarcyWarp MF6 +    2.65s] Line search: direction=newton accepted=True mode=physical_descent alpha=1 maximum_correction=0.000894283
+[DarcyWarp MF6 +    2.65s] Newton update: outer=14 accepted=True krylov_total=348 head_rms=3.10467e-09 relative_imbalance=1.35126e-07
+[DarcyWarp MF6 +    2.65s] Newton outer: outer=15 max_outer=240 head_rms=3.10467e-09 relative_imbalance=1.35126e-07 scaled_l2=0.00348923 linear_shift=0
+[DarcyWarp MF6 +    2.65s] Linear solve: direction=newton preconditioner=packed_vcycle budget=4000 target=3.48923e-08
+[DarcyWarp MF6 +    2.66s] FGMRES started: residual=0.00348923 target=3.48923e-08
+[DarcyWarp MF6 +    2.70s] FGMRES progress: iterations=8 budget=4000 residual=5.45007e-06 target=3.48923e-08
+[DarcyWarp MF6 +    2.78s] Linear solve complete: krylov=24 residual=2.79553e-08 target=3.48923e-08 stopping=target relative_reduction=0.999992
+[DarcyWarp MF6 +    2.79s] Line search: direction=newton accepted=True mode=physical_descent alpha=1 maximum_correction=3.67681e-07
+[DarcyWarp MF6 +    2.79s] Newton update: outer=15 accepted=True krylov_total=372 head_rms=1.18529e-13 relative_imbalance=1.29462e-07
+[DarcyWarp MF6 +    2.79s] Newton outer: outer=16 max_outer=240 head_rms=1.18529e-13 relative_imbalance=1.29462e-07 scaled_l2=0.00346567 linear_shift=0
+[DarcyWarp MF6 +    2.79s] Linear solve: direction=newton preconditioner=packed_vcycle budget=4000 target=3.46567e-08
+[DarcyWarp MF6 +    2.80s] FGMRES started: residual=0.00346567 target=3.46567e-08
+[DarcyWarp MF6 +    2.80s] FGMRES progress: iterations=1 budget=4000 residual=2.3726e-08 target=3.46567e-08
+[DarcyWarp MF6 +    2.80s] Linear solve complete: krylov=1 residual=2.3726e-08 target=3.46567e-08 stopping=target relative_reduction=0.999993
+{
+  "input": "model.dw",
+  "attempts": [
+    {
+      "driver": "WarpDarcySolver3D",
+      "transient": false,
+      "relative_target": 1e-07,
+      "reach_count": 419
+    }
+  ],
+  "direct_recovery_blocked": true,
+  "error": "Sparse direct solver is disabled",
+  "at_recovery": {
+    "physical_rms": 1.924304048241326e-05,
+    "relative_cell_imbalance": 1.2946224361059898e-07,
+    "acceptance_head_residual_rms": 1.185274448664981e-13
+  }
+}

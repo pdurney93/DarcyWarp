@@ -1,0 +1,37 @@
+🐍 Found CPython 3.12 at <venv>/bin/python
+🔗 Found pyo3 bindings
+   Compiling target-lexicon v0.13.6
+   Compiling autocfg v1.5.2
+   Compiling proc-macro2 v1.0.107
+   Compiling crossbeam-utils v0.8.23
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling num-traits v0.2.19
+   Compiling crossbeam-epoch v0.9.21
+   Compiling crossbeam-deque v0.8.8
+   Compiling libc v0.2.191
+   Compiling pyo3-build-config v0.26.0
+   Compiling syn v2.0.119
+   Compiling memoffset v0.9.1
+   Compiling matrixmultiply v0.3.11
+   Compiling rayon-core v1.13.0
+   Compiling heck v0.5.0
+   Compiling rawpointer v0.2.1
+   Compiling pyo3-macros-backend v0.26.0
+   Compiling pyo3-ffi v0.26.0
+   Compiling pyo3 v0.26.0
+   Compiling numpy v0.26.0
+   Compiling num-integer v0.1.47
+   Compiling num-complex v0.4.6
+   Compiling indoc v2.0.9
+   Compiling either v1.19.0
+   Compiling once_cell v1.21.4
+   Compiling unindent v0.2.5
+   Compiling rayon v1.12.0
+   Compiling ndarray v0.16.1
+   Compiling rustc-hash v2.1.5
+   Compiling dw-core v0.1.0 (<experiment>/feature/rust/dw-core)
+   Compiling pyo3-macros v0.26.0
+   Compiling darcywarp-rust v0.1.0 (<experiment>/feature/rust/dw-python)
+    Finished `release` profile [optimized] target(s) in 18.88s
+📦 Built wheel for CPython 3.12 to <experiment>/feature-whl/darcywarp_rust-0.1.0-cp312-cp312-manylinux_2_35_x86_64.whl

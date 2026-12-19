@@ -1,5 +1,9 @@
 # Transient dry heads on the native Rust CPU solver
 
+The [independent audit](audit/README.md) repeats the comparison sequentially
+and tests the original initial heads, strict solver defaults and both worker
+counts. The timings below describe the earlier shared-load experiment.
+
 Keeping connected dry cells at their previous heads cut the one-worker
 Hāwea workflow from **403.0 to 238.5 seconds** on this shared machine.
 All 1,807 steps passed independent groundwater and routing checks with the

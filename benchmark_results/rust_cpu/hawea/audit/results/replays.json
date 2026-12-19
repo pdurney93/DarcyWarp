@@ -1,0 +1,191 @@
+{
+  "dev_one-ppm_cold": {
+    "reference": "dev_one-ppm_cold_1",
+    "cases": {
+      "dev_one-ppm_cold_1": {
+        "all_active_heads_bitwise": true,
+        "all_reach_fields_bitwise": true,
+        "exact_step_records": 1807
+      },
+      "dev_one-ppm_cold_1_checked": {
+        "all_active_heads_bitwise": true,
+        "all_reach_fields_bitwise": true,
+        "exact_step_records": 1807
+      }
+    },
+    "step_columns": [
+      "period",
+      "step",
+      "dt_days",
+      "newton",
+      "fgmres",
+      "trials",
+      "linear_relative",
+      "relative_imbalance",
+      "sfr_gain",
+      "sfr_loss",
+      "physical_rms",
+      "head_rms",
+      "max_cell_residual",
+      "signed_imbalance",
+      "free_rows",
+      "dry_source_cells",
+      "seeded_cells",
+      "stalled_seeds"
+    ]
+  },
+  "dev_published_cold": {
+    "reference": "dev_published_cold_1",
+    "cases": {
+      "dev_published_cold_1": {
+        "all_active_heads_bitwise": true,
+        "all_reach_fields_bitwise": true,
+        "exact_step_records": 1807
+      },
+      "dev_published_cold_1_checked": {
+        "all_active_heads_bitwise": true,
+        "all_reach_fields_bitwise": true,
+        "exact_step_records": 1807
+      },
+      "dev_published_cold_4": {
+        "all_active_heads_bitwise": true,
+        "all_reach_fields_bitwise": true,
+        "exact_step_records": 1807
+      }
+    },
+    "step_columns": [
+      "period",
+      "step",
+      "dt_days",
+      "newton",
+      "fgmres",
+      "trials",
+      "linear_relative",
+      "relative_imbalance",
+      "sfr_gain",
+      "sfr_loss",
+      "physical_rms",
+      "head_rms",
+      "max_cell_residual",
+      "signed_imbalance",
+      "free_rows",
+      "dry_source_cells",
+      "seeded_cells",
+      "stalled_seeds"
+    ]
+  },
+  "dev_published_seed": {
+    "reference": "dev_published_seed_1",
+    "cases": {
+      "dev_published_seed_1": {
+        "all_active_heads_bitwise": true,
+        "all_reach_fields_bitwise": true,
+        "exact_step_records": 1807
+      },
+      "dev_published_seed_1_checked": {
+        "all_active_heads_bitwise": true,
+        "all_reach_fields_bitwise": true,
+        "exact_step_records": 1807
+      },
+      "dev_published_seed_4": {
+        "all_active_heads_bitwise": true,
+        "all_reach_fields_bitwise": true,
+        "exact_step_records": 1807
+      },
+      "dev_published_seed_4_checked": {
+        "all_active_heads_bitwise": true,
+        "all_reach_fields_bitwise": true,
+        "exact_step_records": 1807
+      }
+    },
+    "step_columns": [
+      "period",
+      "step",
+      "dt_days",
+      "newton",
+      "fgmres",
+      "trials",
+      "linear_relative",
+      "relative_imbalance",
+      "sfr_gain",
+      "sfr_loss",
+      "physical_rms",
+      "head_rms",
+      "max_cell_residual",
+      "signed_imbalance",
+      "free_rows",
+      "dry_source_cells",
+      "seeded_cells",
+      "stalled_seeds"
+    ]
+  },
+  "feature_published_cold": {
+    "reference": "feature_published_cold_1",
+    "cases": {
+      "feature_published_cold_1": {
+        "all_active_heads_bitwise": true,
+        "all_reach_fields_bitwise": true,
+        "exact_step_records": 1807
+      }
+    },
+    "step_columns": [
+      "period",
+      "step",
+      "dt_days",
+      "newton",
+      "fgmres",
+      "trials",
+      "linear_relative",
+      "relative_imbalance",
+      "sfr_gain",
+      "sfr_loss",
+      "physical_rms",
+      "head_rms",
+      "max_cell_residual",
+      "signed_imbalance",
+      "free_rows"
+    ]
+  },
+  "feature_published_seed": {
+    "reference": "feature_published_seed_1",
+    "cases": {
+      "feature_published_seed_1": {
+        "all_active_heads_bitwise": true,
+        "all_reach_fields_bitwise": true,
+        "exact_step_records": 1807
+      },
+      "feature_published_seed_1_checked": {
+        "all_active_heads_bitwise": true,
+        "all_reach_fields_bitwise": true,
+        "exact_step_records": 1807
+      },
+      "feature_published_seed_4": {
+        "all_active_heads_bitwise": true,
+        "all_reach_fields_bitwise": true,
+        "exact_step_records": 1807
+      },
+      "feature_published_seed_4_checked": {
+        "all_active_heads_bitwise": true,
+        "all_reach_fields_bitwise": true,
+        "exact_step_records": 1807
+      }
+    },
+    "step_columns": [
+      "period",
+      "step",
+      "dt_days",
+      "newton",
+      "fgmres",
+      "trials",
+      "linear_relative",
+      "relative_imbalance",
+      "sfr_gain",
+      "sfr_loss",
+      "physical_rms",
+      "head_rms",
+      "max_cell_residual",
+      "signed_imbalance",
+      "free_rows"
+    ]
+  }
+}

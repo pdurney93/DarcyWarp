@@ -1,0 +1,9 @@
+{
+  "left": "feature_published_seed_1_checked",
+  "right": "dev_published_seed_1_checked",
+  "values": 58611852,
+  "rms_mm": 0.014108431436973672,
+  "max_mm": 11.630860794639375,
+  "wet_dry": 1,
+  "previous_max_and_wet_count_matching_steps": 1807
+}

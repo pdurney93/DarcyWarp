@@ -1,0 +1,35 @@
+{
+  "steps": 1807,
+  "head_values": 8400924,
+  "reach_records": 108521,
+  "max_abs_percent_difference": 0.010474494975085836,
+  "max_abs_signed_budget_m3_d": 23.585248891613446,
+  "max_abs_sfr_net_vs_package_m3_d": 1.0740924765268574,
+  "cold_vs_mf6_ic_m": {
+    "values": 32436,
+    "rms": 0.0,
+    "max_abs": 0.0
+  },
+  "seed_vs_mf6_ic_m": {
+    "values": 32436,
+    "rms": 35.85511986221005,
+    "max_abs": 209.8695025637412
+  },
+  "seed_vs_mf6_steady_m": {
+    "values": 32436,
+    "rms": 0.0005898251860950665,
+    "max_abs": 0.0025293303838225256
+  },
+  "cold_vs_mf6_steady_m": {
+    "values": 32436,
+    "rms": 35.85515802887082,
+    "max_abs": 209.8695084752402
+  },
+  "files": {
+    "hawea.hds": "f7aec6516b3e3915f432aa0cf64dc19aae29565f485ba26b6963e6a6450d6a4c",
+    "hawea.sfr.bud": "467f199c74f43c845460efc75eadc26cc5759de91c0d1d8215a78dd574bb35a3",
+    "hawea.bud.csv": "94ed62b0bc5ef09e2429db2047d39415f29e1909e5e8aa4df6e12ba6f6317a46",
+    "hawea.ims": "2d054a7ec2245bd2e952049bf5fdc21314573953907d4cfeeb186f38bd13945f",
+    "hawea.ic": "159f239647258ef8b7cb41f530a7eab12f63c8be365138b2d7f68db4418dde26"
+  }
+}

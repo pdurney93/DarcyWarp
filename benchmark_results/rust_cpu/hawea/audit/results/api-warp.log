@@ -1,0 +1,44 @@
+CUDA driver unavailable (libcuda.so.1): libcuda.so.1: cannot open shared object file: No such file or directory. CPU solvers remain available with device='cpu'.
+cuda_device_found = False
+{'case': 'rust_steady', 'engine': 1, 'warp_driver': 0, 'rust_kernel_commands': 0, 'warp_kernels': 0, 'type': 'DARCY_WARP_PACKAGE.solvers.rust_cpu.RustDarcySolver3D', 'engine_class': True, 'kernel_backend': None, 'workers': 1, 'head': 0.5, 'acceptance': 'native', 'reported_backend': 'rust', 'converged': True}
+{'case': 'rust_transient', 'engine': 1, 'warp_driver': 0, 'rust_kernel_commands': 0, 'warp_kernels': 0, 'type': 'DARCY_WARP_PACKAGE.solvers.rust_cpu.RustDarcySolver3D', 'engine_class': True, 'kernel_backend': None, 'workers': 1, 'head': 0.49523809523809526, 'acceptance': 'native', 'reported_backend': 'rust', 'converged': True}
+{'case': 'rust_batch', 'engine': 1, 'warp_driver': 0, 'rust_kernel_commands': 0, 'warp_kernels': 0, 'type': 'DARCY_WARP_PACKAGE.solvers.rust_cpu.RustDarcySolver3D', 'engine_class': True, 'kernel_backend': None, 'workers': 1, 'accepted_steps': 2, 'head': 0.49988385598141694, 'acceptance': 'native', 'reported_backend': 'rust', 'converged': True}
+{'case': 'rust_checked', 'engine': 2, 'warp_driver': 0, 'rust_kernel_commands': 0, 'warp_kernels': 0, 'type': 'DARCY_WARP_PACKAGE.solvers.rust_cpu.RustDarcySolver3D', 'engine_class': True, 'kernel_backend': None, 'workers': 1, 'accepted_steps': 2, 'head': 0.49988385598141694, 'acceptance': 'independent', 'reported_backend': 'rust', 'converged': True}
+{'case': 'explicit_layered_rust', 'engine': 1, 'warp_driver': 0, 'rust_kernel_commands': 0, 'warp_kernels': 0, 'type': 'DARCY_WARP_PACKAGE.solvers.rust_cpu.RustDarcySolver3D', 'engine_class': True, 'kernel_backend': None, 'workers': 1, 'head': 0.5, 'acceptance': 'native', 'reported_backend': 'rust', 'converged': True}
+{'case': 'rust_without_cpu', 'engine': 0, 'warp_driver': 0, 'rust_kernel_commands': 0, 'warp_kernels': 0, 'error': "Rust requires device='cpu'"}
+{'case': 'explicit_native_class', 'engine': 1, 'warp_driver': 0, 'rust_kernel_commands': 0, 'warp_kernels': 0, 'type': 'DARCY_WARP_PACKAGE.solvers.rust_cpu.RustDarcySolver3D', 'engine_class': True, 'kernel_backend': None, 'workers': 1, 'head': 0.5, 'acceptance': 'native', 'reported_backend': 'rust', 'converged': True}
+{'case': 'rust_without_extension', 'engine': 0, 'warp_driver': 0, 'rust_kernel_commands': 0, 'warp_kernels': 0, 'error': 'Build the Rust backend with python -m pip install ./rust/dw-python'}
+{'case': 'cpu_unspecified_backend', 'engine': 0, 'warp_driver': 0, 'rust_kernel_commands': 0, 'warp_kernels': 0, 'type': 'DARCY_WARP_PACKAGE.warped_darcy_3d.WarpDarcySolver3D', 'engine_class': False, 'kernel_backend': None, 'workers': None}
+Warp CUDA warning: Could not find or load the NVIDIA CUDA driver. GPU execution will not be available.
+Warp 1.17.0 initialized:
+   CUDA Toolkit 12.9, CUDA driver not available (NVRTC compilation available)
+   Devices:
+     "cpu"      : "CPU"
+   Kernel cache:
+     <warp-cache>/1.17.0
+Module DARCY_WARP_PACKAGE.solvers.npf662_kernels 9976e38 load on device 'cpu' took 3.86 ms  (cached)
+Module DARCY_WARP_PACKAGE.solvers.npf662_packed 3b70bd7 load on device 'cpu' took 0.90 ms  (cached)
+Module DARCY_WARP_PACKAGE.solvers.npf662_fgmres 0258313 load on device 'cpu' took 0.74 ms  (cached)
+{'case': 'default_layered', 'engine': 0, 'warp_driver': 1, 'rust_kernel_commands': 0, 'warp_kernels': 47, 'type': 'DARCY_WARP_PACKAGE.warped_darcy_3d.WarpDarcySolver3D', 'engine_class': False, 'kernel_backend': None, 'workers': None, 'head': 0.5, 'acceptance': 'device', 'reported_backend': None, 'converged': True}
+{'case': 'explicit_warp', 'engine': 0, 'warp_driver': 1, 'rust_kernel_commands': 0, 'warp_kernels': 47, 'type': 'DARCY_WARP_PACKAGE.warped_darcy_3d.WarpDarcySolver3D', 'engine_class': False, 'kernel_backend': None, 'workers': None, 'head': 0.5, 'acceptance': 'device', 'reported_backend': None, 'converged': True}
+{'case': 'development', 'engine': 0, 'warp_driver': 1, 'rust_kernel_commands': 47, 'warp_kernels': 0, 'type': 'DARCY_WARP_PACKAGE.warped_darcy_3d.RustDarcySolver3D', 'engine_class': False, 'kernel_backend': 'rust', 'workers': 1, 'head': 0.5, 'acceptance': 'device', 'reported_backend': None, 'converged': True}
+{'case': 'development_implicit', 'engine': 0, 'warp_driver': 0, 'rust_kernel_commands': 0, 'warp_kernels': 0, 'type': 'DARCY_WARP_PACKAGE.warped_darcy_3d.RustDarcySolver3D', 'engine_class': False, 'kernel_backend': 'rust', 'workers': 1}
+{'case': 'legacy', 'engine': 0, 'warp_driver': 0, 'rust_kernel_commands': 0, 'warp_kernels': 0, 'type': 'DARCY_WARP_PACKAGE.warped_darcy_3d.RustDarcySolver3D', 'engine_class': False, 'kernel_backend': 'rust', 'workers': 1}
+{'case': 'classic', 'engine': 0, 'warp_driver': 0, 'rust_kernel_commands': 0, 'warp_kernels': 0, 'type': 'DARCY_WARP_PACKAGE.warped_darcy_3d.RustDarcySolver3D', 'engine_class': False, 'kernel_backend': 'rust', 'workers': 1}
+{'case': 'chebyshev', 'engine': 0, 'warp_driver': 0, 'rust_kernel_commands': 0, 'warp_kernels': 0, 'type': 'DARCY_WARP_PACKAGE.warped_darcy_3d.RustDarcySolver3D', 'engine_class': False, 'kernel_backend': 'rust', 'workers': 1}
+{'case': 'uppercase_kcycle', 'engine': 0, 'warp_driver': 1, 'rust_kernel_commands': 47, 'warp_kernels': 0, 'type': 'DARCY_WARP_PACKAGE.warped_darcy_3d.RustDarcySolver3D', 'engine_class': False, 'kernel_backend': 'rust', 'workers': 1, 'head': 0.5, 'acceptance': 'device', 'reported_backend': None, 'converged': True}
+{'case': 'warp_class', 'engine': 0, 'warp_driver': 1, 'rust_kernel_commands': 0, 'warp_kernels': 47, 'type': 'DARCY_WARP_PACKAGE.warped_darcy_3d.WarpDarcySolver3D', 'engine_class': False, 'kernel_backend': None, 'workers': None, 'head': 0.5, 'acceptance': 'device', 'reported_backend': None, 'converged': True}
+{'case': 'inputs', 'engine': 0, 'warp_driver': 1, 'rust_kernel_commands': 0, 'warp_kernels': 47, 'type': 'DARCY_WARP_PACKAGE.warped_darcy_3d.WarpDarcySolver3D', 'engine_class': False, 'kernel_backend': None, 'workers': None, 'head': 0.5, 'acceptance': 'device', 'reported_backend': None, 'converged': True}
+{'case': 'inputs_backend_rust', 'engine': 0, 'warp_driver': 0, 'rust_kernel_commands': 0, 'warp_kernels': 0, 'error': "WarpDarcySolver3D.__init__() got an unexpected keyword argument 'backend'"}
+{'case': 'scoped_default', 'engine': 0, 'warp_driver': 1, 'rust_kernel_commands': 47, 'warp_kernels': 0, 'type': 'DARCY_WARP_PACKAGE.warped_darcy_3d.WarpDarcySolver3D', 'engine_class': False, 'kernel_backend': None, 'workers': None, 'head': 0.5, 'acceptance': 'device', 'reported_backend': None, 'converged': True}
+{'case': 'scoped_rust', 'engine': 1, 'warp_driver': 0, 'rust_kernel_commands': 0, 'warp_kernels': 0, 'type': 'DARCY_WARP_PACKAGE.solvers.rust_cpu.RustDarcySolver3D', 'engine_class': True, 'kernel_backend': None, 'workers': 1, 'head': 0.5, 'acceptance': 'native', 'reported_backend': 'rust', 'converged': True}
+{'case': 'scoped_explicit_warp', 'engine': 0, 'warp_driver': 1, 'rust_kernel_commands': 47, 'warp_kernels': 0, 'type': 'DARCY_WARP_PACKAGE.warped_darcy_3d.WarpDarcySolver3D', 'engine_class': False, 'kernel_backend': None, 'workers': None, 'head': 0.5, 'acceptance': 'device', 'reported_backend': None, 'converged': True}
+{'case': '2d_rust', 'engine': 0, 'warp_driver': 0, 'rust_kernel_commands': 0, 'warp_kernels': 0, 'type': 'DARCY_WARP_PACKAGE.warped_darcy.RustDarcySolver', 'engine_class': False, 'kernel_backend': 'rust', 'workers': 1}
+{'case': '2d_rust_dev', 'engine': 0, 'warp_driver': 0, 'rust_kernel_commands': 0, 'warp_kernels': 0, 'type': 'DARCY_WARP_PACKAGE.warped_darcy.RustDarcySolver', 'engine_class': False, 'kernel_backend': 'rust', 'workers': 1}
+{'case': 'unforced_width', 'engine': 0, 'warp_driver': 0, 'rust_kernel_commands': 0, 'warp_kernels': 0, 'type': 'DARCY_WARP_PACKAGE.solvers.rust_cpu.RustDarcySolver3D', 'engine_class': True, 'kernel_backend': None, 'workers': 4}
+{'case': 'integrated', 'engine': 14, 'warp_driver': 0, 'rust_kernel_commands': 0, 'warp_kernels': 0, 'type': 'DARCY_WARP_PACKAGE.solvers.rust_cpu.RustDarcySolver3D', 'engine_class': True, 'kernel_backend': None, 'workers': 1, 'integrated_steps': 14}
+Module DARCY_WARP_PACKAGE.solvers.face_kernels_3d_f64 e2acfa1 load on device 'cpu' took 0.97 ms  (cached)
+{'case': 'mf6_raw', 'engine': 0, 'warp_driver': 4, 'rust_kernel_commands': 0, 'warp_kernels': 754, 'accepted_steps': 4}
+{'case': 'mf6_prepared', 'engine': 0, 'warp_driver': 4, 'rust_kernel_commands': 0, 'warp_kernels': 754, 'accepted_steps': 4}
+{'case': 'mf6_rust_keyword', 'engine': 0, 'warp_driver': 0, 'rust_kernel_commands': 0, 'warp_kernels': 0, 'error': "run_mf6_model() got an unexpected keyword argument 'backend'"}
+{'case': 'mf6_rust_option', 'engine': 0, 'warp_driver': 1, 'rust_kernel_commands': 0, 'warp_kernels': 0, 'error': "Unsupported mf6_6_6_2_npf controls: ['backend']"}

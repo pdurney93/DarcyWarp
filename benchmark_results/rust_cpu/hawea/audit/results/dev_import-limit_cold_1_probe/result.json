@@ -1,0 +1,84 @@
+{
+  "process": {
+    "start_utc": "2026-12-19T10:32:56.616065+00:00",
+    "exit_code": 1,
+    "wall_s": 2.6679925999997067,
+    "cpu_s": 2.615548,
+    "mean_cores": 0.9803430489276048,
+    "peak_rss_kib": 235052,
+    "max_process_threads_sampled": 2,
+    "sampled_thread_cpu_s": [
+      1.49,
+      0.47
+    ]
+  },
+  "solver": {
+    "revision": "e326b09b989aeb9a2e594a1d09ab283873bff9c8",
+    "module": "darcywarp_rust/darcywarp_rust.cpython-312-x86_64-linux-gnu.so",
+    "binary_sha256": "6eae8e7e15ca12b36bf61a38acfea664bf72fc7db300c9d3fb5b75afc203f3c1",
+    "wheel_sha256": "689fb7800f4ef79d384db337647e4a06ca979f2d78e2e787e977e3f9e2c9c64f",
+    "mapped_from_wheel": true,
+    "env": {
+      "DARCY_FLOAT": "float64",
+      "DARCYWARP_CPU_BACKEND": "rust",
+      "DARCYWARP_CPU_THREADS": "1",
+      "OPENBLAS_NUM_THREADS": "1",
+      "OMP_NUM_THREADS": "1",
+      "WARP_DEVICE": "cpu"
+    },
+    "start": "cold",
+    "profile": "import-limit",
+    "overrides": {
+      "npf_krylov_method": "fgmres",
+      "linear_tolerance": 1e-05,
+      "krylov_restart": 40,
+      "max_cycles": 1500,
+      "npf_final_relative_tolerance": 1e-07,
+      "npf_final_head_tolerance_m": 1e-06
+    },
+    "workers_requested": 1,
+    "completed_steps": 0,
+    "steady_only": true,
+    "accepted": false,
+    "engine_calls": 1,
+    "forbidden_calls": 0,
+    "guarded": [
+      "scipy.sparse.linalg.spsolve",
+      "scipy.sparse.linalg.splu",
+      "scipy.sparse.linalg.spilu",
+      "scipy.sparse.linalg.factorized",
+      "scipy.sparse.linalg.spsolve_triangular",
+      "scipy.sparse.linalg._dsolve.linsolve.spsolve",
+      "scipy.sparse.linalg._dsolve.linsolve.splu",
+      "scipy.sparse.linalg._dsolve.linsolve.spilu",
+      "scipy.sparse.linalg._dsolve.linsolve.factorized",
+      "scipy.sparse.linalg._dsolve._superlu.gstrf",
+      "scipy.sparse.linalg._dsolve._superlu.gssv",
+      "scipy.sparse.linalg._dsolve._superlu.gstrs",
+      "DARCY_WARP_PACKAGE.solvers.npf662_newton.assign_sparse_correction",
+      "DARCY_WARP_PACKAGE.solvers.npf662_newton.solve_newton_device",
+      "WarpDarcySolver3D.solve",
+      "WarpDarcySolver3D.solve_transient_npf"
+    ],
+    "workers": 1,
+    "class": "RustDarcySolver3D",
+    "controls": {
+      "npf_krylov_method": "fgmres",
+      "linear_tolerance": 1e-05,
+      "krylov_restart": 40,
+      "max_cycles": 1500,
+      "npf_final_relative_tolerance": 1e-07,
+      "npf_final_head_tolerance_m": 1e-06,
+      "max_outer": 80,
+      "npf_final_physical_tolerance": 1e-12,
+      "polish_fraction": 0.9,
+      "npf_layout": "packed",
+      "acceptance_mode": "native"
+    },
+    "at": [
+      0,
+      0
+    ],
+    "error": "RuntimeError('Newton line search stalled at RMS 1.9243e-5, relative 1.2945e-7')"
+  }
+}
