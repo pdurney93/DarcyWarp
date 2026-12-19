@@ -31,6 +31,35 @@ fn dot(x: &[f64], y: &[f64]) -> f64 {
         x.chunks(8192).zip(y.chunks(8192)).map(pair).sum()
     }
 }
+// Curvature and the step numerator use the same direction. Stream it
+// once, retaining exactly the block boundaries and sum order of dot().
+fn products(p: &[f64], ap: &[f64], r: &[f64]) -> (f64, f64) {
+    let part = |((p, ap), r): ((&[f64], &[f64]), &[f64])| {
+        p.iter()
+            .zip(ap)
+            .zip(r)
+            .fold((0., 0.), |(a, b), ((x, y), z)| (a + x * y, b + z * x))
+    };
+    let add = |(a, b), (c, d)| (a + c, b + d);
+    if p.len() < 32768 {
+        part(((p, ap), r))
+    } else if rayon::current_thread_index().is_some() && rayon::current_num_threads() > 1 {
+        p.par_chunks(8192)
+            .zip(ap.par_chunks(8192))
+            .zip(r.par_chunks(8192))
+            .map(part)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .fold((0., 0.), add)
+    } else {
+        p.chunks(8192)
+            .zip(ap.chunks(8192))
+            .zip(r.chunks(8192))
+            .map(part)
+            .fold((0., 0.), add)
+    }
+}
+
 impl Krylov {
     /// Rebuilding the frozen operator invalidates the previous direction.
     pub(super) fn restart(&mut self) {
@@ -62,8 +91,7 @@ impl Krylov {
             std::mem::swap(&mut self.scratch, &mut l.tmp);
             std::mem::swap(&mut self.x, &mut l.x);
             std::mem::swap(&mut self.zero, &mut l.a.prescribed);
-            l.x.fill(0.);
-            cycle.advance(1)?;
+            cycle.run(1, true);
             let l = &mut cycle.levels[0];
             std::mem::swap(&mut self.zero, &mut l.a.prescribed);
             std::mem::swap(&mut self.scratch, &mut l.tmp);
@@ -77,7 +105,8 @@ impl Krylov {
                 std::mem::swap(&mut self.p, &mut self.x);
             }
             l.a.stencil(&self.p, &mut self.ap, Action::Product);
-            self.pap = dot(&self.p, &self.ap);
+            let (pap, numerator) = products(&self.p, &self.ap, &l.tmp);
+            self.pap = pap;
             if self.pap == 0. && l.tmp.iter().all(|&r| r == 0.) {
                 continue;
             }
@@ -85,10 +114,31 @@ impl Krylov {
                 self.pap > 0. && self.pap.is_finite(),
                 "invalid Krylov curvature"
             );
-            let alpha = dot(&l.tmp, &self.p) / self.pap;
+            let alpha = numerator / self.pap;
             ensure!(alpha.is_finite(), "invalid Krylov step");
             each(&mut l.x, |i, v| *v += alpha * self.p[i]);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn paired_products_keep_chunk_order() {
+        for n in [31, 32767, 32768, 65539] {
+            let field = |a| {
+                (0..n)
+                    .map(|i| ((i * a) % 41) as f64 - 17.61)
+                    .collect::<Field>()
+            };
+            let (p, ap, r) = (field(3), field(5), field(13));
+            let expected = (dot(&p, &ap), dot(&r, &p));
+            for workers in [1, 3] {
+                let pool = crate::worker_pool(workers).unwrap();
+                assert_eq!(pool.install(|| products(&p, &ap, &r)), expected);
+            }
+        }
     }
 }

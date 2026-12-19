@@ -521,9 +521,27 @@ impl Level {
     }
 }
 
-fn visit(levels: &mut [Level], sweeps: &Sweeps, p: &mut [f64], ap: &mut [f64]) {
+fn visit(levels: &mut [Level], sweeps: &Sweeps, p: &mut [f64], ap: &mut [f64], zero: bool) {
     let (fine, rest) = levels.split_first_mut().unwrap();
-    fine.smooth(&sweeps.before);
+    if zero {
+        // A zero correction has zero stencil product, including at
+        // neighbours of fixed cells. Write the first sweep directly.
+        if let Some((&omega, rest)) = sweeps.before.split_first() {
+            let a = &fine.a;
+            each(&mut fine.x, |i, x| {
+                *x = if a.free[i] {
+                    omega * a.inv[i] * fine.rhs[i]
+                } else {
+                    a.prescribed[i]
+                };
+            });
+            fine.smooth(rest);
+        } else {
+            fine.x.fill(0.);
+        }
+    } else {
+        fine.smooth(&sweeps.before);
+    }
     fine.residual();
     if rest.is_empty() {
         fine.coarse(sweeps.iterations, p, ap);
@@ -533,15 +551,13 @@ fn visit(levels: &mut [Level], sweeps: &Sweeps, p: &mut [f64], ap: &mut [f64]) {
         CycleKind::V => fine.restrict_v(&mut rest[0]),
         CycleKind::K => fine.restrict(&mut rest[0]),
     }
-    rest[0].x.fill(0.);
-    visit(rest, sweeps, p, ap);
+    visit(rest, sweeps, p, ap, true);
     if sweeps.kind == CycleKind::K {
         let c = &mut rest[0];
         c.residual();
         std::mem::swap(&mut c.x, &mut c.first);
         std::mem::swap(&mut c.rhs, &mut c.tmp);
-        c.x.fill(0.);
-        visit(rest, sweeps, p, ap);
+        visit(rest, sweeps, p, ap, true);
         rest[0].combine();
     }
     fine.correct(&rest[0], sweeps.kind);
@@ -605,13 +621,25 @@ impl Cycle {
         Ok(())
     }
 
-    pub fn advance(&mut self, count: usize) -> Result<&[f64]> {
-        let n = self.levels.last().ok_or("K-cycle needs levels")?.x.len();
+    // Both callers establish a finest level before exchanging any buffers.
+    fn run(&mut self, count: usize, zero: bool) {
+        let n = self.levels.last().unwrap().x.len();
         self.p.resize(n, 0.);
         self.ap.resize(n, 0.);
         for _ in 0..count {
-            visit(&mut self.levels, &self.sweeps, &mut self.p, &mut self.ap);
+            visit(
+                &mut self.levels,
+                &self.sweeps,
+                &mut self.p,
+                &mut self.ap,
+                zero,
+            );
         }
+    }
+
+    pub fn advance(&mut self, count: usize) -> Result<&[f64]> {
+        ensure!(!self.levels.is_empty(), "K-cycle needs levels");
+        self.run(count, false);
         Ok(&self.levels[0].x)
     }
 }
