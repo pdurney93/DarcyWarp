@@ -37,7 +37,7 @@ PY
 
 for version in before after; do
     root=$checkout
-    flags=()
+    flags=(--seeded)
     if [[ $version == before ]]; then
         root=$base
         flags=(--legacy)
@@ -49,7 +49,7 @@ for version in before after; do
     measure_run "$here/run_rust.py" "${version}_1_independent" 1 --independent --all-heads "${flags[@]}"
     flags=()
     if [[ $version == after ]]; then
-        flags=(--reference "$runs/after_1_independent")
+        flags=(--seeded --reference "$runs/after_1_independent")
     fi
     for threads in 1 4; do
         measure_run "$root/benchmark_results/rust_cpu/hawea/run_rust.py" \

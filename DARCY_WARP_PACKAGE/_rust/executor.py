@@ -24,6 +24,7 @@ _width = ContextVar("darcywarp_threads", default=None)
 
 
 def width(threads=None):
+    """Resolve an explicit count, the current scope or the environment, then use one."""
     if threads is not None:
         return validate(threads)
     current = _width.get()
@@ -35,22 +36,6 @@ def width(threads=None):
         raise ValueError(
             "DARCYWARP_CPU_THREADS must be an integer from 1 to 1024"
         ) from exc
-
-
-def model_width(threads, cells):
-    """Choose a bounded pool for large solves, preserving explicit policies."""
-    if (
-        threads is not None
-        or _width.get() is not None
-        or "DARCYWARP_CPU_THREADS" in os.environ
-        or cells < 62_500
-    ):
-        return width(threads)
-    try:
-        from darcywarp_rust import DEFAULT_WORKERS
-    except ImportError:
-        return 1
-    return validate(DEFAULT_WORKERS)
 
 
 class Team(ctypes.Structure):

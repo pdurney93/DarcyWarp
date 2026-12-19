@@ -12,7 +12,7 @@ from time import perf_counter
 
 import numpy as np
 
-from .._rust.executor import model_width
+from .._rust.executor import width
 from ..physics.drn_riv_3d import _entry_records
 from ..physics.evt_3d import validate_evt_entries
 from ..physics.hfb_3d import validate_hfb_entries
@@ -21,6 +21,49 @@ from ..physics.wel import validate_well_entries
 from ..validation.npf662_matrix_free import NPF662MatrixFreeReference
 from ..validation.npf662_reference import NPF662LayeredCase
 from ..validation.npf662_transient_reference import NPF662TransientReference
+
+_STRICT_RMS = 1e-12
+_PROFILES = {
+    "strict": {
+        "npf_krylov_method": "auto",
+        "linear_tolerance": 1e-10,
+        "krylov_restart": 24,
+        "max_cycles": 400,
+        "npf_final_relative_tolerance": 1e-10,
+        "npf_final_head_tolerance_m": 1e-8,
+    },
+    "prescribed_stage": {
+        "npf_krylov_method": "fgmres",
+        "linear_tolerance": 1e-5,
+        "krylov_restart": 40,
+        "max_cycles": 1500,
+        "npf_final_relative_tolerance": 2e-6,
+        "npf_final_head_tolerance_m": 1e-6,
+    },
+}
+
+
+def _default_flow_profile(case, cell_type, packages):
+    """Choose the audited fixed-stage controls before starting Newton."""
+    # _channels already rejects diversions, mixed status and evaporation.
+    if (
+        case.active.shape[0] < 2
+        or case.ghb_conductance is None
+        or not packages
+        or not all(np.all(pkg.reach_status == -1) for pkg in packages)
+    ):
+        return "strict"
+    free = case.active & ~case.fixed
+    if not np.any(free & (cell_type != 0)):
+        return "strict"
+    # Compare half a head increment at each GHB, converted to flow, to
+    # the entire L2 allowance for the strict absolute RMS criterion.
+    selected = free & (case.ghb_conductance > 0)
+    spacing = np.spacing(np.abs(case.ghb_head[selected]))
+    half_step = 0.5 * spacing * case.ghb_conductance[selected]
+    if np.any(half_step > _STRICT_RMS * np.sqrt(np.count_nonzero(free))):
+        return "prescribed_stage"
+    return "strict"
 
 
 def _array(x, shape, dtype=float):
@@ -215,7 +258,7 @@ class RustDarcySolver3D:
             or solver != "kcycle"
         ):
             raise ValueError("Rust supports CPU fast layered mf6_6_6_2_npf only")
-        threads = model_width(threads, nx * ny * nz)
+        threads = width(threads)
         if min(nx, ny, nz) < 1 or any(int(n) != n for n in (nx, ny, nz)):
             raise ValueError("Positive integral dimensions required")
         try:
@@ -447,25 +490,31 @@ class RustDarcySolver3D:
         sy=0.0,
         unconfined=False,
         npf_cell_type=None,
-        npf_final_relative_tolerance=1e-10,
-        npf_final_physical_tolerance=1e-12,
-        npf_final_head_tolerance_m=1e-8,
-        linear_tolerance=1e-10,
+        npf_profile="auto",
+        npf_final_relative_tolerance=None,
+        npf_final_physical_tolerance=_STRICT_RMS,
+        npf_final_head_tolerance_m=None,
+        linear_tolerance=None,
         polish_fraction=0.9,
         acceptance_mode="native",
         npf_layout="packed",
-        npf_krylov_method="auto",
-        max_cycles=400,
+        npf_krylov_method=None,
+        max_cycles=None,
         max_outer=80,
-        krylov_restart=24,
+        krylov_restart=None,
         return_info=True,
         _forcing=None,
         _factor=1.0,
         _schedule=None,
     ):
+        """Solve with model-dependent defaults or select npf_profile='strict'.
+
+        Explicit numerical keywords override the selected profile. Independent
+        acceptance rechecks the same thresholds. A failure never changes them.
+        """
         if self._native is None:
             raise RuntimeError("Build the model first")
-        if npf_layout != "packed" or npf_krylov_method not in ("auto", "fgmres"):
+        if npf_layout != "packed" or npf_krylov_method not in (None, "auto", "fgmres"):
             raise ValueError("Rust requires packed storage and auto or fgmres")
         if acceptance_mode not in ("independent", "native"):
             raise ValueError("Unknown acceptance mode")
@@ -494,6 +543,25 @@ class RustDarcySolver3D:
         )
         if types.any() and not unconfined:
             raise ValueError("Convertible cells require unconfined=True")
+        if npf_profile == "auto":
+            npf_profile = _default_flow_profile(base, types, packages)
+        if npf_profile not in _PROFILES:
+            raise ValueError("npf_profile must be auto, strict or prescribed_stage")
+        settings = {
+            "npf_profile": npf_profile,
+            "npf_krylov_method": npf_krylov_method,
+            "linear_tolerance": linear_tolerance,
+            "krylov_restart": krylov_restart,
+            "max_cycles": max_cycles,
+            "max_outer": max_outer,
+            "polish_fraction": polish_fraction,
+            "npf_final_relative_tolerance": npf_final_relative_tolerance,
+            "npf_final_physical_tolerance": npf_final_physical_tolerance,
+            "npf_final_head_tolerance_m": npf_final_head_tolerance_m,
+        }
+        for key, default in _PROFILES[npf_profile].items():
+            if settings[key] is None:
+                settings[key] = default
         groups = self._prepared_groups
         prev = _array(head_prev, self.shape) if transient else None
         ss, sy = _parameter(ss, self.shape), _parameter(sy, self.shape)
@@ -520,15 +588,15 @@ class RustDarcySolver3D:
                 _well_data(wells),
             ),
             records,
-            [max_outer, max_cycles, krylov_restart],
+            [max_outer, settings["max_cycles"], settings["krylov_restart"]],
             [
-                npf_final_relative_tolerance,
+                settings["npf_final_relative_tolerance"],
                 npf_final_physical_tolerance,
-                npf_final_head_tolerance_m,
-                linear_tolerance,
+                settings["npf_final_head_tolerance_m"],
+                settings["linear_tolerance"],
                 polish_fraction,
             ],
-            npf_krylov_method == "fgmres",
+            settings["npf_krylov_method"] == "fgmres",
             independent,
             None if _schedule is None else _schedule[0],
         )
@@ -578,9 +646,9 @@ class RustDarcySolver3D:
                 )
                 checks, _fields = ref.evaluate(
                     head=head,
-                    relative_tolerance=npf_final_relative_tolerance,
+                    relative_tolerance=settings["npf_final_relative_tolerance"],
                     physical_tolerance=npf_final_physical_tolerance,
-                    head_tolerance_m=npf_final_head_tolerance_m,
+                    head_tolerance_m=settings["npf_final_head_tolerance_m"],
                 )
                 if not checks["independent_accepted"]:
                     raise RuntimeError(
@@ -619,6 +687,8 @@ class RustDarcySolver3D:
                 public[order] = period.pop("streams").reshape(-1, 6)
             period.update(
                 backend="rust",
+                threads=self.threads,
+                effective_solver_settings=settings.copy(),
                 acceptance_mode=acceptance_mode,
                 independent_audit_performed=independent,
                 npf_layout="packed",

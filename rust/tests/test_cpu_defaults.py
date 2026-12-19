@@ -7,7 +7,6 @@ import numpy as np
 import pytest
 
 from DARCY_WARP_PACKAGE import create_solver, rust_cpu
-from DARCY_WARP_PACKAGE._rust.executor import model_width
 from DARCY_WARP_PACKAGE.mf6_import import _import_solver_options
 from DARCY_WARP_PACKAGE.solvers.npf662_kcycle import NPF662KCycleControls
 from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662NewtonControls
@@ -17,23 +16,26 @@ from working_tests.benchmark_npf_packed import build
 def test_thread_precedence(monkeypatch):
     native = pytest.importorskip("darcywarp_rust")
     monkeypatch.delenv("DARCYWARP_CPU_THREADS", raising=False)
-    default = getattr(native, "DEFAULT_WORKERS", 1)
-    assert 1 <= default <= 4
-    assert model_width(None, 100) == 1
-    assert model_width(None, 62500) == default
-    with create_solver(
-        dim=2, backend="rust", device="cpu", nx=250, ny=250, dx=1.0
-    ) as m:
-        assert m.threads == default
-    with create_solver(
-        dim=3, backend="rust", device="cpu", nx=160, ny=160, nz=4, dx=1.0
-    ) as m:
-        assert m.threads == default
+    assert native.DEFAULT_WORKERS == 1
+    for size in (10, 250, 1000):
+        with create_solver(dim=2, backend="rust", nx=size, ny=size, dx=1.0) as m:
+            assert m.threads == 1
+    args = {"dim": 3, "backend": "rust", "nx": 170, "ny": 235, "nz": 3, "dx": 1.0}
+    with create_solver(**args) as m:
+        assert m.threads == 1 and m.device == "cpu"
+    with pytest.raises(ValueError, match="device"):
+        create_solver(**args, device="cuda:0")
     monkeypatch.setenv("DARCYWARP_CPU_THREADS", "2")
-    assert model_width(None, 1000000) == 2
-    with rust_cpu(threads=1):
-        assert model_width(None, 1000000) == 1
-        assert model_width(3, 1000000) == 3
+    with create_solver(**args) as m:
+        assert m.threads == 2
+    with rust_cpu(threads=3):
+        with create_solver(**args) as m:
+            assert m.threads == 3
+        with create_solver(**args, threads=4) as m:
+            assert m.threads == 4
+    monkeypatch.setenv("DARCYWARP_CPU_THREADS", "0")
+    with pytest.raises(ValueError, match="DARCYWARP_CPU_THREADS"):
+        create_solver(**args)
 
 
 def test_mixed_layers_default_packed_and_explicit_dense():

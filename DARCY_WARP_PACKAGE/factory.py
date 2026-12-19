@@ -8,7 +8,8 @@ which concrete solver class to instantiate.
 
 from __future__ import annotations
 
-from typing import Any, Sequence
+from collections.abc import Sequence
+from typing import Any
 
 
 def create_solver(
@@ -19,7 +20,7 @@ def create_solver(
     ny: int,
     dx: float | Sequence[float],
     dy: float | Sequence[float] | None = None,
-    device: str = "cuda:0",
+    device: str | None = None,
     backend: str = "warp",
     threads: int | None = None,
     **kwargs: Any,
@@ -50,15 +51,15 @@ def create_solver(
         cells, so omit this argument or pass the same value as ``dx``. In 3D
         this defaults to scalar ``dx``. Layered NPF accepts ny row widths.
     device
-        Warp device string, e.g. ``'cuda:0'``.
+        Defaults to ``'cpu'`` for Rust and ``'cuda:0'`` for Warp.
     backend
         Use ``'rust'`` for the standalone layered FP64 solver or a 2D or
         legacy CPU solve. Use ``'rust-dev'`` to retain the full dev API
         and execute its numerical kernels with Rust, including layered NPF.
     threads
         Rust CPU workers. Explicit settings, rust_cpu scopes and
-        DARCYWARP_CPU_THREADS take precedence. Large models with the
-        current Rust extension use up to four available workers.
+        DARCYWARP_CPU_THREADS take precedence, in that order. Otherwise
+        Rust uses one worker regardless of grid size.
     **kwargs
         Extra arguments forwarded to the solver constructor. For 3D, supply
         ``nz`` and ``dz`` here.
@@ -70,6 +71,8 @@ def create_solver(
     """
     if backend not in ("warp", "rust", "rust-dev"):
         raise ValueError("Unknown solver backend")
+    if device is None:
+        device = "cuda:0" if backend == "warp" else "cpu"
     if backend != "warp" and str(device) != "cpu":
         raise ValueError("Rust requires device='cpu'")
     if backend == "warp" and threads is not None:
@@ -83,7 +86,7 @@ def create_solver(
         from .solvers.rust_cpu import RustDarcySolver3D
         return RustDarcySolver3D(nx=nx, ny=ny, dx=dx, dy=dy, device=device, solver=solver, threads=threads, **kwargs)
     from ._rust.dispatch import cpu_class
-    from ._rust.executor import model_width
+    from ._rust.executor import width
 
     if dim == 3:
         if solver not in {"kcycle", "chebyshev"}:
@@ -95,7 +98,7 @@ def create_solver(
         from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
 
         cls = WarpDarcySolver3D if backend == "warp" else cpu_class(
-            WarpDarcySolver3D, model_width(threads, nx * ny * kwargs["nz"])
+            WarpDarcySolver3D, width(threads)
         )
         return cls(
             nx=nx, ny=ny, dx=dx, dy=dy, device=device, solver=solver, **kwargs
@@ -136,7 +139,7 @@ def create_solver(
         solver_type = "kcycle"
 
     cls = WarpDarcySolver if backend == "warp" else cpu_class(
-        WarpDarcySolver, model_width(threads, nx * ny)
+        WarpDarcySolver, width(threads)
     )
     return cls(
         nx=nx,

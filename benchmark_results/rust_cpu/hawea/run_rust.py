@@ -4,12 +4,14 @@
 Use a DarcyWarp checkout and matching extension with prescribed-stage support.
 Adapted from the Hāwea runner at Lincoln-Environmental/DarcyWarp 639612f.
 Use --independent to check groundwater and reaches at each step.
-The native default checks the published replay after timing. Use --reference
+The default uses the original heads and checks the audited cold replay.
+Use --seeded to repeat the historical pilot experiment. Use --reference
 DIR to compare against a new independent run on the same machine.
 """
 
 import argparse
 import csv
+import gzip
 import hashlib
 import json
 import time
@@ -115,9 +117,21 @@ def head_digest(run):
     return digest.hexdigest()
 
 
-def verify_replay(out, reference=None, *, legacy=False):
+def verify_replay(out, reference=None, *, legacy=False, seeded=False):
     """Compare only after the final step. No archive value enters the solve."""
-    if reference is None:
+    cold_archive = reference is None and not seeded
+    if cold_archive:
+        archive = (
+            Path(__file__).with_name("audit")
+            / "results"
+            / "dev_published_cold_1_checked"
+        )
+        audit = json.loads((archive / "result.json").read_text())
+        if audit["diagnostics"]["independently_accepted"] != 1807:
+            raise ValueError("Incomplete independent cold-start reference")
+        expected_heads = audit["head_sha256"]
+        records = archive / "steps.csv.gz"
+    elif reference is None:
         archive = Path(__file__).with_name("warm_start")
         records = archive / "after_steps.csv"
         expected_heads = json.loads((archive / "comparison.json").read_text())["after"][
@@ -126,7 +140,10 @@ def verify_replay(out, reference=None, *, legacy=False):
     else:
         records = reference / "steps.csv"
         expected_heads = head_digest(reference)
-    with records.open() as ref, (out / "steps.csv").open() as test:
+    with (
+        gzip.open(records, "rt") if cold_archive else records.open() as ref,
+        (out / "steps.csv").open() as test,
+    ):
         expected, actual = list(csv.DictReader(ref)), list(csv.DictReader(test))
     if len(expected) != 1807 or len(actual) != 1807:
         raise ValueError("Incomplete Hāwea replay")
@@ -143,7 +160,8 @@ def verify_replay(out, reference=None, *, legacy=False):
     if not legacy:  # The archived baseline wheel predates seed diagnostics.
         fields += ("dry_source_cells", "seeded_cells", "stalled_seeds")
     for a, b in zip(expected, actual, strict=True):
-        if a["independent_accepted"] != "True" or b["native_accepted"] != "True":
+        checked = cold_archive or a["independent_accepted"] == "True"
+        if not checked or b["native_accepted"] != "True":
             raise ValueError("Unaccepted step in reference or replay")
         for field in fields:
             if float(a[field]) != float(b[field]):
@@ -158,10 +176,11 @@ def verify_replay(out, reference=None, *, legacy=False):
 def run(
     inputs,
     out,
-    threads,
+    threads=None,
     independent=False,
     *,
     reference=None,
+    seeded=False,
     legacy=False,
     all_heads=False,
 ):
@@ -171,8 +190,27 @@ def run(
     m = setup.model
     assert m.shape == (3, 235, 170) and m.active.sum() == 32436
     assert len(m.periods) == 259 and sum(len(x[1]) for x in m.periods) == 1807
-    with np.load(inputs / "steady_seed.npz") as seed:
-        head = np.where(m.active, seed["head"], m.initial)
+    head = m.initial.copy()
+    seeded = seeded or legacy
+    if seeded:
+        with np.load(inputs / "steady_seed.npz") as seed:
+            head[m.active] = seed["head"][m.active]
+    # Old wheels predate automatic selection. Keep the original comparison
+    # reproducible without supplying benchmark overrides to current solves.
+    constructor = {} if threads is None else {"threads": threads}
+    options = {}
+    if legacy:
+        constructor["device"] = "cpu"
+        options.update(
+            npf_krylov_method="fgmres",
+            linear_tolerance=1e-5,
+            krylov_restart=40,
+            max_cycles=1500,
+            npf_final_relative_tolerance=2e-6,
+            npf_final_head_tolerance_m=1e-6,
+        )
+    if independent:
+        options["acceptance_mode"] = "independent"
     out.mkdir(exist_ok=False, parents=True)
     np.save(out / "active.npy", m.active)
     nz, ny, nx = m.shape
@@ -185,16 +223,12 @@ def run(
         create_solver(
             dim=3,
             backend="rust",
-            threads=threads,
-            device="cpu",
             nz=nz,
             ny=ny,
             nx=nx,
             dx=m.dx,
             dy=m.dy,
-            solver="kcycle",
-            formulation="mf6_6_6_2_npf",
-            implementation="fast",
+            **constructor,
         ) as solver,
         (out / "steps.csv").open("w", newline="") as log,
     ):
@@ -237,13 +271,7 @@ def run(
                     unconfined=True,
                     npf_cell_type=m.cell_type,
                     transient=transient,
-                    npf_krylov_method="fgmres",
-                    linear_tolerance=1e-5,
-                    krylov_restart=40,
-                    max_cycles=1500,
-                    npf_final_relative_tolerance=2e-6,
-                    npf_final_head_tolerance_m=1e-6,
-                    **({"acceptance_mode": "independent"} if independent else {}),
+                    **options,
                     **storage,
                 )
                 if legacy:
@@ -302,18 +330,21 @@ def run(
                     np.save(out / f"t{p:03}_{s}.npy", head[m.active])
             np.save(out / f"end{p:03}.npy", head[m.active])
             print(p, round(time.perf_counter() - start, 3), row, flush=True)
+    settings = info.get("effective_solver_settings", options)
     summary = {
         "elapsed_s": time.perf_counter() - start,
         "process_cpu_s": time.process_time() - cpu,
         "backend": "rust",
-        "threads": threads,
+        "threads": solver.threads,
+        "start": "seed" if seeded else "cold",
         "method": "FGMRES",
-        "linear_tolerance": 1e-5,
+        "linear_tolerance": settings["linear_tolerance"],
+        "controls": settings,
         "acceptance_mode": "independent" if independent else "native",
     }
     if not independent:
         started = time.perf_counter()
-        summary.update(verify_replay(out, reference))
+        summary.update(verify_replay(out, reference, seeded=seeded))
         summary["post_run_check_s"] = time.perf_counter() - started
     (out / "rust.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(summary)
@@ -323,7 +354,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--inputs", type=Path, default=Path("."))
     parser.add_argument("--out", type=Path, default=Path("dw_output/rust"))
-    parser.add_argument("--threads", type=int, default=1)
+    parser.add_argument("--threads", type=int, help="Override the Rust worker count")
+    parser.add_argument(
+        "--seeded", action="store_true", help="Start from steady_seed.npz"
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         "--reference", type=Path, help="Independent output for exact replay"
@@ -348,6 +382,7 @@ if __name__ == "__main__":
         args.threads,
         args.independent,
         reference=args.reference,
+        seeded=args.seeded,
         legacy=args.legacy,
         all_heads=args.all_heads,
     )

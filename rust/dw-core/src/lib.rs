@@ -28,6 +28,9 @@ pub use flow::*;
 pub use linear::Solution;
 pub use rayon::{ThreadPool, ThreadPoolBuilder};
 
+/// Worker count when the caller has not requested a wider team.
+pub const DEFAULT_WORKERS: usize = 1;
+
 /// Build a bounded team for a layered model or a dev kernel executor.
 pub fn worker_pool(threads: usize) -> Result<ThreadPool> {
     ensure!(threads > 0 && threads <= 1024, "invalid thread count");

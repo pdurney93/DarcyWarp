@@ -118,7 +118,7 @@ def prepare_v_fcg(model, settings):
 
     if settings.get("transient") and not getattr(VFCG2D, "SUPPORTS_STORAGE", False):
         return None
-    team = executor.team(executor.model_width(None, model.nx * model.ny))
+    team = executor.team(executor.width())
     pool = team.pool if team else None
     fields = (model.active_host, model.bc_mask_host)
     solver = VFCG2D(

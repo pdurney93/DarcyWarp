@@ -386,7 +386,7 @@ fn main() -> Result<()> {
         println!("{USAGE}");
         return Ok(());
     }
-    let mut threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+    let mut threads = dw_core::DEFAULT_WORKERS;
     let mut check = false;
     let mut output = None;
     let mut profile = String::from("v-fcg");

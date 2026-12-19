@@ -886,6 +886,72 @@ def test_coupled_audit_is_invariant_under_reflection(free):
     np.testing.assert_allclose(b["gross"][0, 0, [free, 1 - free]], [240, 200])
 
 
+def test_prescribed_stage_defaults_and_overrides():
+    """At equilibrium the same model can meet either set of thresholds."""
+    shape = (2, 1, 4)
+    data = setup(shape)
+    data.update(ghb_head=8.5, bc_values=8.5, rhs=0.0)
+    reach = Reach(10.0, 2.0, 8.0, 0.5, 0.1, 0.001, 0.03, (0, 0, 1))
+    pkg = SFRPackage(
+        SFRNetwork([reach], []),
+        inflow=[0.1],
+        lateral=[0.0],
+        reach_status=[-1],
+        constant_stage=[8.5],
+    )
+    with model(shape, threads=None) as s:
+        s.build_from_layers(**data, sfr_packages=(pkg,))
+        _, normal = s.solve(unconfined=True)
+        strict = normal["effective_solver_settings"]
+        assert strict["npf_profile"] == "strict"
+        assert strict["npf_final_relative_tolerance"] == 1e-10
+        assert strict["npf_final_head_tolerance_m"] == 1e-8
+        assert strict["linear_tolerance"] == 1e-10
+
+        s.update_ghb(ghb_conductance=data["ghb_conductance"] * 1e10, ghb_head=8.5)
+        head, info = s.solve(unconfined=True)
+        fast = info["effective_solver_settings"]
+        assert fast["npf_profile"] == "prescribed_stage"
+        assert fast["npf_final_relative_tolerance"] == 2e-6
+        assert fast["npf_final_head_tolerance_m"] == 1e-6
+        assert fast["linear_tolerance"] == 1e-5
+        assert fast["npf_krylov_method"] == "fgmres"
+        assert (fast["krylov_restart"], fast["max_cycles"]) == (40, 1500)
+        assert info["acceptance_mode"] == "native"
+        _, history = s.solve_transient_npf(
+            unconfined=True, head_prev=head, dt=[1.0, 2.0], ss=1e-4, sy=0.2
+        )
+        assert history["accepted_steps"] == 2
+        for period in history["periods"]:
+            assert period["threads"] == info["threads"]
+            assert period["effective_solver_settings"] == fast
+
+        _, manual = s.solve(
+            unconfined=True,
+            acceptance_mode="independent",
+            linear_tolerance=1e-9,
+            npf_final_relative_tolerance=1e-11,
+            krylov_restart=30,
+        )
+        assert manual["independent_acceptance"]["independent_accepted"]
+        assert manual["effective_solver_settings"] == {
+            **fast,
+            "linear_tolerance": 1e-9,
+            "npf_final_relative_tolerance": 1e-11,
+            "krylov_restart": 30,
+        }
+        _, explicit = s.solve(unconfined=True, npf_profile="strict")
+        assert explicit["effective_solver_settings"] == strict
+        with pytest.raises(ValueError, match="npf_profile"):
+            s.solve(unconfined=True, npf_profile="unknown")
+        _, confined = s.solve()
+        assert confined["effective_solver_settings"] == strict
+        data["ghb_conductance"] *= 1e10
+        s.build_from_layers(**data)
+        _, no_stream = s.solve(unconfined=True)
+        assert no_stream["effective_solver_settings"] == strict
+
+
 def test_fixed_stage_stream_supply_and_line_cycle():
     """Reach 0 loses its entire supply. Reach 1 gains from the aquifer."""
     shape = (3, 9, 11)

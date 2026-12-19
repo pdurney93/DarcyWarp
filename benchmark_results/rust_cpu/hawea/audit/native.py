@@ -268,6 +268,14 @@ def simulate(args, log):
                         **storage,
                         **options,
                     )
+                    # Current solvers resolve omitted controls from the model.
+                    resolved = info.get("effective_solver_settings", {})
+                    if not log["completed_steps"]:
+                        controls.update(resolved)
+                    require(
+                        all(controls[k] == v for k, v in resolved.items()),
+                        "Numerical settings changed during the replay",
+                    )
                     require(
                         log["engine_calls"] == log["completed_steps"] + 1,
                         "Expected one Engine call",
