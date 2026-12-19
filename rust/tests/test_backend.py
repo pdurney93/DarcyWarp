@@ -110,6 +110,7 @@ def test_anisotropic_transient_gradients():
             sy=p["sy"],
             head_prev=p["previous"],
             linear_tolerance=1e-11,
+            acceptance_mode="independent",
         )
         assert info["independent_acceptance"]["independent_accepted"]
         budget = s.budget()
@@ -480,7 +481,7 @@ def test_rewet(initial):
         rhs=c.source,
         initial_head=c.initial,
     )
-    h, info = s.solve(unconfined=True)
+    h, info = s.solve(unconfined=True, acceptance_mode="independent")
     assert info["independent_acceptance"]["independent_accepted"]
     assert h.flat[0] > 0
     np.testing.assert_allclose(s.budget()["flux"].flat[0], 1.0, atol=1.0e-10)
@@ -791,6 +792,7 @@ def test_fixed_stage_stream_supply_and_line_cycle():
             npf_final_relative_tolerance=1e-9,
             npf_final_head_tolerance_m=1e-6,
             linear_tolerance=1e-5,
+            acceptance_mode="independent",
         )
         h, info = s.solve(**controls)
         assert info["krylov_method"] == "FGMRES"
@@ -859,3 +861,28 @@ def test_fixed_stage_stream_tangent_and_adjoint():
     _, hm, fm = solve(-eps)
     np.testing.assert_allclose(tan["sfr"], (fp - fm) / (2 * eps), atol=1e-8)
     np.testing.assert_allclose(tan["head"], (hp - hm) / (2 * eps), atol=1e-8)
+
+
+def test_native_checks_by_default_for_layered_rust(monkeypatch):
+    with model() as m:
+        m.build_from_layers(**setup(m.shape))
+        expected, checked = m.solve(acceptance_mode="independent")
+        assert checked["independent_acceptance"]["independent_accepted"]
+        assert checked["independent_audit_performed"]
+
+        def no_audit(*args, **kwargs):
+            pytest.fail("Unexpected independent assembly on the native path")
+
+        monkeypatch.setattr(m, "_audit_forcing", no_audit)
+        h, info = m.solve()
+        np.testing.assert_array_equal(h, expected)
+        assert info["physical_acceptance"] == checked["physical_acceptance"]
+        assert info["backend"] == "rust" and info["acceptance_mode"] == "native"
+        assert not info["independent_audit_performed"]
+        assert info["independent_acceptance"] is None
+        times = [0.1, 0.2]
+        for schedules in ({}, {"sfr_forcing": [(), ()]}):
+            a, trace = m.solve_transient_npf(dt=times, head_prev=h, ss=0.01, **schedules)
+            assert trace["accepted_steps"] == len(times)
+            assert all(step["acceptance_mode"] == "native" for step in trace["periods"])
+            assert np.isfinite(a).all()

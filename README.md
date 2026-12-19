@@ -31,6 +31,12 @@ cargo build --manifest-path rust/Cargo.toml --locked --release
 rust/target/release/dw tests/fixtures/unconfined_2d/truth_1000x1000.npz.lzma --threads 4 --check
 ```
 
+For layered CPU groundwater flow, install the extension below and use
+`create_solver(dim=3, device="cpu", backend="rust", ...)`. The dedicated
+solver uses its native physical checks by default, including for transient
+schedules. Select `acceptance_mode="independent"` on a solve for a second
+groundwater check. See the [Hāwea results](benchmark_results/rust_cpu/hawea/README.md).
+
 For the full development workflow, install the current Rayon extension with
 `python -m pip install ./rust/dw-python`. Keep `rustc` on `PATH` and set
 `DARCYWARP_CPU_BACKEND=rust DARCYWARP_CPU_THREADS=4` before launching the

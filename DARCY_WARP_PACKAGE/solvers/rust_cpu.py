@@ -188,7 +188,7 @@ def _channels(packages, history, dt, independent):
 
 
 class RustDarcySolver3D:
-    """Optional CPU solver with explicit, independent acceptance by default."""
+    """Layered CPU solver with native convergence checks and optional independent verification."""
 
     backend = "rust"
     device = "cpu"
@@ -452,7 +452,7 @@ class RustDarcySolver3D:
         npf_final_head_tolerance_m=1e-8,
         linear_tolerance=1e-10,
         polish_fraction=0.9,
-        acceptance_mode="independent",
+        acceptance_mode="native",
         npf_layout="packed",
         npf_krylov_method="auto",
         max_cycles=400,
@@ -619,6 +619,8 @@ class RustDarcySolver3D:
                 public[order] = period.pop("streams").reshape(-1, 6)
             period.update(
                 backend="rust",
+                acceptance_mode=acceptance_mode,
+                independent_audit_performed=independent,
                 npf_layout="packed",
                 converged=True,
                 stop_reason="accepted",
@@ -743,7 +745,7 @@ class RustDarcySolver3D:
         head = _array(head_prev, self.shape)
         # Independent acceptance needs a callback after every physical state.
         # A varying SFR package can also change the network between steps.
-        if sfr_forcing is None and kwargs.get("acceptance_mode") == "native":
+        if sfr_forcing is None and kwargs.get("acceptance_mode", "native") == "native":
             depths = (
                 np.empty(0)
                 if rates.strides[0] == 0

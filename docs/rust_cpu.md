@@ -527,7 +527,8 @@ with create_solver(dim=3, backend="rust", device="cpu", threads=1,
         bc_values=np.array([[[1., 0., 0., 0., 0.]]]),
     )
     loss, grad, h, info = m.log_k_objective(
-        np.zeros(shape), [(2, 0., 1.), (2, 0., 2.)], prior_weight=0.1
+        np.zeros(shape), [(2, 0., 1.), (2, 0., 2.)], prior_weight=0.1,
+        acceptance_mode="independent",
     )
     np.testing.assert_allclose(h.ravel(), [1., .75, .5, .25, 0.])
     np.testing.assert_allclose([loss, grad.flat[0]], [.625, 5/32])
@@ -552,9 +553,11 @@ parameterisation by applying its own pullback to the returned gradient.
   the aquifer. Areal `R_field` has units of length per time. It reaches the
   uppermost active cell after multiplication by column area. Repeated well
   entries retain their identity even when signed rates cancel.
-* `solve()` returns heads and diagnostics. The normal path also evaluates a
-  separate DarcyWarp physical reference at the accepted heads. The optional
-  `acceptance_mode="native"` omits that cross-check. All timings reported
+* `solve()` returns heads and diagnostics. The layered Rust default,
+  `acceptance_mode="native"`, checks physical convergence inside Rust.
+  Set `acceptance_mode="independent"` for a second evaluation using the
+  DarcyWarp physical reference. Check `info["independent_audit_performed"]`
+  before reading the optional `info["independent_acceptance"]` report. All timings reported
   for checked forward solves include independent acceptance. The setup
   benchmark explicitly times a native zero-iteration solve separately.
 * `budget()` returns rates. Positive `flux[..., 0:3]` runs toward increasing
@@ -612,10 +615,9 @@ columns. Reach order follows the public network.
 
 Use `solve_transient_npf` for a sequence of positive step lengths, optional
 RHS factors, separate recharge, WEL and reach schedules and a starting head.
-It returns each accepted head and the period diagnostics. The default
-runs the independent check at every step. With `acceptance_mode="native"`
-and no `sfr_forcing` override, a single extension call advances the whole
-schedule. That path holds stream inputs fixed, carries stored endpoint
+It returns each accepted head and the period diagnostics. With the default
+`acceptance_mode="native"` and no `sfr_forcing` override, a single extension
+call advances the whole schedule. That path holds stream inputs fixed, carries stored endpoint
 discharges between periods and rolls the entire run back on failure. The
 stepwise path for independent checks or changing SFR inputs retains the
 last individually accepted step. Source factors multiply only the base

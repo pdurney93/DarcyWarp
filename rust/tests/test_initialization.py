@@ -247,7 +247,7 @@ def test_independent_source_mismatch_rolls_back(monkeypatch):
 
     monkeypatch.setattr(m, "_audit_forcing", corrupt)
     with pytest.raises(RuntimeError, match="independent assembly"):
-        m.solve(transient=True, head_prev=7.0, dt=1.0, ss=0.1)
+        m.solve(transient=True, head_prev=7.0, dt=1.0, ss=0.1, acceptance_mode="independent")
     np.testing.assert_array_equal(saved, m.budget()["flux"])
 
 
