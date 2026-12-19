@@ -99,6 +99,9 @@ fn diagnostics(
     dict.set_item("outer_iterations", result.outer)?;
     dict.set_item("krylov_iterations", result.iterations)?;
     dict.set_item("trials", result.trials)?;
+    dict.set_item("dry_source_cells", result.dry_source_cells)?;
+    dict.set_item("seeded_cells", result.seeded_cells)?;
+    dict.set_item("stalled_seeds", result.stalled_seeds)?;
     dict.set_item("true_linear_relative", result.relative)?;
     dict.set_item("krylov_method", if result.pcg { "PCG" } else { "FGMRES" })?;
     dict.set_item("physical_rms", d.physical)?;

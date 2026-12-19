@@ -276,15 +276,24 @@ pub struct Report {
     pub relative: f64,
     pub pcg: bool,
     pub trials: usize,
+    /// Initially dry or nearly dry free cells with a positive source.
+    pub dry_source_cells: usize,
+    /// Number of initial guesses raised to start flow, never storage heads.
+    pub seeded_cells: usize,
+    /// Subset seeded only after the first Newton line search stalled.
+    pub stalled_seeds: usize,
     pub revision: u64,
 }
+
+const SATURATION_EPS: f64 = 1e-6;
+const UNGROUNDED: &str = "ungrounded or dry singular component";
 
 fn sat(t: f64, b: f64, h: f64, convert: bool) -> (f64, f64) {
     if !convert {
         return (1., 0.);
     }
     let r = ((h - b) / t).clamp(0., 1.);
-    let eps = 1e-6;
+    let eps = SATURATION_EPS;
     let s = 1. / (1. - eps);
     if r < eps {
         (0.5 * s * r * r / eps, s * r / (eps * t))
@@ -766,19 +775,23 @@ impl Model {
         );
         Ok(a)
     }
-    fn prepare(&mut self, a: &State, check: bool) -> Result<()> {
+    fn anchors(&self, a: &State) -> Field {
         let mut anchors: Field = self.ids.iter().map(|&i| a.diag[i].max(0.)).collect();
         for r in &a.route.reaches {
             if let Some(i) = r.cell {
                 anchors[self.slots[i]] += r.dgain[0].max(0.);
             }
         }
-        // Actual wet connectivity must still be checked independently of
-        // the cached saturated preconditioner. Positive storage or GHB in
-        // every row already grounds every possible component.
-        if check && anchors.iter().any(|&v| v <= 0.) {
-            self.check_grounding(a, &anchors)?;
+        anchors
+    }
+    fn prepare(&mut self, a: &State, check: bool) -> Result<()> {
+        let anchors = self.anchors(a);
+        if check {
+            ensure!(self.ungrounded_cells(a, &anchors).is_empty(), UNGROUNDED);
         }
+        self.prepare_hierarchy(a, anchors)
+    }
+    fn prepare_hierarchy(&mut self, a: &State, mut anchors: Field) -> Result<()> {
         // Prescribed-stage layered flow can combine strong vertical
         // coupling with nearly dry horizontal faces. Use line smoothing
         // and refresh current coefficients only for this profile.
@@ -818,7 +831,12 @@ impl Model {
             });
         self.mg.prepare(anchors, edges)
     }
-    fn check_grounding(&self, a: &State, anchors: &[f64]) -> Result<()> {
+    /// Use the current physical faces, including full vertical conductance
+    /// through dry cells and pass-through layers. Return full grid indices.
+    fn ungrounded_cells(&self, a: &State, anchors: &[f64]) -> Vec<usize> {
+        if anchors.iter().all(|&v| v > 0.) {
+            return Vec::new();
+        }
         let n = self.rows();
         let mut labels: Vec<usize> = (0..n).collect();
         let mut grounded: Vec<bool> = anchors.iter().map(|&v| v > 0.).collect();
@@ -848,13 +866,10 @@ impl Model {
                 ok[root(&mut labels, i)] = true;
             }
         }
-        for i in 0..n {
-            ensure!(
-                ok[root(&mut labels, i)],
-                "ungrounded or dry singular component"
-            );
-        }
-        Ok(())
+        (0..n)
+            .filter(|&i| !ok[root(&mut labels, i)])
+            .map(|i| self.ids[i])
+            .collect()
     }
     pub(crate) fn linear(
         &mut self,
@@ -942,43 +957,163 @@ impl Model {
             })
         })
     }
-    fn trial(&mut self, s: &Step) -> Result<(State, Report)> {
+    fn dry_seed(&self, s: &Step, i: usize) -> Option<f64> {
+        let bottom = self.grid.interfaces[i + self.grid.shape[1] * self.grid.shape[2]];
+        (self.grid.status[i] == 1
+            && s.convertible[i] != 0
+            && s.source[i] > 0.
+            && s.initial[i] <= bottom + SATURATION_EPS * self.height[i])
+            .then(|| bottom + 0.01 * self.height[i])
+    }
+    fn initial_state(&mut self, s: &Step, report: &mut Report) -> Result<State> {
         let mut h = s.initial.clone();
-        let offset = self.grid.shape[1] * self.grid.shape[2];
-        for i in 0..h.len() {
+        for (i, head) in h.iter_mut().enumerate() {
             match self.grid.status[i] {
-                2 => h[i] = s.fixed[i],
-                1 if s.convertible[i] != 0
-                    && h[i] <= self.grid.interfaces[i + offset] + 1e-6 * self.height[i]
-                    && s.source[i] > 0. =>
-                {
-                    h[i] = self.grid.interfaces[i + offset] + 0.01 * self.height[i];
+                2 => *head = s.fixed[i],
+                1 => {
+                    if let Some(seed) = self.dry_seed(s, i) {
+                        report.dry_source_cells += 1;
+                        if s.dt == 0. {
+                            *head = seed;
+                            report.seeded_cells += 1;
+                        }
+                    }
                 }
-                1 => {}
-                _ => h[i] = 0.,
+                _ => *head = 0.,
             }
         }
-        let opts = self.opts;
         let mut a = self.evaluate(s, h, self.symmetric)?;
+        let anchors = self.anchors(&a);
+        let floating = self.ungrounded_cells(&a, &anchors);
+        if floating.is_empty() {
+            self.prepare_hierarchy(&a, anchors)?;
+            return Ok(a);
+        }
+
+        // Only disconnected components need help starting a transient
+        // solve. A seed may open a face to another component, so recheck
+        // the entire graph before the first Newton step, even at equilibrium.
+        ensure!(s.dt > 0. && report.dry_source_cells > 0, UNGROUNDED);
+        for &i in &floating {
+            if let Some(seed) = self.dry_seed(s, i) {
+                a.head[i] = seed;
+                report.seeded_cells += 1;
+            }
+        }
+        if report.seeded_cells > 0 {
+            a = self.evaluate(s, a.head, self.symmetric)?;
+        }
+        // A dry neighbour with its own restraint can be the only way
+        // to open a lateral face into a still-floating component.
+        let anchors = self.anchors(&a);
+        let remaining = self.ungrounded_cells(&a, &anchors);
+        if remaining.is_empty() {
+            self.prepare_hierarchy(&a, anchors)?;
+            return Ok(a);
+        }
+        let mut disconnected = vec![false; self.size()];
+        for i in remaining {
+            disconnected[i] = true;
+        }
+        let before = report.seeded_cells;
+        for link in self.links.iter() {
+            let (i, j, axis) = link.indices();
+            if axis == 2 || disconnected[i] == disconnected[j] {
+                continue;
+            }
+            let (dry, neighbour) = if disconnected[i] { (i, j) } else { (j, i) };
+            if let Some(seed) = self.dry_seed(s, neighbour) {
+                if seed > a.head[neighbour] && seed > a.head[dry] {
+                    a.head[neighbour] = seed;
+                    report.seeded_cells += 1;
+                }
+            }
+        }
+        ensure!(report.seeded_cells > before, UNGROUNDED);
+        let seeded = self.evaluate(s, a.head, self.symmetric)?;
+        self.prepare(&seeded, true)?;
+        Ok(seeded)
+    }
+    fn accepted_step(&self, state: &State) -> bool {
+        (state.physical <= self.opts.absolute || state.relative <= self.opts.relative)
+            && state.head_rms <= self.opts.head_tol
+    }
+    fn line_search(
+        &self,
+        s: &Step,
+        a: &State,
+        direction: &[f64],
+        report: &mut Report,
+    ) -> Option<State> {
+        let polishing = self.accepted_step(a);
+        let mut length = 1.;
+        for _ in 0..28 {
+            let mut trial = a.head.clone();
+            for (&i, &x) in self.ids.iter().zip(direction) {
+                trial[i] += length * x;
+            }
+            report.trials += 1;
+            if let Ok(candidate) = self.evaluate(s, trial, self.symmetric) {
+                if candidate.physical < a.physical && (!polishing || self.accepted_step(&candidate))
+                {
+                    return Some(candidate);
+                }
+            }
+            length *= 0.5;
+        }
+        None
+    }
+    // A tiny positive face or storage slope can pass grounding yet give
+    // an unusably large Newton correction. Only retry upward corrections
+    // in the saturation transition with a local deficit. The old 1% seed
+    // is an upper bound: at low inflow it too may require backtracking.
+    fn retry_dry_sources(
+        &self,
+        s: &Step,
+        a: &State,
+        mut direction: Field,
+        report: &mut Report,
+    ) -> Option<State> {
+        let mut count = 0;
+        for (&i, x) in self.ids.iter().zip(&mut direction) {
+            let bottom = self.grid.interfaces[i + self.grid.shape[1] * self.grid.shape[2]];
+            if *x > 0. && a.residual[i] < 0. && a.head[i] == s.initial[i] && a.head[i] > bottom {
+                if let Some(seed) = self.dry_seed(s, i) {
+                    *x = x.min(seed - a.head[i]);
+                    count += 1;
+                    continue;
+                }
+            }
+            *x = 0.;
+        }
+        if count == 0 {
+            return None;
+        }
+        let candidate = self.line_search(s, a, &direction, report)?;
+        report.stalled_seeds = count;
+        report.seeded_cells += count;
+        Some(candidate)
+    }
+    fn trial(&mut self, s: &Step) -> Result<(State, Report)> {
+        let opts = self.opts;
         let mut report = Report {
             outer: 0,
             iterations: 0,
             relative: 0.,
             pcg: self.symmetric,
             trials: 0,
+            dry_source_cells: 0,
+            seeded_cells: 0,
+            stalled_seeds: 0,
             revision: self.revision + 1,
         };
-        let accepted = |state: &State| {
-            (state.physical <= opts.absolute || state.relative <= opts.relative)
-                && state.head_rms <= opts.head_tol
-        };
+        let mut a = self.initial_state(s, &mut report)?;
         for outer in 0..=opts.max_outer {
-            let done = accepted(&a);
-            // For confined PCG, faces, storage tangent, GHB anchors and
-            // grounding are constant within this solve. A new solve (even
-            // at equilibrium) always prepares and checks its own operator.
-            if outer == 0 || !self.symmetric {
-                self.prepare(&a, done || outer == 0)?;
+            let done = self.accepted_step(&a);
+            // initial_state prepared the first operator. Confined PCG
+            // retains the same faces, anchors and grounding for this solve.
+            if outer != 0 && !self.symmetric {
+                self.prepare(&a, done || (outer == 1 && report.stalled_seeds > 0))?;
             }
             // A global RMS can hide a locally unbalanced row. Polish before
             // the independent audit, unless floating point has stalled.
@@ -1002,32 +1137,24 @@ impl Model {
             report.relative = dx.relative;
             report.iterations += dx.it;
             report.outer += 1;
-            let mut length = 1.;
-            let mut found = false;
-            for _ in 0..28 {
-                let mut trial = a.head.clone();
-                for (&i, &x) in self.ids.iter().zip(&dx.x) {
-                    trial[i] += length * x;
-                }
-                report.trials += 1;
-                if let Ok(candidate) = self.evaluate(s, trial, self.symmetric) {
-                    if candidate.physical < a.physical && (!done || accepted(&candidate)) {
-                        a = candidate;
-                        found = true;
-                        break;
-                    }
-                }
-                length *= 0.5;
+            if let Some(candidate) = self.line_search(s, &a, &dx.x, &mut report) {
+                a = candidate;
+                continue;
             }
-            if !found {
-                if done {
-                    return Ok((a, report));
-                }
-                return Err(format!(
-                    "Newton line search stalled at RMS {:.4e}, relative {:.4e}",
-                    a.physical, a.relative
-                ));
+            if done {
+                return Ok((a, report));
             }
+            // At most one recovery, charged to the original Newton budget.
+            if outer == 0 && s.dt > 0. && report.seeded_cells < report.dry_source_cells {
+                if let Some(candidate) = self.retry_dry_sources(s, &a, dx.x, &mut report) {
+                    a = candidate;
+                    continue;
+                }
+            }
+            return Err(format!(
+                "Newton line search stalled at RMS {:.4e}, relative {:.4e}",
+                a.physical, a.relative
+            ));
         }
         Err(format!(
             "outer iteration limit, physical RMS {:.4e}",

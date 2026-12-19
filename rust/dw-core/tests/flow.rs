@@ -80,6 +80,130 @@ fn reject_floating_component_even_if_balanced() {
         .unwrap_err()
         .contains("ungrounded"));
 }
+
+#[test]
+fn transient_rewetting_is_local_and_preserves_the_storage_datum() {
+    let (mut m, mut s) = system(vec![1, 0, 1], 1);
+    s.dt = 1.;
+    s.convertible.fill(1);
+    s.initial.fill(-0.5);
+    s.source = vec![0.05, 0., 0.025];
+    s.ghb[0] = 1.;
+    s.sy[2] = 0.1;
+    s.previous[2] = 0.25;
+    // The GHB already grounds cell 0. Cell 2 needs a nonzero yield slope.
+    let r = m.solve(s.clone(), Controls::default()).unwrap();
+    assert_eq!(
+        (r.dry_source_cells, r.seeded_cells, r.stalled_seeds),
+        (2, 1, 0)
+    );
+    let a = m.state().unwrap();
+    assert!((a.head[0] - 0.05).abs() < 1e-12);
+    assert!((a.head[2] - 0.5).abs() < 1e-6);
+    assert!((a.storage[2] - s.source[2]).abs() < 1e-12);
+    let heads = a.head.clone();
+    let checkpoint = m.checkpoint().unwrap();
+    let revision = m.revision();
+
+    // Removing the only restraint cannot be repaired by raising a head.
+    s.sy[2] = 0.;
+    assert!(m
+        .solve(s, Controls::default())
+        .unwrap_err()
+        .contains("ungrounded"));
+    assert_eq!(m.revision(), revision);
+    assert_eq!(m.state().unwrap().head, heads);
+    m.restore(&checkpoint).unwrap();
+    assert_eq!(m.state().unwrap().head, heads);
+}
+
+#[test]
+fn dry_vertical_connection_preserves_an_equilibrated_warm_start() {
+    let status = vec![1, -1, 2];
+    let (_, mut s) = system(status.clone(), 1);
+    let grid = Grid {
+        shape: [3, 1, 1],
+        dx: vec![1.],
+        dy: vec![1.],
+        interfaces: vec![1., 0., -1., -2.],
+        status,
+        barriers: vec![],
+    };
+    let mut m = Model::new(grid, vec![1.; 9], 1).unwrap();
+    s.dt = 1.;
+    s.convertible[0] = 1;
+    s.source[0] = 0.125;
+    s.sy[0] = 0.2;
+    s.fixed[2] = -1.5;
+    s.initial[0] = -1.;
+    s.previous[0] = -1.;
+    m.solve(s.clone(), Controls::default()).unwrap();
+    s.initial = m.state().unwrap().head.clone();
+    assert!(s.initial[0] < 0.);
+    s.previous = s.initial.clone();
+    let r = m.solve(s.clone(), Controls::default()).unwrap();
+    assert_eq!((r.dry_source_cells, r.seeded_cells, r.outer), (1, 0, 0));
+    assert_eq!(m.state().unwrap().head, s.previous);
+    m.update_k(vec![2.; 9]).unwrap();
+    let r = m.solve(s.clone(), Controls::default()).unwrap();
+    assert_eq!(r.seeded_cells, 0);
+    assert!(m.state().unwrap().head[0] < s.previous[0]);
+    s.dt = 0.;
+    assert_eq!(m.solve(s, Controls::default()).unwrap().seeded_cells, 1);
+}
+
+#[test]
+fn dry_source_can_open_a_face_into_a_floating_neighbour() {
+    let (mut m, mut s) = system(vec![1, 1], 1);
+    s.dt = 1.;
+    s.convertible.fill(1);
+    s.ghb[0] = 1.;
+    s.source[0] = 0.25;
+    let r = m.solve(s, Controls::default()).unwrap();
+    assert_eq!((r.dry_source_cells, r.seeded_cells), (1, 1));
+    for h in &m.state().unwrap().head {
+        assert!((h - 0.25).abs() < 1e-10);
+    }
+}
+
+#[test]
+fn near_dry_line_search_recovers_once_within_the_newton_budget() {
+    let (mut m, mut s) = system(vec![1, 2], 1);
+    s.dt = 1.;
+    s.convertible.fill(1);
+    s.source[0] = 0.25;
+    s.initial[0] = 1e-12;
+    s.previous[0] = s.initial[0];
+    let limited = Controls {
+        max_outer: 1,
+        ..Default::default()
+    };
+    assert!(m
+        .solve(s.clone(), limited)
+        .unwrap_err()
+        .contains("outer iteration limit"));
+    assert!(m.state().is_err());
+    let r = m.solve(s.clone(), Controls::default()).unwrap();
+    assert_eq!(
+        (r.dry_source_cells, r.seeded_cells, r.stalled_seeds),
+        (1, 1, 1)
+    );
+    assert!(r.trials >= 28 + r.outer);
+    let recovered = m.state().unwrap().head[0];
+    assert!((recovered - 0.5).abs() < 1e-6);
+    // The undamped 1% seed would overshoot the small-inflow solution.
+    s.source[0] = 1e-8;
+    let r = m.solve(s.clone(), Controls::default()).unwrap();
+    assert_eq!(r.stalled_seeds, 1);
+    assert!(r.trials > 28 + r.outer);
+    assert!((m.state().unwrap().flux[0] - s.source[0]).abs() < 1e-12);
+    s.source[0] = 0.25;
+    s.initial[0] = 1e-6;
+    let r = m.solve(s, Controls::default()).unwrap();
+    assert_eq!((r.dry_source_cells, r.seeded_cells), (1, 0));
+    assert!((m.state().unwrap().head[0] - recovered).abs() < 1e-9);
+}
+
 #[test]
 fn hierarchy_recovers_affine_profile() {
     let mut cells = vec![1; 513];

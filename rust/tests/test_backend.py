@@ -462,8 +462,7 @@ def test_clean_build_parallel_and_repeatability():
         np.testing.assert_array_equal(updated, rebuilt)
 
 
-@pytest.mark.parametrize("initial", [-0.1, 0.0, 1.0e-12, 1.0])
-def test_rewet(initial):
+def dry_outlet(initial, rate=1.0):
     from DARCY_WARP_PACKAGE.validation.npf662_benchmark_cases import (
         make_layered_dry_source,
     )
@@ -478,13 +477,139 @@ def test_rewet(initial):
         active=c.active,
         bc_mask=c.fixed,
         bc_values=c.values,
-        rhs=c.source,
+        rhs=rate * c.source,
         initial_head=c.initial,
     )
+    return s, c.initial
+
+
+@pytest.mark.parametrize("initial", [-0.1, 0.0, 1.0e-12, 1.0])
+def test_rewet(initial):
+    s, previous = dry_outlet(initial)
     h, info = s.solve(unconfined=True, acceptance_mode="independent")
     assert info["independent_acceptance"]["independent_accepted"]
     assert h.flat[0] > 0
     np.testing.assert_allclose(s.budget()["flux"].flat[0], 1.0, atol=1.0e-10)
+
+    # With no storage, the lateral outlet must open even on a transient step.
+    transient, info = s.solve(
+        unconfined=True,
+        transient=True,
+        dt=1.0,
+        head_prev=previous,
+        ss=0.0,
+        sy=0.0,
+        acceptance_mode="independent",
+    )
+    np.testing.assert_allclose(transient, h, atol=1e-10)
+    assert info["seeded_cells"] == int(initial <= 1e-6)
+    assert info["stalled_seeds"] == int(initial == 1e-12)
+
+
+def test_weak_dry_outlet_across_inflows(subtests):
+    # Very small but positive slopes can defeat Newton backtracking. A full
+    # 1% lift can also overshoot by orders of magnitude at the lowest rates.
+    for initial in (0.0, 1e-20, 1e-14, 1e-12, 1e-10, 1e-9, 1e-7, 1e-6):
+        for rate in (1.0, 1e-2, 1e-4, 1e-6, 1e-8, 1e-10):
+            for sy in (0.0, 0.1):
+                with subtests.test(initial=initial, rate=rate, sy=sy):
+                    solver, previous = dry_outlet(initial, rate)
+                    with solver:
+                        head, info = solver.solve(
+                            unconfined=True,
+                            transient=True,
+                            dt=1.0,
+                            head_prev=previous,
+                            ss=0.0,
+                            sy=sy,
+                            acceptance_mode="independent",
+                        )
+                        assert info["independent_acceptance"]["independent_accepted"]
+                        assert head.flat[0] > initial
+                        assert 0 <= info["stalled_seeds"] <= info["seeded_cells"] <= 1
+
+
+def test_transient_dry_warm_start_pumping_and_replay():
+    # The dry top cell has full vertical conductance to the confined lower
+    # layer. Recharge wets it twice, with a pumping step in between.
+    def column(rate=0.0):
+        solver = create_solver(
+            dim=3, backend="rust", device="cpu", nx=1, ny=1, nz=2, dx=1.0
+        )
+        solver.build_from_layers(
+            z_interfaces=np.array([1.0, 0.0, -1.0])[:, None, None],
+            kx_field=1.0,
+            ky_field=1.0,
+            kz_field=1.0,
+            active=True,
+            bc_mask=np.array([False, True])[:, None, None],
+            bc_values=-0.1,
+            initial_head=-0.1,
+            rhs=np.array([rate, 0.0])[:, None, None],
+        )
+        return solver
+
+    options = {
+        "unconfined": True,
+        "head_prev": -0.1,
+        "sy": 0.2,
+        "ss": 0.0,
+        "npf_cell_type": np.array([1, 0])[:, None, None],
+    }
+    recharge = np.array([0.01, 0.5, 0.01, 0.02, 0.45])
+    dt = np.ones(5)
+    schedule = {
+        "dt": dt,
+        "recharge_rates": recharge[:, None, None],
+        "wel_rates": [None, None, [((0, 0, 0), -0.4)], None, None],
+    }
+    with column() as solver:
+        h, trace = solver.solve_transient_npf(**options, **schedule)
+        audited, checks = solver.solve_transient_npf(
+            **options, **schedule, acceptance_mode="independent"
+        )
+    np.testing.assert_array_equal(h, audited)
+    np.testing.assert_array_equal(h[:, 0, 0, 0] > 0, [False, True, False, False, True])
+    for steps in (trace["periods"], checks["periods"]):
+        assert [p["dry_source_cells"] for p in steps] == [1, 1, 0, 1, 1]
+        assert all(p["seeded_cells"] == 0 for p in steps)
+
+    # Use the same net sources in the checkpointed history objective.
+    rates = recharge.copy()
+    rates[2] -= 0.4
+    periods = list(zip(dt, rates, strict=True))
+    observations = [(i, 0, 0.0, 1.0) for i in range(5)]
+    with column(1.0) as solver:
+        solver.solve(transient=True, dt=1.0, **options)
+        a = solver.history_gradient(periods, observations, block=2)
+        b = solver.history_gradient(periods, observations, block=5)
+        np.testing.assert_allclose(a["simulated"], h[:, 0, 0, 0], atol=1e-12)
+        gradient = a["gradient"]["source_factors"]
+        np.testing.assert_array_equal(gradient, b["gradient"]["source_factors"])
+
+        def cost(q):
+            heads, _ = solver.solve_transient_npf(**options, dt=dt, source_factors=q)
+            return 0.5 * np.sum(heads[:, 0] ** 2)
+
+        eps = 1e-6
+        for direction in np.eye(5):
+            diff = cost(rates + eps * direction) - cost(rates - eps * direction)
+            fd = diff / (2 * eps)
+            np.testing.assert_allclose(fd, gradient @ direction, rtol=1e-7)
+
+    # Differentiate both a dry endpoint and a rewetting endpoint.
+    unit = np.array([1.0, 0.0])[:, None, None]
+    for rate in rates[:2]:
+        with column(rate) as solver:
+            solver.solve(transient=True, dt=1.0, **options)
+            op = solver.linearize()
+            tangent = op.action({"source": unit}, ["head"])["head"]
+            adjoint = op.action({"head": unit}, ["source"], reverse=True)["source"]
+        with column(rate + eps) as hi, column(rate - eps) as lo:
+            right, _ = hi.solve(transient=True, dt=1.0, **options)
+            left, _ = lo.solve(transient=True, dt=1.0, **options)
+        np.testing.assert_allclose(tangent, (right - left) / (2 * eps), rtol=1e-7)
+        np.testing.assert_allclose(tangent.flat[0], adjoint.flat[0], rtol=1e-10)
 
 
 @pytest.mark.parametrize("storage", [None, 1.0])
@@ -782,18 +907,18 @@ def test_fixed_stage_stream_supply_and_line_cycle():
     )
     with model(shape) as s:
         s.build_from_layers(**data, sfr_packages=(pkg,))
-        controls = dict(
-            unconfined=True,
-            transient=True,
-            ss=1e-4,
-            sy=0.2,
-            head_prev=8.5,
-            dt=0.7,
-            npf_final_relative_tolerance=1e-9,
-            npf_final_head_tolerance_m=1e-6,
-            linear_tolerance=1e-5,
-            acceptance_mode="independent",
-        )
+        controls = {
+            "unconfined": True,
+            "transient": True,
+            "ss": 1e-4,
+            "sy": 0.2,
+            "head_prev": 8.5,
+            "dt": 0.7,
+            "npf_final_relative_tolerance": 1e-9,
+            "npf_final_head_tolerance_m": 1e-6,
+            "linear_tolerance": 1e-5,
+            "acceptance_mode": "independent",
+        }
         h, info = s.solve(**controls)
         assert info["krylov_method"] == "FGMRES"
         assert info["independent_acceptance"]["independent_accepted"]
@@ -801,6 +926,16 @@ def test_fixed_stage_stream_supply_and_line_cycle():
         assert info["streams"][0, 1] == 0.0
         assert info["streams"][0, 2] == -0.1
         assert info["streams"][1, 2] > 0.0
+        # Start the source beneath reach 0 below its bottom. The vertical
+        # faces still ground it, and its storage history stays at 8.5 m.
+        initial = np.full(shape, 8.5)
+        initial[0, 2, 2] = 4.9
+        s.update_initial_head(initial_head=initial)
+        recovered, dry = s.solve(**controls)
+        assert (dry["dry_source_cells"], dry["seeded_cells"]) == (1, 0)
+        np.testing.assert_allclose(recovered, h, rtol=0, atol=1e-7)
+        np.testing.assert_allclose(dry["streams"], info["streams"], rtol=0, atol=1e-7)
+        s.update_initial_head(initial_head=8.5)
         for stages in ([11.0, 8.0], [7.5, 8.2]):
             updated = replace(pkg, constant_stage=stages)
             s.update_sfr_packages(packages=(updated,))
