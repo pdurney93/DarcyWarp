@@ -557,9 +557,9 @@ parameterisation by applying its own pullback to the returned gradient.
   `acceptance_mode="native"`, checks physical convergence inside Rust.
   Set `acceptance_mode="independent"` for a second evaluation using the
   DarcyWarp physical reference. Check `info["independent_audit_performed"]`
-  before reading the optional `info["independent_acceptance"]` report. All timings reported
-  for checked forward solves include independent acceptance. The setup
-  benchmark explicitly times a native zero-iteration solve separately.
+  before reading the optional `info["independent_acceptance"]` report.
+  For individual solves, `info["seconds"]` times the native call and
+  `info["independent_acceptance_seconds"]` records the additional check.
 * `budget()` returns rates. Positive `flux[..., 0:3]` runs toward increasing
   column, row and layer index, respectively. A vertical pass-through exchange
   is stored on its upper cell. Positive `storage` means accumulation.
@@ -580,6 +580,31 @@ parameterisation by applying its own pullback to the returned gradient.
   The optional `polish_fraction` requests further residual reduction after
   acceptance. It cannot admit a step that failed the specified tolerances.
   Ungrounded components fail explicitly, including balanced singular systems.
+
+### Dry initial heads in layered flow
+
+Transient schedules start Newton from the last accepted heads. For manual
+steps, set `head_prev` for physical storage and use `update_initial_head`
+to supply the numerical guess. The solver leaves storage history unchanged
+when it adjusts that guess. A dry cell with a path to a fixed head, positive
+storage slope or active boundary restraint can receive recharge while its
+head stays below the cell bottom. Vertical conductance remains active.
+
+For a component without a restraint, Rust tries the existing 1% thickness
+guess on dry convertible cells receiving positive net source flow. It also
+checks for a source on the other side of a closed lateral face. The resulting
+operator must pass the grounding check. If a very small positive saturation
+slope causes the first Newton line search to stall, one bounded retry can
+raise the affected heads. The retry must lower the physical residual and
+uses the same outer iteration limit. Steady solves retain the previous
+initialisation rule.
+
+The solve report and each schedule entry include `dry_source_cells` (eligible
+cells at or below one millionth of thickness above the bottom), `seeded_cells`
+(adjusted guesses) and `stalled_seeds` (the subset adjusted by the retry).
+`trials` includes all line search evaluations, including retry backtracks.
+See the [Hāwea comparison](../benchmark_results/rust_cpu/hawea/WARM_START.md)
+for checks against MODFLOW and the original solver.
 
 ### Tangent, adjoint and transient history
 

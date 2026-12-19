@@ -1,5 +1,13 @@
 # Hāwea on the native CPU solver
 
+[Transient warm starts on dev](WARM_START.md) reduced Newton iterations from
+9,235 to 5,035 and FGMRES iterations from 142,170 to 74,494. Both runs passed
+independent groundwater and stream checks at all 1,807 steps. Both agree
+with MF6 on wet/dry status at all 259 saved times. They differ in one
+cell at an [intermediate step](WARM_START.md#what-happened-between-mf6-outputs).
+The [updated results](warm_start/comparison.json) use matched release builds.
+The earlier timings and reference files below remain available for comparison.
+
 [Runner and setup](https://github.com/Lincoln-Environmental/DarcyWarp/blob/hawea-mf6-adjoint/benchmark_results/hawea/RUST.md) · [All comparison logs](https://github.com/Lincoln-Environmental/DarcyWarp/tree/hawea-mf6-adjoint/benchmark_results/hawea/results/rust_cpu) · [Saved heads](https://github.com/Lincoln-Environmental/DarcyWarp/tree/hawea-mf6-adjoint/benchmark_results/hawea/results/rust_cpu/heads) · [Inputs](https://github.com/Lincoln-Environmental/DarcyWarp/tree/hawea-mf6-adjoint/benchmark_results/hawea)
 
 The [solver at 1c1afeb](https://github.com/pdurney93/DarcyWarp/commit/1c1afeb496da683714c2d435e6f4164018b6a404) solved all 1,807 steps with Newton, FGMRES and a vertical line multigrid V-cycle. All 419 prescribed-stage reaches were retained. No direct factorisation ran in the native solver.
@@ -20,7 +28,7 @@ The [solver at 1c1afeb](https://github.com/pdurney93/DarcyWarp/commit/1c1afeb496
 | Earlier Rust kernels with SuperLU | 1,481.83 | — | — |
 | Rust development kernels with iterative solves | 3,893.69 | — | — |
 
-## Native default
+## Earlier native default
 
 [CPU performance report](https://github.com/pdurney93/DarcyWarp/blob/dev/benchmark_results/hawea_cpu/Hawea-CPU-report.pdf) · [Combined timing register](https://github.com/pdurney93/DarcyWarp/blob/dev/benchmark_results/hawea_cpu/timings.csv)
 
@@ -46,9 +54,11 @@ The comparison took another 1.07 s after the timer stopped. The earlier
 With the extension installed, set `DW` to the root of this checkout and
 `HAWEA` to the [original input and reference folder](https://github.com/Lincoln-Environmental/DarcyWarp/tree/639612f36ab5563115b44ffe8dd2a4f24360a875/benchmark_results/hawea).
 The [runner](run_rust.py) reads `model.dw` and `steady_seed.npz` before solving.
-It reads `results/rust_cpu` after the last solve for the exact replay check.
-Use `--independent` to check groundwater and stream routing during each step
-on platforms with different floating-point behaviour.
+The current default compares all numerical step diagnostics and a digest of
+the saved heads against the independently checked [warm start run](warm_start/)
+after timing. Use `--independent` to check groundwater and routing at every
+step, then `--reference DIR` to check a native run against those local
+results on machines with different floating-point behaviour.
 
 ```bash
 export PYTHONPATH="$DW" DARCY_FLOAT=float64 DARCYWARP_CPU_BACKEND=rust
@@ -66,7 +76,7 @@ The optional one-thread replay used Rust's own convergence tests during the run.
 
 The four-thread replay took 266.33 s and averaged 0.99 cores. Its post-run comparison took 1.05 s. The independent runs overlapped the original Warp benchmark. Both replays ran after that benchmark finished. Changes in CPU load may account for part of the timing difference.
 
-## Accuracy and reproducibility
+## Earlier accuracy and reproducibility
 
 [Step diagnostics](native_4_steps.csv) · [Saved-time checks](native_4_weekly.csv) · [Summary](native_4_comparison.json) · [Environment and hashes](environment.json)
 
@@ -76,6 +86,10 @@ The native and published Warp CPU trajectories differed by 0.0102 mm RMS and at 
 
 The separate [Rust development run](https://github.com/Lincoln-Environmental/DarcyWarp/blob/hawea-mf6-adjoint/benchmark_results/hawea/results/rust_cpu/dev_comparison.json) used the Python driver with Rust kernels at `6361c08`. All 1,807 steps passed with zero sparse solves and zero retries. One top-layer cell at period 98 was dry in that run and wet in MF6. Their heads differed by 0.004 mm. All native runs agreed with MF6 on this classification.
 
-To repeat the run, follow the [Hāwea instructions](https://github.com/Lincoln-Environmental/DarcyWarp/blob/hawea-mf6-adjoint/benchmark_results/hawea/RUST.md) with this checkout on `PYTHONPATH` and its release extension installed. Set `--threads 1` or `--threads 4` and give each run a fresh output directory. All DarcyWarp runs use the MF6 steady solution as the initial Newton guess. Storage evolves from the previous DarcyWarp solution. No archived transient head enters the solve.
+Use the [reproduction instructions](WARM_START.md#reproduce-the-comparison)
+to run both the historical solver and the current version. Give each run a
+fresh output directory. The MF6 steady solution supplies the initial Newton
+guess. Storage evolves from the previous DarcyWarp solution in each continuous
+run. The saved transient heads are used for verification after the solve.
 
 The input data are from Otago Regional Council's Hāwea model. This comparison uses the DarcyWarp and MODFLOW 6 conversions and reports new simulated results under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). See the [source and conversion notes](https://github.com/Lincoln-Environmental/DarcyWarp/blob/hawea-mf6-adjoint/benchmark_results/hawea/README.md) and [original licence](https://github.com/Lincoln-Environmental/DarcyWarp/blob/hawea-mf6-adjoint/benchmark_results/hawea/ORC-LICENSE.txt).

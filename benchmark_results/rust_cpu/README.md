@@ -2,6 +2,8 @@
 
 [Hāwea](hawea/README.md) covers all 1,807 steps with prescribed-stage streams,
 independent groundwater and routing checks, and timings against MODFLOW 6.
+The [warm start comparison](hawea/WARM_START.md) measures the effect of
+retaining dry transient heads on the native layered solver.
 
 The [efficiency audit](efficiency/README.md) compares native solves, K updates,
 peak memory and adjoints against `6361c08`. It includes separate MF6 native
