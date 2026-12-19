@@ -335,12 +335,18 @@ def test_cpu_import_explicit_auto_matches_default():
         assert options.get("npf_kcycle_controls") is None
 
 
-def test_packed_vertical_blocks_are_symmetric_and_galerkin():
-    _check_galerkin_and_symmetric_inverse(5, False, lines=True)
+@pytest.mark.parametrize("direction_major", [False, True])
+def test_packed_vertical_blocks_are_symmetric_and_galerkin(direction_major):
+    _check_galerkin_and_symmetric_inverse(5, direction_major, lines=True)
 
 
-@pytest.mark.parametrize("stage", ["prescribed", "routed", "none"])
-def test_cpu_default_packed_mixed_boundaries(stage):
+@pytest.mark.parametrize("device,stage", [
+    ("cpu", "prescribed"), ("cpu", "routed"), ("cpu", "none"),
+    pytest.param("cuda:0", "prescribed", marks=pytest.mark.skipif(
+        not wp.is_cuda_available(), reason="CUDA unavailable")),
+])
+def test_packed_mixed_boundaries(device, stage):
+    from DARCY_WARP_PACKAGE._rust.dispatch import using_warp_cpu
     from DARCY_WARP_PACKAGE.physics.sfr import Reach, SFRNetwork, SFRPackage
     from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
 
@@ -361,7 +367,7 @@ def test_cpu_default_packed_mixed_boundaries(stage):
     if stage != "none":
         fixed = dict(reach_status=[-1, -1], constant_stage=[11., 8.]) if stage == "prescribed" else {}
         streams = (SFRPackage(network, inflow=[.1, 0.], lateral=[0., 0.], **fixed),)
-    with WarpDarcySolver3D(nx=nx, ny=ny, nz=nz, dx=5., device="cpu",
+    with WarpDarcySolver3D(nx=nx, ny=ny, nz=nz, dx=5., device=device,
                            formulation="mf6_6_6_2_npf", implementation="fast") as model:
         model.build_from_layers(
             z_interfaces=np.broadcast_to(10.-5.*np.arange(4)[:, None, None], (4, ny, nx)),
@@ -378,7 +384,8 @@ def test_cpu_default_packed_mixed_boundaries(stage):
         opts = dict(unconfined=True, npf_cell_type=(z == 0).astype(int),
                     transient=True, head_prev=head, dt=.5, ss=.0009, sy=.15,
                     acceptance_mode="independent", npf_final_relative_tolerance=1.e-8)
-        h, info = model.solve(**opts)
+        layout = {} if device == "cpu" else {"npf_layout": "packed"}
+        h, info = model.solve(**layout, **opts)
         assert info["converged"] and info["independent_acceptance"]["independent_accepted"]
         assert info["npf_layout"] == "packed" and info["layout_reason"] is None
         assert info["krylov_method"] == "FGMRES" and info["sparse_recovery_solves"] == 0
@@ -388,12 +395,20 @@ def test_cpu_default_packed_mixed_boundaries(stage):
         assert len(mg["dimensions"]) > 1 and all(d[0] == nz for d in mg["dimensions"])
         if streams:
             assert info["controls"]["inner_forcing"] == 1.e-8
+            assert info["controls"]["reuse_trial_state"]
             assert info["independent_acceptance"]["sfr_independent_verification"][0]["accepted"]
         # Change both a restraint and the time step without replacing topology.
         model.update_drn_entries(entries=[((0, 1, 3), .2, 8.2)])
         opts.update(head_prev=h, dt=.25)
-        h2, second = model.solve(**opts)
+        h2, second = model.solve(**layout, **opts)
         assert second["converged"] and second["multigrid"]["hierarchy_reused"]
+        graphs = using_warp_cpu() if device == "cpu" else wp.is_conditional_graph_supported()
+        if graphs:
+            assert second["fgmres_graph_solves"] == len(second["linear_history"]) > 0
+            assert second["krylov_scalar_readbacks"] == second["fgmres_graph_solves"]
+        else:
+            assert second["fgmres_graph_solves"] == 0
+        assert all(row["true_residual"] <= row["target"] for row in second["linear_history"])
         assert second["multigrid"]["value_refresh_count"] > mg["value_refresh_count"]
         from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662NewtonControls
         dense, reference = model.solve(npf_layout="dense",
@@ -402,6 +417,31 @@ def test_cpu_default_packed_mixed_boundaries(stage):
                 cached_line_factors=True, pass_through_line_factors=True), **opts)
         assert reference["converged"] and reference["npf_layout"] == "dense"
         np.testing.assert_allclose(h2[active], dense[active], rtol=0., atol=1.e-6)
+
+
+def test_restart_optimism_changes_only_estimate_and_resets_between_solves():
+    from DARCY_WARP_PACKAGE._rust.dispatch import launch
+    from DARCY_WARP_PACKAGE.solvers import npf662_fgmres as gm
+
+    owner = SimpleNamespace(device="cpu", shape=(1, 1, 3), n=3,
+                            free=wp.ones(3, dtype=wp.int32, device="cpu"))
+    solver = gm.RestartedFGMRES3D(workspace=owner, restart=3)
+    solver._prepare_state(max_iterations=4)
+    state = solver.state
+    state.settings.numpy()[:4] = (1.e-8, 4, 0, 0.)
+    solver.scalar.fill_(1.)
+    launch(gm.start_flexible_solve, dim=1, inputs=[solver.scalar, state], device="cpu")
+    state.report.numpy()[0] = 1
+    state.report.numpy()[2] = gm._ESTIMATED
+    state.columns.fill_(1)
+    solver.scalar.fill_(4.e-16)  # true residual 2e-8 exceeds the 1e-8 tolerance
+    launch(gm.finish_restart, dim=1, inputs=[solver.scalar, state], device="cpu")
+    assert state.restart_pending.numpy()[0] == 1
+    assert state.settings.numpy()[0] == 1.e-8
+    assert state.settings.numpy()[4] == 5.e-9
+    launch(gm.start_flexible_solve, dim=1, inputs=[solver.scalar, state], device="cpu")
+    assert state.settings.numpy()[4] == 1.e-8
+    solver.close()
 
 
 def test_import_profiles_preserve_overrides_for_stream_models():
@@ -419,6 +459,11 @@ def test_import_profiles_preserve_overrides_for_stream_models():
 
     assert profile()["npf_layout"] == "auto"
     assert profile()["npf_newton_controls"].inner_forcing == 1.e-8
+    assert profile()["npf_newton_controls"].reuse_trial_state
+    cuda_options = _import_solver_options(model=grid, device="cuda:0", precision="float64",
+                                          solver_options={"npf_layout": "packed"})[1]
+    assert cuda_options["npf_newton_controls"].inner_forcing == 1.e-8
+    assert cuda_options["npf_newton_controls"].reuse_trial_state
     grid.periods = ((False, [1.]),)
     assert profile()["npf_newton_controls"].inner_forcing == 1.e-5
     explicit = NPF662NewtonControls(inner_forcing=.002)

@@ -341,10 +341,13 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
         if controls is None:
             # Routed exchanges can amplify a loose correction at the next
             # Newton step even when the estimated linear residual is small.
-            if (str(model.device) == 'cpu' and case.sfr_packages
+            if (case.sfr_packages and (str(model.device) == 'cpu' or npf_layout == 'packed')
                     and npf_layout != 'dense' and npf_preconditioner == 'kcycle'
                     and npf_kcycle_controls is None):
-                controls = NPF662NewtonControls(inner_forcing=1e-8 if transient else 1e-5)
+                # Keep the accepted fluxes and derivatives from the trial.
+                # An unordered stream trial still needs an ordered endpoint.
+                controls = NPF662NewtonControls(inner_forcing=1e-8 if transient else 1e-5,
+                                                 reuse_trial_state=True)
             else:
                 controls = NPF662NewtonControls()
         if not isinstance(controls,NPF662NewtonControls):raise ValueError('npf_newton_controls must be NPF662NewtonControls')

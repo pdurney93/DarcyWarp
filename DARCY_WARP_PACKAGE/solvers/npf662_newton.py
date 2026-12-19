@@ -1309,7 +1309,7 @@ class NPF662Workspace:
                 ('storage_rate','trial_storage_rate'),('storage_tangent','trial_storage_tangent')):
             if getattr(self, current) is not getattr(self, trial):
                 wp.copy(dest=getattr(self,current),src=getattr(self,trial))
-        if self.ghb_conductance is not None:
+        if self.ghb_conductance is not None and not self.has_head_dependent_boundary:
             wp.copy(dest=self.ghb_operator,src=self.trial_ghb_operator)
         if self.has_head_dependent_boundary:
             for current, trial in (('boundary_operator','trial_boundary_operator'),
@@ -2462,7 +2462,10 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                 allowance = max(1, remaining // 2)
             else:
                 allowance = remaining
-            workspace.mode.fill_(mode);workspace.delta.zero_()
+            workspace.mode.fill_(mode)
+            # FGMRES and packed CG initialize their own correction buffers.
+            if method == 'gmres':
+                workspace.delta.zero_()
             linear_pc = flex_preconditioner if method == 'fgmres' else None
             if pc_choice == 'diagonal_retry':
                 if workspace.diagonal_flexible is None:

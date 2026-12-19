@@ -14,6 +14,11 @@ _scope = ContextVar("darcywarp_cpu", default=None)
 _default = os.environ.get("DARCYWARP_CPU_BACKEND", "warp")
 
 
+def using_warp_cpu():
+    """Whether CPU launches currently use Warp, including within a model scope."""
+    return _scope.get() is None and _default == "warp"
+
+
 class LaunchReport(Counter):
     """Kernel submission counts and completed Rayon work during a CPU scope."""
 
@@ -171,9 +176,7 @@ def preload(*, module, device, **options):
     """Prepare an in-memory replay without compiling a second CPU implementation."""
     import warp as wp
 
-    if (_scope.get() is None and _default == "warp") or not wp.get_device(
-        device
-    ).is_cpu:
+    if using_warp_cpu() or not wp.get_device(device).is_cpu:
         return wp.load_module(module=module, device=device, **options)
     from .runtime import compile_group
 

@@ -107,16 +107,40 @@ def _restrict(x: F, adj: Links, w: Weights, diag: F, b: F, ids: I, parent: I, ou
     wp.atomic_add(out, parent[i], b[i] + _neighbours(i, x, adj, w) - diag[i]*x[i])
 
 
+@wp.func
+def _horizontal(i: int, x: F, adj: Links, w: Weights):
+    return (w[i, 0]*x[adj[i, 0]] + w[i, 1]*x[adj[i, 1]]
+            + w[i, 3]*x[adj[i, 3]] + w[i, 4]*x[adj[i, 4]])
+
+
 @wp.kernel(enable_backward=False)
-def _prolong(x: F, parent: I, correction: F, gain: wp.float64):
-    i = wp.tid()
+def _restrict_lines(x: F, adj: Links, w: Weights, children: Links, out: F):
+    # Red lines were solved with zero black neighbours. Their residual after
+    # the black sweep is just the newly introduced horizontal coupling.
+    # Each coarse row owns its sum, including empty and partial aggregates.
+    p = wp.tid()
+    value = wp.float64(0.)
+    for slot in range(2):
+        i = children[slot, p]
+        if i >= 0:
+            value += _horizontal(i, x, adj, w)
+    out[p] = value
+
+
+@wp.kernel(enable_backward=False)
+def _prolong(x: F, parent: I, correction: F, gain: wp.float64, red: I):
+    # The reverse sweep replaces every black value before it is needed.
+    i = red[wp.tid()]
     x[i] += gain*correction[parent[i]]
 
 
 @wp.kernel(enable_backward=False)
-def _unscale(vector: F, rows: I, diagonal: F, b: F):
+def _unscale(vector: F, rows: I, diagonal: F, b: F, out: F):
     i = wp.tid()
     b[i] = vector[i]*diagonal[rows[i]]
+    # Missing faces use zero-weight self links. Never read uninitialized
+    # correction storage (even a zero times a NaN would poison the sweep).
+    out[i] = wp.float64(0.)
 
 
 @wp.kernel(enable_backward=False)
@@ -146,8 +170,7 @@ def _solve_lines(tops: I, adj: Links, w: Weights, inv: F, b: F, x: F, zero: int)
     while True:
         rhs = b[i] + w[i, 5]*prior
         if zero == 0:
-            rhs += (w[i, 0]*x[adj[i, 0]] + w[i, 1]*x[adj[i, 1]]
-                    + w[i, 3]*x[adj[i, 3]] + w[i, 4]*x[adj[i, 4]])
+            rhs += _horizontal(i, x, adj, w)
         prior = rhs*inv[i]
         x[i] = prior
         if adj[i, 2] == i:
@@ -172,6 +195,7 @@ class Level:
     x: wp.array
     b: wp.array
     parent: wp.array | None = None
+    red_children: wp.array | None = None
     red_tops: wp.array | None = None
     black_tops: wp.array | None = None
 
@@ -283,6 +307,14 @@ class PackedHierarchy:
                 labels = np.ravel_multi_index(tuple(axis//f for axis, f in zip(coordinates, factors, strict=True)), coarse)
                 rows, parent = np.unique(labels, return_inverse=True)
                 rows = rows.astype(np.int32)
+                if self.lines:
+                    # A 2x2 horizontal aggregate has at most two red children,
+                    # at its (0,0) and (1,1) corners. Build once with the topology.
+                    _, y, x = coordinates
+                    red = np.flatnonzero(((y + x) & 1) == 0)
+                    children = np.full((2, rows.size), -1, dtype=np.int32)
+                    children[y[red] & 1, parent[red]] = red
+                    level.red_children = _indices(children, w.device)
             shape = coarse
             level.parent = _indices(parent, w.device)
         self.refresh(w)
@@ -337,48 +369,54 @@ class PackedHierarchy:
             if self.invalid_count:
                 raise ArithmeticError("Invalid packed multigrid diagonal")
 
-    def _smooth(self, level, ids, *, zero=False):
+    def _smooth(self, level, ids, x, *, zero=False):
         if self.lines:
             tops = level.red_tops if ids is level.red else level.black_tops
             if tops.size:
                 _launch_kernel(_solve_lines, dim=tops.size, device=self.device, record_tape=False,
-                          inputs=[tops, level.adj, level.weights, level.inv, level.b, level.x, int(zero)])
+                          inputs=[tops, level.adj, level.weights, level.inv, level.b, x, int(zero)])
         elif ids.size:
             _launch_kernel(_relax, dim=ids.size, device=self.device, record_tape=False,
-                      inputs=[level.x, level.adj, level.weights, level.inv, level.b, ids])
+                      inputs=[x, level.adj, level.weights, level.inv, level.b, ids])
 
-    def _cycle(self, depth):
+    def _cycle(self, depth, out=None):
         level = self.levels[depth]
+        x = level.x if out is None else out
         if self.lines:
-            self._smooth(level, level.red, zero=True)
+            self._smooth(level, level.red, x, zero=True)
         elif level.red.size:
             _launch_kernel(_start, dim=level.red.size, device=self.device, record_tape=False,
-                      inputs=[level.x, level.inv, level.b, level.red])
-        self._smooth(level, level.black)
+                      inputs=[x, level.inv, level.b, level.red])
+        self._smooth(level, level.black, x)
         if level.parent is not None:
             coarse = self.levels[depth+1]
-            coarse.b.zero_()
-            if level.red.size:
-                _launch_kernel(_restrict, dim=level.red.size, device=self.device, record_tape=False,
-                          inputs=[level.x, level.adj, level.weights, level.diag, level.b,
-                                  level.red, level.parent, coarse.b])
+            if self.lines:
+                _launch_kernel(_restrict_lines, dim=coarse.n, device=self.device, record_tape=False,
+                               inputs=[x, level.adj, level.weights, level.red_children, coarse.b])
+            else:
+                coarse.b.zero_()
+                if level.red.size:
+                    _launch_kernel(_restrict, dim=level.red.size, device=self.device, record_tape=False,
+                                   inputs=[x, level.adj, level.weights, level.diag, level.b,
+                                           level.red, level.parent, coarse.b])
             self._cycle(depth+1)
-            _launch_kernel(_prolong, dim=level.n, device=self.device, record_tape=False,
-                      inputs=[level.x, level.parent, coarse.x, self.coarse_gain])
-            self._smooth(level, level.black)
+            if level.red.size:
+                _launch_kernel(_prolong, dim=level.red.size, device=self.device, record_tape=False,
+                               inputs=[x, level.parent, coarse.x, self.coarse_gain, level.red])
+            self._smooth(level, level.black, x)
         else:
             # Palindromic R,B,...,B,R also on the coarsest level.
             for _ in range(6):
-                self._smooth(level, level.red)
-                self._smooth(level, level.black)
-        self._smooth(level, level.red)
+                self._smooth(level, level.red, x)
+                self._smooth(level, level.black, x)
+        self._smooth(level, level.red, x)
 
     def enqueue_apply(self, *, vector, out, diagonal, free, rows, slots):
         level = self.levels[0]
         _launch_kernel(_unscale, dim=level.n, device=self.device, record_tape=False,
-                  inputs=[vector, self.rows, diagonal, level.b])
-        self._cycle(0)
-        wp.copy(dest=out, src=level.x)
+                  inputs=[vector, self.rows, diagonal, level.b, out])
+        # As in the Rust V-cycle, the fine solve owns this Krylov column.
+        self._cycle(0, out=out)
 
     def apply(self, **kwargs):
         self.enqueue_apply(**kwargs)
@@ -545,11 +583,13 @@ def layout_reason(w, layout, preconditioner, controls):
         nz, ny, nx = w.shape
         lines = w.has_head_dependent_boundary and nz > 1
         hierarchy_bytes = 0
-        for _ in range(controls.levels if controls is not None else 9):
+        for depth in range(controls.levels if controls is not None else 9):
             rows = min(w.free_count, nz*ny*nx)
             hierarchy_bytes += rows * (120 if nz > 1 else 96)
             if lines:
                 hierarchy_bytes += 4*rows  # segment indices
+                if depth:  # two red child slots per coarse row
+                    hierarchy_bytes += 8*rows
             if rows < 128 or (lines and nx == 1 and ny == 1):
                 break
             if not lines:
@@ -574,7 +614,7 @@ def prepare_hierarchy(w, controls, method):
 
     if controls is None:
         controls = NPF662KCycleControls(levels=9)
-    if w.cpu and w.has_head_dependent_boundary:
+    if w.has_head_dependent_boundary:
         controls = replace(controls, coefficient_state="current", cycle_kind="v")
     mg = w.multigrid
     reused = isinstance(mg, PackedHierarchy) and not mg.closed and mg.controls == controls
@@ -586,7 +626,9 @@ def prepare_hierarchy(w, controls, method):
             mg.close()
         mg = w.multigrid = PackedHierarchy(w, controls)
     w.device_arnoldi = True
-    w.fgmres_graphs = not w.cpu and controls.use_cuda_graph
+    # CPU graph recording has a fixed cost. Amortize it only when the
+    # hierarchy survives a forcing update. CUDA retains its first-solve graph.
+    w.fgmres_graphs = controls.use_cuda_graph and (not w.cpu or reused)
     # FGMRES remains the CUDA method until a device PCG wins a hardware trial.
     # Only select PCG on the grounded symmetric physical equation.
     mg.use_cg = (method is None and w.cpu and w._component_layout_static and not w.has_vertical_links

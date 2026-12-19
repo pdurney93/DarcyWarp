@@ -2,6 +2,7 @@
 from DARCY_WARP_PACKAGE._rust.dispatch import capture_launch as _replay_graph
 from DARCY_WARP_PACKAGE._rust.dispatch import preload as _preload_kernels
 from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
+from DARCY_WARP_PACKAGE._rust.dispatch import using_warp_cpu
 from time import perf_counter
 import numpy as np
 import warp as wp
@@ -55,6 +56,7 @@ def start_flexible_solve(scalar: wp.array(dtype=wp.float64), state: RestartState
     state.report[2] = wp.float64(_BUDGET)
     state.report[3] = beta  # Latest true residual.
     state.report[4] = beta  # Initial true residual.
+    state.settings[4] = state.settings[0]  # Arnoldi estimate target for this solve.
     state.restart_pending[0] = int(wp.isfinite(beta) and beta > state.settings[0]
                                    and state.settings[1] > wp.float64(0.))
 
@@ -62,6 +64,7 @@ def start_flexible_solve(scalar: wp.array(dtype=wp.float64), state: RestartState
 @wp.kernel
 def start_restart(state: RestartState):
     state.columns[0] = 0
+    state.report[2] = wp.float64(_BUDGET)
     state.column_pending[0] = 1
     state.residual[0] = state.report[3]
 
@@ -76,8 +79,9 @@ def normalize_vector(src: wp.array(dtype=wp.float64), dst: wp.array(dtype=wp.flo
 
 
 @wp.kernel
-def rotate_column(state: RestartState, values: wp.array(dtype=wp.float64), column: int):
-    length = values[column + 1]
+def rotate_column(state: RestartState, values: wp.array(dtype=wp.float64),
+                  square_norm: wp.array(dtype=wp.float64), column: int):
+    length = checked_norm(square_norm[0])
     state.report[0] = state.report[0] + wp.float64(1.)
     state.length[0] = wp.float64(0.)
     finite = wp.isfinite(length)
@@ -118,7 +122,7 @@ def rotate_column(state: RestartState, values: wp.array(dtype=wp.float64), colum
     state.residual[column + 1] = -sn * state.residual[column]
     state.residual[column] = state.residual[column] * cs
     state.columns[0] = column + 1
-    if happy or wp.abs(state.residual[column + 1]) <= state.settings[0]:
+    if happy or wp.abs(state.residual[column + 1]) <= state.settings[4]:
         state.report[2] = wp.float64(_HAPPY if happy else _ESTIMATED)
         state.column_pending[0] = 0
     elif state.report[0] >= state.settings[1] or column + 1 == state.weights.shape[0]:
@@ -145,12 +149,13 @@ def back_substitute(state: RestartState):
 
 @wp.kernel
 def accumulate_correction(delta: wp.array(dtype=wp.float64), basis: wp.array(ndim=2),
-                          free: wp.array(dtype=wp.int32), state: RestartState):
+                          free: wp.array(dtype=wp.int32), weights: wp.array(dtype=wp.float64),
+                          columns: wp.array(dtype=wp.int32)):
     i = wp.tid()
     if free.shape[0] == 0 or free[i] != 0:
         value = delta[i]
-        for col in range(state.columns[0]):
-            value += state.weights[col] * wp.float64(basis[col, i])
+        for col in range(columns[0]):
+            value += weights[col] * wp.float64(basis[col, i])
         delta[i] = value
 
 
@@ -179,6 +184,10 @@ def finish_restart(scalar: wp.array(dtype=wp.float64), state: RestartState):
     reason = int(state.report[2])
     keep_going = (wp.isfinite(beta) and beta > state.settings[0] and reason != _NONFINITE
                   and reason != _BREAKDOWN and state.columns[0] > 0)
+    # An optimistic estimate can otherwise end every block after one
+    # vector. As on the host, only tighten the estimate, never the true test.
+    if keep_going and reason == _ESTIMATED:
+        state.settings[4] = state.settings[4] * wp.float64(0.5)
     window = int(state.settings[2])
     if keep_going and window > 0 and block + 1 >= window:
         previous = state.report[4]
@@ -257,7 +266,8 @@ def masked_axpy_device_scalar(y: wp.array(dtype=wp.float64), x: wp.array(dtype=w
 def project_and_dot(w: wp.array(dtype=wp.float64), basis: wp.array(dtype=wp.float64),
                     following: wp.array(dtype=wp.float64), free: wp.array(dtype=wp.int32),
                     scalar: wp.array(dtype=wp.float64), column: wp.array(dtype=wp.float64),
-                    row: int, norm: bool, partials: wp.array(dtype=wp.float64), span: int, lanes: int):
+                    row: int, norm: bool, accumulate: bool,
+                    partials: wp.array(dtype=wp.float64), span: int, lanes: int):
     """Apply one MGS projection and form partials for the next dot in the same pass."""
     thread = wp.tid()
     block = thread // lanes
@@ -278,7 +288,10 @@ def project_and_dot(w: wp.array(dtype=wp.float64), basis: wp.array(dtype=wp.floa
     else:
         wp.tile_store(partials, wp.tile_sum(wp.tile(total)), offset=block)
     if thread == 0:
-        column[row] += coefficient
+        if accumulate:
+            column[row] += coefficient
+        else:
+            column[row] = coefficient
 
 
 @wp.kernel
@@ -288,6 +301,27 @@ def record_column_norm(scalar: wp.array(dtype=wp.float64),
     if wp.isfinite(scalar[0]) and scalar[0] >= wp.float64(0.):
         value = wp.sqrt(scalar[0])
     column[row] = value
+
+
+@wp.kernel(enable_backward=False)
+def packed_residual_partials(rhs: wp.array(dtype=wp.float64), action: wp.array(dtype=wp.float64),
+                             rows: wp.array(dtype=wp.int32), residual: wp.array(dtype=wp.float64),
+                             partials: wp.array(dtype=wp.float64), initial: bool, span: int, lanes: int):
+    """Gather the scaled RHS and form the true residual and its norm in one pass."""
+    thread = wp.tid()
+    block = thread // lanes
+    start = block * span
+    square = wp.float64(0.)
+    for i in range(start + thread % lanes, wp.min(start + span, rows.shape[0]), lanes):
+        value = rhs[rows[i]]
+        if not initial:
+            value -= action[i]
+        residual[i] = value
+        square += value * value
+    if lanes == 1:
+        partials[block] = square
+    else:
+        wp.tile_store(partials, wp.tile_sum(wp.tile(square)), offset=block)
 
 
 @wp.kernel(enable_backward=False)
@@ -325,6 +359,7 @@ class RestartedFGMRES3D:
         self.compact = None
         self.rows = self.slots = self.grid_rhs = self.grid_solution = None
         self.scalar = wp.zeros(shape=1, dtype=wp.float64, device=self.device)
+        self.eager_columns = wp.empty(shape=1, dtype=wp.int32, device=self.device)
         self.column_state = wp.zeros(shape=restart+2, dtype=wp.float64, device=self.device)
         self.active = workspace.free.reshape(shape=self.shape)
         self.fixed = wp.zeros(shape=self.shape, dtype=wp.int32, device=self.device)
@@ -401,7 +436,7 @@ class RestartedFGMRES3D:
         state = RestartState()
         for name in ('restart_pending', 'column_pending', 'columns'):
             setattr(state, name, wp.empty(shape=1, dtype=wp.int32, device=self.device))
-        state.settings = wp.empty(shape=4, dtype=wp.float64, device=self.device)
+        state.settings = wp.empty(shape=5, dtype=wp.float64, device=self.device)
         state.rotations = wp.empty(shape=self.restart, dtype=wp.vec2d, device=self.device)
         state.hessenberg = wp.empty(shape=(self.restart + 1, self.restart),
                                      dtype=wp.float64, device=self.device)
@@ -411,8 +446,12 @@ class RestartedFGMRES3D:
         # Each completed block consumes at least one iteration, even when its
         # residual estimate stops Arnoldi early.
         state.report = wp.empty(shape=5 + 2 * max_iterations, dtype=wp.float64, device=self.device)
-        self.host_report = wp.empty_like(state.report, device='cpu', pinned=True)
-        self.host_settings = wp.empty_like(state.settings, device='cpu', pinned=True)
+        if self.cpu:
+            self.host_report = state.report
+            self.host_settings = state.settings
+        else:
+            self.host_report = wp.empty_like(state.report, device='cpu', pinned=True)
+            self.host_settings = wp.empty_like(state.settings, device='cpu', pinned=True)
         self.state = state
 
     def _enqueue_column(self, *, column, preconditioner):
@@ -437,9 +476,9 @@ class RestartedFGMRES3D:
             preconditioner.enqueue_apply(vector=vector, out=out,
                                          diagonal=self.owner.scale, free=self.owner.free)
         self._matvec(x=out, out=self.w)
-        self._enqueue_orthogonalize(column=column)
+        self._enqueue_orthogonalize(column=column, record_norm=False)
         _launch_kernel(kernel=rotate_column, dim=1,
-                  inputs=[self.state, self.column_state, column], device=self.device)
+                  inputs=[self.state, self.column_state, self.scalar, column], device=self.device)
 
     def _enqueue_next_column(self, *, column, preconditioner):
         _launch_kernel(kernel=normalize_vector, dim=self.vector_size,
@@ -449,12 +488,10 @@ class RestartedFGMRES3D:
 
     def _enqueue_true_residual(self):
         _launch_kernel(kernel=accumulate_correction, dim=self.vector_size,
-                  inputs=[self.delta, self.correction_basis, self.mask, self.state],
+                  inputs=[self.delta, self.correction_basis, self.mask, self.state.weights, self.state.columns],
                   device=self.device)
         self._matvec(x=self.delta, out=self.Ax)
-        self._load_rhs()
-        self._axpy(y=self.r, x=self.Ax, alpha=-1.)
-        self._dot_device(x=self.r, y=self.r)
+        self._enqueue_residual(initial=False)
         _launch_kernel(kernel=finish_restart, dim=1, inputs=[self.scalar, self.state], device=self.device)
 
     def _enqueue_restart(self, *, preconditioner):
@@ -481,8 +518,7 @@ class RestartedFGMRES3D:
                     self.owner.delta.zero_()
                     if self.compact:
                         self.delta.zero_()
-                    self._load_rhs()
-                    self._dot_device(x=self.r, y=self.r)
+                    self._enqueue_residual(initial=True)
                     _launch_kernel(kernel=start_flexible_solve, dim=1,
                               inputs=[self.scalar, self.state], device=self.device)
                     wp.capture_while(condition=self.state.restart_pending,
@@ -499,13 +535,15 @@ class RestartedFGMRES3D:
 
     def _solve_graph(self, *, graph, preconditioner, max_iterations, absolute_tolerance,
                      progress_callback, stagnation_restarts, stagnation_min_reduction):
-        self.host_settings.numpy()[:] = (absolute_tolerance, max_iterations, stagnation_restarts,
+        self.host_settings.numpy()[:4] = (absolute_tolerance, max_iterations, stagnation_restarts,
                                          stagnation_min_reduction)
-        wp.copy(dest=self.state.settings, src=self.host_settings)
+        if not self.cpu:
+            wp.copy(dest=self.state.settings, src=self.host_settings)
         _replay_graph(graph=graph)
         start = perf_counter()
-        wp.copy(dest=self.host_report, src=self.state.report)
-        wp.synchronize_stream(stream_or_device=self.device)
+        if not self.cpu:
+            wp.copy(dest=self.host_report, src=self.state.report)
+            wp.synchronize_stream(stream_or_device=self.device)
         self.synchronization_seconds = perf_counter() - start
         self.readbacks = 1
         report = self.host_report.numpy()
@@ -528,12 +566,24 @@ class RestartedFGMRES3D:
     def _copy(self, *, src, dst, scale=1.):
         _launch_kernel(kernel=masked_copy, dim=self.vector_size, inputs=[src, self.mask, dst, scale], device=self.device)
 
-    def _load_rhs(self):
+    def _enqueue_residual(self, *, initial):
         if self.compact:
-            _launch_kernel(kernel=gather_vector, dim=self.vector_size, device=self.device,
-                      inputs=[self.owner.rhs, self.r, self.rows])
+            lanes = 1 if self.cpu else BLOCK_SIZE_3D
+            _launch_kernel(kernel=packed_residual_partials, dim=self.partials.size * lanes,
+                           block_dim=BLOCK_SIZE_3D, device=self.device,
+                           inputs=[self.owner.rhs, self.Ax, self.rows, self.r,
+                                   self.partials, initial, BLOCK_SIZE_3D, lanes])
+            self._combine_partials(tiled=not self.cpu)
         else:
             self._copy(src=self.owner.rhs, dst=self.r)
+            if not initial:
+                self._axpy(y=self.r, x=self.Ax, alpha=-1.)
+            self._dot_device(x=self.r, y=self.r)
+
+    def _residual_norm(self, *, initial):
+        self._enqueue_residual(initial=initial)
+        value = self._read_scalar()
+        return np.sqrt(value) if np.isfinite(value) and value >= 0. else np.nan
 
     def _axpy(self, *, y, x, alpha):
         _launch_kernel(kernel=masked_axpy, dim=self.vector_size, inputs=[y, x, self.mask, wp.float64(alpha)], device=self.device)
@@ -552,23 +602,30 @@ class RestartedFGMRES3D:
             _launch_kernel(kernel=dot_partials_3d_f64_kernel, dim=self.n,
                 inputs=[x.reshape(shape=self.shape), y.reshape(shape=self.shape), self.active, self.fixed,
                         self.partials, nx, ny, nz, BLOCK_SIZE_3D], device=self.device)
+        self._combine_partials(tiled=tiled)
+
+    def _combine_partials(self, *, tiled):
         _launch_kernel(kernel=combine_scalar_tiled if tiled else combine_partials_3d_f64_kernel, dim=256 if tiled else 1,
                   inputs=[self.partials, self.scalar, self.partials.size], device=self.device, block_dim=256)
 
     def _dot(self, *, x, y):
         self._dot_device(x=x, y=y)
+        return self._read_scalar()
+
+    def _read_scalar(self):
         start = perf_counter()
         value = float(self.scalar.numpy()[0])
         self.synchronization_seconds += perf_counter() - start
         self.readbacks += 1
         return value
 
-    def _enqueue_orthogonalize(self, *, column):
-        self.column_state.zero_()
+    def _enqueue_orthogonalize(self, *, column, record_norm=True):
         self._dot_device(x=self.w, y=self.V[0])
         # Keep both modified Gram-Schmidt passes in order. The last
         # projection of the first pass starts the second pass at V[0].
         fused = self.cpu or self.compact or getattr(self.owner, 'device_tiled', False)
+        if not fused:
+            self.column_state.zero_()
         lanes = 1 if self.cpu else BLOCK_SIZE_3D
         for sweep in range(2):
             for row in range(column + 1):
@@ -578,19 +635,18 @@ class RestartedFGMRES3D:
                     _launch_kernel(kernel=project_and_dot, dim=self.partials.size * lanes,
                               block_dim=BLOCK_SIZE_3D, device=self.device,
                               inputs=[self.w, self.V[row], following, self.mask, self.scalar,
-                                      self.column_state, row, norm, self.partials, BLOCK_SIZE_3D, lanes])
-                    _launch_kernel(kernel=combine_partials_3d_f64_kernel if self.cpu else combine_scalar_tiled,
-                              dim=lanes, block_dim=BLOCK_SIZE_3D, device=self.device,
-                              inputs=[self.partials, self.scalar, self.partials.size])
+                                      self.column_state, row, norm, sweep != 0, self.partials, BLOCK_SIZE_3D, lanes])
+                    self._combine_partials(tiled=not self.cpu)
                 else:
                     _launch_kernel(kernel=masked_axpy_device_scalar, dim=self.vector_size, device=self.device,
                               inputs=[self.w, self.V[row], self.mask, self.scalar, self.column_state, row])
                     self._dot_device(x=self.w, y=self.w if norm else following)
-        _launch_kernel(kernel=record_column_norm, dim=1,
-            inputs=[self.scalar, self.column_state, column+1], device=self.device)
+        if record_norm:
+            _launch_kernel(kernel=record_column_norm, dim=1,
+                           inputs=[self.scalar, self.column_state, column+1], device=self.device)
 
     def _orthogonalize_device(self, *, column):
-        if getattr(self.owner, 'fgmres_graphs', False) and not self.arnoldi_graph_failed:
+        if not self.cpu and getattr(self.owner, 'fgmres_graphs', False) and not self.arnoldi_graph_failed:
             if column not in self.arnoldi_graphs:
                 try:
                     with wp.ScopedCapture(device=self.device) as capture:
@@ -653,7 +709,11 @@ class RestartedFGMRES3D:
             return preconditioner.cg.solve(self, max_iterations, absolute_tolerance, progress_callback)
         if packed:
             self.rows, self.slots = preconditioner.rows, preconditioner.slots
-        if getattr(self.owner, 'fgmres_graphs', False) and wp.is_conditional_graph_supported():
+        # Warp 1.17 supports CPU conditional capture independently of the CUDA
+        # driver query. Never replay a CPU graph in a Rust kernel scope.
+        if getattr(self.owner, 'fgmres_graphs', False) and (
+                (self.cpu and packed and using_warp_cpu()) or
+                (not self.cpu and wp.is_conditional_graph_supported())):
             self._prepare_state(max_iterations=max_iterations)
             graph = None
             if preconditioner not in self.failed_restart_graphs:
@@ -673,8 +733,7 @@ class RestartedFGMRES3D:
         self.owner.delta.zero_()
         if self.compact:
             self.delta.zero_()
-        self._load_rhs()
-        beta = self._norm(x=self.r)
+        beta = self._residual_norm(initial=True)
         initial_residual = beta
         history = [dict(iterations=0, true_residual=beta)]
         used = blocks = 0
@@ -730,8 +789,6 @@ class RestartedFGMRES3D:
                     break
                 H[column + 1, column] = length
                 happy = length <= 1e-14 * max(float(np.linalg.norm(H[:column + 1, column])), np.finfo(float).tiny)
-                if not happy:
-                    self._copy(src=self.w, dst=self.V[column + 1], scale=1. / length)
                 for row in range(column):
                     a, b = H[row, column], H[row + 1, column]
                     H[row, column] = cs[row] * a + sn[row] * b
@@ -751,18 +808,23 @@ class RestartedFGMRES3D:
                 if abs(g[column + 1]) <= estimate_target or happy:
                     reason = 'happy_breakdown' if happy else 'estimated_target'
                     break
+                if column + 1 < count:
+                    self._copy(src=self.w, dst=self.V[column + 1], scale=1. / length)
             if columns:
                 try:
                     weights = np.linalg.solve(a=H[:columns, :columns], b=g[:columns])
                 except np.linalg.LinAlgError:
                     reason = 'singular_hessenberg'
                     break
-                for index in range(columns):
-                    self._axpy(y=self.delta, x=self.Z[index], alpha=float(weights[index]))
+                # The Hessenberg column is dead. Reuse its storage for one
+                # basis accumulation rather than streaming delta once per weight.
+                self.column_state[:columns].assign(weights)
+                self.eager_columns.fill_(columns)
+                _launch_kernel(kernel=accumulate_correction, dim=self.vector_size, device=self.device,
+                               inputs=[self.delta, self.correction_basis, self.mask,
+                                       self.column_state, self.eager_columns])
             self._matvec(x=self.delta, out=self.Ax)
-            self._load_rhs()
-            self._axpy(y=self.r, x=self.Ax, alpha=-1.)
-            beta = self._norm(x=self.r)
+            beta = self._residual_norm(initial=False)
             blocks += 1
             history.append(dict(iterations=used, true_residual=beta))
             if progress_callback is not None:
@@ -830,6 +892,6 @@ class RestartedFGMRES3D:
             self.V = self.Z = []
             self.correction_basis = self.state = self.host_settings = self.host_report = None
             self.rows = self.slots = self.grid_rhs = self.grid_solution = self.mask = self.delta = None
-            self.r = self.w = self.Ax = self.partials = self.scalar = self.column_state = None
+            self.r = self.w = self.Ax = self.partials = self.scalar = self.column_state = self.eager_columns = None
             self.active = self.fixed = self.owner = None
             self.closed = True
