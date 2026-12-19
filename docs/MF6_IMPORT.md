@@ -16,23 +16,26 @@ which replaces only darcywarp.hds, darcywarp.hds.partial,
 darcywarp_report.json and darcywarp_rejected.npz; all unrelated files are retained. The library
 defaults to overwrite=False to protect previous run results.
 
-The default precision profile is mixed_fast: FP64 geometry, physical
-coefficients, heads, outer FGMRES, residuals and acceptance, with a fast FP32
-K-cycle preconditioner, cached line factors and CUDA graphs where supported.
-NPF solves use production-device physical acceptance by default. Pass
-precision="float64" to run_mf6_model for a full FP64 preconditioner, or
-supply explicit native solver_options. Actual per-step head and preconditioner
-precision are recorded in the JSON report. The fast NPF backend owns its
-precision; no DARCY_FLOAT environment override or process restart is required,
-even if a legacy FP32 solver has already been imported. Physical acceptance
+With `device="cpu"` the default is `precision="float64"` and automatic
+[packed V-cycle selection](../NPF_PACKED.md), including models with SFR,
+DRN, RIV, EVT and pass-through cells. CUDA retains the `mixed_fast` profile,
+with FP64 physical state and an FP32 multigrid preconditioner.
+To use the previous CPU mixed profile, pass `precision="mixed_fast"`.
+Explicit layout, multigrid and Newton settings take precedence.
+
+NPF solves use physical acceptance on the selected device by default.
+The JSON step records include `npf_layout`, `layout_reason`,
+`multigrid_cycle`, head precision and preconditioner precision.
+The fast NPF backend uses its own precision regardless of `DARCY_FLOAT`.
+Physical acceptance
 thresholds use the selected checked-in benchmark profile, including its
 relative cell-imbalance criterion. The importer reads the actual
 working_tests/npf_ghb_five_level_controls.json for steady convertible,
 GHB/DRN/RIV and confined WEL models, npf_runtime_controls.json for other
 convertible models, or
 npf_confined_runtime_controls.json otherwise. The package profile uses
-80 Newton iterations, 4000 shared Krylov iterations per outer iteration,
-restart 8, five multigrid levels, current coefficients and the qualified
+up to 240 Newton iterations, 4000 shared Krylov iterations per outer iteration,
+restart 8 and the qualified
 1e-7 relative cell-imbalance limit. The head-equivalent RMS gate remains
 1e-6 in model length units. Explicit solver_options take precedence.
 
@@ -47,8 +50,7 @@ production and independent acceptance time.
 
 For steady convertible imports (including mixed confined/convertible layers),
 the numerical starting profile uses restart 16, 500 shared Krylov iterations
-per outer iteration and a current-coefficient K-cycle with the upstream
-saturation derivative on its diagonal. The continuation shift starts at 8%
+per outer iteration and the selected multigrid preconditioner. The continuation shift starts at 8%
 of the median of the direction-averaged full-thickness horizontal conductance
 scales, Kx*b*dy/dx and Ky*b*dx/dy, over convertible active cells. The initial
 head-step cap is five median convertible cell thicknesses. These are the

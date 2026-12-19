@@ -202,11 +202,8 @@ def _level(shape, rows, slots, device, direction_major, lines=False):
         adj[i[valid], a] = j[valid]
         adj[j[valid], axes+a] = i[valid]
         stride *= shape[2-a]
-    even = ((coords[0] + coords[1] + coords[2]) & 1) == 0
-    if lines:
-        _, y, x_coord = np.unravel_index(rows, shape)
-        even = ((y + x_coord) & 1) == 0
-        top = adj[:, 5] == np.arange(n)
+    # A vertical block has one colour throughout the column.
+    even = ((coords[1] + coords[2] + (0 if lines else coords[0])) & 1) == 0
     x = wp.zeros(n, dtype=wp.float64, device=device)
     if direction_major:
         # Retain [cell, direction] semantics, with adjacent lanes reading
@@ -220,6 +217,7 @@ def _level(shape, rows, slots, device, direction_major, lines=False):
                  _indices(np.flatnonzero(~even), device), weights,
                  wp.empty_like(x), wp.empty_like(x), wp.empty_like(x), x, wp.empty_like(x))
     if lines:
+        top = adj[:, 5] == np.arange(n)
         level.red_tops = _indices(np.flatnonzero(top & even), device)
         level.black_tops = _indices(np.flatnonzero(top & ~even), device)
     return level
@@ -524,8 +522,34 @@ def layout_reason(w, layout, preconditioner, controls):
         controls.validate()
         if controls != NPF662KCycleControls(levels=controls.levels, use_cuda_graph=controls.use_cuda_graph):
             return "explicit line, mixed precision or cycle tuning"
-    if layout == "auto" and not w.cpu:
-        return "automatic packed selection is CPU only"
+    if layout == "auto":
+        if not w.cpu:
+            return "automatic packed selection is CPU only"
+        # Estimate one parent per free cell and six face slots until
+        # the hierarchy reaches a single layer. Each row stores five FP64
+        # vectors, colour and parent indices, and one index/weight per face.
+        nz, ny, nx = w.shape
+        lines = w.has_head_dependent_boundary and nz > 1
+        hierarchy_bytes = 0
+        for _ in range(controls.levels if controls is not None else 9):
+            rows = min(w.free_count, nz*ny*nx)
+            hierarchy_bytes += rows * (120 if nz > 1 else 96)
+            if lines:
+                hierarchy_bytes += 4*rows  # segment indices
+            if rows < 128 or (lines and nx == 1 and ny == 1):
+                break
+            if not lines:
+                nz = (nz+1)//2
+            ny, nx = (ny+1)//2, (nx+1)//2
+        # Count the flexible Arnoldi basis even when PCG might be available.
+        # Both the multigrid and Krylov workspaces can own a row/slot map.
+        basis = 8*(2*w.restart+4)
+        compact_bytes = 8*w.n + (8+basis)*w.free_count + hierarchy_bytes
+        if w.has_head_dependent_boundary:
+            compact_bytes += 8*w.n  # Newton diagonal
+        dense_bytes = w.n*(200 + basis)
+        if compact_bytes >= dense_bytes:
+            return "no estimated memory saving"
     # Nonlocal boundary terms and long vertical links stay in the
     # exact Jacobian. Only the multigrid inverse is approximate.
     return None

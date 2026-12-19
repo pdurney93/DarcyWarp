@@ -27,7 +27,7 @@ def test_matrix_and_exact_actions(subtests):
         _check_pass_through_link_keeps_exact_action()
 
 
-def _check_galerkin_and_symmetric_inverse(nz, direction_major):
+def _check_galerkin_and_symmetric_inverse(nz, direction_major, *, lines=False):
     # Odd extents, holes, two separate components, anisotropy, CHD rows.
     shape = (nz, 19, 27)
     grid = np.arange(np.prod(shape)).reshape(shape)
@@ -49,7 +49,8 @@ def _check_galerkin_and_symmetric_inverse(nz, direction_major):
     w = SimpleNamespace(active_snapshot=active, fixed_snapshot=fixed, shape=shape, device="cpu",
                         c0=wp.array(c, device="cpu"), left=wp.array(left, device="cpu"),
                         right=wp.array(right, device="cpu"), previous_operator_tangent=wp.array(anchor, device="cpu"))
-    mg = PackedHierarchy(w, NPF662KCycleControls(), direction_major=direction_major)
+    controls = NPF662KCycleControls(coefficient_state="current" if lines else "saturated")
+    mg = PackedHierarchy(w, controls, direction_major=direction_major)
     assert mg.invalid_count == 0
     assert len(mg.levels) >= 3
     u = rng.normal(size=rows.size)
@@ -207,8 +208,8 @@ def _check_pass_through_link_keeps_exact_action():
                            formulation="mf6_6_6_2_npf", implementation="fast", solver="kcycle") as model:
         model.build_from_layers(z_interfaces=z, kx_field=k, ky_field=k, kz_field=k, active=active,
                                 pass_through=~active, bc_mask=fixed, bc_values=head, initial_head=initial)
-        h, info = model.solve(npf_layout="packed", acceptance_mode="independent")
-        dense, baseline = model.solve(acceptance_mode="independent")
+        h, info = model.solve(acceptance_mode="independent")
+        dense, baseline = model.solve(npf_layout="dense", acceptance_mode="independent")
         assert info["converged"] and baseline["converged"]
         assert info["npf_layout"] == "packed" and info["krylov_method"] == "FGMRES"
         np.testing.assert_allclose(h, dense, atol=1.e-10)
@@ -332,3 +333,96 @@ def test_cpu_import_explicit_auto_matches_default():
         )
         assert options["npf_layout"] == "auto"
         assert options.get("npf_kcycle_controls") is None
+
+
+def test_packed_vertical_blocks_are_symmetric_and_galerkin():
+    _check_galerkin_and_symmetric_inverse(5, False, lines=True)
+
+
+@pytest.mark.parametrize("stage", ["prescribed", "routed", "none"])
+def test_cpu_default_packed_mixed_boundaries(stage):
+    from DARCY_WARP_PACKAGE.physics.sfr import Reach, SFRNetwork, SFRPackage
+    from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
+
+    nz, ny, nx = shape = (3, 9, 12)
+    z, _, x = np.indices(shape)
+    active = np.ones(shape, bool)
+    active[1, 4, 7] = False
+    active[1, 4, 8] = False
+    through = np.zeros_like(active)
+    through[1, 4, 7] = True
+    head = 8.6 - 0.02*x
+    reaches = [
+        Reach(10., 2., 8., .5, .1, .001, .03, (0, 2, 2)),
+        Reach(10., 2., 7., .5, .01, .001, .03, (0, 2, 5)),
+    ]
+    network = SFRNetwork(reaches, [(0, 1, 1.)])
+    streams = ()
+    if stage != "none":
+        fixed = dict(reach_status=[-1, -1], constant_stage=[11., 8.]) if stage == "prescribed" else {}
+        streams = (SFRPackage(network, inflow=[.1, 0.], lateral=[0., 0.], **fixed),)
+    with WarpDarcySolver3D(nx=nx, ny=ny, nz=nz, dx=5., device="cpu",
+                           formulation="mf6_6_6_2_npf", implementation="fast") as model:
+        model.build_from_layers(
+            z_interfaces=np.broadcast_to(10.-5.*np.arange(4)[:, None, None], (4, ny, nx)),
+            kx_field=np.full(shape, 1.3), ky_field=np.full(shape, 1.1),
+            kz_field=np.full(shape, 40.), active=active, pass_through=through,
+            bc_mask=x == 0, bc_values=head, initial_head=head,
+            ghb_conductance=np.where(x == nx-1, 1., 0.), ghb_head=np.full(shape, 8.),
+            R_field=np.where(x[0] == 0, 0., .0001), wel_entries=[((1, 2, 3), -.05)],
+            reducing_wel_entries=[((0, 1, 3), .1, 9., 8.)],
+            drn_entries=[((0, 1, 3), .1, 8.)],
+            riv_entries=[((1, 1, 3), .2, 7.3, 5.8)],
+            evt_entries=[((0, 1, 2), .09, 8.8, 2., [.6], [.45], .85)],
+            hfb_entries=[((0, 1, 2), (0, 1, 3), .15)], sfr_packages=streams)
+        opts = dict(unconfined=True, npf_cell_type=(z == 0).astype(int),
+                    transient=True, head_prev=head, dt=.5, ss=.0009, sy=.15,
+                    acceptance_mode="independent", npf_final_relative_tolerance=1.e-8)
+        h, info = model.solve(**opts)
+        assert info["converged"] and info["independent_acceptance"]["independent_accepted"]
+        assert info["npf_layout"] == "packed" and info["layout_reason"] is None
+        assert info["krylov_method"] == "FGMRES" and info["sparse_recovery_solves"] == 0
+        mg = info["multigrid"]
+        assert mg["cycle_kind"] == "v" and mg["coefficient_state"] == "current"
+        assert mg["smoother"] == "vertical_line_red_black"
+        assert len(mg["dimensions"]) > 1 and all(d[0] == nz for d in mg["dimensions"])
+        if streams:
+            assert info["controls"]["inner_forcing"] == 1.e-8
+            assert info["independent_acceptance"]["sfr_independent_verification"][0]["accepted"]
+        # Change both a restraint and the time step without replacing topology.
+        model.update_drn_entries(entries=[((0, 1, 3), .2, 8.2)])
+        opts.update(head_prev=h, dt=.25)
+        h2, second = model.solve(**opts)
+        assert second["converged"] and second["multigrid"]["hierarchy_reused"]
+        assert second["multigrid"]["value_refresh_count"] > mg["value_refresh_count"]
+        from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662NewtonControls
+        dense, reference = model.solve(npf_layout="dense",
+            npf_newton_controls=NPF662NewtonControls(inner_forcing=1.e-8),
+            npf_kcycle_controls=NPF662KCycleControls(cycle_kind="v", coefficient_state="current",
+                cached_line_factors=True, pass_through_line_factors=True), **opts)
+        assert reference["converged"] and reference["npf_layout"] == "dense"
+        np.testing.assert_allclose(h2[active], dense[active], rtol=0., atol=1.e-6)
+
+
+def test_import_profiles_preserve_overrides_for_stream_models():
+    from DARCY_WARP_PACKAGE.mf6_import import _import_solver_options
+    from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662NewtonControls
+
+    grid = SimpleNamespace(
+        cell_type=np.zeros((3, 5, 5), np.int32), periods=((True, [1.]),),
+        packages=tuple(SimpleNamespace(package_type=k) for k in ("drn", "riv", "evt", "sfr")),
+        pass_through=np.ones((3, 5, 5), bool),
+    )
+    def profile(precision="float64", **overrides):
+        return _import_solver_options(model=grid, device="cpu", precision=precision,
+                                      solver_options=overrides)[1]
+
+    assert profile()["npf_layout"] == "auto"
+    assert profile()["npf_newton_controls"].inner_forcing == 1.e-8
+    grid.periods = ((False, [1.]),)
+    assert profile()["npf_newton_controls"].inner_forcing == 1.e-5
+    explicit = NPF662NewtonControls(inner_forcing=.002)
+    assert profile(npf_newton_controls=explicit)["npf_newton_controls"] is explicit
+    assert profile(npf_layout="dense")["npf_layout"] == "dense"
+    assert profile(npf_cycle_kind="k")["npf_kcycle_controls"].cycle_kind == "k"
+    assert profile("mixed_fast")["npf_kcycle_controls"].preconditioner_precision == "float32"

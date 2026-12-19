@@ -42,7 +42,7 @@ def iterative_only():
         yield
 
 
-def run(inputs, out, profile, stop):
+def run(inputs, out, profile, stop, independent):
     if os.environ.get("DARCYWARP_CPU_BACKEND", "warp") != "warp":
         raise ValueError("Set DARCYWARP_CPU_BACKEND=warp for this timing")
     setup = PreparedSetup(path=(inputs / "model.dw").resolve())
@@ -114,7 +114,7 @@ def run(inputs, out, profile, stop):
                         npf_cell_type=m.cell_type,
                         transient=transient,
                         npf_final_relative_tolerance=2e-6,
-                        acceptance_mode="independent",
+                        **({"acceptance_mode": "independent"} if independent else {}),
                         return_info=True,
                         **({"npf_layout": "packed"} if profile == "packed" else {}),
                         **kw,
@@ -148,24 +148,26 @@ def run(inputs, out, profile, stop):
                     raise RuntimeError(
                         (p, s, info["stop_reason"], info["device_final_metrics"])
                     )
-                audit = info["independent_acceptance"]
-                assert (
-                    audit["independent_accepted"]
-                    and info["independent_audit_performed"]
-                )
-                assert (
-                    len(audit["sfr_independent_verification"]) == 1
-                    and audit["sfr_independent_verification"][0]["accepted"]
-                )
+                audit = info.get("independent_acceptance") if independent else None
+                if independent:
+                    assert (
+                        info["independent_audit_performed"]
+                        and audit["independent_accepted"]
+                    )
+                    assert len(audit["sfr_independent_verification"]) == 1
+                    assert audit["sfr_independent_verification"][0]["accepted"]
+                else:
+                    assert (
+                        info["acceptance_mode"] == "device"
+                        and not info["independent_audit_performed"]
+                    )
                 assert info["krylov_method"].lower() == "fgmres" and cycle == "v"
                 assert (
                     info["sparse_recovery_solves"] == 0
                     and not info["sparse_recovery_backends"]
                 )
                 assert grid["applications"] > 0 and info["krylov_iterations"] > 0
-                assert info["npf_layout"] == (
-                    "dense" if profile == "line" else "packed"
-                )
+                assert info["npf_layout"] == "packed"
                 assert (
                     np.isfinite(result[m.active]).all()
                     and abs(result[m.active]).max() < 1e5
@@ -184,9 +186,13 @@ def run(inputs, out, profile, stop):
                     "mg_applications": grid["applications"],
                     "backtracks": info["nonlinear_backtracks"],
                     "sparse_solves": info["sparse_recovery_solves"],
-                    "independent_accepted": audit["independent_accepted"],
+                    "independent_accepted": audit["independent_accepted"]
+                    if independent
+                    else None,
                     "relative_imbalance": d["relative_cell_imbalance"],
-                    "audit_imbalance": audit["relative_cell_imbalance"],
+                    "audit_imbalance": audit["relative_cell_imbalance"]
+                    if independent
+                    else None,
                     "head_residual_m": d["acceptance_head_residual_rms"],
                     "audit_s": info["independent_acceptance_seconds"],
                     "seconds": time.perf_counter() - t,
@@ -208,6 +214,7 @@ def run(inputs, out, profile, stop):
         "process_cpu_s": time.process_time() - cpu,
         "backend": "warp",
         "profile": profile,
+        "acceptance_mode": "independent" if independent else "device",
         "periods": p + 1,
         "method": "FGMRES",
         "cycle": "v",
@@ -222,5 +229,10 @@ if __name__ == "__main__":
     parser.add_argument("--out", type=Path, default=Path("dw_output/warp_v"))
     parser.add_argument("--profile", choices=["auto", "packed"], default="auto")
     parser.add_argument("--stop", type=int, default=258)
+    parser.add_argument(
+        "--independent",
+        action="store_true",
+        help="Also check groundwater and streams on the host every step",
+    )
     args = parser.parse_args()
-    run(args.inputs, args.out, args.profile, args.stop)
+    run(args.inputs, args.out, args.profile, args.stop, args.independent)

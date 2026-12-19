@@ -66,6 +66,9 @@ NPF use `implementation="fast"` and `solver="kcycle"` on the model.
 The latter selects the multigrid family. On CPU the default FP64 path
 uses a [packed V-cycle](../NPF_PACKED.md) on eligible grids. Grounded
 symmetric problems can use PCG. Other packed problems use FGMRES.
+Head-dependent boundaries including SFR use current coefficients. Layered
+CPU solves with these packages use vertical line relaxation and horizontal
+coarsening. The full Jacobian carries the routed stream derivatives.
 Inspect `npf_layout`, `layout_reason` and `krylov_method` in the returned
 diagnostics for each period. Use `npf_layout="dense"` for the established
 dense solver or `npf_layout="packed"` to request the packed hierarchy.

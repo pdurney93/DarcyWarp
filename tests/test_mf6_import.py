@@ -431,7 +431,11 @@ def _check_native_vertical_pass_through_between_owning_layers(*, tmp_path, solve
     report = run_mf6_model(archive, tmp_path / 'computed', device=solver_device,
                            acceptance_mode='independent', verbose=False)
     assert report['accepted_steps'] == 3
-    assert report['resolved_solver_controls']['npf_kcycle_controls']['pass_through_line_factors']
+    if str(solver_device) == "cpu":
+        assert all(step["npf_layout"] == "packed" and step["multigrid_cycle"] == "v"
+                   for step in report["steps"])
+    else:
+        assert report['resolved_solver_controls']['npf_kcycle_controls']['pass_through_line_factors']
     valid = domain > 0
     with (flopy.utils.HeadFile(archive / 'passage.hds', precision='double') as native,
           flopy.utils.HeadFile(report['head_file'], precision='double') as computed):
@@ -1242,9 +1246,10 @@ def _check_mf6_import_precision_independent(tmp_path, configured_precision):
         "dtype = np.dtype(NP_FLOAT)\n"
         "report = run_mf6_model(sys.argv[1], sys.argv[2], device='cpu')\n"
         "assert report['accepted_steps'] == 4\n"
-        "assert report['precision_profile'] == 'mixed_fast'\n"
+        "assert report['precision_profile'] == 'float64'\n"
         "assert all(s['head_precision'] == 'float64' and "
-        "s['preconditioner_precision'] == 'float32' for s in report['steps'])\n"
+        "s['preconditioner_precision'] == 'float64' and s['npf_layout'] == 'packed' "
+        "and s['multigrid_cycle'] == 'v' for s in report['steps'])\n"
         "assert os.environ.get('DARCY_FLOAT') == configured\n"
         "assert np.dtype(NP_FLOAT) == dtype\n"
     )
@@ -1256,7 +1261,7 @@ def _check_mf6_import_full_precision_override(tmp_path, solver_device):
     """An explicit full-FP64 profile retains the same accepted physical solution."""
     workspace = tmp_path / "mf6"
     make_simulation(workspace)
-    mixed = run_mf6_model(workspace, tmp_path / "mixed", device=solver_device)
+    mixed = run_mf6_model(workspace, tmp_path / "mixed", device=solver_device, precision="mixed_fast")
     full = run_mf6_model(workspace, tmp_path / "full", device=solver_device,
                          precision="float64", reference_head_file=mixed["head_file"])
     assert full["precision_profile"] == "float64"
@@ -1432,7 +1437,8 @@ def _check_import_progress_and_effective_controls(tmp_path, solver_device, capsy
     output = capsys.readouterr().out
     for phrase in ("Reading MF6 workspace", "Imported model", "Benchmark profile",
                    "Operator ready", "Solving step", "Preparing Newton workspace",
-                   "Preparing K-cycle hierarchy", "Solver setup complete",
+                   "Preparing packed V-cycle hierarchy" if str(solver_device) == "cpu"
+                   else "Preparing K-cycle hierarchy", "Solver setup complete",
                    "Final physical acceptance", "Step accepted", "Run complete"):
         assert phrase in output
     assert report["benchmark_profile"] == "npf_ghb_five_level_controls.json"

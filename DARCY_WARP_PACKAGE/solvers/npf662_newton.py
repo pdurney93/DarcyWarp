@@ -2074,6 +2074,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     from .npf662_packed import layout_reason, prepare_hierarchy
     dense_reason = layout_reason(workspace, npf_layout, npf_preconditioner, npf_kcycle_controls)
     if dense_reason is None:
+        if progress_callback is not None:
+            progress_callback("Preparing packed V-cycle hierarchy", free_rows=workspace.free_count)
         mg, mg_reused = prepare_hierarchy(workspace, npf_kcycle_controls, npf_krylov_method)
         if mg.invalid_count:
             dense_reason = f'{mg.invalid_count} nonpositive or nonfinite multigrid diagonals'
@@ -2869,8 +2871,13 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             reason = 'sfr_grounding_check_failed'
     certificate_seconds = perf_counter() - certificate_started
     datum_refined = False
+    # A closed face can isolate a fully confined, weakly grounded component
+    # even in a convertible model. Check each component using the final
+    # wet connectivity and keep the existing physical acceptance tests.
     if (not workspace.transient and case.ghb_conductance is not None and not workspace.has_head_dependent_boundary
-            and not np.any(case.cell_types) and np.any(workspace._static_component_weights > 0.)):
+            and np.any(workspace._static_component_weights > 0.)
+            and (not np.any(case.cell_types) or (workspace.cpu and
+                 np.any((case.active != 0) & (case.cell_types == 0) & (case.ghb_conductance > 0.))))):
         datum_input = workspace.head.numpy().reshape(case.active.shape).copy() if head is None else head
         corrected = refine_confined_component_datum(case=case, reference=reference, head=datum_input)
         if corrected is not None:
