@@ -7,6 +7,10 @@ The [solver at 1c1afeb](https://github.com/pdurney93/DarcyWarp/commit/1c1afeb496
 | Workflow | Elapsed (s) | Process CPU (s) | Native solve calls (s) |
 | --- | ---: | ---: | ---: |
 | MODFLOW 6.6.2 | 637.46 | 611.69 | — |
+| Rust default, 1 worker, repeat | 249.58 | 248.67 | 241.92 |
+| Rust default, 1 worker, concurrent work | 328.75 | 292.73 | 319.69 |
+| Packed Warp CPU, 1 worker | 1,079.01 | 1,020.98 | — |
+| Packed Warp CPU, independent checks, 1 worker | 1,226.06 | 1,166.92 | — |
 | Rust with independent checks, 4 threads, first run | 545.60 | 481.84 | 314.02 |
 | Rust with independent checks, 1 thread | 507.48 | 496.87 | 289.94 |
 | Rust with independent checks, 4 threads, repeat | 499.26 | 491.41 | 287.29 |
@@ -17,6 +21,15 @@ The [solver at 1c1afeb](https://github.com/pdurney93/DarcyWarp/commit/1c1afeb496
 | Rust development kernels with iterative solves | 3,893.69 | — | — |
 
 ## Native default
+
+[CPU performance report](https://github.com/pdurney93/DarcyWarp/blob/dev/benchmark_results/hawea_cpu/Hawea-CPU-report.pdf) · [Combined timing register](https://github.com/pdurney93/DarcyWarp/blob/dev/benchmark_results/hawea_cpu/timings.csv)
+
+The [repeat](repeat_timing.json) after other local runs finished took
+**249.58 s** on one worker, with 248.67 s of process CPU and 241.92 s in
+[native calls](repeat_times.csv). The independent post-run comparison took
+another 0.86 s. All 1,807 step diagnostics and 518 head vectors
+matched the checked reference exactly. The interim figure of 284.23 s
+was the sum of the first 1,541 step times in the concurrent run below.
 
 Use `create_solver(dim=3, backend="rust", device="cpu", ...)` for the layered
 solver. Its default physical checks run inside Rust. The separate `rust-dev`
