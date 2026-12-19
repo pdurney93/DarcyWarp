@@ -7,17 +7,23 @@ The [solver at 1c1afeb](https://github.com/pdurney93/DarcyWarp/commit/1c1afeb496
 | Workflow | Elapsed (s) | Process CPU (s) | Native solve calls (s) |
 | --- | ---: | ---: | ---: |
 | MODFLOW 6.6.2 | 637.46 | 611.69 | — |
-| Native Rust, 4 threads requested | 545.60 | 481.84 | 314.02 |
-| Native Rust, 1 thread | 507.48 | 496.87 | 289.94 |
-| Native Rust, 4 threads requested, repeat | 499.26 | 491.41 | 287.29 |
+| Rust with independent checks, 4 threads, first run | 545.60 | 481.84 | 314.02 |
+| Rust with independent checks, 1 thread | 507.48 | 496.87 | 289.94 |
+| Rust with independent checks, 4 threads, repeat | 499.26 | 491.41 | 287.29 |
+| Rust with native checks, 1 thread | 265.74 | 262.78 | 257.94 |
+| Rust with native checks, 4 threads | 266.33 | 264.20 | 258.58 |
 | Published Warp CPU runner with SuperLU | 1,666.74 | 1,651.47 | — |
 | Earlier Rust kernels with SuperLU | 1,481.83 | — | — |
 
 ## Interpreting the timings
 
-The [thread comparison](threads.csv) reports process CPU time divided by elapsed time as mean cores. Hāwea has 32,436 active cells. The parallel nonsymmetric matrix action and blocked reductions start at 65,536 unknowns. Four workers can help with face setup while the main linear solves stay serial. Changing the worker count produced identical head arrays and identical numerical diagnostics at every step.
+The [thread comparison](threads.csv) reports process CPU time divided by elapsed time as mean cores. Hāwea has 32,436 active cells. The parallel nonsymmetric matrix action and blocked reductions start at 65,536 unknowns. Four workers can help with face setup while the main linear solves stay serial. Changing the worker count reproduced all saved head arrays and every step’s numerical diagnostics.
 
-The machine had a shared four-core quota. The initial four-thread run overlapped builds and tests. The one-thread run and four-thread repeat ran back to back while other simulations continued. Both used about 0.98 cores on average. The 1.6% elapsed time difference is small relative to the variation between runs. These runs measure workflow time on this machine. The native solve column sums the individual calls into the Rust extension. Elapsed time also includes forcing updates, independent acceptance, reach checks and snapshot writes after loading the model and seed. MF6 includes its own initialisation and output. The published Warp CPU timer includes first-use compilation. Its process CPU time also includes startup. The Warp CPU benchmark invokes the original [direct override](https://github.com/Lincoln-Environmental/DarcyWarp/blob/hawea-mf6-adjoint/benchmark_results/hawea/direct.py).
+The machine had a shared four-core quota. The initial four-thread run overlapped builds and tests. The one-thread run and four-thread repeat ran back to back while other simulations continued. Both used about 0.98 cores on average. The 1.6% elapsed time difference is small relative to the variation between runs. These runs measure workflow time on this machine. The native solve column sums the individual calls into the Rust extension. DarcyWarp elapsed time also includes forcing updates and snapshot writes after loading the model and seed. Independent runs additionally check groundwater and routing at every step. MF6 includes its own initialisation and output. The published Warp CPU timer includes first-use compilation. Its process CPU time also includes startup. The Warp CPU benchmark invokes the original [direct override](https://github.com/Lincoln-Environmental/DarcyWarp/blob/hawea-mf6-adjoint/benchmark_results/hawea/direct.py).
+
+The optional one-thread replay used Rust's own convergence tests during the run. The measured 265.74 s includes forcing updates and output. An exact comparison with the independently checked run took another 1.09 s. All 1,807 step records matched on step lengths, iteration counts, trials, linear residual and relative imbalance. Both saved vectors in each of 259 periods matched exactly. The replay used the same inputs and tolerances.
+
+The four-thread replay took 266.33 s and averaged 0.99 cores. Its post-run comparison took 1.05 s. The independent runs overlapped the original Warp benchmark. Both replays ran after that benchmark finished. Changes in CPU load may account for part of the timing difference.
 
 ## Accuracy and reproducibility
 
