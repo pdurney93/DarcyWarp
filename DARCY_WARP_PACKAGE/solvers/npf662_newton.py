@@ -2274,7 +2274,15 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             # A small backward flow error can coexist with a finite head
             # correction in a weakly restrained patch. Confirm the endpoint
             # at half the 5 mm regional head comparison scale when possible.
-            if workspace.backtracking is None or displacement <= 0.0025:
+            # Routed tributaries can accumulate small groundwater errors
+            # at one outlet. As in the native CPU solver, try a final
+            # correction near the relative limit. The polishing line search
+            # retains the accepted state unless the trial also improves it.
+            refine_routed = (packed and workspace.cpu and head_refinements == 0
+                and current['physical_rms'] > physical_tolerance
+                and current['relative_cell_imbalance'] > 0.9 * relative_tolerance
+                and any(np.any(pkg.reach_status > 0) for pkg in case.sfr_packages))
+            if not refine_routed and (workspace.backtracking is None or displacement <= 0.0025):
                 reason = 'converged'
                 break
             if progress_callback is not None:
