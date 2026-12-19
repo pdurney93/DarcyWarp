@@ -508,6 +508,8 @@ class WarpTransportBackend:
         self, problem: Any, device: str = "cpu", use_cuda_graphs: bool = True
     ) -> None:
         self.problem = problem
+        self._packed = None
+        self._packed_dt = None
         self._device = wp.get_device(device)
         self.device = str(self._device)
         self.shape = tuple(problem.shape)
@@ -863,6 +865,9 @@ class WarpTransportBackend:
         )
 
     def _apply_preconditioner(self, values: Any, output: Any) -> None:
+        if self._packed is not None:
+            self._packed.apply(values, output)
+            return
         wp.launch(
             _precondition,
             dim=self.size,
@@ -962,6 +967,11 @@ class WarpTransportBackend:
         if method == "ssprk2":
             self._explicit_trial(advection)
         else:
+            if self._packed_dt != dt:
+                from .packed_cpu import solute
+
+                self._packed = solute(self, dt)
+                self._packed_dt = dt
             linear_converged, linear_iterations, linear_residual = self._implicit_trial(
                 relative_tolerance=relative_tolerance,
                 absolute_tolerance=absolute_tolerance,

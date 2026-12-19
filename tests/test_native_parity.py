@@ -65,10 +65,10 @@ def assert_budget(actual, native_q, *, atol=1.e-10):
     assert actual["net"] == pytest.approx(native_q.sum(), rel=0, abs=atol)
 
 
-def assert_npf(info):
+def assert_npf(info, *, packed=False):
     assert info["converged"], info.get("stop_reason")
-    assert info["npf_preconditioner"] == "kcycle"
-    assert info["krylov_method"] == "FGMRES"
+    assert info["npf_preconditioner"] == ("packed_vcycle" if packed else "kcycle")
+    assert info["krylov_method"] == ("PCG" if packed else "FGMRES")
     assert info["preconditioner_cycles"] > 0
 
 
@@ -218,7 +218,7 @@ def layered_history(pinned_mf6, solver_device, tmp_path_factory, request):
             npf_preconditioner="kcycle")
         assert info["accepted_steps"] == len(dt)
         for period in info["periods"]:
-            assert_npf(period)
+            assert_npf(period, packed=solver_device == "cpu")
         rates = [solver.accepted_wel_rates(head=h, info=p) for h, p in zip(heads, info["periods"], strict=True)]
     cbc["volume"] = np.broadcast_to(5. * np.outer(dy, dx), shape)
     return heads, info, rates, reference, cbc, active != 0, fixed != 0, dt

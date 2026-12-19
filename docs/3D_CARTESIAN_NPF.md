@@ -62,10 +62,14 @@ are not supported. See the [current package release](../source/package_audit.rst
 The fast NPF implementation owns its FP64 physical fields independently of
 `DARCY_FLOAT`. The classic NPF path still requires a globally FP64 configuration.
 Use Python 3.12 and Warp 1.17.0 for the validated configuration. Convertible, layered and transient
-NPF use `implementation="fast"` and `solver="kcycle"` on the model. The
-default Krylov choice for those NPF solves is K-cycle-preconditioned FGMRES.
-Explicit `npf_preconditioner="kcycle", npf_krylov_method="fgmres"` selects
-the same path. Diagonal GMRES remains an explicit reference selected with
+NPF use `implementation="fast"` and `solver="kcycle"` on the model.
+The latter selects the multigrid family. On CPU the default FP64 path
+uses a [packed V-cycle](../NPF_PACKED.md) on eligible grids. Grounded
+symmetric problems can use PCG. Other packed problems use FGMRES.
+Inspect `npf_layout`, `layout_reason` and `krylov_method` in the returned
+diagnostics for each period. Use `npf_layout="dense"` for the established
+dense solver or `npf_layout="packed"` to request the packed hierarchy.
+Diagonal GMRES remains an explicit reference selected with
 `npf_preconditioner="diagonal"`; pair it with `npf_krylov_method="fgmres"`
 only when diagonal FGMRES is specifically intended.
 `NPF662NewtonControls` and `NPF662KCycleControls` are package exports.

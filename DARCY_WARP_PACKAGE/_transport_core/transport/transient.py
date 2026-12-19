@@ -124,6 +124,8 @@ class TransientTransportSolver:
     :param linear_relative_tolerance: Relative initial true-residual tolerance.
     :param linear_absolute_tolerance: Absolute integrated linear-residual tolerance.
     :param linear_maximum_iterations: Maximum implicit Krylov iterations.
+    :param linear_preconditioner: "auto" selects a packed V-cycle for implicit
+        CPU steps with intercell transfers. "diagonal" retains Jacobi scaling.
     :param linear_restart: Restart length of the implicit Krylov method.
     :param use_cuda_graphs: Enable eligible explicit CUDA graph replay.
     :param water_balance_atol: Absolute hydraulic balance tolerance in volume/time.
@@ -147,6 +149,7 @@ class TransientTransportSolver:
         linear_relative_tolerance: float = 1.0e-10,
         linear_absolute_tolerance: float = 1.0e-12,
         linear_maximum_iterations: int = 300,
+        linear_preconditioner: str = "auto",
         linear_restart: int = 30,
         use_cuda_graphs: bool = True,
         water_balance_atol: float = 1.0e-12,
@@ -193,6 +196,12 @@ class TransientTransportSolver:
             )
         if not np.isfinite(mass_relative_tolerance) or mass_relative_tolerance < 0.0:
             raise ValueError("mass_relative_tolerance must be finite and nonnegative.")
+        from .packed_cpu import enabled
+
+        self.linear_preconditioner = linear_preconditioner
+        self.packed_enabled = enabled(linear_preconditioner, device) and method == "backward_euler"
+        if method != "backward_euler" and linear_preconditioner == "packed":
+            raise ValueError("packed requires backward_euler for transient transport")
         self.backend_name = backend
         self.device = device
         self.method = method
@@ -282,6 +291,7 @@ class TransientTransportSolver:
         initial_mass = float(np.sum(mass, dtype=np.float64))
         if not np.isfinite(initial_mass):
             raise ValueError("Initial total solute inventory is not finite.")
+        backend.packed_enabled = self.packed_enabled
         self.backend = backend
         self._water = problem.water_volume.copy()
         self.current_time = float(start_time)

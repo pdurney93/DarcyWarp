@@ -79,18 +79,22 @@ def _check_resident_eager_and_graph_match_reference(scheme, device):
 
 
 def test_solver_failure_and_masked_cells(subtests):
-    with subtests.test("iteration_limit_rollback_and_replay"):
-        _check_iteration_limit_rollback_and_replay()
+    for choice in ("diagonal", "auto"):
+        with subtests.test("iteration_limit_rollback_and_replay", choice=choice):
+            _check_iteration_limit_rollback_and_replay(choice)
     with subtests.test("one_cell_breakdown_and_masked_scalar_rates"):
         _check_one_cell_breakdown_and_masked_scalar_rates()
 
 
-def _check_iteration_limit_rollback_and_replay():
+def _check_iteration_limit_rollback_and_replay(choice):
     grid = StructuredGrid3D(13, 1, 1, x_faces=np.arange(14))
-    properties = HeatProperties(0.3)
+    # The default V-cycle nearly solves the one-way line in a single sweep.
+    # Add two-way mixing for that case to exercise the same failure path.
+    properties = HeatProperties(0.3, dispersion_m2_s=0.002 if choice == "auto" else 0.)
     with pytest.raises(ValueError, match="linear_solver"):
         HeatSolver(grid, properties, 0.0, linear_solver="bad")
-    model = HeatSolver(grid, properties, 0.0, linear_solver="resident", restart=4)
+    model = HeatSolver(grid, properties, 0.0, linear_solver="resident", restart=4,
+                       linear_preconditioner=choice)
     assert model.advance(2.0).iterations == 0
     saved = model.checkpoint()
     kwargs = {"qx": 4.0e-5, "inflow_temperatures": {"xmin": 17.0}}

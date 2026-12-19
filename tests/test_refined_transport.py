@@ -415,6 +415,8 @@ def _check_changing_flow_direction_and_cached_matrix(solver_device):
         east, ex.PHI, 0.0, time_unit_seconds=ex.DAY, device=solver_device, matrix_layout="hybrid"
     )
     solute.advance(east, duration_s=600.0, injection_concentration=1.0)
+    if solver_device == "cpu":
+        assert solute.equation._packed is not None
     coefficients = solute.equation._coefficients
     solute.advance(east, duration_s=600.0, injection_concentration=2.0)
     assert solute.equation._coefficients is coefficients
@@ -422,7 +424,8 @@ def _check_changing_flow_direction_and_cached_matrix(solver_device):
     solute.advance(west, duration_s=600.0, injection_concentration=1.0)
     assert solute.equation._coefficients is not coefficients
     fresh = ex.DarcyTransport(
-        west, ex.PHI, old, time_unit_seconds=ex.DAY, device=solver_device, matrix_layout="csr"
+        west, ex.PHI, old, time_unit_seconds=ex.DAY, device=solver_device, matrix_layout="csr",
+        linear_preconditioner="diagonal",
     )
     fresh.advance(west, duration_s=600.0, injection_concentration=1.0)
     np.testing.assert_allclose(solute.concentration, fresh.concentration, atol=1.0e-10, rtol=0.0)

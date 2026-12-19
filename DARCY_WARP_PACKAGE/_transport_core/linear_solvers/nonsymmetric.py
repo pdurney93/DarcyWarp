@@ -73,6 +73,9 @@ class GMRESSolver:
     def _precondition(self, operator: Any, values: np.ndarray) -> np.ndarray:
         if not self.use_diagonal_preconditioner:
             return values.copy()
+        cycle = getattr(operator, "packed_cycle", None)
+        if cycle is not None:
+            return cycle.numpy(values)
         return operator.diagonal_preconditioner() * values
 
     def solve(

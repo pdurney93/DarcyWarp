@@ -101,8 +101,12 @@ class ScalarEquation:
     unknown for transport.
     """
 
-    def __init__(self, faces, active, device, *, matrix_layout, restart, use_graph):
+    def __init__(self, faces, active, device, *, matrix_layout, restart, use_graph, linear_preconditioner="auto"):
         self.device = wp.get_device(device)
+        from .._transport_core.transport.packed_cpu import enabled
+
+        self.packed_enabled = enabled(linear_preconditioner, self.device)
+        self._packed = None
         self.faces = faces
         self.active = active.ravel()
         self.linear = linear = FaceMatrix(
@@ -125,7 +129,31 @@ class ScalarEquation:
             _product, dim=source.size, inputs=[self.linear.matrix, source, dest], device=self.device
         )
 
+    def _update_cycle(self):
+        from .._transport_core.transport.packed_cpu import bind, from_links
+
+        # The resident ELL prefix and absolute CSR tail share one value array.
+        a = self.linear.matrix
+        n = self.linear.rhs.size
+        ptr = np.asarray(a.offsets)
+        rows = np.repeat(np.arange(n, dtype=np.int32), np.diff(ptr))
+        slots = np.arange(ptr[0], ptr[-1], dtype=np.int32)
+        if a.width:
+            ii = np.arange(n, dtype=np.int32)
+            rows = np.concatenate((np.tile(ii, a.width), rows))
+            prefix = np.arange(a.width, dtype=np.int32)[:, None] * a.pitch + ii
+            slots = np.concatenate((prefix.ravel(), slots))
+        cols = np.asarray(a.columns)[slots]
+        valid = cols >= 0
+        diag = 1.0 / np.asarray(self.linear.inverse)
+        cycle = from_links(diag, rows[valid], cols[valid], -np.asarray(a.values)[slots[valid]],
+                           previous=self._packed)
+        bind(self, self.gmres, cycle)
+
     def _precondition(self, source, dest):
+        if self._packed is not None:
+            self._packed.apply(source, dest)
+            return
         wp.launch(
             _scale, dim=source.size, inputs=[self.linear.inverse, source, dest], device=self.device
         )
@@ -172,6 +200,8 @@ class ScalarEquation:
         )
         if rebuild:
             a.assemble()
+            if self.packed_enabled:
+                self._update_cycle()
             self._coefficients = coefficients
         status = self.gmres.solve_zero(
             a.rhs, self._apply, self._precondition, 1.0e-12, 1.0e-24, maximum_iterations

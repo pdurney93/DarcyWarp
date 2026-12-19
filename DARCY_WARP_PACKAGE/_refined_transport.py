@@ -160,6 +160,7 @@ class _Replay:
         restart=24,
         use_graph=True,
         matrix_layout="auto",
+        linear_preconditioner="auto",
         advection="upwind",
         bounded=False,
         dispersion_tensor_m2_s=None,
@@ -207,6 +208,7 @@ class _Replay:
         self._options = {
             "device": device,
             "matrix_layout": matrix_layout,
+            "linear_preconditioner": linear_preconditioner,
             "restart": restart,
             "use_graph": use_graph,
         }
@@ -215,6 +217,7 @@ class _Replay:
             self.active,
             device,
             matrix_layout=matrix_layout,
+            linear_preconditioner=linear_preconditioner,
             restart=positive_integer(value=restart, name="restart"),
             use_graph=use_graph,
         )

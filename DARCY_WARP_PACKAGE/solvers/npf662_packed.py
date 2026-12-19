@@ -436,24 +436,32 @@ def layout_reason(w, layout, preconditioner, controls):
         if controls != NPF662KCycleControls(levels=controls.levels, use_cuda_graph=controls.use_cuda_graph):
             return "explicit line, mixed precision or cycle tuning"
     if layout == "auto":
-        if not w.cpu or not w.confined or w.shape[0] != 1 or w.has_head_dependent_boundary:
-            return "outside measured single-layer confined CPU regime"
-        # Full rectangles also benefit from CG and the cheaper hierarchy.
-        # Avoid launch-dominated short solves. Estimate storage for the
-        # compact five-vector PCG and geometry of every occupied level
-        # against the dense FP64 Arnoldi basis plus line hierarchy.
-        if w.free_count < 4096:
-            return "small grid"
-        # Even isolated cells may occupy a whole parent by themselves.
-        ny, nx = w.shape[1:]
-        cells = 0
+        if not w.cpu:
+            return "automatic packed selection is CPU only"
+        if w.has_vertical_links or w.has_head_dependent_boundary:
+            return "pass-through or nonlinear boundary profile"
+        # Below the coarse cutoff the packed path only smooths. In a
+        # convertible cell cluster a closed face can leave just a weak GHB
+        # anchoring an otherwise free component. Retain the dense solve here.
+        if not w.confined and w.free_count < 128:
+            return "small convertible system without a coarse level"
+        # Coarsen all three dimensions as PackedHierarchy does. Estimate a
+        # worst case with one parent per free cell and six face slots until
+        # the hierarchy reaches a single layer. Each row stores five FP64
+        # vectors, colour and parent indices, and one index/weight per face.
+        nz, ny, nx = w.shape
+        hierarchy_bytes = 0
         for _ in range(controls.levels if controls is not None else 9):
-            cells += min(w.free_count, ny*nx)
-            if ny*nx < 128:
+            rows = min(w.free_count, nz*ny*nx)
+            hierarchy_bytes += rows * (120 if nz > 1 else 96)
+            if rows < 128:
                 break
-            ny, nx = (ny+1)//2, (nx+1)//2
-        compact_bytes = 4*w.n + 44*w.free_count + 96*cells
-        dense_bytes = w.n*(200 + 8*(2*w.restart+4))
+            nz, ny, nx = (nz+1)//2, (ny+1)//2, (nx+1)//2
+        # Count the flexible Arnoldi basis even when PCG might be available.
+        # Both the multigrid and Krylov workspaces can own a row/slot map.
+        basis = 8*(2*w.restart+4)
+        compact_bytes = 8*w.n + (8+basis)*w.free_count + hierarchy_bytes
+        dense_bytes = w.n*(200 + basis)
         if compact_bytes >= dense_bytes:
             return "no estimated memory saving"
     return None

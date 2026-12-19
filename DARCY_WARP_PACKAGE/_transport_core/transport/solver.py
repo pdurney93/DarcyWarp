@@ -70,6 +70,8 @@ class TransportSolver:
     :param linear_relative_tolerance: Relative initial-residual tolerance.
     :param linear_absolute_tolerance: Absolute integrated linear-residual tolerance.
     :param linear_maximum_iterations: Maximum iterations per implicit solve.
+    :param linear_preconditioner: "auto" selects a packed V-cycle for implicit
+        CPU steps with intercell transfers. "diagonal" retains Jacobi scaling.
     :param linear_restart: Krylov restart length.
     :param use_cuda_graphs: Reuse eligible CUDA graphs in the Warp backend.
     """
@@ -90,6 +92,7 @@ class TransportSolver:
         linear_relative_tolerance: float = 1.0e-10,
         linear_absolute_tolerance: float = 1.0e-12,
         linear_maximum_iterations: int = 300,
+        linear_preconditioner: str = "auto",
         linear_restart: int = 30,
         use_cuda_graphs: bool = True,
     ) -> None:
@@ -149,6 +152,12 @@ class TransportSolver:
             "maximum_iterations": int(linear_maximum_iterations),
             "restart": int(linear_restart),
         }
+        from .packed_cpu import enabled
+
+        self.linear_preconditioner = linear_preconditioner
+        self.packed_enabled = enabled(linear_preconditioner, device) and method == "backward_euler"
+        if method != "backward_euler" and linear_preconditioner == "packed":
+            raise ValueError("packed requires backward_euler for stationary transport")
         if backend == "numpy":
             if device != "cpu":
                 raise ValueError("the numpy backend requires device='cpu'.")
@@ -161,6 +170,7 @@ class TransportSolver:
             )
         else:
             raise ValueError("backend must be numpy or warp.")
+        self.backend.packed_enabled = self.packed_enabled
         self.current_time = 0.0
         self.last_budget: TransportBudget | None = None
 

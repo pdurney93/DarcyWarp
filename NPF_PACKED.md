@@ -3,7 +3,7 @@
 The native 3D NPF solver can store Newton corrections, the Krylov basis
 and multigrid levels on free cells. The physical model, accepted heads,
 fluxes, stresses and parameters still use the original DIS indices.
-The dense backend remains the default.
+Eligible FP64 CPU solves select the packed V-cycle automatically.
 
 ```python
 head, info = model.solve(
@@ -29,19 +29,24 @@ for the actual backend and for `multigrid["hierarchy_reused"]`.
   Use `npf_krylov_method="fgmres"` to force flexible GMRES. Convertible
   cells, dynamic connectivity, pass-through links, head-dependent stress
   packages and CUDA retain FGMRES.
-* `auto` is opt-in. On the native Newton path it considers single-layer
-  confined CPU cases with at least 4,096 free cells and no nonlinear
-  boundary package. It uses a conservative occupancy bound for compact
-  storage against the dense basis and hierarchy estimate. The 4,096
-  threshold is a heuristic. The timing crossover remains unmeasured. The
-  direct uniform confined backend remains available. Use
-  `npf_preconditioner="kcycle"` to select the Newton path explicitly.
+* `auto` is the default for the fast NPF CPU multigrid backend. It covers
+  steady and transient, confined and convertible models, including single
+  layers. The memory check counts vertical rows, the flexible Krylov basis
+  and row maps. It retains dense storage if the estimated saving vanishes.
+  Vertical pass-through and nonlinear boundary profiles also retain the
+  established path. Convertible problems with fewer than 128 free cells
+  have no coarse level. They keep dense multigrid to handle weak restraints
+  on components isolated by dry faces. Check `info["layout_reason"]`.
+* The first transient period resolves this policy. Subsequent periods keep
+  it and refresh the coefficient values. For direct uniform confined solves
+  use `npf_layout="dense"`. Legacy level and convergence overrides remain
+  available. Explicit solver tuning takes precedence over automatic selection.
 * The packed path accepts `NPF662KCycleControls(levels=...,
   use_cuda_graph=...)`. With no controls it allows up to nine levels,
   stopping below 128 unknowns. An explicit diagonal preconditioner,
   mixed precision or specialised line/cycle controls retain the existing
-  implementation. Inspect `layout_reason` for fallback. The importer’s
-  tuned presets have precedence over automatic selection.
+  implementation. Inspect `layout_reason` for fallback. The importer keeps
+  mixed precision, GPU and explicit profile settings.
 
 CUDA uses direction-major arrays, contiguous across cells for a fixed
 direction. CPU uses contiguous per-cell stencils. Both use FP64 weights
@@ -243,9 +248,8 @@ The transient public call fell from 2.062 to 1.549 s. Packed took 40
 Krylov iterations against 31 dense, with cheaper applications. It
 reused the hierarchy on steps two and three. Maximum outlet difference
 was 8.95e-10 m³/day. Strong vertical anisotropy and extensive pass-through
-links can favour line relaxation. Keep the dense default for general 3D
-and GPU use pending wider measurements. For large single-layer confined
-CPU cases including full rectangles, prefer opt-in `auto`.
+links can favour line relaxation. Use the dense line controls for
+these cases when they converge faster. GPU selection is unchanged.
 
 ### Reproduction
 
