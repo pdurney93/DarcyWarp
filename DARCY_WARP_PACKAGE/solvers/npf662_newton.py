@@ -3125,12 +3125,13 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             result['krylov_method'] = 'PCG'
         result['jacobian_vector_products'] += sum(
             row['iterations'] for row in linear_history if row.get('method') == 'PCG')
-        result.update(preconditioner='saturated Galerkin V-cycle on free cells',
+        result.update(preconditioner=f'{mg.controls.coefficient_state} Galerkin V-cycle on free cells',
             multigrid=dict(controls=dict(levels=mg.controls.levels, use_cuda_graph=mg.controls.use_cuda_graph),
-                smoother='red_black', cycle_kind='v', coarse_gain=mg.coarse_gain,
+                smoother='vertical_line_red_black' if mg.lines else 'red_black',
+                cycle_kind='v', coarse_gain=mg.coarse_gain,
                 storage_order='direction_major' if mg.direction_major else 'cell_major',
                 vertical_pass_through='diagonal preconditioner, exact Jacobian' if workspace.has_vertical_links else None,
-                coefficient_state='saturated', precision='float64',
+                coefficient_state=mg.controls.coefficient_state, precision='float64',
                 dimensions=[list(level.shape) for level in mg.levels],
                 unknowns=[level.n for level in mg.levels], actual_levels=len(mg.levels),
                 construction_seconds=mg_seconds, hierarchy_reused=mg_reused,
