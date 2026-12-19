@@ -1,0 +1,10 @@
+{
+  "elapsed_s": 24.88096167399999,
+  "process_cpu_s": 24.753759429000002,
+  "backend": "warp",
+  "profile": "auto",
+  "acceptance_mode": "device",
+  "periods": 6,
+  "method": "FGMRES",
+  "cycle": "v"
+}

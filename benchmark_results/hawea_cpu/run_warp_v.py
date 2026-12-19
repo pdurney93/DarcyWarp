@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Time continuous Warp CPU flow with the original Hāwea SIMPLE stream network."""
 
 import argparse
@@ -10,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
+
 from DARCY_WARP_PACKAGE.mf6_import import _update_forcing
 from DARCY_WARP_PACKAGE.mf6_setup import PreparedSetup
 from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
@@ -27,8 +29,9 @@ def _reject_direct(*args, **kwargs):
 def iterative_only():
     """Guard the standalone benchmark process and restore functions on exit."""
     import scipy.sparse.linalg as sla
-    from DARCY_WARP_PACKAGE.solvers import npf662_newton
     from scipy.sparse.linalg._dsolve import _superlu
+
+    from DARCY_WARP_PACKAGE.solvers import npf662_newton
 
     with ExitStack() as stack:
         for module, names in (

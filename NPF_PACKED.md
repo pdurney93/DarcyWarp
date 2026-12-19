@@ -91,6 +91,11 @@ derivative actions retain their explicit stream orchestration.
   flow and 1e-8 for transient flow. Explicit Newton controls take precedence.
   When an Arnoldi estimate passes but the true residual fails, the next
   restart uses a tighter estimate with the same true convergence criterion.
+  For routed reaches, an accepted solution within the last 10% of the
+  relative imbalance limit can receive one extra Newton correction. The
+  solver keeps it only if the physical checks pass and the residual improves.
+  See the [Hāwea stream benchmark](benchmark_results/hawea_cpu/README.md)
+  for prescribed stages and supply limits.
 * Piecewise-constant prolongation and summed restriction are transposes.
   Red then black relaxation leaves zero black residual in exact
   arithmetic. Restriction therefore visits only red cells. The reverse

@@ -95,7 +95,9 @@ covers solver selection and reproduction. The
 the historical qualification and its original runtime comparisons.
 
 The [packed NPF guide](NPF_PACKED.md) covers automatic CPU selection,
-free-cell solves, adjoint replay and CUDA validation scope. See the
+free-cell solves, adjoint replay and CUDA validation scope. The
+[Hāwea CPU comparison](benchmark_results/hawea_cpu/README.md) includes
+stream boundaries, MODFLOW checks and saved head vectors. See the
 [CPU transport guide](docs/CPU_TRANSPORT.md) for solute, heat and timing data.
 
 The [NPF transient GPU guide](docs/NPF662_GPU_NATIVE.rst) describes the opt-in
