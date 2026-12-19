@@ -67,7 +67,7 @@ def check_rust(dest, binary_sha256):
     return run["workflow_s"]
 
 
-def profile(path, engine):
+def profile(path, engine, *, binary_sha256=None):
     data = read(path / "profile.json")
     with (path / "samples.csv").open() as f:
         samples = list(csv.DictReader(f))
@@ -83,7 +83,8 @@ def profile(path, engine):
     )
     if engine == "rust":
         require(
-            data["binary_sha256"] == read(path / "run.json")["binary_sha256"]
+            data["binary_sha256"]
+            == (binary_sha256 or read(path / "run.json")["binary_sha256"])
             and data["forbidden_calls"] == 0
             and data["engine_calls"] == 141,
             "Wrong Rust profile",

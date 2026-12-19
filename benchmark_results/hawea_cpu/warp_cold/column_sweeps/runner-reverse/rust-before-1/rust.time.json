@@ -1,0 +1,8 @@
+{
+  "exit_code": 0,
+  "vcpu": 3,
+  "ticks_per_s": 100,
+  "max_threads_verified": 2,
+  "model": "AMD EPYC 9V45 96-Core Processor",
+  "revision": "54d38662f780a3d79e7cda6f218faba837f28e83"
+}

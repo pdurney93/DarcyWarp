@@ -1,0 +1,50 @@
+{
+  "rust-before-1": {
+    "cpu": 0,
+    "driver_s": 274.029332608,
+    "process_wall_s": 279.47626006999985,
+    "vcpu_steal_s": 102.76,
+    "vcpu_steal_fraction": 0.3676877598629018,
+    "process_wall_less_steal_s": 176.71626006999986
+  },
+  "rust-after-1": {
+    "cpu": 0,
+    "driver_s": 254.15916117999996,
+    "process_wall_s": 257.5314868249998,
+    "vcpu_steal_s": 84.69,
+    "vcpu_steal_fraction": 0.3288529920908248,
+    "process_wall_less_steal_s": 172.84148682499978
+  },
+  "rust-after-2": {
+    "cpu": 0,
+    "driver_s": 190.93057964100035,
+    "process_wall_s": 193.50746295800036,
+    "vcpu_steal_s": 39.63,
+    "vcpu_steal_fraction": 0.20479830283652398,
+    "process_wall_less_steal_s": 153.87746295800036
+  },
+  "rust-before-2": {
+    "cpu": 0,
+    "driver_s": 198.380821879,
+    "process_wall_s": 201.41047606400025,
+    "vcpu_steal_s": 40.91,
+    "vcpu_steal_fraction": 0.20311753787325554,
+    "process_wall_less_steal_s": 160.50047606400025
+  },
+  "warp-before": {
+    "cpu": 0,
+    "driver_s": 647.5610964759999,
+    "process_wall_s": 650.0948936560003,
+    "vcpu_steal_s": 130.89,
+    "vcpu_steal_fraction": 0.20133983711808823,
+    "process_wall_less_steal_s": 519.2048936560003
+  },
+  "warp-after": {
+    "cpu": 0,
+    "driver_s": 484.4544987260001,
+    "process_wall_s": 487.1133845730001,
+    "vcpu_steal_s": 94.63,
+    "vcpu_steal_fraction": 0.1942668852816515,
+    "process_wall_less_steal_s": 392.4833845730001
+  }
+}

@@ -1,5 +1,8 @@
 # Packed Warp CPU solver on Hāwea
 
+See the [subsequent Warp and Rust measurements](../column_sweeps/README.md)
+for the short-column optimisation and the checks on a separate runner.
+
 [Solver revision 150d071](https://github.com/pdurney93/DarcyWarp/commit/150d071b9f853e1f944ac4382fe5864064d744d3)
 completed all 1,807 steps with 419 stream reaches in **527.55 s**,
 **16.9% less driver time** than the [635.08 s run](../README.md).

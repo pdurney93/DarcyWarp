@@ -1,0 +1,23 @@
+Core: Haswell
+Core: Haswell
+CUDA driver unavailable (libcuda.so.1): libcuda.so.1: cannot open shared object file: No such file or directory. CPU solvers remain available with device='cpu'.
+cuda_device_found = False
+Warp CUDA warning: Could not find or load the NVIDIA CUDA driver. GPU execution will not be available.
+Warp 1.17.0 initialized:
+   CUDA Toolkit 12.9, CUDA driver not available (NVRTC compilation available)
+   Devices:
+     "cpu"      : "CPU"
+   Kernel cache:
+     <warp-cache>/1.17.0
+Module DARCY_WARP_PACKAGE.physics.sfr_kernels 47d5ef4 load on device 'cpu' took 2.65 ms  (cached)
+Module DARCY_WARP_PACKAGE.solvers.npf662_kernels 8811816 load on device 'cpu' took 1.08 ms  (cached)
+Module DARCY_WARP_PACKAGE.solvers.npf662_packed 8e4bcdc load on device 'cpu' took 0.42 ms  (cached)
+Module DARCY_WARP_PACKAGE.solvers.npf662_fgmres e3a8c55 load on device 'cpu' took 0.47 ms  (cached)
+Module DARCY_WARP_PACKAGE.solvers.face_kernels_3d_f64 e2acfa1 load on device 'cpu' took 0.30 ms  (cached)
+Traceback (most recent call last):
+  File "benchmark_results/hawea_cpu/warp_cold/cpu_profile/profile_cpu.py", line 265, in <module>
+    run(cli.parse_args())
+  File "benchmark_results/hawea_cpu/warp_cold/cpu_profile/profile_cpu.py", line 216, in run
+    assert d["relative_cell_imbalance"] == float(ref["relative_imbalance"]), (
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: (0, 0, 1.434650305258474e-07, '1.4346453778483173e-07')

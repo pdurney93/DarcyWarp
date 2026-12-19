@@ -8,13 +8,14 @@ import hashlib
 import itertools
 import json
 import os
+import statistics
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
 
-from compare import HERE, binary_digest, check_rust, read, require, verify
+from compare import HERE, binary_digest, check_rust, profile, read, require, verify
 
 AUDIT = HERE.parents[2] / "rust_cpu/hawea/audit"
 DRIVER = HERE.parents[1] / "run_warp_v.py"
@@ -281,10 +282,54 @@ def compare_blocks(root, before, after):
     }
 
 
+def check_hosted(root, binary_sha256, *, profiles_only):
+    if profiles_only:
+        timing = read(root / "before.json")
+    else:
+        timing = read(root / "rust-before-1/rust.time.json")
+    require(timing["model"] in (root / "environment.txt").read_text(), "Runner model")
+    for label in ("before", "after"):
+        probe = read(root / f"{label}.json")
+        require(
+            probe["vcpu"] == timing["vcpu"] and probe["model"] == timing["model"],
+            "Probe CPU",
+        )
+        durations = [r["wall_s"] for r in probe["samples"]]
+        require(len(durations) == 7 and min(durations) > 0, "Probe samples")
+        print(f"FP64 probe {label}, median {statistics.median(durations):.6f} s")
+    if profiles_only or (root / "profiles").is_dir():
+        for label in ("before", "after", "rust"):
+            engine = "rust" if label == "rust" else "warp"
+            data = profile(
+                root / "profiles" / label,
+                engine,
+                binary_sha256=binary_sha256,
+            )
+            if engine == "warp":
+                require(
+                    data["preparation"] == "numpy", "Unexpected Warp input preparation"
+                )
+            reference = read(HERE / "results" / label / "profile.json")
+            for field in (
+                "heads_sha256_including_steady",
+                "flow_sha256_including_steady",
+                "fgmres",
+                "newton",
+            ):
+                require(
+                    data[field] == reference[field],
+                    ("Profile trajectory", label, field),
+                )
+            print(f"{label} profile, CPU {data['process_cpu_s']:.3f} s")
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--results", type=Path, default=HERE / "pinned")
     cli.add_argument("--measure", action="store_true")
+    cli.add_argument(
+        "--profiles-only", action="store_true", help="Verify standalone runner profiles"
+    )
     cli.add_argument(
         "--pair",
         action="store_true",
@@ -319,6 +364,11 @@ def main():
         )
     else:
         binary_sha256 = binary_digest(args.wheel)
+    if args.profiles_only:
+        if not args.build_log:
+            cli.error("--profiles-only needs the recorded --build-log")
+        check_hosted(args.results, binary_sha256, profiles_only=True)
+        return
     if args.measure:
         if args.cpu is None or any(
             x is None for x in (args.inputs, args.wheel, args.sources)
@@ -338,7 +388,12 @@ def main():
     if args.measure:
         write(args.results / "summary.json", data)
     else:
-        require(data == read(args.results / "summary.json"), "Summary mismatch")
+        saved = read(args.results / "summary.json")
+        require(
+            data == saved and list(data) == list(saved), "Summary or order mismatch"
+        )
+        if args.build_log:
+            check_hosted(args.results, binary_sha256, profiles_only=False)
     print(json.dumps(data, indent=2))
     for before, after in [
         ("rust-before-1", "rust-after-1"),

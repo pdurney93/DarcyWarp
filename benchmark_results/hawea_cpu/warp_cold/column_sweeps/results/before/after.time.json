@@ -1,0 +1,12 @@
+{
+  "start_utc": "2026-12-19T21:37:48.364548+00:00",
+  "exit_code": 0,
+  "wall_s": 581.0139625529999,
+  "cpu_s": 580.5187470000001,
+  "mean_cores": 0.9991476701337367,
+  "peak_rss_kib": 514828,
+  "max_process_threads_sampled": 1,
+  "sampled_thread_cpu_s": [
+    579.8
+  ]
+}

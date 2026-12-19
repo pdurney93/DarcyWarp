@@ -1,0 +1,39 @@
+phase,thread,module,symbol,samples
+engine,1,rust-binary,<dw_core::linear::Lines>::sweep,680
+engine,1,rust-binary,dw_core::linear::project::{closure#0},514
+engine,0,rust-binary,<dw_core::flow::Model>::evaluate,383
+engine,1,rust-binary,<dw_core::flow::Model>::linear::{closure#2}::{closure#0},279
+engine,1,rust-binary,<dw_core::linear::Level>::line_v,139
+engine,0,rust-binary,<dw_core::flow::Model>::prepare_hierarchy,135
+engine,0,library,libc.so.6,134
+engine,0,rust-binary,<dw_core::flow::Model>::ungrounded_cells,102
+engine,0,rust-binary,<dw_core::linear::Level>::edge,74
+engine,1,rust-binary,"<rayon_core::thread_pool::ThreadPool>::install::<<dw_core::flow::Model>::linear::{closure#2}, core::result::Result<dw_core::linear::Solution, alloc::string::String>>::{closure#0}",62
+engine,1,library,libc.so.6,51
+input,0,library,python3.12,39
+engine,0,rust-binary,<dw_core::flow::Model>::solve,36
+engine,0,rust-binary,<dw_core::flow::Model>::forcing,16
+engine,1,rust-binary,<dw_core::routing::Route>::action,15
+input,0,library,_multiarray_umath.cpython-312-x86_64-linux-gnu.so,14
+solve,0,library,_multiarray_umath.cpython-312-x86_64-linux-gnu.so,14
+engine,1,rust-binary,dw_core::linear::dot,14
+solve,0,library,libc.so.6,14
+driver,0,library,python3.12,12
+solve,0,library,python3.12,11
+input,0,library,libc.so.6,11
+engine,0,rust-binary,<dw_core::routing::Network>::route,7
+engine,0,rust-binary,<dw_core::flow::Model>::anchors,4
+engine,0,rust-binary,<dw_core::flow::Model>::line_search,4
+engine,1,rust-binary,<rayon_core::registry::WorkerThread>::wait_until_cold,3
+engine,0,library,python3.12,3
+input,0,rust-binary,"<pyo3::impl_::extract_argument::FunctionDescription>::extract_arguments_fastcall::<pyo3::impl_::extract_argument::NoVarargs, pyo3::impl_::extract_argument::NoVarkeywords>",2
+engine,0,library,libm.so.6,2
+input,0,rust-binary,<dw_core::flow::Model>::check_field,2
+engine,0,rust-binary,<dw_core::routing::Network>::validate,2
+engine,0,rust-binary,<dw_core::flow::Model>::dry_seed,1
+driver,0,library,libc.so.6,1
+engine,0,rust-binary,<dw_core::routing::Reach>::section_terms,1
+driver,0,library,_multiarray_umath.cpython-312-x86_64-linux-gnu.so,1
+engine,1,rust-binary,<rayon_core::latch::LockLatch as rayon_core::latch::Latch>::set,1
+engine,0,rust-binary,darcywarp_rust::data,1
+engine,0,rust-binary,<alloc::raw_vec::RawVec<i64>>::grow_one,1

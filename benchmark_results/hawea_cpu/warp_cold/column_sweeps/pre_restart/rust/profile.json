@@ -1,0 +1,56 @@
+{
+  "backend": "rust",
+  "model_sha256": "3f0cb887954db9fb0db93f15d4919f05b473d8e4ef0e81123028abd412adba2e",
+  "profiled_periods": 20,
+  "binary_sha256": "e25c6eb53030e61702d43f1dcf8bb9fb5235ae12f32655ab518b03ac39e57dbe",
+  "same_binary": true,
+  "engine_calls": 141,
+  "forbidden_calls": 0,
+  "guarded": [
+    "scipy.sparse.linalg.spsolve",
+    "scipy.sparse.linalg.splu",
+    "scipy.sparse.linalg.spilu",
+    "scipy.sparse.linalg.factorized",
+    "scipy.sparse.linalg.spsolve_triangular",
+    "scipy.sparse.linalg._dsolve.linsolve.spsolve",
+    "scipy.sparse.linalg._dsolve.linsolve.splu",
+    "scipy.sparse.linalg._dsolve.linsolve.spilu",
+    "scipy.sparse.linalg._dsolve.linsolve.factorized",
+    "scipy.sparse.linalg._dsolve._superlu.gstrf",
+    "scipy.sparse.linalg._dsolve._superlu.gssv",
+    "scipy.sparse.linalg._dsolve._superlu.gstrs",
+    "DARCY_WARP_PACKAGE.solvers.npf662_newton.assign_sparse_correction",
+    "DARCY_WARP_PACKAGE.solvers.npf662_newton.solve_newton_device",
+    "WarpDarcySolver3D.solve",
+    "WarpDarcySolver3D.solve_transient_npf"
+  ],
+  "process_cpu_s": 11.211058606,
+  "wall_s": 11.233973293999952,
+  "samples": 2785,
+  "threads": 2,
+  "exclusive_cpu_s": {
+    "driver": 0.051480738000000005,
+    "input": 0.284279235,
+    "solve": 0.134271053,
+    "engine": 10.74102758
+  },
+  "calls": {
+    "input": 140,
+    "solve": 140,
+    "engine": 140
+  },
+  "initial_head": "model.initial",
+  "steady_excluded": {
+    "period": 0,
+    "step": 0,
+    "newton": 9,
+    "fgmres": 220,
+    "graph_solves": 0
+  },
+  "profiled_steps": 140,
+  "heads_sha256_including_steady": "2b9631e632f2436d5c4896e049b95ba772099ed589eb94d980fc07d8ab65f457",
+  "flow_sha256_including_steady": "7b305d6b99558cc218487f32a7d31055c5e556facba9701806f1db4cb37a34bb",
+  "matched_saved_iterations_and_imbalance": 141,
+  "newton": 389,
+  "fgmres": 5925
+}

@@ -1,6 +1,10 @@
 # Hāwea on the packed Warp CPU V-cycle
 
-The [latest Warp CPU solver](warp_cold/packed_cpu/README.md) completed
+The [current CPU comparison](warp_cold/column_sweeps/README.md) pairs the
+earlier and updated Warp solvers, checks the native Rust timing on two
+revisions and measures CPU contention on separate servers.
+
+The [previous Warp CPU solver](warp_cold/packed_cpu/README.md) completed
 all 1,807 steps in **527.55 seconds** from the initial heads in `model.dw`.
 The [previous measurements](warp_cold/README.md) took 1,041.06 and
 635.08 seconds. [Read the stored results](warp_cold/REPRODUCE.md)

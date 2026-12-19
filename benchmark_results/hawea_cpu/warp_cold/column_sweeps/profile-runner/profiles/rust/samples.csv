@@ -1,0 +1,53 @@
+phase,thread,module,symbol,samples
+engine,1,rust-binary,<dw_core::linear::Lines>::sweep,3076
+engine,1,rust-binary,dw_core::linear::project::{closure#0},1514
+engine,1,rust-binary,<dw_core::flow::Model>::linear::{closure#2}::{closure#0},1067
+engine,0,rust-binary,<dw_core::flow::Model>::evaluate,865
+engine,1,rust-binary,<dw_core::linear::Level>::line_v,707
+engine,0,library,libc.so.6,606
+engine,0,rust-binary,<dw_core::flow::Model>::prepare_hierarchy,506
+engine,0,rust-binary,<dw_core::flow::Model>::ungrounded_cells,339
+engine,0,rust-binary,<dw_core::flow::Model>::solve,190
+engine,0,rust-binary,<dw_core::linear::Level>::edge,187
+engine,1,library,libc.so.6,184
+engine,1,rust-binary,"<rayon_core::thread_pool::ThreadPool>::install::<<dw_core::flow::Model>::linear::{closure#2}, core::result::Result<dw_core::linear::Solution, alloc::string::String>>::{closure#0}",176
+input,0,library,libpython3.12.so.1.0,117
+solve,0,library,_multiarray_umath.cpython-312-x86_64-linux-gnu.so,75
+engine,1,rust-binary,dw_core::linear::dot,72
+solve,0,library,libc.so.6,56
+engine,0,rust-binary,<dw_core::flow::Model>::forcing,50
+input,0,library,libc.so.6,48
+engine,1,rust-binary,<dw_core::routing::Route>::action,48
+input,0,library,_multiarray_umath.cpython-312-x86_64-linux-gnu.so,30
+solve,0,library,libpython3.12.so.1.0,29
+driver,0,library,libcrypto.so.3,24
+input,0,rust-binary,<dw_core::flow::Model>::check_field,20
+engine,0,rust-binary,<dw_core::flow::Model>::anchors,18
+input,0,library,libz.so.1.3,15
+engine,0,rust-binary,<dw_core::routing::Network>::route,15
+input,0,library,libcrypto.so.3,14
+driver,0,library,_multiarray_umath.cpython-312-x86_64-linux-gnu.so,13
+engine,0,rust-binary,<dw_core::flow::Model>::dry_seed,8
+engine,0,library,libpython3.12.so.1.0,7
+input,0,rust-binary,<dw_core::flow::Model>::boundary,7
+engine,0,rust-binary,<dw_core::routing::Reach>::section_terms,6
+driver,0,library,libpython3.12.so.1.0,5
+driver,0,library,libc.so.6,5
+engine,0,rust-binary,<dw_core::flow::Model>::line_search,5
+engine,0,library,libm.so.6,4
+input,0,library,ld-linux-x86-64.so.2,4
+engine,0,rust-binary,numpy::borrow::shared::release_shared,4
+engine,0,rust-binary,<dw_core::routing::Network>::validate,2
+engine,0,library,[vdso],1
+input,0,library,libsqlite3.so.0.8.6,1
+engine,0,rust-binary,<pyo3::pyclass_init::PyClassInitializer<numpy::slice_container::PySliceContainer>>::create_class_object,1
+engine,1,rust-binary,<rayon_core::registry::WorkerThread>::take_local_job,1
+engine,0,rust-binary,<dw_core::flow::Model>::channels,1
+engine,0,rust-binary,<bool as pyo3::conversion::FromPyObject>::extract_bound,1
+engine,1,rust-binary,"<rayon_core::job::StackJob<rayon_core::latch::LatchRef<rayon_core::latch::LockLatch>, <rayon_core::registry::Registry>::in_worker_cold<<rayon_core::thread_pool::ThreadPool>::install<<dw_core::flow::Model>::linear::{closure#2}, core::result::Result<dw_core::linear::Solution, alloc::string::String>>::{closure#0}, core::result::Result<dw_core::linear::Solution, alloc::string::String>>::{closure#0}::{closure#0}, core::result::Result<dw_core::linear::Solution, alloc::string::String>> as rayon_core::job::Job>::execute",1
+engine,0,rust-binary,<pyo3::impl_::pyclass_init::PyNativeTypeInitializer<_> as pyo3::impl_::pyclass_init::PyObjectInit<_>>::into_new_object::inner,1
+engine,0,rust-binary,"<hashbrown::map::HashMap<numpy::borrow::shared::BorrowKey, isize, rustc_hash::FxBuildHasher>>::insert",1
+engine,0,rust-binary,<darcywarp_rust::Engine>::__pymethod_solve__,1
+engine,0,rust-binary,<dw_core::flow::Model>::prepare,1
+engine,1,rust-binary,<rayon_core::registry::WorkerThread>::wait_until_cold,1
+engine,0,rust-binary,core::ptr::drop_glue::<dw_core::flow::State>,1

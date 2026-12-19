@@ -1,0 +1,12 @@
+{
+  "exit_code": 0,
+  "vcpu": 3,
+  "ticks_per_s": 100,
+  "max_threads_verified": 1,
+  "model": "AMD EPYC 9V74 80-Core Processor",
+  "revision": "e0e1bd104983b64e9ba52a61ecca1e5c3b9a67c1",
+  "sha256": {
+    "active_heads": "8563f346b3fa0bb13ee0f7ea7d39d4dd54003d8ad1d8441c9b0cb42264907312",
+    "signed_reach_exchange": "065f0b99364ef083dda6bf9bf6fb4328f1dc6e26d79417175badd0c6b9cb141f"
+  }
+}

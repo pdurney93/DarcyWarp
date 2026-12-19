@@ -1,6 +1,10 @@
 # Hāwea from the original heads on Warp CPU
 
-The [latest packed CPU solver](packed_cpu/README.md) completed the full
+The [current Warp and Rust comparison](column_sweeps/README.md) measures
+short vertical sweeps and the effect of CPU contention. Its saved checks
+can be repeated without a new simulation.
+
+The [preceding packed CPU solver](packed_cpu/README.md) completed the full
 run in **527.55 seconds**, 16.9% less time than the 635.08 s result below.
 The [verification script](packed_cpu/run.sh) checks the new measurement
 against these same saved states.

@@ -1,0 +1,161 @@
+{
+  "blas": [
+    {
+      "architecture": "Haswell",
+      "version": "0.3.30",
+      "num_threads": 1
+    },
+    {
+      "architecture": "Haswell",
+      "version": "0.3.30",
+      "num_threads": 1
+    }
+  ],
+  "step": {
+    "newton": "14",
+    "fgmres": "300",
+    "relative_imbalance": "1.434650305258474e-07",
+    "head_residual_m": "1.631207592568576e-08",
+    "sparse_solves": "0"
+  },
+  "heads": "6351982b37cf5a301c9b31013edcc4ad734612ad74cd067ab4091b542adee3b0",
+  "projected_systems": [
+    {
+      "columns": 17,
+      "H": "b21a437293a1e11464d3fe3293dee050153498b207654d4de657f74086aac931",
+      "g": "8746c0640094538922e6615e121ffa0acb1451cfab5f20a4b552a9bdc2e04402",
+      "weights": "39c948ac815fe9813f38a6afa3008304add90c5d45662edb9a396fae3077fcb7",
+      "first_weights": [
+        3029.8972811761887,
+        -55.6169860371331,
+        29.864091486225536,
+        -21.40240157853673,
+        19.293290488045344,
+        -21.12094980441919,
+        14.07027101442278,
+        -9.365588049547688,
+        5.0954787786179425,
+        -3.211486482802862,
+        3.0777077780946005,
+        -3.059793641106351,
+        2.049298677453512,
+        -0.9688474596961503,
+        0.43523841993294793,
+        -0.16667144014559757,
+        0.05421668226347398
+      ]
+    },
+    {
+      "columns": 19,
+      "H": "1d993b4300399a36b790ef7830ea945df8787462af8d392c5e1fa3af9438e9f0",
+      "g": "1174e2df6bd85216992dfa5ef9683fda4718226aeada263b405e6176c700cccd",
+      "weights": "088b530f5257b8b52b2924a598eeba371c08ac2b99146d87ed2a8a1bc125d14b",
+      "first_weights": null
+    },
+    {
+      "columns": 19,
+      "H": "9c096465f2264ee8d7af882700e537235b7924af5e426e57a24daf4219edafb5",
+      "g": "9d07f251425e41b3f71f8e78b70b6d55a680219775470fc0741f17fde1bef454",
+      "weights": "13abccc37a84e8e02a8fec5aa275c77ffad58956437bd623979bfdf947cd3546",
+      "first_weights": null
+    },
+    {
+      "columns": 20,
+      "H": "af779a9749933d77853945831469b9834f003d110aaf525dd7fc01bbc22a7985",
+      "g": "36c74ef27e193fa3e7ba1d8d2971eadec00d68a60e6f95e42c9c2c0a5185895d",
+      "weights": "140f01c176f9fb4f8a22e658fe138ed2b2e8bb23233f324fbea155e612288243",
+      "first_weights": null
+    },
+    {
+      "columns": 21,
+      "H": "9a26e53204f22318672633072f0d86297403820ae66ca0b040849d058b5959f2",
+      "g": "abd02d9389572d9c97b8144a9d416cec592f560cbc7a11df038f67dd855eda6a",
+      "weights": "c0a706e06d4dff0d28d4b0d74b172f1eb42125bc1070132c63ab9c1358b75253",
+      "first_weights": null
+    },
+    {
+      "columns": 24,
+      "H": "06947b4101f9e7517d3e8bb52b0ffad753fccf316c7fcd832e489d3ca47424f6",
+      "g": "07af1b369adb6543cae3b30d268794ed97d74106acf844500d55145d39694a90",
+      "weights": "84be80cbb46ec0c4cf1b57347ccfd9ba6c6cb88ffa424abdfca7d952837d9d1a",
+      "first_weights": null
+    },
+    {
+      "columns": 6,
+      "H": "f2328c516db800acaae2628360f1e6ac0601b5b4a7f271036a7936fdc731bf5a",
+      "g": "89c1f728c6fe33f718b7b0ef41ea1773812cce82bcccfcbe8288597334914d0a",
+      "weights": "f79d02883ed95dfbcfda81703848f9e479c804dfc3fdddfbef29a2bb85ef718c",
+      "first_weights": null
+    },
+    {
+      "columns": 24,
+      "H": "42646abb522cad0798a9dc89b4ac08933b74669675806f771814f344e8dddded",
+      "g": "533696e6af9a2aec4fd57c48e88483e00768cdf26f6527f2254993357f630e04",
+      "weights": "35494f7d98b5cd293e0089eeb141e5cfcb28d1882792cdecc6dedadd79e048f0",
+      "first_weights": null
+    },
+    {
+      "columns": 2,
+      "H": "9c6b95867edca1ce9108561fee02750b120a7e096f8eff960ab04171239f66d9",
+      "g": "afca6a2cac19f24e652851a91ddf693fec162e9caab8e3481af6c44ddbeb8d5e",
+      "weights": "a6d9265c28575c40581195c2bdfcf776d550912ba1ec7501107142055e688c77",
+      "first_weights": null
+    },
+    {
+      "columns": 24,
+      "H": "ec1b838f68a987101072e0fd352559feaa93f2860861831489934455b6081973",
+      "g": "2ac7be77998e851421fb5f7594b8b3ecff2241b08df01540c4e5e8eca002405c",
+      "weights": "63abbf7d2db5dd3eb5cec3a049d77dd8efea94b0f76b653e64e8e98b662343a1",
+      "first_weights": null
+    },
+    {
+      "columns": 1,
+      "H": "cf0b4322e7818b80141804e9df80a2c846f66f18398157345413532928c7157e",
+      "g": "d478e9799bcc24a6082827a4b39398a002f0d17a73a7dddc2248d886a6bbbd04",
+      "weights": "43b8982874c51980e90f538959cff98cf60e079aa122cf8728c69709e87bc049",
+      "first_weights": null
+    },
+    {
+      "columns": 23,
+      "H": "e8c7fca4e940938558252921f12c08ddfe6a020d1b86190f911b7d55a80b9407",
+      "g": "652caa6db56bbfb24a9c89536c8903fa22767e4ba7c97df77452664d7d313e78",
+      "weights": "fe48feec8606bc9723fae485b49f2a81e190bec8f57568446fb29e32ff81af2e",
+      "first_weights": null
+    },
+    {
+      "columns": 21,
+      "H": "35304c503c6ac837d0677708817eefe52bdebe06117e294c7438bfac915ca67e",
+      "g": "9ee3be3f51319d129c9a8623598daeb01bdc81d7fdb43b17900690be4066fdd6",
+      "weights": "48724c0b755ab97426caadb7b9eb65a38d64209f1eaa811f07208e9756ddf137",
+      "first_weights": null
+    },
+    {
+      "columns": 20,
+      "H": "58dffdd6497e87dc3b2b59af92df6a7e846a11b4ebd9fe268066da7a1eb82b5c",
+      "g": "822ab48cf9379abdd409b5fc3a71d097c985b10bbe9dc1ecf7914a7178ff4b04",
+      "weights": "046dbc818905da26cf7f82cd150aabacb1907cb01d3de471dd7e790075dfff38",
+      "first_weights": null
+    },
+    {
+      "columns": 20,
+      "H": "1aa29c48d006bdbb66f220be7b865eb1ab51cf1efc4fef153f3ee07430ca8c54",
+      "g": "e2ae54f6c90b8ad859dfbbd90bfc58cc77eee96944d258a9643c3f088ba69324",
+      "weights": "c1b45d980b0c428596489ce0ae0db6b17a5994681810453c561379100cce7c6f",
+      "first_weights": null
+    },
+    {
+      "columns": 19,
+      "H": "245642a57ef1d2a7e38e171e20ed9505c34373fcdd802b652ab360c177ba0995",
+      "g": "505feafdb50b26a93241c03d2179a3e882eb0195af817d4374ec09d4826f9f68",
+      "weights": "4c080a8e7de37ef2a99909c556f9b7a81d622060b8b6e4160e903abec8dae54a",
+      "first_weights": null
+    },
+    {
+      "columns": 20,
+      "H": "c4f72ebb5fa6d88939b698bc06b13e3308b97cf621bc4e6f843f167286b685e7",
+      "g": "ff1dfb1e041916e2d15905e761c4247e6cc8b9cd10687de8daffadce496a011e",
+      "weights": "06f89e4ba15e1fa7dfaf28610f52ffd8ae209f2ed428e5c07539931fca70c405",
+      "first_weights": null
+    }
+  ]
+}

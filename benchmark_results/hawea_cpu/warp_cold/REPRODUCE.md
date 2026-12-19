@@ -1,6 +1,7 @@
 # Repeating the cold-start Warp tests
 
-[Reproduce the latest packed CPU measurement](packed_cpu/README.md#reproduce).
+[Verify the CPU comparisons on two servers](column_sweeps/README.md#reproduce)
+or [repeat the earlier packed solver measurement](packed_cpu/README.md#reproduce).
 The instructions below cover the four original archived runs.
 
 ## Read the saved results

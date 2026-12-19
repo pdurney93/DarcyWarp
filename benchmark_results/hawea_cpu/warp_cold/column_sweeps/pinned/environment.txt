@@ -1,0 +1,26 @@
+Linux 6.18.64 x86_64 GNU/Linux
+Python 3.12.14
+rustc 1.100.1 (20ddd0171 2026-11-25)
+Architecture:                            x86_64
+CPU(s):                                  5
+On-line CPU(s) list:                     0-4
+Vendor ID:                               AuthenticAMD
+Model name:                              AMD EPYC 9V74 80-Core Processor
+CPU family:                              25
+Model:                                   17
+Thread(s) per core:                      1
+Core(s) per socket:                      5
+Socket(s):                               1
+Stepping:                                1
+Hypervisor vendor:                       KVM
+Virtualization type:                     full
+cpu.max = 400000 100000
+flopy==3.12.0
+matplotlib==3.11.2
+maturin==1.16.0
+numpy==2.3.5
+nvtx==0.2.17
+pandas==2.2.3
+scipy==1.17.0
+warp-lang==1.17.0
+e25c6eb53030e61702d43f1dcf8bb9fb5235ae12f32655ab518b03ac39e57dbe  wheel/darcywarp_rust/darcywarp_rust.cpython-312-x86_64-linux-gnu.so

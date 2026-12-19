@@ -1,0 +1,51 @@
+{
+  "backend": "warp",
+  "model_sha256": "3f0cb887954db9fb0db93f15d4919f05b473d8e4ef0e81123028abd412adba2e",
+  "profiled_periods": 20,
+  "warp_version": "1.17.0",
+  "process_cpu_s": 27.838439515,
+  "wall_s": 27.850214486999903,
+  "samples": 6960,
+  "threads": 1,
+  "exclusive_cpu_s": {
+    "driver": 0.067395254,
+    "input": 0.31010292700000003,
+    "solve": 3.741818518,
+    "load": 1.058068712,
+    "streams": 0.23822458300000002,
+    "hierarchy": 1.619977661,
+    "graph": 15.063589202000001,
+    "physics": 4.368733014,
+    "linear": 0.23430717,
+    "commit": 0.5827776560000001,
+    "certificate": 0.50034197,
+    "budget": 0.053102848
+  },
+  "calls": {
+    "input": 140,
+    "solve": 140,
+    "load": 140,
+    "streams": 674,
+    "hierarchy": 1310,
+    "graph": 920,
+    "physics": 534,
+    "linear": 390,
+    "commit": 390,
+    "certificate": 140,
+    "budget": 140
+  },
+  "initial_head": "model.initial",
+  "steady_excluded": {
+    "period": 0,
+    "step": 0,
+    "newton": 14,
+    "fgmres": 300,
+    "graph_solves": 0
+  },
+  "profiled_steps": 140,
+  "heads_sha256_including_steady": "a635934240132be5e18de4b369529bcff2fcbb0fa630e910df2ef739f95b22c5",
+  "flow_sha256_including_steady": "cf9cc2e36a5be457d8a9f1e9fa279f5a5180e3656f7de164fa78b5f7414ec5ad",
+  "matched_saved_iterations_and_imbalance": 141,
+  "newton": 390,
+  "fgmres": 7490
+}

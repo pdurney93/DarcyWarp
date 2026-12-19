@@ -4,8 +4,12 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 if [[ $# -eq 0 ]]; then
     python "$here/pinned.py"
-    exec python "$here/pinned.py" --pair --results "$here/runner" \
+    python "$here/pinned.py" --pair --results "$here/runner" \
         --build-log "$here/runner/environment.txt"
+    python "$here/pinned.py" --pair --reverse --results "$here/runner-reverse" \
+        --build-log "$here/runner-reverse/environment.txt"
+    exec python "$here/pinned.py" --profiles-only --results "$here/profile-runner" \
+        --build-log "$here/profile-runner/environment.txt"
 fi
 if [[ $# -ne 5 || ( $1 != --measure && $1 != --measure-pair && $1 != --measure-reverse ) ]]; then
     echo 'Usage: bash pinned.sh [--measure|--measure-pair|--measure-reverse INPUTS EXTRACTED_WHEEL NEW_DIRECTORY VCPU]' >&2
