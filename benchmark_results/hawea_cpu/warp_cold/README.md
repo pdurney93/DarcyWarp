@@ -6,7 +6,7 @@ This is **39.0% less time** or **1.64× the throughput**. The independent
 run accepted every step and reproduced the final run's head and stream
 exchange arrays bit for bit.
 
-[Read saved results](REPRODUCE.md) · [Full comparison](results/result.json) · [Archive index](results/states/index.json) · [Per-step differences](results/differences.csv.gz)
+[Warp and Rust CPU profile](cpu_profile/README.md) · [Read saved results](REPRODUCE.md) · [Full comparison](results/result.json) · [Archive index](results/states/index.json) · [Per-step differences](results/differences.csv.gz)
 
 ## Use the results without solving again
 
