@@ -16,6 +16,33 @@ The [solver at 1c1afeb](https://github.com/pdurney93/DarcyWarp/commit/1c1afeb496
 | Earlier Rust kernels with SuperLU | 1,481.83 | — | — |
 | Rust development kernels with iterative solves | 3,893.69 | — | — |
 
+## Native default
+
+Use `create_solver(dim=3, backend="rust", device="cpu", ...)` for the layered
+solver. Its default physical checks run inside Rust. The separate `rust-dev`
+backend supports the Warp driver with Rust kernels. The [Warp CPU comparison](https://github.com/pdurney93/DarcyWarp/tree/dev/benchmark_results/hawea_cpu)
+covers the packed V-cycle on the personal dev branch.
+
+A fresh [one-thread run](default_timing.json) omitted `acceptance_mode` on
+every call. It took 328.75 s elapsed and 292.73 s of process CPU while Warp
+benchmarks and tests were also running. All 1,807 [step diagnostics](default_steps.csv)
+and 518 saved vectors matched the independently checked reference exactly.
+The comparison took another 1.07 s after the timer stopped. The earlier
+265.74 s run explicitly selected native acceptance under a lighter load.
+
+With the extension installed, set `DW` to the root of this checkout and
+`HAWEA` to the [original input and reference folder](https://github.com/Lincoln-Environmental/DarcyWarp/tree/639612f36ab5563115b44ffe8dd2a4f24360a875/benchmark_results/hawea).
+The [runner](run_rust.py) reads `model.dw` and `steady_seed.npz` before solving.
+It reads `results/rust_cpu` after the last solve for the exact replay check.
+Use `--independent` to check groundwater and stream routing during each step
+on platforms with different floating-point behaviour.
+
+```bash
+export PYTHONPATH="$DW" DARCY_FLOAT=float64 DARCYWARP_CPU_BACKEND=rust
+export DARCYWARP_CPU_THREADS=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+python "$DW/benchmark_results/rust_cpu/hawea/run_rust.py" --inputs "$HAWEA" --out dw_output/default
+```
+
 ## Interpreting the timings
 
 The [thread comparison](threads.csv) reports process CPU time divided by elapsed time as mean cores. Hāwea has 32,436 active cells. The parallel nonsymmetric matrix action and blocked reductions start at 65,536 unknowns. Four workers can help with face setup while the main linear solves stay serial. Changing the worker count reproduced all saved head arrays and every step’s numerical diagnostics.
