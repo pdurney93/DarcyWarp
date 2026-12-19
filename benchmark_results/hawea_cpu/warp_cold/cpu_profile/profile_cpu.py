@@ -56,7 +56,11 @@ def configure(stack, profile, engine, params, record):
                 implementation="fast",
             )
         )
-        profile.time_method(stack, wp, "capture_launch", "graph")
+        # Coefficient graphs are setup work. Keep their time separate from
+        # the conditional Krylov restarts on versions supporting both.
+        profile.time_method(stack, fg, "_replay_graph", "graph")
+        if hasattr(packed, "_replay_graph"):
+            profile.time_method(stack, packed, "_replay_graph", "factor_graph")
         profile.time_method(stack, fg.RestartedFGMRES3D, "solve", "linear")
         for name in ("refresh", "refresh_current_operator", "prepare_arnoldi"):
             profile.time_method(stack, packed.PackedHierarchy, name, "hierarchy")

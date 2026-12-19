@@ -1,0 +1,79 @@
+name: Hāwea CPU comparison
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev]
+    paths: ['.github/workflows/hawea-cpu.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    if: github.repository == 'pdurney93/DarcyWarp' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[hawea-cpu]'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      SUITE: benchmark_results/hawea_cpu/warp_cold/column_sweeps
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      WARP_DEVICE: cpu
+      DARCYWARP_TEST_CPU_ONLY: '1'
+      DARCY_FLOAT: float64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /rust/
+            /DARCY_WARP_PACKAGE/
+            /benchmark_results/hawea_cpu/run_warp_v.py
+            /benchmark_results/hawea_cpu/warp_cold/*.py
+            /benchmark_results/hawea_cpu/warp_cold/packed_cpu/verify.py
+            /benchmark_results/hawea_cpu/warp_cold/column_sweeps/
+            /benchmark_results/hawea_cpu/warp_cold/results/*.csv.gz
+            /benchmark_results/hawea_cpu/warp_cold/results/result.json
+            /benchmark_results/rust_cpu/hawea/audit/native.py
+            /benchmark_results/rust_cpu/hawea/defaults/dev_defaults_cold_0/
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build one release for both Rust revisions and fetch the pinned model
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          mkdir model evidence wheel
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/Lincoln-Environmental/DarcyWarp/639612f36ab5563115b44ffe8dd2a4f24360a875/benchmark_results/hawea/model.dw -o model/model.dw
+          echo '3f0cb887954db9fb0db93f15d4919f05b473d8e4ef0e81123028abd412adba2e  model/model.dw' | sha256sum -c
+          python -m pip install 'maturin>=1.8,<2' warp-lang==1.17.0 numpy==2.3.5 scipy==1.17.0 pandas==2.2.3 nvtx matplotlib flopy
+          git -C "$GITHUB_WORKSPACE" diff --exit-code 54d3866 e0e1bd1 -- rust DARCY_WARP_PACKAGE/solvers/rust_cpu.py
+          git -C "$GITHUB_WORKSPACE" diff --exit-code e0e1bd1 HEAD -- rust
+          (cd "$GITHUB_WORKSPACE/rust/dw-python" && maturin build --release --locked --out "$RUNNER_TEMP/wheel")
+          python -m zipfile -e wheel/*.whl wheel
+          (uname -srmo; python -V; rustc -V; lscpu; python -m pip freeze; sha256sum wheel/darcywarp_rust/*.so) > evidence/environment.txt
+      - name: Check runner and execute four complete cold runs in sequence
+        run: |
+          set -euo pipefail
+          here="$GITHUB_WORKSPACE/$SUITE"
+          cd "$RUNNER_TEMP"
+          cpu=$(python -c 'import os; print(max(os.sched_getaffinity(0)))')
+          taskset -c "$cpu" python "$here/probe.py" | tee evidence/before.json
+          export WARP_CACHE_PATH="$RUNNER_TEMP/cache"
+          bash "$here/pinned.sh" --measure-pair model wheel comparison "$cpu"
+          taskset -c "$cpu" python "$here/probe.py" | tee evidence/after.json
+      - name: Preserve timing traces and numerical checks
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hawea-cpu
+          path: |
+            ${{ runner.temp }}/evidence/
+            ${{ runner.temp }}/comparison/pinned/summary.json
+            ${{ runner.temp }}/comparison/pinned/*-*/*.json
+            ${{ runner.temp }}/comparison/pinned/*-*/vcpu.csv
+            ${{ runner.temp }}/comparison/pinned/*-*/*.gz
+          if-no-files-found: warn

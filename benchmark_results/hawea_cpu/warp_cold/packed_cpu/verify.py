@@ -171,7 +171,7 @@ def verify_trajectory(folder, results, rows):
     }
 
 
-def verify(results, folder=None):
+def verify(results, folder=None, *, previous=None):
     run = read(results / "warp.json")
     process = read(results / "after.time.json")
     require(
@@ -182,7 +182,8 @@ def verify(results, folder=None):
         "Wrong workload",
     )
     require(process["exit_code"] == 0 and run["periods"] == 259, "Run failed")
-    baseline = read(archive.RESULTS / "result.json")["runs"]["after"]["solver"]
+    baseline = (read(archive.RESULTS / "result.json")["runs"]["after"]["solver"]
+                if previous is None else read(previous / "warp.json"))
     rows = diagnostics(results)
     stats = verify_trajectory(folder, results, rows)
     stats.update(
@@ -212,7 +213,8 @@ def verify(results, folder=None):
         "Incomplete profile",
     )
     require(profile["matched_saved_iterations_and_imbalance"] == 141, "Profile changed")
-    for name in ("_project_groups", "_sweep_rows", "_row_action"):
+    sweep = "_short_lines" if any(r["symbol"] == "_short_lines" for r in samples) else "_sweep_rows"
+    for name in ("_project_groups", sweep, "_row_action"):
         n = sum(int(r["samples"]) for r in samples if r["symbol"] == name)
         require(n > 0, ("Missing hot kernel", name))
         stats[name + "_estimated_cpu_s"] = (
