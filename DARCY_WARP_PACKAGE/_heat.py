@@ -320,6 +320,7 @@ class HeatSolver:
         start_time_s=0.0,
         advection="upwind",
         linear_solver="auto",
+        linear_preconditioner="auto",
         use_graph=True,
         maximum_nonlinear_iterations=30,
         restart=24,
@@ -331,6 +332,11 @@ class HeatSolver:
             raise ValueError("advection must be 'upwind', 'tvd' or 'mf6_tvd'")
         self.grid = grid
         self.device = wp.get_device(device)
+        from ._transport_core.transport.packed_cpu import enabled
+
+        self.linear_preconditioner = linear_preconditioner
+        self.packed_enabled = enabled(linear_preconditioner, self.device)
+        self._packed = None
         if linear_solver == "auto":
             linear_solver = "resident" if self.device.is_cuda else "reference"
         if linear_solver not in ("resident", "reference"):
@@ -540,6 +546,9 @@ class HeatSolver:
         )
 
     def _precondition(self, source, destination):
+        if self._packed is not None:
+            self._packed.apply(source, destination)
+            return
         _launch_kernel(
             _jacobi,
             self.grid.size,
@@ -746,6 +755,15 @@ class HeatSolver:
             raise ValueError(
                 "Invalid coefficients or missing inflow / injection temperature"
             )
+        if self.packed_enabled:
+            from ._transport_core.transport.packed_cpu import bind, from_faces
+
+            cycle = from_faces(
+                self._diagonal, self.grid.shape, eq.left, eq.right, eq.pointers,
+                eq.indices, eq.coefficients, eq.flow, capacity=float(eq.cw),
+                fixed=np.asarray(eq.active) == 0, previous=self._packed,
+            )
+            bind(self, self._solver, cycle)
         if self._tvd is not None:
             delta, iterations, residual, updates = self._tvd.solve(self)
         else:

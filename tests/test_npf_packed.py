@@ -180,12 +180,13 @@ def _check_history_refresh_and_rebinding():
         model.update_K_fields(kx_field=case.kx*1.2, ky_field=case.ky, kz_field=case.kz*.9)
         new, info = model.solve(**opts)
         assert info["multigrid"]["hierarchy_reused"] and info["converged"]
-        dense, check = model.solve(npf_preconditioner="kcycle", acceptance_mode="independent")
+        dense, check = model.solve(npf_preconditioner="kcycle", npf_layout="dense",
+                                   acceptance_mode="independent")
         assert check["converged"] and check["npf_layout"] == "dense"
         np.testing.assert_allclose(new, dense, atol=1.e-7, rtol=0.)
     with make_gpu_model(case=case, device="cpu") as model:
         baseline, history = model.solve_transient_npf(dt=[.2, 2., .5], head_prev=steady,
-            ss=.001, sy=0., source_factors=[.5, 2., 1.], acceptance_mode="independent")
+            ss=.001, sy=0., source_factors=[.5, 2., 1.], acceptance_mode="independent", npf_layout="dense")
         assert history["converged"]
         np.testing.assert_allclose(h, baseline, atol=1.e-7, rtol=0.)
 
@@ -301,3 +302,33 @@ def _check_transient_mf6_mixed(pinned_mf6, tmp_path):
         error = np.max(np.abs(h[:, mask]-arrays["heads"][:, mask]))
         print("Transient MF6 maximum head error", error)
         assert error < 1.e-7
+
+
+@pytest.mark.parametrize("nz", [1, 3])
+def test_default_cpu_layout_and_explicit_direct_solver(nz):
+    from working_tests.validate_npf662_confined import make_gpu_model
+
+    case = _case("x", nz=nz)
+    with make_gpu_model(case=case, device="cpu") as model:
+        head, info = model.solve(acceptance_mode="independent")
+        assert info["converged"] and info["independent_acceptance"]["independent_accepted"]
+        assert info["npf_layout"] == "packed" and info["multigrid"]["cycle_kind"] == "v"
+        reference, dense = model.solve(npf_layout="dense", acceptance_mode="independent")
+        assert dense["converged"] and dense["npf_layout"] == "dense"
+        np.testing.assert_allclose(head, reference, atol=1.e-7, rtol=0.)
+
+
+def test_cpu_import_explicit_auto_matches_default():
+    from DARCY_WARP_PACKAGE.mf6_import import _import_solver_options
+
+    grid = SimpleNamespace(
+        shape=(1, 9, 17), active=np.ones((1, 9, 17), bool),
+        cell_type=np.zeros((1, 9, 17), np.int32), periods=((False, 1.),),
+        packages=(), pass_through=None,
+    )
+    for kwargs in ({}, {"npf_layout": "auto"}):
+        _, options = _import_solver_options(
+            model=grid, device="cpu", precision="float64", solver_options=kwargs,
+        )
+        assert options["npf_layout"] == "auto"
+        assert options.get("npf_kcycle_controls") is None

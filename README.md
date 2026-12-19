@@ -88,9 +88,9 @@ covers solver selection and reproduction. The
 [initial GPU release notes](docs/3D_GPU_RELEASE_NOTES.md) preserve
 the historical qualification and its original runtime comparisons.
 
-The [packed NPF guide](NPF_PACKED.md) covers opt-in free-cell solves,
-CPU measurements, adjoint replay and CUDA validation scope. The default
-solver selection is unchanged.
+The [packed NPF guide](NPF_PACKED.md) covers automatic CPU selection,
+free-cell solves, adjoint replay and CUDA validation scope. See the
+[CPU transport guide](docs/CPU_TRANSPORT.md) for solute, heat and timing data.
 
 The [NPF transient GPU guide](docs/NPF662_GPU_NATIVE.rst) describes the opt-in
 device acceptance and persistent hierarchy implementation, including

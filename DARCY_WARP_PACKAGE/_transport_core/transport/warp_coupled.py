@@ -405,6 +405,9 @@ class WarpCoupledBackend:
         _replay_graph(graph)
 
     def _apply_preconditioner(self, values: Any, output: Any) -> None:
+        if self._packed is not None:
+            self._packed.apply(values, output)
+            return
         _launch_kernel(
             _diagonal_precondition,
             dim=self.size,
@@ -514,7 +517,10 @@ class WarpCoupledBackend:
         :param step: Prepared integrated local-and-exchange CSR operator.
         :param linear_options: Relative/absolute tolerances, iteration limit and restart.
         """
+        from .packed_cpu import coupled
+
         self._prepare(step)
+        self._packed = coupled(self, step)
         restart = int(linear_options["restart"])
         if self._krylov is None or self._krylov.restart != restart:
             self._operator_graphs.clear()

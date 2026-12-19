@@ -232,6 +232,9 @@ class NumpyCoupledBackend:
         rhs = self.mass + step.source_mass - step.divergence(step.face_offset)
         rhs[~step.active | step.reservoir] = 0.0
         operator = _CoupledOperator(step, self.policy)
+        from .packed_cpu import coupled
+
+        self._packed = operator.packed_cycle = coupled(self, step)
         result = GMRESSolver(**linear_options).solve(operator, rhs, self.state.copy())
         auxiliary = result.solution
         self.flux = (
@@ -307,6 +310,8 @@ class CoupledTransportSolver:
     :param linear_relative_tolerance: Initial-residual relative solve tolerance.
     :param linear_absolute_tolerance: Absolute integrated residual tolerance.
     :param linear_maximum_iterations: Maximum Krylov iterations per substep.
+    :param linear_preconditioner: "auto" selects a packed V-cycle for implicit
+        CPU steps with intercell transfers. "diagonal" retains Jacobi scaling.
     :param linear_restart: Arnoldi restart dimension.
     :param mass_absolute_tolerance: Absolute solute-budget acceptance tolerance.
     :param mass_relative_tolerance: Relative budget tolerance, precision-aware by default.
@@ -327,6 +332,7 @@ class CoupledTransportSolver:
         linear_relative_tolerance: float = 1.0e-10,
         linear_absolute_tolerance: float = 1.0e-12,
         linear_maximum_iterations: int = 300,
+        linear_preconditioner: str = "auto",
         linear_restart: int = 30,
         mass_absolute_tolerance: float = 1.0e-12,
         mass_relative_tolerance: float | None = None,
@@ -382,6 +388,10 @@ class CoupledTransportSolver:
             [grid.active.reshape(-1) for grid in self.grids.values()]
         )
         self.threads = transport_threads(backend, threads)
+        from .packed_cpu import enabled
+
+        self.linear_preconditioner = linear_preconditioner
+        self.packed_enabled = enabled(linear_preconditioner, device)
         self.backend_name = backend
         self.device = device
         self.use_cuda_graphs = bool(use_cuda_graphs)
@@ -476,6 +486,7 @@ class CoupledTransportSolver:
                 self.size, self.active, self.policy, self.device, self.use_cuda_graphs
             )
         backend.reset(concentration, water, mass)
+        backend.packed_enabled = self.packed_enabled
         self.backend = backend
         self._water = water.copy()
         self._initial_mass = float(np.sum(mass))

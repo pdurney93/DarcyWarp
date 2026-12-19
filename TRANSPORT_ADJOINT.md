@@ -55,8 +55,10 @@ the selected monotonised central slope, the nonnegative trace bound,
 outgoing-mass donor factors and the final inventory blend. Warp transposes
 linear direction kernels. The implementation uses no coloured probing.
 Backward Euler solves A dc = db - (dA)c at the converged auxiliary state.
-The reverse solution uses the transposes of the native face flux and
-transient action kernels and the same diagonal preconditioner. Both use
+The reverse solve uses transposes of the native face flux and transient
+action kernels. The CPU tangent uses a frozen copy of the packed levels.
+The adjoint transposes each level, including the donor links. Both directions
+retain diagonal scaling when it was selected for the forward solve. Both use
 the production restarted FGMRES. Inspect `step.metrics` and, for implicit
 products, `step.implicit.info` for iteration counts and true residuals.
 Failure to converge raises an exception.

@@ -266,6 +266,8 @@ class ImplicitTVD:
             # Two upwind Jacobi sweeps pass information across one face
             # without a reduction.
             heat._precondition(x, result)
+            if heat._packed is not None:
+                return
             heat._apply(result, self.action)
             _launch_kernel(
                 _correct,

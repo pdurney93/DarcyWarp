@@ -1697,16 +1697,15 @@ def _import_solver_options(*, model, device, precision, solver_options):
     if "final_budget_relative_tol" in overrides and "npf_final_relative_tolerance" not in overrides:
         options.pop("npf_final_relative_tolerance", None)
     options.update(overrides)
-    # Leave the layout decision to the measured CPU policy for simple
-    # layered models. Saved GPU and mixed precision profiles retain
+    # Leave the layout decision to the CPU memory and topology checks.
+    # Saved GPU and mixed precision profiles retain
     # their line controls, as do explicitly requested dense solves.
     cpu_auto = (str(device) == "cpu" and precision == "float64"
-                and model.shape[0] > 1
-                and np.count_nonzero(model.active) >= 4096
                 and not np.any(model.pass_through)
                 and not kinds.intersection({"drn", "riv", "sfr", "evt", "evta"})
                 and not override_cycle
-                and not overrides.keys() & {"npf_layout", "npf_kcycle_controls", "npf_krylov_method"}
+                and overrides.get("npf_layout") in (None, "auto")
+                and not overrides.keys() & {"npf_kcycle_controls", "npf_krylov_method"}
                 and options.get("npf_preconditioner") in (None, "kcycle"))
     if cpu_auto:
         options["npf_layout"] = "auto"

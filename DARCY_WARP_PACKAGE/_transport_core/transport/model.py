@@ -215,8 +215,11 @@ class TransportProblem:
         theta = self.water_volume / grid.cell_volumes.reshape(-1)
         self.volumetric_water_content = theta.reshape(self.shape)
         conductivity = theta[:, None, None] * self.dispersion.reshape(self.size, 3, 3)
-        self._prepare_dispersion(conductivity, dispersion_data)
-        self._prepare_diagonal_and_rate()
+        normal = self._prepare_dispersion(conductivity, dispersion_data)
+        if normal is None:
+            self._prepare_diagonal_and_rate()
+        else:
+            self._normal_rates(normal)
 
     def _prepare_faces(self) -> None:
         grid = self.grid
@@ -445,13 +448,84 @@ class TransportProblem:
                 gradients[self._side_face_indices[side], physical_axis] = derivative
         return gradients
 
+    def _normal_faces(self, conductivity: np.ndarray) -> np.ndarray:
+        """Two-point fluxes in face order on an orthogonal grid."""
+        normal = np.zeros(self.n_faces, dtype=np.float64)
+        offset = np.zeros_like(normal)
+        internal = (self.left >= 0) & (self.right >= 0)
+        if np.any(conductivity):
+            face = np.flatnonzero(internal & self._open_face)
+            left, right, axis = self.left[face], self.right[face], self.axis[face]
+            kl, kr = conductivity[left, axis, axis], conductivity[right, axis, axis]
+            live = (kl > 0.) & (kr > 0.)
+            dl = 0.5 * self.cell_widths[left[live], axis[live]]
+            dr = 0.5 * self.cell_widths[right[live], axis[live]]
+            normal[face[live]] = self.face_area[face[live]] / (dl / kl[live] + dr / kr[live])
+
+            face = np.flatnonzero(~internal & self._open_face & np.isfinite(self._dispersive_boundary))
+            cell = np.maximum(self.left[face], self.right[face])
+            axis = self.axis[face]
+            normal[face] = (
+                self.face_area[face] * conductivity[cell, axis, axis]
+                / (0.5 * self.cell_widths[cell, axis])
+            )
+            sign = np.where(self.left[face] >= 0, 1., -1.)
+            offset[face] = -sign * normal[face] * self._dispersive_boundary[face]
+
+        if not np.isfinite(normal).all() or not np.isfinite(offset).all():
+            raise ValueError("Dispersion coefficients overflow at the requested geometry and scale.")
+        # The lower Cartesian cell always comes first in a face row.
+        nonzero = normal != 0.
+        has_left = nonzero & (self.left >= 0)
+        has_right = nonzero & (self.right >= 0)
+        nnz = int(has_left.sum() + has_right.sum())
+        if nnz >= np.iinfo(np.int32).max:
+            raise ValueError("Dispersive stencil exceeds the supported int32 index range.")
+        ptr = np.empty(self.n_faces + 1, dtype=np.int32)
+        ptr[0] = 0
+        np.cumsum(has_left.astype(np.int32) + has_right, out=ptr[1:])
+        indices = np.empty(nnz, dtype=np.int32)
+        data = np.empty(nnz, dtype=np.float64)
+        lo, hi = ptr[:-1][has_left], ptr[1:][has_right] - 1
+        indices[lo], data[lo] = self.left[has_left], normal[has_left]
+        indices[hi], data[hi] = self.right[has_right], -normal[has_right]
+        self.dispersion_indptr, self.dispersion_indices = ptr, indices
+        self.dispersion_data, self.dispersion_offset = data, offset
+        return normal
+
+    def _normal_rates(self, normal: np.ndarray) -> None:
+        """Accumulate the same six oriented contributions as the general CSR path."""
+        outward = np.zeros(self.size, dtype=np.float64)
+        diagonal = np.zeros_like(outward)
+        for side, sign in enumerate(_SIGNS):
+            faces = self.cell_faces[:, side]
+            outward += np.maximum(sign * self.face_flow[faces], 0.)
+            diagonal += normal[faces]
+        # A boundary contributes only to the diagonal. Each interior neighbour
+        # adds its own absolute coefficient to the explicit stability bound.
+        norm = diagonal.copy()
+        for side in range(6):
+            norm += np.where(self.neighbours[:, side] >= 0, normal[self.cell_faces[:, side]], 0.)
+        outward += self.extraction_rate
+        self.linear_diagonal = outward + diagonal
+        self.linear_diagonal[~self.active] = 0.
+        demand = outward + norm
+        wet = self.water_volume > 0.
+        self.explicit_rate = np.zeros_like(demand)
+        np.divide(demand, self.water_volume, where=wet & self.active, out=self.explicit_rate)
+        self.explicit_rate[~wet & self.active & (demand > 0.)] = np.inf
+        if not np.isfinite(self.linear_diagonal).all() or not np.isfinite(self.explicit_rate[wet]).all():
+            raise ValueError("Transport rates overflow at the requested storage and flux scales.")
+
     def _prepare_dispersion(
         self, conductivity: np.ndarray, boundary_data: dict[str, np.ndarray]
-    ) -> None:
+    ) -> np.ndarray | None:
         has_cross = any(
             np.any(conductivity[:, first, second] != 0.0)
             for first, second in ((0, 1), (0, 2), (1, 2))
         )
+        if not has_cross and np.all(conductivity >= 0.) and np.isfinite(conductivity).all():
+            return self._normal_faces(conductivity)
         gradient_indices = gradient_weights = gradient_offsets = None
         if has_cross:
             gradient_indices, gradient_weights, gradient_offsets = (

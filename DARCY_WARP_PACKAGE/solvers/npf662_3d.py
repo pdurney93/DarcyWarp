@@ -205,15 +205,17 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     if npf_layout not in ('dense', 'packed', 'auto'):
         raise ValueError("npf_layout must be dense, packed or auto")
     preconditioner_selected = (npf_preconditioner is not None or npf_kcycle_controls is not None
-                               or (npf_layout == 'packed' and not legacy_overrides))
+                               or (npf_layout == 'packed' and not legacy_overrides)
+                               or (npf_layout == 'auto' and str(model.device) == 'cpu'
+                                   and model.implementation == 'fast' and model.solver == 'kcycle'
+                                   and not legacy_overrides and not iteration_overrides))
     rel_tol = 1e-12 if rel_tol is None else rel_tol
     max_levels = 6 if max_levels is None else max_levels
     min_coarse_n = 2 if min_coarse_n is None else min_coarse_n
     max_outer = 2000 if max_outer is None else max_outer
     krylov_restart = 24 if krylov_restart is None else krylov_restart
-    # The constructor's fast K-cycle selection also governs Newton solves.
-    # Keep preconditioner_selected tied to the explicit argument above so
-    # prescribed sources alone retain the direct confined Cartesian solve.
+    # The historical 'kcycle' option selects multigrid. The packed
+    # implementation applies a V-cycle to the free equations.
     npf_preconditioner = 'kcycle' if npf_preconditioner is None else npf_preconditioner
     if unsupported:raise ValueError(f'Unsupported mf6_6_6_2_npf controls: {sorted(unsupported)}')
     if npf_device_native is None:

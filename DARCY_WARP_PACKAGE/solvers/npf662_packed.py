@@ -450,12 +450,15 @@ def layout_reason(w, layout, preconditioner, controls):
         if controls != NPF662KCycleControls(levels=controls.levels, use_cuda_graph=controls.use_cuda_graph):
             return "explicit line, mixed precision or cycle tuning"
     if layout == "auto":
-        confined_plane = w.confined and w.shape[0] == 1
-        layered = w.shape[0] > 1 and not w.has_vertical_links
-        if not w.cpu or w.has_head_dependent_boundary or not (confined_plane or layered):
-            return "outside measured CPU layouts"
-        if w.free_count < 4096:
-            return "small grid"
+        if not w.cpu:
+            return "automatic packed selection is CPU only"
+        if w.has_vertical_links or w.has_head_dependent_boundary:
+            return "pass-through or nonlinear boundary profile"
+        # Below the coarse cutoff the packed path only smooths. In a
+        # convertible cell cluster a closed face can leave just a weak GHB
+        # anchoring an otherwise free component. Retain the dense solve here.
+        if not w.confined and w.free_count < 128:
+            return "small convertible system without a coarse level"
         # Coarsen all three dimensions as PackedHierarchy does. Estimate a
         # worst case with one parent per free cell and six face slots until
         # the hierarchy reaches a single layer. Each row stores five FP64

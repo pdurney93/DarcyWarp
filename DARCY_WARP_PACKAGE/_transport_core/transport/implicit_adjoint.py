@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Matrix-free backward Euler differential at the converged auxiliary state.
 
-The production operator and diagonal preconditioner are used verbatim. The
+The production operator is unchanged by the choice of preconditioner. The
 transpose applies Warp reverse kernels in reverse order, including the full
 face dispersion stencil. FGMRES convergence is checked in both directions.
 """
@@ -63,6 +63,8 @@ class ImplicitAction:
         self.size = b.size
         self.n_faces = b.n_faces
         self.krylov = b._krylov
+        self._cycle = None if b._packed is None else b._packed.snapshot()
+        self._transpose_cycle = None
         self.options = dict(relative_tolerance=1e-10, absolute_tolerance=1e-12, maximum_iterations=300)
         self.options.update(options)
         self.options.pop("restart", None)
@@ -111,10 +113,15 @@ class ImplicitAction:
                   outputs=[output])
 
     def solve(self, rhs, output, *, transpose):
+        cycle = self._cycle
+        if transpose and cycle is not None:
+            if self._transpose_cycle is None:
+                self._transpose_cycle = cycle.snapshot(transpose=True)
+            cycle = self._transpose_cycle
         result = self.krylov.solve(
             rhs=rhs, initial=self.zero,
             apply_operator=self._transpose if transpose else self._apply,
-            apply_preconditioner=self._precondition, **self.options,
+            apply_preconditioner=self._precondition if cycle is None else cycle.apply, **self.options,
         )
         key = "adjoint" if transpose else "tangent"
         self.info[key] = result
