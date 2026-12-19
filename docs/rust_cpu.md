@@ -12,7 +12,7 @@ cd rust
 cargo build --release --locked
 cargo test --release --locked
 f=../tests/fixtures/unconfined_2d/truth_1000x1000.npz.lzma
-target/release/dw "$f" --threads 4 --check --output heads.npy
+target/release/dw "$f" --check --output heads.npy
 target/release/dw "$f" --threads 4 --hclose 1e-6 --check
 target/release/dw "$f" --threads 4 --cycle v --check
 target/release/dw "$f" --threads 4 --cycle v-input --check
@@ -52,9 +52,9 @@ cell multiplies the current transmissivity. A zero factor disables the
 boundary. `Controls::default()` selects the tuned V-FCG solver, as does
 the CLI. Use `Controls::input_defaults()` for the untuned starting values
 with FCG disabled. Run inside `dw_core::worker_pool(n)?.install(...)`
-to use multiple threads. The CLI defaults to the available CPU count capped
-at four. The separate layered solver and its adjoint already have their
-own multigrid implementation.
+to use multiple threads. The CLI defaults to one worker. Use `--threads N`
+to request a larger pool. The layered solver and its adjoint have their own
+multigrid implementation.
 
 ### Solver profiles
 
@@ -176,17 +176,17 @@ the repository root on Linux with Rust 1.88 or later and Cargo, run
 ```bash
 python -m pip install -e '.[test]'
 python -m pip install --no-deps ./rust/dw-python
-DARCY_FLOAT=float64 DARCYWARP_CPU_BACKEND=rust DARCYWARP_CPU_THREADS=4 python your_model.py
+DARCY_FLOAT=float64 DARCYWARP_CPU_BACKEND=rust python your_model.py
 ```
 
 Pass `device="cpu"` in the model. Restart the Python process after
 rebuilding the extension. Set the environment before importing DarcyWarp.
-Rust models constructed by `create_solver` use up to four available CPU
-workers from 62,500 grid cells upwards with the current extension. Smaller
-models and compiler-only installations use one. An explicit `threads`
-argument takes precedence over an enclosing `rust_cpu` scope, followed
-by `DARCYWARP_CPU_THREADS`. The standalone context manager still defaults
-to one worker. Single-worker kernel compilation requires `rustc` 1.77
+Rust uses one worker at every grid size. An explicit `threads` argument
+takes precedence over an enclosing `rust_cpu` scope, followed by
+`DARCYWARP_CPU_THREADS`. Selecting `backend="rust"` or `backend="rust-dev"`
+in `create_solver` selects CPU if you omit the device. An explicit GPU
+device with either Rust backend raises an error.
+Single-worker kernel compilation requires `rustc` 1.77
 or later. Multiple workers require the current `darcywarp_rust` extension.
 The environment switch routes DarcyWarp's CPU kernel
 submissions through Rust, including submissions by the imported model drivers.
@@ -226,7 +226,7 @@ process-wide pool. Dedicated layered models have their own pools.
 | `create_solver(dim=2, backend="rust", device="cpu", ...)` | Dev 2D API including PCG, K-cycle, V-FCG, Picard, semismooth Newton and FAS |
 | `create_solver(dim=3, backend="rust-dev", device="cpu", ...)` | Dev 3D API including Cartesian and layered flow, package updates, water receipts and full dev stream routing. Supply `nz` and `dz`. For layered NPF pass `implementation="fast", formulation="mf6_6_6_2_npf"`. |
 | `TransportSolver`, `TransientTransportSolver`, `CoupledTransportSolver`, `ParticleTracker`, `ChannelParticleTracker`, `RandomWalkTransportSolver` | Pass `backend="rust", device="cpu"` to use their Rust kernels. The default in these constructors is NumPy. |
-| `create_solver(dim=3, backend="rust", device="cpu", ...)` | Preserves the dedicated multithreaded layered FP64 extension by default. Explicit legacy, classic or Chebyshev selection uses the dev API. |
+| `create_solver(dim=3, backend="rust", device="cpu", ...)` | Uses the dedicated layered FP64 extension by default. Explicit legacy, classic or Chebyshev selection uses the dev API. |
 | `dw-core` in Cargo | Standalone layered FP64, calibration and integrated hydrology APIs described below |
 
 Pass `threads=4` on any of the Rust model or transport constructors above.
@@ -381,8 +381,8 @@ describe the optimized layered implementation.
 ### CPU threads in the dedicated layered solver
 
 Rust layered models follow the same worker selection as the 2D API.
-Set `threads=1` for serial execution or an explicit worker count to
-override it. The model and its replay workspaces share a Rayon pool.
+One worker is the default. Set `threads=4` to request four. The model and
+its replay workspaces share a Rayon pool.
 For ensembles, count the threads used by all concurrent workers against
 the available physical cores or CPU quota.
 
@@ -606,16 +606,47 @@ cells at or below one millionth of thickness above the bottom), `seeded_cells`
 See the [Hāwea comparison](../benchmark_results/rust_cpu/hawea/WARM_START.md)
 for checks against MODFLOW and the original solver.
 
-The [Hāwea audit](../benchmark_results/rust_cpu/hawea/audit/README.md)
-separates solver selection from numerical controls. The historical benchmark
-uses native acceptance with explicit tolerances. For example, its relative
-imbalance limit is `2e-6`, while the public layered solver defaults to
-`1e-10`. The latter rejects this model's steady state. The audit includes
-the measured roundoff contribution from the high-conductance GHB cells.
+### Layered solver defaults
+
+The standalone Rust solver resolves `npf_profile="auto"` before Newton
+starts. It selects `prescribed_stage` for multilayer models with a free
+convertible cell, exclusively prescribed-stage SIMPLE reaches and a
+general-head boundary where FP64 rounding can dominate the absolute
+flow criterion. Otherwise it selects `strict`. It evaluates these conditions
+on each call, including after forcing updates. No failed solve switches
+profiles. Both profiles use packed storage, native physical checks, an
+absolute flow RMS limit of `1e-12` and at most 80 outer iterations.
+
+| Solve keyword | `strict` | `prescribed_stage` |
+|---|---:|---:|
+| `npf_krylov_method` | `auto` | `fgmres` |
+| `linear_tolerance` | `1e-10` | `1e-5` |
+| `krylov_restart` | 24 | 40 |
+| `max_cycles` | 400 | 1,500 |
+| `npf_final_relative_tolerance` | `1e-10` | `2e-6` |
+| `npf_final_head_tolerance_m` | `1e-8` | `1e-6` |
+
+The rounding test multiplies half the spacing between representable head
+values at each free GHB stage by its conductance. If any product exceeds
+`1e-12 * sqrt(number of free cells)`, a single rounded head could use up
+the grid's absolute RMS allowance. This estimates sensitivity to roundoff.
+It does not establish the accuracy of a new model. The
+[Hāwea audit](../benchmark_results/rust_cpu/hawea/audit/README.md) quantifies
+the effect for that model. Its original strict run failed at steady state.
+
+Use `solver.solve(npf_profile="strict", ...)` to retain the original tolerances
+or pass `npf_profile="prescribed_stage"` to select the measured controls
+explicitly. Individual numerical keywords take priority. The same options
+apply to `solve_transient_npf`. Read `info["threads"]` and
+`info["effective_solver_settings"]` on an accepted step to see the values
+used. Independent checks apply those same limits.
+
 The [dispatch trace](../benchmark_results/rust_cpu/hawea/audit/SOURCE.md)
-explains which calls run the standalone layered solver. The MF6 import
+explains which calls use the standalone layered solver. The MF6 import
 driver constructs a Warp solver even when `DARCYWARP_CPU_BACKEND=rust`
-routes its CPU kernels through Rust.
+routes its CPU kernels through Rust. Use the
+[prepared Hāwea runner](../benchmark_results/rust_cpu/hawea/run_rust.py)
+to run the standalone solver on `model.dw`.
 
 ### Tangent, adjoint and transient history
 

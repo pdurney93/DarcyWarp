@@ -131,16 +131,8 @@ def errors(x):
     }
 
 
-def reference(model, inputs, schedule, out):
-    src = Path("model")
-    log = Path("runs/mf6.log")
-    require("Normal termination of simulation" in log.read_text(), "MF6 termination")
-    require(
-        len(re.findall(r"Solving:\s+Stress period:", log.read_text())) == 1807,
-        "MF6 solve count",
-    )
-    record_text(log, out / "mf6.log.gz")
-    record_text(src / "hawea.bud.csv", out / "mf6.bud.csv.gz")
+def mf6_observations(model, schedule, src):
+    """Read and validate both timed series without loading a pilot head."""
     budget = read_csv(src / "hawea.bud.csv")
     require(len(budget) == 1807 and np.isfinite(budget.values).all(), "MF6 budget")
     pct = (
@@ -173,6 +165,20 @@ def reference(model, inputs, schedule, out):
     heads, gains = np.asarray(heads), np.asarray(gains)
     require(heads.shape == (259, 32436) and np.max(np.abs(heads)) < 1e5, "MF6 heads")
     require(gains.shape == (259, 419) and np.isfinite(gains).all(), "MF6 exchange")
+    return heads, gains, budget, pct, sampled
+
+
+def reference(model, inputs, schedule, out):
+    src = Path("model")
+    log = Path("runs/mf6.log")
+    require("Normal termination of simulation" in log.read_text(), "MF6 termination")
+    require(
+        len(re.findall(r"Solving:\s+Stress period:", log.read_text())) == 1807,
+        "MF6 solve count",
+    )
+    record_text(log, out / "mf6.log.gz")
+    record_text(src / "hawea.bud.csv", out / "mf6.bud.csv.gz")
+    heads, gains, budget, pct, sampled = mf6_observations(model, schedule, src)
     ic = np.array(
         [
             np.fromstring(x, sep=" ")

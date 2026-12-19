@@ -20,7 +20,7 @@ ensemble benchmarks.
 **High priority** · [Compare V-cycle and K-cycle on GPU for high-contrast transmissivity](docs/rust_dev_validation.md#gpu-cycle-comparison)
 
 For steady and transient 2D confined and unconfined flow the [native command](docs/rust_cpu.md#native-2d-solver)
-builds and runs with Cargo alone. The default uses a multithreaded FP64
+builds and runs with Cargo alone. The default uses one CPU worker and an FP64
 V-cycle as a preconditioner for flexible conjugate gradients. See the
 [CPU accuracy and performance checks](benchmark_results/rust_cpu/review/results.md)
 or try the million-cell [MF6 comparison](docs/rust_dev_validation.md#native-2d-results)
@@ -28,23 +28,23 @@ from the repository root.
 
 ```bash
 cargo build --manifest-path rust/Cargo.toml --locked --release
-rust/target/release/dw tests/fixtures/unconfined_2d/truth_1000x1000.npz.lzma --threads 4 --check
+rust/target/release/dw tests/fixtures/unconfined_2d/truth_1000x1000.npz.lzma --check
 ```
 
-For layered CPU groundwater flow, install the extension below and use
-`create_solver(dim=3, device="cpu", backend="rust", ...)`. The dedicated
-solver uses its native physical checks by default, including for transient
-schedules. Select `acceptance_mode="independent"` on a solve for a second
-groundwater check. The [Hāwea audit](benchmark_results/rust_cpu/hawea/audit/README.md)
-compares both Rust branches with MODFLOW and Warp CPU and documents the
-explicit benchmark tolerances, cold starts and import paths.
+For layered CPU groundwater flow, install the extension with
+`python -m pip install ./rust/dw-python` and use
+`create_solver(dim=3, backend="rust", ...)`. Rust selects CPU and one worker
+at every grid size. Native physical checks cover steady and transient solves.
+Use `threads=4` to request a larger pool or `acceptance_mode="independent"`
+on a solve for an additional groundwater check.
+The [Hāwea runner](benchmark_results/rust_cpu/hawea/README.md) starts from
+the model's own heads. Its [numerical profile](docs/rust_cpu.md#layered-solver-defaults)
+uses the settings validated in the [Hāwea audit](benchmark_results/rust_cpu/hawea/audit/README.md).
 
-For the full development workflow, install the current Rayon extension with
-`python -m pip install ./rust/dw-python`. Keep `rustc` on `PATH` and set
-`DARCYWARP_CPU_BACKEND=rust DARCYWARP_CPU_THREADS=4` before launching the
-model with `device="cpu"`. With the current extension, Rust models
-created through `create_solver` default to up to four available workers
-from 62,500 cells upwards. Set `threads=1` to run a model serially.
+For the full development workflow, keep `rustc` on `PATH` and set
+`DARCYWARP_CPU_BACKEND=rust` before launching the model with `device="cpu"`.
+This enables Rust development kernels. Set `DARCYWARP_CPU_THREADS` to
+request more than one worker when no explicit worker count is given.
 See the CPU comparisons for [steady unconfined flow](benchmark_results/rust_cpu/warp_comparison/README.md)
 and [confined and transient flow](benchmark_results/rust_cpu/storage/README.md).
 

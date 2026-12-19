@@ -1,8 +1,11 @@
 # Hāwea CPU audit
 
+This report records the two commits listed under [Scope and history](#scope-and-history).
+The [subsequent one-worker default](../defaults/README.md) replays the audited cold trajectory without numerical overrides.
+
 The earlier native result is reproducible **with the published controls**. A fresh one-worker run of `feature/rust-cpu` took **248.23 s**. It reproduced all 1,807 numerical step records and all 518 reference head vectors exactly. The integrated `dev` solver took **144.98 s** on the same problem, 41.6% less time. It follows a different transient trajectory. Both runs agreed with MODFLOW on wet/dry status at every saved instant.
 
-**Unmodified solver defaults fail the steady step.** Selecting Rust and choosing numerical tolerances are separate decisions. For production decisions, use the cold-start comparison below and choose an error budget appropriate to the model. No failed run was restarted with easier controls, combined with another trajectory or used as a timing estimate.
+**At the audited commits, unmodified solver defaults fail the steady step.** Selecting Rust and choosing numerical tolerances are separate decisions. For production decisions, use the cold-start comparison below and choose an error budget appropriate to the model. No failed run was restarted with easier controls, combined with another trajectory or used as a timing estimate.
 
 [Code and dispatch](SOURCE.md) · [Reproduction](REPRODUCE.md) · [Full runs](results/complete.csv) · [Attempts in time order](results/sequence.csv) · [Independent comparisons](results/replays.json) · [CI evidence](results/ci.json)
 

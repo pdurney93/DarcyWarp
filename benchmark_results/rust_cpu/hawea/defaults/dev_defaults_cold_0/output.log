@@ -1,0 +1,15 @@
+CUDA driver unavailable (libcuda.so.1): libcuda.so.1: cannot open shared object file: No such file or directory. CPU solvers remain available with device='cpu'.
+cuda_device_found = False
+Loaded 54d38662f780a3d79e7cda6f218faba837f28e83 e25c6eb53030e61702d43f1dcf8bb9fb5235ae12f32655ab518b03ac39e57dbe 1 {'npf_krylov_method': None, 'linear_tolerance': None, 'krylov_restart': None, 'max_cycles': None, 'npf_final_relative_tolerance': None, 'npf_final_head_tolerance_m': None, 'max_outer': 80, 'npf_final_physical_tolerance': 1e-12, 'polish_fraction': 0.9, 'npf_layout': 'packed', 'acceptance_mode': 'native'}
+Period 0 steps 1 elapsed 0.563
+Period 25 steps 176 elapsed 14.154
+Period 50 steps 351 elapsed 27.819
+Period 75 steps 526 elapsed 42.027
+Period 100 steps 701 elapsed 55.073
+Period 125 steps 876 elapsed 67.708
+Period 150 steps 1051 elapsed 80.081
+Period 175 steps 1226 elapsed 95.948
+Period 200 steps 1401 elapsed 109.537
+Period 225 steps 1576 elapsed 123.117
+Period 250 steps 1751 elapsed 136.461
+Period 258 steps 1807 elapsed 140.763

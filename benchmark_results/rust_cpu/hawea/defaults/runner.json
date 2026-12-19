@@ -1,0 +1,25 @@
+{
+  "elapsed_s": 139.67782580800002,
+  "process_cpu_s": 139.26817779700002,
+  "backend": "rust",
+  "threads": 1,
+  "start": "cold",
+  "method": "FGMRES",
+  "linear_tolerance": 1e-05,
+  "controls": {
+    "npf_profile": "prescribed_stage",
+    "npf_krylov_method": "fgmres",
+    "linear_tolerance": 1e-05,
+    "krylov_restart": 40,
+    "max_cycles": 1500,
+    "max_outer": 80,
+    "polish_fraction": 0.9,
+    "npf_final_relative_tolerance": 2e-06,
+    "npf_final_physical_tolerance": 1e-12,
+    "npf_final_head_tolerance_m": 1e-06
+  },
+  "acceptance_mode": "native",
+  "matching_steps": 1807,
+  "matching_head_vectors": 518,
+  "post_run_check_s": 0.23215584299998682
+}

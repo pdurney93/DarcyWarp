@@ -1,10 +1,40 @@
 # Hāwea on the native CPU solver
 
-The [independent audit](audit/README.md) replays both branch tips and the
+The [current default](defaults/README.md) uses the native Rust solver with
+**one CPU worker** and starts from the initial heads in `model.dw`.
+The guarded run completed all 1,807 steps and 419 reaches in **140.76 s**
+with 0.3763 mm RMS and 5.660 mm maximum head difference from MODFLOW 6.6.2.
+All 2,800,308 wet/dry classifications agreed at the 259 MF6 output times.
+
+## Run the current default
+
+With the [extension installed](../../../docs/rust_cpu.md), set `DW` to the
+root of this checkout and `HAWEA` to the directory containing the original
+[model.dw](https://github.com/Lincoln-Environmental/DarcyWarp/tree/639612f36ab5563115b44ffe8dd2a4f24360a875/benchmark_results/hawea).
+Choose a new output directory for every run.
+
+```bash
+PYTHONPATH="$DW" python "$DW/benchmark_results/rust_cpu/hawea/run_rust.py" \
+    --inputs "$HAWEA" --out dw_output/default
+```
+
+The [runner](run_rust.py) passes `backend="rust"` and the physical inputs.
+The solver chooses the [prescribed-stage controls](../../../docs/rust_cpu.md#layered-solver-defaults)
+before solving. After timing, the runner compares all step diagnostics
+and the digest of 518 saved heads to the independently checked cold run.
+Use `--independent` to check groundwater and reroute all reaches at every
+step. Use `--reference DIR` to compare with your own independent run if
+floating-point results differ across machines. `--threads 4` explicitly
+requests four workers. `--seeded` reads `steady_seed.npz` and compares with
+the earlier seeded trajectory.
+
+## Earlier benchmarks
+
+The [independent audit](audit/README.md) replayed both branch tips and the
 original MF6 model sequentially. The historical 249.58 s run used native
-acceptance **with explicit Hāwea settings**. Its relative imbalance limit
-was `2e-6`. The public layered solver uses `1e-10` and rejects the steady
-step on this model, even with the pilot head. See the
+acceptance with explicit Hāwea settings. Its relative imbalance limit
+was `2e-6`. The previous default of `1e-10` rejected the steady step on
+this model, even with the pilot head. See the
 [entry-point trace](audit/SOURCE.md) and [run instructions](audit/REPRODUCE.md).
 
 [Transient warm starts on dev](WARM_START.md) reduced Newton iterations from
@@ -58,22 +88,7 @@ and 518 saved vectors matched the independently checked reference exactly.
 The comparison took another 1.07 s after the timer stopped. The earlier
 265.74 s run explicitly selected native acceptance under a lighter load.
 
-With the extension installed, set `DW` to the root of this checkout and
-`HAWEA` to the [original input and reference folder](https://github.com/Lincoln-Environmental/DarcyWarp/tree/639612f36ab5563115b44ffe8dd2a4f24360a875/benchmark_results/hawea).
-The [runner](run_rust.py) reads `model.dw` and `steady_seed.npz` before solving.
-The current default compares all numerical step diagnostics and a digest of
-the saved heads against the independently checked [warm start run](warm_start/)
-after timing. Use `--independent` to check groundwater and routing at every
-step, then `--reference DIR` to check a native run against those local
-results on machines with different floating-point behaviour.
-
-```bash
-export PYTHONPATH="$DW" DARCY_FLOAT=float64 DARCYWARP_CPU_BACKEND=rust
-export DARCYWARP_CPU_THREADS=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
-python "$DW/benchmark_results/rust_cpu/hawea/run_rust.py" --inputs "$HAWEA" --out dw_output/default
-```
-
-## Interpreting the timings
+## Interpreting the earlier timings
 
 The [thread comparison](threads.csv) reports process CPU time divided by elapsed time as mean cores. Hāwea has 32,436 active cells. The parallel nonsymmetric matrix action and blocked reductions start at 65,536 unknowns. Four workers can help with face setup while the main linear solves stay serial. Changing the worker count reproduced all saved head arrays and every step’s numerical diagnostics.
 
@@ -95,8 +110,8 @@ The separate [Rust development run](https://github.com/Lincoln-Environmental/Dar
 
 Use the [reproduction instructions](WARM_START.md#reproduce-the-comparison)
 to run both the historical solver and the current version. Give each run a
-fresh output directory. The MF6 steady solution supplies the initial Newton
-guess. Storage evolves from the previous DarcyWarp solution in each continuous
+fresh output directory. In that historical comparison the pilot head
+supplies the initial Newton guess. Storage evolves from the previous DarcyWarp solution in each continuous
 run. The saved transient heads are used for verification after the solve.
 
 The input data are from Otago Regional Council's Hāwea model. This comparison uses the DarcyWarp and MODFLOW 6 conversions and reports new simulated results under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). See the [source and conversion notes](https://github.com/Lincoln-Environmental/DarcyWarp/blob/hawea-mf6-adjoint/benchmark_results/hawea/README.md) and [original licence](https://github.com/Lincoln-Environmental/DarcyWarp/blob/hawea-mf6-adjoint/benchmark_results/hawea/ORC-LICENSE.txt).
