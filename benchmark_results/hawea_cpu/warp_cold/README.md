@@ -1,5 +1,12 @@
 # Hāwea from the original heads on Warp CPU
 
+The [latest packed CPU solver](packed_cpu/README.md) completed the full
+run in **527.55 seconds**, 16.9% less time than the 635.08 s result below.
+The [verification script](packed_cpu/run.sh) checks the new measurement
+against these same saved states.
+
+## Earlier cold CPU measurements
+
 Warp CPU took **635.08 seconds** for all 1,807 steps and all 419 stream
 reaches. The previous code took **1,041.06 seconds** on the same workload.
 This is **39.0% less time** or **1.64× the throughput**. The independent

@@ -1,0 +1,29 @@
+{
+  "sha256": {
+    "active_heads": "8563f346b3fa0bb13ee0f7ea7d39d4dd54003d8ad1d8441c9b0cb42264907312",
+    "signed_reach_exchange": "065f0b99364ef083dda6bf9bf6fb4328f1dc6e26d79417175badd0c6b9cb141f"
+  },
+  "steps": 1807,
+  "heads": 58611852,
+  "exchanges": 757133,
+  "snapshots": 518,
+  "mf6_heads": 8400924,
+  "head_rms_mm": 0.37637390040100055,
+  "head_max_mm": 5.660317679996751,
+  "wet_dry_disagreements": 0,
+  "reach_rms_m3_d": 0.006813833605845066,
+  "reach_max_m3_d": 0.16165407916491858,
+  "newton": 5040,
+  "fgmres": 94740,
+  "graph_solves": 5026,
+  "linear_misses": 0,
+  "sparse_solves": 0,
+  "max_relative_imbalance": 1.9994238351734084e-06,
+  "max_head_residual_m": 9.949333492903743e-07,
+  "elapsed_s": 527.5477540499996,
+  "baseline_s": 635.0837613639997,
+  "time_reduction": 0.16932570765632526,
+  "_project_groups_estimated_cpu_s": 5.128849697938127,
+  "_sweep_rows_estimated_cpu_s": 6.826426710635957,
+  "_row_action_estimated_cpu_s": 3.0861388245026755
+}

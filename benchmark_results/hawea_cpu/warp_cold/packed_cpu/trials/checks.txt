@@ -1,0 +1,16 @@
+$ python -m pytest -q tests/test_npf_packed_cpu.py tests/test_npf_packed.py tests/test_npf662_adjoint.py tests/test_sfr_history.py tests/test_npf_audit_reuse.py rust/tests/test_cpu_defaults.py --maxfail=2
+51 passed, 4 skipped, 1 warning, 85 subtests passed in 34.84s
+
+$ DARCYWARP_CPU_BACKEND=rust DARCYWARP_CPU_THREADS=4 python -m pytest -q tests/test_npf_packed.py -k 'cached_jacobian or vertical_blocks or restart_optimism or mixed_boundaries' --maxfail=1
+9 passed, 1 skipped, 10 deselected, 1 warning in 8.26s
+
+$ DARCY_FLOAT=float32 python rust/check_kernels.py
+Rust type-checked 490 DarcyWarp kernel specializations
+Forward scheduling plans {'serial': 71, 'direct': 261, 'ordered': 158}
+
+$ DARCY_FLOAT=float64 python rust/check_kernels.py
+Rust type-checked 490 DarcyWarp kernel specializations
+Forward scheduling plans {'serial': 71, 'direct': 261, 'ordered': 158}
+
+$ python -m pytest -q tests/test_npf_packed_cpu.py tests/test_npf_packed.py rust/tests/test_cpu_defaults.py
+37 passed, 3 skipped, 1 warning, 16 subtests passed in 19.89s

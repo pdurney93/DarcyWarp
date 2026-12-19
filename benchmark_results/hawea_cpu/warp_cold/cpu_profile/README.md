@@ -1,5 +1,8 @@
 # Why Warp CPU takes longer than native Rust on Hāwea
 
+This is the pre-optimisation profile. The [production qualification](../packed_cpu/README.md)
+records the follow-up changes and the full unseeded result.
+
 **The largest measured difference is inside compiled numerical code.**
 Warp CPU generates C++ and uses LLVM to compile kernels for the host.
 In the first transient profile, 79.1% of Warp's CPU samples landed in
@@ -94,12 +97,12 @@ also differ. The estimates and the phase timers overlap.
   and scalar double arithmetic in the Warp kernel. Both implementations
   perform two passes. A restart block with `k` iterations requires
   `k(k+1)` projections, so longer blocks disproportionately increase work.
-* **Vertical lines.** [Warp](../../../../DARCY_WARP_PACKAGE/solvers/npf662_packed.py#L218)
+* **Vertical lines.** [Warp](https://github.com/pdurney93/DarcyWarp/blob/31c23acc6b5b30880b16eb716a1478cc617660e2/DARCY_WARP_PACKAGE/solvers/npf662_packed.py#L218)
   follows neighbour indices down each line and back up, multiplying the
   backward coefficient during each sweep. [Rust](../../../../rust/dw-core/src/linear.rs#L252)
   traverses preordered rows by colour and reuses the prepared backward
   factor. These are candidates for the next Warp experiment.
-* **Jacobian action.** Warp's [packed action](../../../../DARCY_WARP_PACKAGE/solvers/npf662_packed.py#L62)
+* **Jacobian action.** Warp's [packed action](https://github.com/pdurney93/DarcyWarp/blob/31c23acc6b5b30880b16eb716a1478cc617660e2/DARCY_WARP_PACKAGE/solvers/npf662_packed.py#L62)
   accounted for another 3.59 s. It gathers six neighbours per row.
   [Rust's single-worker path](../../../../rust/dw-core/src/flow.rs#L934)
   traverses a face list. A parallel GPU version needs safe handling of
@@ -156,7 +159,14 @@ and recomputes the comparisons. No solver or compiler is required.
 bash benchmark_results/hawea_cpu/warp_cold/cpu_profile/measure.sh
 ```
 
-For a fresh profile use Linux x86-64 with glibc, GCC, GNU binutils,
+For the historical comparison, use a checkout of
+[31c23ac](https://github.com/pdurney93/DarcyWarp/commit/31c23acc6b5b30880b16eb716a1478cc617660e2).
+Its test setup includes the original scalar CPU solver and the experimental
+replacement. The later implementation already groups vectors, so running
+the substitution on it would not measure the earlier algorithm. Use
+[the new runner](../packed_cpu/README.md#reproduce) for the current solver.
+
+For a fresh historical profile use Linux x86-64 with glibc, GCC, GNU binutils,
 the [pinned dependencies](../../../rust_cpu/hawea/audit/REPRODUCE.md)
 and an unstripped release build. Set `INPUTS` to the directory containing
 the original [model.dw](https://github.com/Lincoln-Environmental/DarcyWarp/tree/639612f36ab5563115b44ffe8dd2a4f24360a875/benchmark_results/hawea).

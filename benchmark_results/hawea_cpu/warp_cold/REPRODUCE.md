@@ -1,5 +1,8 @@
 # Repeating the cold-start Warp tests
 
+[Reproduce the latest packed CPU measurement](packed_cpu/README.md#reproduce).
+The instructions below cover the four original archived runs.
+
 ## Read the saved results
 
 Run `bash benchmark_results/hawea_cpu/warp_cold/run.sh` without arguments

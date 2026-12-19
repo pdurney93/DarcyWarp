@@ -1,0 +1,17 @@
+{
+  "steps_including_steady": 141,
+  "sha256": "0b86c8399abdb85d7990ac78e7b07adfb6c3134098041a7192f8c22e0cf3f0ab",
+  "max_abs_head_change_mm": 1.4293853378148924,
+  "rms_head_change_mm": 0.0020558557380330068,
+  "max_abs_reach_change_m3_day": 0.004483534338305617,
+  "baseline": {
+    "newton": 404,
+    "fgmres": 7790,
+    "backtracks": 7
+  },
+  "trial": {
+    "newton": 436,
+    "fgmres": 5341,
+    "backtracks": 7
+  }
+}

@@ -1,8 +1,9 @@
 # Hāwea on the packed Warp CPU V-cycle
 
-The [cold-start comparison](warp_cold/README.md) reduced Warp CPU time
-from **1,041.06 to 635.08 seconds** for 1,807 steps starting from the
-initial heads in `model.dw`. [Read the stored results](warp_cold/REPRODUCE.md)
+The [latest Warp CPU solver](warp_cold/packed_cpu/README.md) completed
+all 1,807 steps in **527.55 seconds** from the initial heads in `model.dw`.
+The [previous measurements](warp_cold/README.md) took 1,041.06 and
+635.08 seconds. [Read the stored results](warp_cold/REPRODUCE.md)
 to inspect any step or check the MODFLOW comparison without running the solvers.
 The current runner also accepts `--device cuda:0 --profile packed` for GPU tests.
 
