@@ -7,6 +7,7 @@ needed. Device results are borrowed until the next call to the same product.
 """
 from __future__ import annotations
 
+from DARCY_WARP_PACKAGE._rust.dispatch import cpu_class, launch as _launch_kernel
 import numpy as np
 
 from .implicit_adjoint import ImplicitAction
@@ -227,7 +228,7 @@ class NativeProducts:
             self._assign({key: data}, {key: target})
             self._assign({key: scale}, {key: weights[key]})
             seeds[key] = wp.empty_like(data)
-            wp.launch(_residual, dim=self.n, device=self.device,
+            _launch_kernel(_residual, dim=self.n, device=self.device,
                       inputs=[self.values[key], data, scale], outputs=[seeds[key], squares])
         objective = 0.5 * float(wp.utils.array_sum(squares))
         if not np.isfinite(objective):
@@ -252,8 +253,8 @@ class TransportStep(NativeProducts):
     @classmethod
     def from_interval(cls, solver, interval):
         """Prepare a single accepted step, rejecting any required subdivision."""
-        if solver.backend_name != "warp" or solver.backend is None:
-            raise NotImplementedError("TransportStep requires the native Warp backend")
+        if solver.backend_name not in ("warp", "rust") or solver.backend is None:
+            raise NotImplementedError("TransportStep requires the Warp or Rust kernel backend")
         prepared = solver._prepare_interval(interval)
         if prepared.start_time != solver.current_time:
             raise ValueError("Interval must start at the accepted solver time")
@@ -276,7 +277,8 @@ class TransportStep(NativeProducts):
         cfl_retry = method == "ssprk2" and dt * rate > solver.cfl * (1.0 + 8.0 * np.finfo(float).eps)
         if dt > solver.maximum_time_step or cfl_retry:
             raise _SubstepsRequired("Requires one accepted step without subdivision")
-        result = cls(solver.backend, dt, method=method, advection="upwind" if event else solver.advection,
+        step = cpu_class(cls, solver.threads) if solver.backend_name == "rust" else cls
+        result = step(solver.backend, dt, method=method, advection="upwind" if event else solver.advection,
                      **solver.linear_options)
         reason = solver._trial_reason(result.metrics, water)
         if reason:
@@ -286,7 +288,7 @@ class TransportStep(NativeProducts):
     def __init__(self, backend, dt, *, advection, method="ssprk2", **options):
         if not wp.config.enable_backward:
             raise RuntimeError("Native Warp reverse kernels must be enabled")
-        if type(backend) is not self.backend_type:
+        if type(backend) is not self.backend_type and type(backend) is not cpu_class(self.backend_type, getattr(backend, "threads", None)):
             raise TypeError("Choose the differential for this specific native transport backend")
         if backend.dtype != np.dtype(np.float64):
             raise NotImplementedError("Requires FP64 concentration")
@@ -360,17 +362,17 @@ class TransportStep(NativeProducts):
         ptr, indices = wp.clone(arrays["indptr"]), wp.clone(arrays["indices"])
         slopes = wp.empty_like(b.slopes) if self.muscl else b.slopes
         if self.muscl:
-            wp.launch(_slopes, dim=(self.n, 3), device=self.device,
+            _launch_kernel(_slopes, dim=(self.n, 3), device=self.device,
                       inputs=[c, b.active, b.neighbours, b.centres, b.widths, slopes])
         flux = wp.empty_like(b.flux)
         args = [c, slopes, b.widths, b.left, b.right, b.axes, q, inflow, ptr, indices, coeff]
-        wp.launch(_face_flux, dim=b.n_faces, device=self.device,
+        _launch_kernel(_face_flux, dim=b.n_faces, device=self.device,
                   inputs=args + [arrays["offset"], self.muscl, 1, flux])
         df = self._op(_flux, b.n_faces, args + [b.neighbours, b.centres, self.muscl],
                       [dc, dq, din, dk, doffset])
         factors = wp.empty_like(b.factors)
         args = [c, mass, b.active, b.cell_faces, s, e, flux]
-        wp.launch(_mass_donor_factors, dim=self.n, device=self.device,
+        _launch_kernel(_mass_donor_factors, dim=self.n, device=self.device,
                   inputs=args + [b.timestep, wp.float64(b.safety), factors])
         dr = self._op(_factors, self.n, args + [self.dt, wp.float64(b.safety)],
                       [dc, dm, ds, de, df])
@@ -394,7 +396,7 @@ class TransportStep(NativeProducts):
                     options = dict(adjoint=True,
                                    adj_inputs=[None] * len(fixed) + [v.grad for v in inputs],
                                    adj_outputs=[v.grad for v in outputs])
-                self._commands[key] = wp.launch(
+                self._commands[key] = _launch_kernel(
                     kernel, dim=n, device=self.device, inputs=fixed + inputs, outputs=outputs,
                     record_cmd=True, **options,
                 )
@@ -429,7 +431,8 @@ def _advective_interval(solver, interval, checkpoint_budget):
     try:
         return TransportStep.from_interval(solver, interval)
     except _SubstepsRequired:
-        return _AdvectiveSubcycles(solver, interval, checkpoint_budget)
+        cycles = cpu_class(_AdvectiveSubcycles, solver.threads) if solver.backend_name == "rust" else _AdvectiveSubcycles
+        return cycles(solver, interval, checkpoint_budget)
 
 
 @wp.kernel(enable_backward=False)
@@ -442,7 +445,7 @@ def _interpolate(
 
 
 def _accumulate(dest, wa, a, wb, b):
-    wp.launch(_interpolate, dim=dest.size, inputs=[a, b, wa, wb, dest], device=dest.device)
+    _launch_kernel(_interpolate, dim=dest.size, inputs=[a, b, wa, wb, dest], device=dest.device)
 
 
 def _split(length, slots):

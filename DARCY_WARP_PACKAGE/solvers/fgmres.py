@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -101,7 +102,7 @@ class RestartedFGMRES2D:
 
     def _dot(self, x: Any, y: Any) -> float:
         self._zero_scalar()
-        wp.launch(
+        _launch_kernel(
             kernel=_k.masked_dot_kernel,
             dim=self.dim,
             inputs=[x, y, self.active, self.prescribed, self.ws.scalar, self.nx, self.ny],
@@ -114,7 +115,7 @@ class RestartedFGMRES2D:
         return float(np.sqrt(max(self._dot(x, x), 0.0)))
 
     def _copy_scaled(self, src: Any, dst: Any, scale: float) -> None:
-        wp.launch(
+        _launch_kernel(
             kernel=_k.masked_copy_kernel,
             dim=self.dim,
             inputs=[src, self.active, self.prescribed, dst, float(scale), self.nx, self.ny],
@@ -122,7 +123,7 @@ class RestartedFGMRES2D:
         )
 
     def _axpy(self, y: Any, x: Any, alpha: float) -> None:
-        wp.launch(
+        _launch_kernel(
             kernel=_k.masked_axpy_kernel,
             dim=self.dim,
             inputs=[y, x, self.active, self.prescribed, float(alpha), self.nx, self.ny],

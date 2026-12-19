@@ -1,5 +1,6 @@
 """Heat conduction on the native transport face geometry."""
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 import numpy as np
 import warp as wp
 
@@ -89,7 +90,7 @@ class Conduction:
     def prepare(self, eq, fixed, theta, porosity, dry, slope, flags):
         eq.pointers, eq.indices = self.pointers, self.indices
         eq.coefficients, eq.offsets = self.coefficients, self.offsets
-        wp.launch(
+        _launch_kernel(
             _bulk,
             self.k.size,
             inputs=[
@@ -105,7 +106,7 @@ class Conduction:
             ],
             device=self.device,
         )
-        wp.launch(
+        _launch_kernel(
             _harmonic,
             self.model.n_faces,
             inputs=[

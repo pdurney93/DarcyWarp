@@ -5,6 +5,7 @@ The workspace is borrowed until the next forward solve. Nothing here changes
 the equation, nonlinear acceptance test or corrected Newton iterates.
 """
 
+from DARCY_WARP_PACKAGE._rust.dispatch import cpu_class, launch as _launch_kernel
 from dataclasses import dataclass
 
 import numpy as np
@@ -206,15 +207,22 @@ def _prescribe(dst: wp.array(dtype=wp.float64), src: wp.array(dtype=wp.float64),
         dst[i] = wp.float64(0.)
 
 
+# The directional inputs are jointly linear. In reverse mode their storage
+# is reused for the accumulating gradient. A parallel transpose must never
+# read a partially accumulated gradient as a primal direction.
+_faces._linear_directions = ("dk", "dh", "db")
+_balance._linear_directions = ("dq", "source", "dss", "dsy", "previous", "dghb", "dstage")
+
+
 def _apply(kernel, constants, controls, result, reverse):
     # Both kernels are homogeneous linear maps of their last inputs. No
     # in-place writes and no differentiation of the Newton iteration itself.
     inputs = [*constants, *controls, result]
     if reverse:
-        wp.launch(kernel, dim=result.shape[0], device=result.device, inputs=inputs, adjoint=True,
+        _launch_kernel(kernel, dim=result.shape[0], device=result.device, inputs=inputs, adjoint=True,
                   adj_inputs=[*[None]*len(constants), *controls, result])
     else:
-        wp.launch(kernel, dim=result.shape[0], device=result.device, inputs=inputs)
+        _launch_kernel(kernel, dim=result.shape[0], device=result.device, inputs=inputs)
 
 
 @dataclass(frozen=True)
@@ -275,6 +283,12 @@ class NPFLinearization:
     for conductivity and oriented face discharges, ordered x+, y+, z+.
     Source is volumetric injection, including prescribed WEL or cell recharge.
     """
+
+    def __new__(cls, solver=None, **options):
+        # An adjoint can outlive the public solve() call that selected Rust.
+        if cls is NPFLinearization and getattr(solver, "kernel_backend", None) == "rust":
+            cls = cpu_class(cls, solver.threads)
+        return super().__new__(cls)
 
     def __init__(self, solver, *, rtol=1.e-11, max_iterations=500, restart=24):
         if (not 0. < rtol < 1. or any(isinstance(x, (bool, np.bool_)) or
@@ -433,7 +447,7 @@ class NPFLinearization:
         if state.streams is not None:
             from .npf662_sfr_adjoint import StreamActions
             self.streams = StreamActions(self, state.streams, restored=True)
-        wp.launch(hydraulic.physical_faces, dim=w.active_rows.size or w.n, device=w.device,
+        _launch_kernel(hydraulic.physical_faces, dim=w.active_rows.size or w.n, device=w.device,
                   inputs=[state.head, w.bottom, w.types, w.right, w.c0, q, self.c,
                           self.dl, self.dr, w.thickness, 1, w.active_rows])
         self.face_inputs = [w.right, q, w.c0, self.dl, self.dr, w.thickness, self.k,
@@ -458,7 +472,7 @@ class NPFLinearization:
                 field = self.value
             else:
                 scalar = float(weights)
-            wp.launch(_weighted_seed, dim=self.n, device=self.device,
+            _launch_kernel(_weighted_seed, dim=self.n, device=self.device,
                       inputs=[self.rhs, field, scalar, c, self.delta])
             cost = .5*float(wp.utils.array_inner(self.delta, self.delta))
             if not np.isfinite(cost):
@@ -477,10 +491,10 @@ class NPFLinearization:
         if self.reverse:
             if alpha != 1. or beta != 0.:
                 raise ValueError("Expected an unaccumulated FGMRES action")
-            wp.launch(_transpose, dim=self.n, device=self.device,
+            _launch_kernel(_transpose, dim=self.n, device=self.device,
                       inputs=[x, z, w.free, w.left, w.right, self.dl, self.dr, self.diagonal, w.scale])
         else:
-            wp.launch(hydraulic.jacobian_action, dim=self.n, device=self.device,
+            _launch_kernel(hydraulic.jacobian_action, dim=self.n, device=self.device,
                       inputs=[x, y, z, w.free, w.left, w.right, self.dl, self.dr, self.c, w.c0, w.scale,
                               self.mode, self.counter, alpha, beta, self.diagonal,
                               w.active_rows, w.active_rows, False])
@@ -498,15 +512,15 @@ class NPFLinearization:
             if self.stream_vectors is None:
                 self.stream_vectors = wp.zeros_like(w.head), wp.empty_like(w.head)
             x, y = self.stream_vectors
-            wp.launch(scatter_vector, dim=rows.size, device=self.device, inputs=[vector, x, rows])
+            _launch_kernel(scatter_vector, dim=rows.size, device=self.device, inputs=[vector, x, rows])
             self.matvec(x, y, y, 1., 0.)
-            wp.launch(gather_vector, dim=rows.size, device=self.device, inputs=[y, out, rows])
+            _launch_kernel(gather_vector, dim=rows.size, device=self.device, inputs=[y, out, rows])
         elif self.reverse:
-            wp.launch(_compact_transpose, dim=rows.size, device=self.device,
+            _launch_kernel(_compact_transpose, dim=rows.size, device=self.device,
                       inputs=[vector, out, w.free, w.left, w.right, self.dl, self.dr,
                               self.diagonal, w.scale, rows, slots])
         else:
-            wp.launch(hydraulic.jacobian_action, dim=rows.size, device=self.device,
+            _launch_kernel(hydraulic.jacobian_action, dim=rows.size, device=self.device,
                       inputs=[vector, out, out, w.free, w.left, w.right, self.dl, self.dr,
                               self.c, w.c0, w.scale, self.mode, self.counter, 1., 0.,
                               self.diagonal, rows, slots, True])
@@ -517,7 +531,7 @@ class NPFLinearization:
         if self.check_device_input and self.invalid_input.numpy()[0]:
             raise ValueError("Expected finite device directions")
         self.reverse = reverse
-        wp.launch(_mask, dim=self.n, device=self.device, inputs=[self.value, self.rhs, self.free, self.scale])
+        _launch_kernel(_mask, dim=self.n, device=self.device, inputs=[self.value, self.rhs, self.free, self.scale])
         mg = self.w.multigrid
         packed = getattr(mg, 'packed', False)
         self.device_arnoldi = self.w.device_arnoldi
@@ -543,7 +557,7 @@ class NPFLinearization:
                                                 max_iterations=self.max_iterations,
                                                 absolute_tolerance=self.rtol*norm)
         self.diagnostics = dict(self.krylov.last_info, transpose=reverse,
-                                preconditioner="packed_vcycle" if packed else "K-cycle")
+                                preconditioner="packed_vcycle" if packed else f"{mg.controls.cycle_kind.upper()}-cycle")
         if self.streams is not None:
             self.diagnostics["sfr_fixed_dry_history"] = self.streams.fixed_dry
         if not np.isfinite(error) or error > target:
@@ -564,7 +578,7 @@ class NPFLinearization:
             wp.copy(array, values)
             if array.size:
                 self.check_device_input = True
-                wp.launch(_check_direction, dim=array.size, device=self.device,
+                _launch_kernel(_check_direction, dim=array.size, device=self.device,
                           inputs=[array.flatten(), self.invalid_input])
             return
         v = np.asarray(values, float)
@@ -600,14 +614,14 @@ class NPFLinearization:
             self._set(self.fields[key], value, packed=self._packed(key))
         fixed = self.fields["fixed"]
         self.value.zero_()
-        wp.launch(_prescribe, dim=self.n, device=self.device, inputs=[fixed, self.value, self.w.fixed, 1])
+        _launch_kernel(_prescribe, dim=self.n, device=self.device, inputs=[fixed, self.value, self.w.fixed, 1])
         self._faces(fixed, False)
         self._balance(False)
         self.stress.apply(self, 0, self.value)
         if self.streams is not None:
             self.streams.apply(fixed, self.value, mode=1, reverse=False)
         self._solve(False)
-        wp.launch(_prescribe, dim=self.n, device=self.device, inputs=[self.delta, fixed, self.w.fixed, 0])
+        _launch_kernel(_prescribe, dim=self.n, device=self.device, inputs=[self.delta, fixed, self.w.fixed, 0])
         outputs = [self._get(self.delta, device)]
         if face_flows:
             self._faces(self.delta, False)
@@ -641,7 +655,7 @@ class NPFLinearization:
         self.stress.apply(self, 2, self.value, forcing=boundary_forcing)
         self._solve(True)
         fixed = self.fields["fixed"]
-        wp.launch(_prescribe, dim=self.n, device=self.device, inputs=[fixed, self.value, self.w.fixed, 0])
+        _launch_kernel(_prescribe, dim=self.n, device=self.device, inputs=[fixed, self.value, self.w.fixed, 0])
         wp.copy(self.value, self.delta)
         self.flux.zero_()
         self._balance(True)
@@ -650,7 +664,7 @@ class NPFLinearization:
             self.streams.apply(self.value, fixed, mode=1, reverse=True)
         self._faces(fixed, True)
         self.value.zero_()
-        wp.launch(_prescribe, dim=self.n, device=self.device, inputs=[fixed, self.value, self.w.fixed, 1])
+        _launch_kernel(_prescribe, dim=self.n, device=self.device, inputs=[fixed, self.value, self.w.fixed, 1])
         return {key: self._get(self.fields[key], device, packed=self._packed(key)) for key in keys}
 
     def close(self):

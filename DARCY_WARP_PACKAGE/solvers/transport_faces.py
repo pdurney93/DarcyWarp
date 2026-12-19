@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Implicit upstream advection and isotropic XT3D diffusion on shared subfaces."""
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 import numpy as np
 import warp as wp
 
@@ -125,7 +126,7 @@ class ScalarEquation:
         )
 
     def _apply(self, source, dest):
-        wp.launch(
+        _launch_kernel(
             _product, dim=source.size, inputs=[self.linear.matrix, source, dest], device=self.device
         )
 
@@ -154,7 +155,7 @@ class ScalarEquation:
         if self._packed is not None:
             self._packed.apply(source, dest)
             return
-        wp.launch(
+        _launch_kernel(
             _scale, dim=source.size, inputs=[self.linear.inverse, source, dest], device=self.device
         )
 
@@ -176,7 +177,7 @@ class ScalarEquation:
             if rebuild:
                 self.diffusivity.assign(diffusivity)
                 self.water.assign(q)
-            wp.launch(
+            _launch_kernel(
                 _transfer,
                 dim=a.flow.size,
                 device=self.device,
@@ -192,7 +193,7 @@ class ScalarEquation:
                     int(rebuild),
                 ],
             )
-        wp.launch(
+        _launch_kernel(
             _balance,
             dim=a.rhs.size,
             device=self.device,

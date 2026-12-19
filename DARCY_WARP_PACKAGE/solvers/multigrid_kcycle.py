@@ -3,6 +3,9 @@
 
 from __future__ import annotations
 
+from DARCY_WARP_PACKAGE._rust import kcycle as _cpu_cycle
+from DARCY_WARP_PACKAGE._rust.dispatch import capture_launch as _replay_graph
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from typing import Any
 
 from .base import SolverContext
@@ -125,7 +128,7 @@ def solve_kcycle_device_buffers(
     lvl0.bc_mask_wp = bc_mask_wp
     lvl0.bc_values_wp = bc_values_wp
 
-    wp.launch(
+    _launch_kernel(
         kernel=copy_field_kernel,
         dim=dim0,
         inputs=[lvl0.x_wp, lvl0.x_prev_wp, nx0, ny0],
@@ -169,7 +172,7 @@ def solve_kcycle_device_buffers(
         }
 
     if return_scalar_info or not fixed_work_no_scalar_reads:
-        wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[lvl0.rTr_buf], device=device)
+        _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[lvl0.rTr_buf], device=device)
         if storage_diag_wp is not None:
             _cr_k = compute_residual_kernel
             _cr_in = [
@@ -184,7 +187,7 @@ def solve_kcycle_device_buffers(
                 lvl0.gh_mask_wp, lvl0.ghb_factor_wp,
                 lvl0.r_wp, lvl0.rTr_buf, nx0, ny0
             ]
-        wp.launch(kernel=_cr_k, dim=dim0, inputs=_cr_in, device=device)
+        _launch_kernel(kernel=_cr_k, dim=dim0, inputs=_cr_in, device=device)
         rTr0 = float(lvl0.rTr_buf.numpy()[0])
         gpu_scalar_sync_count += 1
         r_rms0 = float(np.sqrt(max(rTr0, 0.0) / float(n_free0)))
@@ -207,8 +210,8 @@ def solve_kcycle_device_buffers(
         nyL = int(level.ny)
         dimL = (nyL, nxL)
 
-        wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[level.rho_buf], device=device)
-        wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[level.rTr_buf], device=device)
+        _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[level.rho_buf], device=device)
+        _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[level.rTr_buf], device=device)
 
         _ipcga_in = [
             level.x_wp, level.b_wp, level.T_wp, level.active_wp, level.bc_mask_wp,
@@ -227,10 +230,10 @@ def solve_kcycle_device_buffers(
             level.M_inv_wp, level.Ap_wp, level.r_wp, level.z_wp, level.p_wp,
             level.rho_buf, level.rTr_buf, nxL, nyL,
         ]
-        wp.launch(kernel=_ipcga_k, dim=dimL, inputs=_ipcga_in, device=device)
+        _launch_kernel(kernel=_ipcga_k, dim=dimL, inputs=_ipcga_in, device=device)
 
         for _ in range(int(max_iter_level)):
-            wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[level.pAp_buf], device=device)
+            _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[level.pAp_buf], device=device)
 
             _aap_in = [
                 level.T_wp, level.active_wp, level.bc_mask_wp, level.gh_mask_wp,
@@ -245,19 +248,19 @@ def solve_kcycle_device_buffers(
             else:
                 _aap_k = apply_A_and_pAp_no_storage_kernel
             _aap_in += [level.p_wp, level.Ap_wp, level.pAp_buf, nxL, nyL]
-            wp.launch(kernel=_aap_k, dim=dimL, inputs=_aap_in, device=device)
+            _launch_kernel(kernel=_aap_k, dim=dimL, inputs=_aap_in, device=device)
 
-            wp.launch(
+            _launch_kernel(
                 kernel=compute_alpha_kernel,
                 dim=1,
                 inputs=[level.rho_buf, level.pAp_buf, level.alpha_buf],
                 device=device,
             )
 
-            wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[level.rho_new_buf], device=device)
-            wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[level.rTr_buf], device=device)
+            _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[level.rho_new_buf], device=device)
+            _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[level.rTr_buf], device=device)
 
-            wp.launch(
+            _launch_kernel(
                 kernel=update_x_r_z_rho_rTr_kernel,
                 dim=dimL,
                 inputs=[
@@ -278,14 +281,14 @@ def solve_kcycle_device_buffers(
                 device=device,
             )
 
-            wp.launch(
+            _launch_kernel(
                 kernel=compute_beta_and_update_rho_kernel,
                 dim=1,
                 inputs=[level.rho_buf, level.rho_new_buf, level.beta_buf],
                 device=device,
             )
 
-            wp.launch(
+            _launch_kernel(
                 kernel=update_p_kernel,
                 dim=dimL,
                 inputs=[
@@ -327,15 +330,15 @@ def solve_kcycle_device_buffers(
                 level.b_wp, x_in, level.M_inv_wp, level.bc_values_wp,
                 float(omega_step), nxL, nyL, x_out,
             ]
-            wp.launch(kernel=_jac_k, dim=dimL, inputs=_jac_in, device=device)
+            _launch_kernel(kernel=_jac_k, dim=dimL, inputs=_jac_in, device=device)
             tmp = x_in
             x_in = x_out
             x_out = tmp
 
         if x_in is not level.x_wp:
-            wp.launch(kernel=copy_field_kernel, dim=dimL, inputs=[x_in, level.x_wp, nxL, nyL], device=device)
+            _launch_kernel(kernel=copy_field_kernel, dim=dimL, inputs=[x_in, level.x_wp, nxL, nyL], device=device)
 
-        wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[level.rTr_buf], device=device)
+        _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[level.rTr_buf], device=device)
         _cr_in = [
             level.x_wp, level.b_wp, level.T_wp, level.active_wp, level.bc_mask_wp,
             level.gh_mask_wp, level.ghb_factor_wp,
@@ -349,7 +352,7 @@ def solve_kcycle_device_buffers(
         else:
             _cr_k = compute_residual_no_storage_kernel
         _cr_in += [level.r_wp, level.rTr_buf, nxL, nyL]
-        wp.launch(kernel=_cr_k, dim=dimL, inputs=_cr_in, device=device)
+        _launch_kernel(kernel=_cr_k, dim=dimL, inputs=_cr_in, device=device)
 
         if level_id == (len(levels) - 1):
             pcg_solve_level(level=level, max_iter_level=int(nu_coarse))
@@ -360,7 +363,7 @@ def solve_kcycle_device_buffers(
         nyC = int(coarse.ny)
         dimC = (nyC, nxC)
 
-        wp.launch(
+        _launch_kernel(
             kernel=restrict_blockavg_kernel,
             dim=dimC,
             inputs=[level.r_wp, level.active_wp,
@@ -374,15 +377,15 @@ def solve_kcycle_device_buffers(
 
         coarse_is_coarsest = (level_id + 1) == (len(levels) - 1)
         if coarse_is_coarsest:
-            wp.launch(kernel=copy_field_kernel, dim=dimC, inputs=[coarse.x_wp, coarse.e_wp, nxC, nyC],
+            _launch_kernel(kernel=copy_field_kernel, dim=dimC, inputs=[coarse.x_wp, coarse.e_wp, nxC, nyC],
                       device=device)
             z1_wp = coarse.e_wp
         else:
-            wp.launch(kernel=copy_field_kernel, dim=dimC, inputs=[coarse.x_wp, coarse.z_wp, nxC, nyC],
+            _launch_kernel(kernel=copy_field_kernel, dim=dimC, inputs=[coarse.x_wp, coarse.z_wp, nxC, nyC],
                       device=device)
             z1_wp = coarse.z_wp
 
-        wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[coarse.rTr_buf], device=device)
+        _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[coarse.rTr_buf], device=device)
         _ccr_in = [
             z1_wp, coarse.b_wp, coarse.T_wp, coarse.active_wp, coarse.bc_mask_wp,
             coarse.gh_mask_wp, coarse.ghb_factor_wp,
@@ -393,23 +396,23 @@ def solve_kcycle_device_buffers(
         else:
             _ccr_k = compute_residual_no_storage_kernel
         _ccr_in += [coarse.r_wp, coarse.rTr_buf, nxC, nyC]
-        wp.launch(kernel=_ccr_k, dim=dimC, inputs=_ccr_in, device=device)
+        _launch_kernel(kernel=_ccr_k, dim=dimC, inputs=_ccr_in, device=device)
 
-        wp.launch(kernel=copy_field_kernel, dim=dimC, inputs=[coarse.r_wp, coarse.b_wp, nxC, nyC], device=device)
+        _launch_kernel(kernel=copy_field_kernel, dim=dimC, inputs=[coarse.r_wp, coarse.b_wp, nxC, nyC], device=device)
         r1_wp = coarse.b_wp
 
         coarse.x_wp.fill_(WP_FLOAT(0.0))
         kcycle(level_id + 1)
 
-        wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[coarse.rho_buf], device=device)
-        wp.launch(
+        _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[coarse.rho_buf], device=device)
+        _launch_kernel(
             kernel=dot_active_kernel,
             dim=dimC,
             inputs=[r1_wp, coarse.x_wp, coarse.active_wp, coarse.bc_mask_wp, coarse.rho_buf, nxC, nyC],
             device=device,
         )
 
-        wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[coarse.pAp_buf], device=device)
+        _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[coarse.pAp_buf], device=device)
         _caap_in = [
             coarse.T_wp, coarse.active_wp, coarse.bc_mask_wp, coarse.gh_mask_wp,
             coarse.ghb_factor_wp,
@@ -420,9 +423,9 @@ def solve_kcycle_device_buffers(
         else:
             _caap_k = apply_A_and_pAp_no_storage_kernel
         _caap_in += [coarse.x_wp, coarse.Ax_wp, coarse.pAp_buf, nxC, nyC]
-        wp.launch(kernel=_caap_k, dim=dimC, inputs=_caap_in, device=device)
+        _launch_kernel(kernel=_caap_k, dim=dimC, inputs=_caap_in, device=device)
 
-        wp.launch(
+        _launch_kernel(
             kernel=compute_safe_alpha_kernel,
             dim=1,
             inputs=[coarse.rho_buf, coarse.pAp_buf, coarse.alpha_buf],
@@ -431,27 +434,27 @@ def solve_kcycle_device_buffers(
 
         active_is_1d = (len(coarse.active_wp.shape) == 1)
         if active_is_1d:
-            wp.launch(
+            _launch_kernel(
                 kernel=axpy_active_scalar_kernel,
                 dim=dimC,
                 inputs=[z1_wp, coarse.x_wp, coarse.active_wp, coarse.bc_mask_wp, coarse.alpha_buf, nxC, nyC],
                 device=device,
             )
         else:
-            wp.launch(
+            _launch_kernel(
                 kernel=axpy_active_scalar_2dmask_kernel,
                 dim=dimC,
                 inputs=[z1_wp, coarse.x_wp, coarse.active_wp, coarse.bc_mask_wp, coarse.alpha_buf, nxC, nyC],
                 device=device,
             )
 
-        wp.launch(
+        _launch_kernel(
             kernel=prolong_bilinear_any_kernel,
             dim=dimL,
             inputs=[z1_wp, level.e_wp, nxL, nyL, nxC, nyC],
             device=device,
         )
-        wp.launch(
+        _launch_kernel(
             kernel=add_correction_kernel,
             dim=dimL,
             inputs=[level.x_wp, level.e_wp, level.active_wp, level.bc_mask_wp, level.bc_values_wp, nxL, nyL],
@@ -479,13 +482,13 @@ def solve_kcycle_device_buffers(
                 level.b_wp, x_in, level.M_inv_wp, level.bc_values_wp,
                 float(omega_step), nxL, nyL, x_out,
             ]
-            wp.launch(kernel=_jac_k, dim=dimL, inputs=_jac_in, device=device)
+            _launch_kernel(kernel=_jac_k, dim=dimL, inputs=_jac_in, device=device)
             tmp = x_in
             x_in = x_out
             x_out = tmp
 
         if x_in is not level.x_wp:
-            wp.launch(kernel=copy_field_kernel, dim=dimL, inputs=[x_in, level.x_wp, nxL, nyL], device=device)
+            _launch_kernel(kernel=copy_field_kernel, dim=dimL, inputs=[x_in, level.x_wp, nxL, nyL], device=device)
 
     n_cycles_used = 0
     converged = False
@@ -498,8 +501,8 @@ def solve_kcycle_device_buffers(
         converged = True
         n_cycles_used = 0
         # Also populate buffers so check is okay
-        wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[lvl0.dh_max_buf], device=device)
-        wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[lvl0.rho_buf], device=device)
+        _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[lvl0.dh_max_buf], device=device)
+        _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[lvl0.rho_buf], device=device)
         return {
             "converged": True,
             "n_cycles_used": 0,
@@ -510,10 +513,12 @@ def solve_kcycle_device_buffers(
             "tol_abs": tol_abs,
         }
 
+    advance = _cpu_cycle.prepare(levels, pre_omegas, post_omegas, int(nu_coarse))
     if not return_scalar_info:
-        for cyc in range(max_cycles_i):
+        for cyc in _cpu_cycle.cycles(advance, max_cycles_i, max(1, max_cycles_i)):
             n_cycles_used = cyc + 1
-            kcycle(0)
+            if advance is None:
+                kcycle(0)
         return {
             "converged": False,
             "n_cycles_used": int(n_cycles_used),
@@ -527,14 +532,15 @@ def solve_kcycle_device_buffers(
             "fine_operator_residual_checked": True,
         }
 
-    for cyc in range(max_cycles_i):
+    for cyc in _cpu_cycle.cycles(advance, max_cycles_i, int(check_every)):
         n_cycles_used = cyc + 1
-        kcycle(0)
+        if advance is None:
+            kcycle(0)
 
         if (cyc % int(check_every)) != (int(check_every) - 1):
             continue
 
-        wp.launch(
+        _launch_kernel(
             kernel=reset_kcycle_check_buffers_kernel,
             dim=1,
             inputs=[lvl0.rho_buf, lvl0.dh_max_buf, lvl0.rTr_buf, lvl0.converged_flag],
@@ -550,8 +556,8 @@ def solve_kcycle_device_buffers(
         else:
             _kc_k = kcycle_check_dh_and_residual_no_storage_kernel
         _kc_in += [lvl0.rho_buf, lvl0.dh_max_buf, lvl0.rTr_buf, int(1 if self.use_ghb else 0), nx0, ny0]
-        wp.launch(kernel=_kc_k, dim=dim0, inputs=_kc_in, device=device)
-        wp.launch(
+        _launch_kernel(kernel=_kc_k, dim=dim0, inputs=_kc_in, device=device)
+        _launch_kernel(
             kernel=check_rtr_converged_kernel,
             dim=1,
             inputs=[lvl0.rTr_buf, thr_rTr, lvl0.converged_flag],
@@ -575,7 +581,7 @@ def solve_kcycle_device_buffers(
             converged = True
             break
 
-    wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[lvl0.rTr_buf], device=device)
+    _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[lvl0.rTr_buf], device=device)
     if storage_diag_wp is not None:
         _cr_k = compute_residual_kernel
         _cr_in = [
@@ -590,12 +596,12 @@ def solve_kcycle_device_buffers(
             lvl0.gh_mask_wp, lvl0.ghb_factor_wp,
             lvl0.r_wp, lvl0.rTr_buf, nx0, ny0,
         ]
-    wp.launch(kernel=_cr_k, dim=dim0, inputs=_cr_in, device=device)
+    _launch_kernel(kernel=_cr_k, dim=dim0, inputs=_cr_in, device=device)
     rTr_end = float(lvl0.rTr_buf.numpy()[0])
     gpu_scalar_sync_count += 1
     r_rms_end = float(np.sqrt(max(rTr_end, 0.0) / float(n_free0)))
 
-    wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[lvl0.rTr_buf], device=device)
+    _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[lvl0.rTr_buf], device=device)
     if storage_diag_wp is not None:
         _hr_k = compute_head_residual_kernel
         _hr_in = [
@@ -610,7 +616,7 @@ def solve_kcycle_device_buffers(
             lvl0.gh_mask_wp, lvl0.ghb_factor_wp,
             lvl0.r_wp, lvl0.rTr_buf, nx0, ny0,
         ]
-    wp.launch(kernel=_hr_k, dim=dim0, inputs=_hr_in, device=device)
+    _launch_kernel(kernel=_hr_k, dim=dim0, inputs=_hr_in, device=device)
     hrTr_end = float(lvl0.rTr_buf.numpy()[0])
     gpu_scalar_sync_count += 1
     h_rms_end = float(np.sqrt(max(hrTr_end, 0.0) / float(n_free0)))
@@ -649,7 +655,7 @@ def solve_multigrid_kcycle_backend(
         min_coarse_cells: int | None = 500,
         implementation: str = "classic",
         # Inner-solver implementation for the unconfined Picard backend only
-        # ("classic" | "fast"); meaningless — and rejected — otherwise.
+        # ("classic" | "fast" | "v-fcg"); meaningless — and rejected — otherwise.
         inner_implementation: str = "classic",
         fallback_to_pcg: bool = True,
         divergence_cycle_start: int = 100,
@@ -782,7 +788,16 @@ def solve_multigrid_kcycle_backend(
     # Track whether a transient storage diagonal is in use so build_hierarchy
     # can skip per-level zero-storage device allocations for steady solves.
     storage_was_active = bool(self._storage_active)
-    self._storage_active = bool(transient)
+    # V-FCG owns its diagonal. Do not leave the shared K-cycle hierarchy
+    # flagged as having a transient diagonal that was never staged there.
+    uses_v = str(inner_implementation if unconfined else implementation).strip().lower() == "v-fcg"
+    if uses_v:
+        if self._clear_transient_storage_state():
+            self._update_fine_diag_preconditioner()
+            self._operator_dirty = True
+            self._invalidate_kcycle_graph()
+    else:
+        self._storage_active = bool(transient)
 
     # Normalize tolerances (treat None as disabled)
     dh_rms_tol_f = None if dh_rms_tol is None else float(dh_rms_tol)
@@ -803,9 +818,9 @@ def solve_multigrid_kcycle_backend(
         )
 
     implementation_mode = str(implementation).strip().lower()
-    if implementation_mode not in {"classic", "fast"}:
+    if implementation_mode not in {"classic", "fast", "v-fcg"} or (unconfined and implementation_mode == "v-fcg"):
         raise ValueError(
-            f"implementation must be 'classic' or 'fast', got {implementation!r}."
+            f"implementation must be 'classic' or 'fast' (also 'v-fcg' for confined), got {implementation!r}."
         )
     if not transient and not unconfined:
         self._require_grounded_steady_components()
@@ -885,6 +900,10 @@ def solve_multigrid_kcycle_backend(
             "(formulation='unconfined'); use implementation= for confined solves."
         )
 
+
+    if implementation_mode == "v-fcg":
+        from DARCY_WARP_PACKAGE.solvers.warp_v_fcg import solve_confined
+        return solve_confined(self, before=pre_omegas, after=post_omegas, settings=locals())
 
     if bool(transient):
         # --- TRANSIENT STORAGE PREP ---
@@ -1050,7 +1069,7 @@ def solve_multigrid_kcycle_backend(
     wp.copy(lvl0.x_wp, self._kcycle_stage_x)
 
     # Snapshot initial x for dvclose-like metrics
-    wp.launch(
+    _launch_kernel(
         kernel=copy_field_kernel,
         dim=dim0,
         inputs=[lvl0.x_wp, lvl0.x_prev_wp, nx0, ny0],
@@ -1157,7 +1176,7 @@ def solve_multigrid_kcycle_backend(
         return (head_out, info) if return_info else head_out
 
     # Initial residual for tol computation (one scalar readback per solve)
-    wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[lvl0.rTr_buf], device=device)
+    _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[lvl0.rTr_buf], device=device)
     _cr_k = compute_residual_kernel if self._storage_active else compute_residual_no_storage_kernel
     _cr_in = [
         lvl0.x_wp, lvl0.b_wp, lvl0.T_wp, lvl0.active_wp, lvl0.bc_mask_wp,
@@ -1166,7 +1185,7 @@ def solve_multigrid_kcycle_backend(
     if self._storage_active:
         _cr_in.append(lvl0.storage_diag_wp)
     _cr_in += [lvl0.r_wp, lvl0.rTr_buf, nx0, ny0]
-    wp.launch(kernel=_cr_k, dim=dim0, inputs=_cr_in, device=device)
+    _launch_kernel(kernel=_cr_k, dim=dim0, inputs=_cr_in, device=device)
     rTr0 = float(lvl0.rTr_buf.numpy()[0])
     r_rms0 = float(np.sqrt(max(rTr0, 0.0) / float(n_free0)))
     from DARCY_WARP_PACKAGE.solvers.convergence import steady_flow_tolerance
@@ -1180,8 +1199,8 @@ def solve_multigrid_kcycle_backend(
         nyL = int(level.ny)
         dimL = (nyL, nxL)
 
-        wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[level.rho_buf], device=device)
-        wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[level.rTr_buf], device=device)
+        _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[level.rho_buf], device=device)
+        _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[level.rTr_buf], device=device)
 
         _ipcga_k = init_pcg_with_A_kernel if self._storage_active else init_pcg_with_A_no_storage_kernel
         _ipcga_in = [
@@ -1194,12 +1213,12 @@ def solve_multigrid_kcycle_backend(
             level.M_inv_wp, level.Ap_wp, level.r_wp, level.z_wp, level.p_wp,
             level.rho_buf, level.rTr_buf, nxL, nyL,
         ]
-        wp.launch(kernel=_ipcga_k, dim=dimL, inputs=_ipcga_in, device=device)
+        _launch_kernel(kernel=_ipcga_k, dim=dimL, inputs=_ipcga_in, device=device)
 
         iterations = 0
         for iteration in range(int(max_iter_level)):
             iterations = iteration + 1
-            wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[level.pAp_buf], device=device)
+            _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[level.pAp_buf], device=device)
             _aap_k = apply_A_and_pAp_kernel if self._storage_active else apply_A_and_pAp_no_storage_kernel
             _aap_in = [
                 level.T_wp, level.active_wp, level.bc_mask_wp, level.gh_mask_wp,
@@ -1208,19 +1227,19 @@ def solve_multigrid_kcycle_backend(
             if self._storage_active:
                 _aap_in.append(level.storage_diag_wp)
             _aap_in += [level.p_wp, level.Ap_wp, level.pAp_buf, nxL, nyL]
-            wp.launch(kernel=_aap_k, dim=dimL, inputs=_aap_in, device=device)
+            _launch_kernel(kernel=_aap_k, dim=dimL, inputs=_aap_in, device=device)
 
-            wp.launch(
+            _launch_kernel(
                 kernel=compute_alpha_kernel,
                 dim=1,
                 inputs=[level.rho_buf, level.pAp_buf, level.alpha_buf],
                 device=device,
             )
 
-            wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[level.rho_new_buf], device=device)
-            wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[level.rTr_buf], device=device)
+            _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[level.rho_new_buf], device=device)
+            _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[level.rTr_buf], device=device)
 
-            wp.launch(
+            _launch_kernel(
                 kernel=update_x_r_z_rho_rTr_kernel,
                 dim=dimL,
                 inputs=[
@@ -1252,14 +1271,14 @@ def solve_multigrid_kcycle_backend(
                 if not np.isfinite(residual_squared) or residual_squared <= residual_target_squared:
                     break
 
-            wp.launch(
+            _launch_kernel(
                 kernel=compute_beta_and_update_rho_kernel,
                 dim=1,
                 inputs=[level.rho_buf, level.rho_new_buf, level.beta_buf],
                 device=device,
             )
 
-            wp.launch(
+            _launch_kernel(
                 kernel=update_p_kernel,
                 dim=dimL,
                 inputs=[
@@ -1297,15 +1316,15 @@ def solve_multigrid_kcycle_backend(
                 level.b_wp, x_in, level.M_inv_wp, level.bc_values_wp,
                 float(omega_step), nxL, nyL, x_out,
             ]
-            wp.launch(kernel=_jac_k, dim=dimL, inputs=_jac_in, device=device)
+            _launch_kernel(kernel=_jac_k, dim=dimL, inputs=_jac_in, device=device)
             tmp = x_in
             x_in = x_out
             x_out = tmp
 
         if x_in is not level.x_wp:
-            wp.launch(kernel=copy_field_kernel, dim=dimL, inputs=[x_in, level.x_wp, nxL, nyL], device=device)
+            _launch_kernel(kernel=copy_field_kernel, dim=dimL, inputs=[x_in, level.x_wp, nxL, nyL], device=device)
 
-        wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[level.rTr_buf], device=device)
+        _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[level.rTr_buf], device=device)
         _cr_k = compute_residual_kernel if self._storage_active else compute_residual_no_storage_kernel
         _cr_in = [
             level.x_wp, level.b_wp, level.T_wp, level.active_wp, level.bc_mask_wp,
@@ -1314,7 +1333,7 @@ def solve_multigrid_kcycle_backend(
         if self._storage_active:
             _cr_in.append(level.storage_diag_wp)
         _cr_in += [level.r_wp, level.rTr_buf, nxL, nyL]
-        wp.launch(kernel=_cr_k, dim=dimL, inputs=_cr_in, device=device)
+        _launch_kernel(kernel=_cr_k, dim=dimL, inputs=_cr_in, device=device)
 
         if level_id == (len(levels) - 1):
             pcg_solve_level(level=level, max_iter_level=int(nu_coarse))
@@ -1325,7 +1344,7 @@ def solve_multigrid_kcycle_backend(
         nyC = int(coarse.ny)
         dimC = (nyC, nxC)
 
-        wp.launch(
+        _launch_kernel(
             kernel=restrict_blockavg_kernel,
             dim=dimC,
             inputs=[level.r_wp, level.active_wp,
@@ -1339,15 +1358,15 @@ def solve_multigrid_kcycle_backend(
 
         coarse_is_coarsest = (level_id + 1) == (len(levels) - 1)
         if coarse_is_coarsest:
-            wp.launch(kernel=copy_field_kernel, dim=dimC, inputs=[coarse.x_wp, coarse.e_wp, nxC, nyC],
+            _launch_kernel(kernel=copy_field_kernel, dim=dimC, inputs=[coarse.x_wp, coarse.e_wp, nxC, nyC],
                       device=device)
             z1_wp = coarse.e_wp
         else:
-            wp.launch(kernel=copy_field_kernel, dim=dimC, inputs=[coarse.x_wp, coarse.z_wp, nxC, nyC],
+            _launch_kernel(kernel=copy_field_kernel, dim=dimC, inputs=[coarse.x_wp, coarse.z_wp, nxC, nyC],
                       device=device)
             z1_wp = coarse.z_wp
 
-        wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[coarse.rTr_buf], device=device)
+        _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[coarse.rTr_buf], device=device)
         _ccr_k = compute_residual_kernel if self._storage_active else compute_residual_no_storage_kernel
         _ccr_in = [
             z1_wp, coarse.b_wp, coarse.T_wp, coarse.active_wp, coarse.bc_mask_wp,
@@ -1356,23 +1375,23 @@ def solve_multigrid_kcycle_backend(
         if self._storage_active:
             _ccr_in.append(coarse.storage_diag_wp)
         _ccr_in += [coarse.r_wp, coarse.rTr_buf, nxC, nyC]
-        wp.launch(kernel=_ccr_k, dim=dimC, inputs=_ccr_in, device=device)
+        _launch_kernel(kernel=_ccr_k, dim=dimC, inputs=_ccr_in, device=device)
 
-        wp.launch(kernel=copy_field_kernel, dim=dimC, inputs=[coarse.r_wp, coarse.b_wp, nxC, nyC], device=device)
+        _launch_kernel(kernel=copy_field_kernel, dim=dimC, inputs=[coarse.r_wp, coarse.b_wp, nxC, nyC], device=device)
         r1_wp = coarse.b_wp
 
         coarse.x_wp.fill_(WP_FLOAT(0.0))
         kcycle(level_id + 1)
 
-        wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[coarse.rho_buf], device=device)
-        wp.launch(
+        _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[coarse.rho_buf], device=device)
+        _launch_kernel(
             kernel=dot_active_kernel,
             dim=dimC,
             inputs=[r1_wp, coarse.x_wp, coarse.active_wp, coarse.bc_mask_wp, coarse.rho_buf, nxC, nyC],
             device=device,
         )
 
-        wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[coarse.pAp_buf], device=device)
+        _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[coarse.pAp_buf], device=device)
         _caap_k = apply_A_and_pAp_kernel if self._storage_active else apply_A_and_pAp_no_storage_kernel
         _caap_in = [
             coarse.T_wp, coarse.active_wp, coarse.bc_mask_wp, coarse.gh_mask_wp,
@@ -1381,9 +1400,9 @@ def solve_multigrid_kcycle_backend(
         if self._storage_active:
             _caap_in.append(coarse.storage_diag_wp)
         _caap_in += [coarse.x_wp, coarse.Ax_wp, coarse.pAp_buf, nxC, nyC]
-        wp.launch(kernel=_caap_k, dim=dimC, inputs=_caap_in, device=device)
+        _launch_kernel(kernel=_caap_k, dim=dimC, inputs=_caap_in, device=device)
 
-        wp.launch(
+        _launch_kernel(
             kernel=compute_safe_alpha_kernel,
             dim=1,
             inputs=[coarse.rho_buf, coarse.pAp_buf, coarse.alpha_buf],
@@ -1392,27 +1411,27 @@ def solve_multigrid_kcycle_backend(
 
         active_is_1d = (len(coarse.active_wp.shape) == 1)
         if active_is_1d:
-            wp.launch(
+            _launch_kernel(
                 kernel=axpy_active_scalar_kernel,
                 dim=dimC,
                 inputs=[z1_wp, coarse.x_wp, coarse.active_wp, coarse.bc_mask_wp, coarse.alpha_buf, nxC, nyC],
                 device=device,
             )
         else:
-            wp.launch(
+            _launch_kernel(
                 kernel=axpy_active_scalar_2dmask_kernel,
                 dim=dimC,
                 inputs=[z1_wp, coarse.x_wp, coarse.active_wp, coarse.bc_mask_wp, coarse.alpha_buf, nxC, nyC],
                 device=device,
             )
 
-        wp.launch(
+        _launch_kernel(
             kernel=prolong_bilinear_any_kernel,
             dim=dimL,
             inputs=[z1_wp, level.e_wp, nxL, nyL, nxC, nyC],
             device=device,
         )
-        wp.launch(
+        _launch_kernel(
             kernel=add_correction_kernel,
             dim=dimL,
             inputs=[level.x_wp, level.e_wp, level.active_wp, level.bc_mask_wp, level.bc_values_wp, nxL, nyL],
@@ -1435,13 +1454,13 @@ def solve_multigrid_kcycle_backend(
                 level.b_wp, x_in, level.M_inv_wp, level.bc_values_wp,
                 float(omega_step), nxL, nyL, x_out,
             ]
-            wp.launch(kernel=_jac_k, dim=dimL, inputs=_jac_in, device=device)
+            _launch_kernel(kernel=_jac_k, dim=dimL, inputs=_jac_in, device=device)
             tmp = x_in
             x_in = x_out
             x_out = tmp
 
         if x_in is not level.x_wp:
-            wp.launch(kernel=copy_field_kernel, dim=dimL, inputs=[x_in, level.x_wp, nxL, nyL], device=device)
+            _launch_kernel(kernel=copy_field_kernel, dim=dimL, inputs=[x_in, level.x_wp, nxL, nyL], device=device)
 
     # Outer cycles
     n_cycles_used = 0
@@ -1486,11 +1505,15 @@ def solve_multigrid_kcycle_backend(
     ]
 
     fallback_info = {}
-    for cyc in range(max_cycles_i):
+    advance = _cpu_cycle.prepare(
+        levels, pre_omegas, post_omegas, int(nu_coarse), storage=bool(self._storage_active)
+    )
+    for cyc in _cpu_cycle.cycles(advance, max_cycles_i, int(check_every)):
         n_cycles_used = cyc + 1
 
         if not use_cuda_graph:
-            kcycle(0)
+            if advance is None:
+                kcycle(0)
         elif self._kcycle_graph is None or self._kcycle_graph_shape != graph_key:
             with wp.ScopedCapture() as cap:
                 kcycle(0)
@@ -1499,15 +1522,15 @@ def solve_multigrid_kcycle_backend(
             graph_built_this_call = True
             # ScopedCapture records without executing; launch immediately so
             # every counted cycle is an executed cycle.
-            wp.capture_launch(self._kcycle_graph)
+            _replay_graph(self._kcycle_graph)
         else:
-            wp.capture_launch(self._kcycle_graph)
+            _replay_graph(self._kcycle_graph)
 
         if (cyc % int(check_every)) != (int(check_every) - 1):
             continue
 
         # (A) dvclose-like diagnostics and (B) flux residual check in one pass.
-        wp.launch(
+        _launch_kernel(
             kernel=reset_kcycle_check_buffers_kernel,
             dim=1,
             inputs=[lvl0.rho_buf, lvl0.dh_max_buf, lvl0.rTr_buf, lvl0.converged_flag],
@@ -1521,8 +1544,8 @@ def solve_multigrid_kcycle_backend(
         if self._storage_active:
             _kc_in.append(lvl0.storage_diag_wp)
         _kc_in += [lvl0.rho_buf, lvl0.dh_max_buf, lvl0.rTr_buf, int(1 if self.use_ghb else 0), nx0, ny0]  # rho_buf=dh2, rTr_buf=residual
-        wp.launch(kernel=_kc_k, dim=dim0, inputs=_kc_in, device=device)
-        wp.launch(
+        _launch_kernel(kernel=_kc_k, dim=dim0, inputs=_kc_in, device=device)
+        _launch_kernel(
             kernel=check_rtr_converged_kernel,
             dim=1,
             inputs=[lvl0.rTr_buf, thr_rTr, lvl0.converged_flag],
@@ -1588,7 +1611,7 @@ def solve_multigrid_kcycle_backend(
     head_out = lvl0.x_wp.numpy()
 
     # Final flux residual RMS for reporting
-    wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[lvl0.rTr_buf], device=device)
+    _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[lvl0.rTr_buf], device=device)
     _cr_k = compute_residual_kernel if self._storage_active else compute_residual_no_storage_kernel
     _cr_in = [
         lvl0.x_wp, lvl0.b_wp, lvl0.T_wp, lvl0.active_wp, lvl0.bc_mask_wp,
@@ -1597,14 +1620,14 @@ def solve_multigrid_kcycle_backend(
     if self._storage_active:
         _cr_in.append(lvl0.storage_diag_wp)
     _cr_in += [lvl0.r_wp, lvl0.rTr_buf, nx0, ny0]
-    wp.launch(kernel=_cr_k, dim=dim0, inputs=_cr_in, device=device)
+    _launch_kernel(kernel=_cr_k, dim=dim0, inputs=_cr_in, device=device)
     rTr_end = float(lvl0.rTr_buf.numpy()[0])
     if fallback_info:
         converged = bool(np.isfinite(rTr_end) and rTr_end <= float(thr_rTr))
     r_rms_end = float(np.sqrt(max(rTr_end, 0.0) / float(n_free0)))
 
     # Head-equivalent residual RMS for reporting
-    wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[lvl0.rTr_buf], device=device)
+    _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[lvl0.rTr_buf], device=device)
     _hr_k = compute_head_residual_kernel if self._storage_active else compute_head_residual_no_storage_kernel
     _hr_in = [
         lvl0.x_wp, lvl0.b_wp, lvl0.T_wp, lvl0.active_wp, lvl0.bc_mask_wp,
@@ -1613,7 +1636,7 @@ def solve_multigrid_kcycle_backend(
     if self._storage_active:
         _hr_in.append(lvl0.storage_diag_wp)
     _hr_in += [lvl0.r_wp, lvl0.rTr_buf, nx0, ny0]  # r stores r_h [m]; rTr_buf sums r_h^2
-    wp.launch(kernel=_hr_k, dim=dim0, inputs=_hr_in, device=device)
+    _launch_kernel(kernel=_hr_k, dim=dim0, inputs=_hr_in, device=device)
     hrTr_end = float(lvl0.rTr_buf.numpy()[0])
     h_rms_end = float(np.sqrt(max(hrTr_end, 0.0) / float(n_free0)))
 

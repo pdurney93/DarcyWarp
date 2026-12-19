@@ -72,6 +72,8 @@ coarsening. The full Jacobian carries the routed stream derivatives.
 Inspect `npf_layout`, `layout_reason` and `krylov_method` in the returned
 diagnostics for each period. Use `npf_layout="dense"` for the established
 dense solver or `npf_layout="packed"` to request the packed hierarchy.
+The 2D V-FCG solver has its own [steady](../benchmark_results/rust_cpu/warp_comparison/README.md)
+and [transient](../benchmark_results/rust_cpu/storage/README.md) benchmarks.
 Diagonal GMRES remains an explicit reference selected with
 `npf_preconditioner="diagonal"`; pair it with `npf_krylov_method="fgmres"`
 only when diagonal FGMRES is specifically intended.

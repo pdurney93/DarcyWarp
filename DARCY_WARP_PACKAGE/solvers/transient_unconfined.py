@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from DARCY_WARP_PACKAGE._rust.dispatch import capture_launch as _replay_graph
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from typing import Any
 
 from DARCY_WARP_PACKAGE.physics.budgets_2d import evaluate_picard_transient_balance
@@ -15,6 +17,7 @@ from .transient_experimental import solve_transient_unconfined_experimental
 def solve_transient_unconfined_backend(
         *,
         model: Any,
+        implicit_picard: bool = False,
         initial_head: np.ndarray,
         recharge_rates: np.ndarray,
         wel_rates=None,
@@ -416,7 +419,7 @@ def solve_transient_unconfined_backend(
         def _launch_storage_update(*, head_ref, head_previous, dt_value: float) -> None:
             """Refresh storage and reduce change statistics without scalar atomics."""
             if transient_face_operator_enabled_b:
-                wp.launch(
+                _launch_kernel(
                     kernel=update_secant_sy_storage_block_kernel,
                     dim=dim2d,
                     inputs=[
@@ -435,9 +438,9 @@ def solve_transient_unconfined_backend(
             # per-thread atomics and must be re-zeroed before every refresh
             # (the face path self-cleans: the combine kernels overwrite the
             # scalars and re-zero the partials).
-            wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[storage_change_sum_sq_buf], device=device)
-            wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[storage_change_max_buf], device=device)
-            wp.launch(
+            _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[storage_change_sum_sq_buf], device=device)
+            _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[storage_change_max_buf], device=device)
+            _launch_kernel(
                 kernel=update_secant_sy_storage_kernel,
                 dim=dim2d,
                 inputs=[
@@ -608,7 +611,7 @@ def solve_transient_unconfined_backend(
             per-outer refresh CUDA graph.  Non-GHB mode launches the original
             kernel unchanged."""
             if bool(self.use_ghb):
-                wp.launch(
+                _launch_kernel(
                     kernel=build_transient_rhs_ghb_f64_kernel,
                     dim=dim2d,
                     inputs=[
@@ -630,7 +633,7 @@ def solve_transient_unconfined_backend(
                     device=device,
                 )
             else:
-                wp.launch(
+                _launch_kernel(
                     kernel=build_transient_rhs_from_storage_kernel,
                     dim=dim2d,
                     inputs=[
@@ -659,7 +662,7 @@ def solve_transient_unconfined_backend(
             change scalar buffers are re-zeroed INSIDE the sequence so graph
             replays are self-cleaning; the face-level partial buffers used by
             the (uncaptured) check kernels self-clean via combine kernels."""
-            wp.launch(
+            _launch_kernel(
                 kernel=update_unconfined_transmissivity_from_head_kernel,
                 dim=dim2d,
                 inputs=[h_iter_wp, k_field_wp, bottom_wp, top_wp, self.active_wp, min_sat_f, self.nx, self.ny, self.T_wp],
@@ -670,7 +673,7 @@ def solve_transient_unconfined_backend(
                 head_previous=h_prev_wp,
                 dt_value=dt_value,
             )
-            wp.launch(kernel=copy_field_kernel, dim=dim2d, inputs=[storage_diag_wp, storage_diag_prev_wp, self.nx, self.ny], device=device)
+            _launch_kernel(kernel=copy_field_kernel, dim=dim2d, inputs=[storage_diag_wp, storage_diag_prev_wp, self.nx, self.ny], device=device)
             refresh_transient_face_levels(self, self.mg_levels, face_levels)
             if mixed_session is not None:
                 mixed_session.refresh_faces()  # FP32 operator, in place (graph-safe)
@@ -699,7 +702,7 @@ def solve_transient_unconfined_backend(
                     executed_eagerly = graph is None
                 if graph is not None:
                     face_refresh_graphs[key] = graph
-                    wp.capture_launch(graph)
+                    _replay_graph(graph)
                 else:
                     face_refresh_graphs[key] = False
                     if not executed_eagerly:
@@ -707,7 +710,7 @@ def solve_transient_unconfined_backend(
             elif entry is False:
                 _launch_outer_refresh_face(dt_value)
             else:
-                wp.capture_launch(entry)
+                _replay_graph(entry)
 
 
         def _fast_path_inner_kcycle(
@@ -766,10 +769,10 @@ def solve_transient_unconfined_backend(
             )
 
         def _fast_path_head_residual_check() -> tuple[float, float, float, bool]:
-            wp.launch(kernel=zero_int_scalar_kernel, dim=1, inputs=[head_nonfinite_flag_buf], device=device)
+            _launch_kernel(kernel=zero_int_scalar_kernel, dim=1, inputs=[head_nonfinite_flag_buf], device=device)
             if transient_face_operator_enabled_b:
                 fl0 = face_levels[0]
-                wp.launch(
+                _launch_kernel(
                     kernel=face_dual_residual_f64_kernel,
                     dim=n_cells0,
                     inputs=[
@@ -792,13 +795,13 @@ def solve_transient_unconfined_backend(
                 )
                 launch_combine_partials(partials=fl0.partials, out=flow_rTr_buf, n_partials=fl0.n_partials, device=device)
                 launch_combine_partials(partials=fl0.partials_b, out=head_rTr_buf, n_partials=fl0.n_partials, device=device)
-                wp.launch(
+                _launch_kernel(
                     kernel=detect_nonfinite_field_kernel,
                     dim=dim2d,
                     inputs=[h_iter_wp, head_nonfinite_flag_buf, self.nx, self.ny],
                     device=device,
                 )
-                wp.launch(
+                _launch_kernel(
                     kernel=dot_partials_f64_kernel,
                     dim=n_cells0,
                     inputs=[rhs_eff_wp, rhs_eff_wp, self.active_wp, self.bc_mask_wp,
@@ -807,10 +810,10 @@ def solve_transient_unconfined_backend(
                 )
                 launch_combine_partials(partials=fl0.partials, out=rhs_rTr_buf, n_partials=fl0.n_partials, device=device)
             else:
-                wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[flow_rTr_buf], device=device)
-                wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[head_rTr_buf], device=device)
-                wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[rhs_rTr_buf], device=device)
-                wp.launch(
+                _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[flow_rTr_buf], device=device)
+                _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[head_rTr_buf], device=device)
+                _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[rhs_rTr_buf], device=device)
+                _launch_kernel(
                     kernel=compute_dual_residual_kernel,
                     dim=dim2d,
                     inputs=[
@@ -829,13 +832,13 @@ def solve_transient_unconfined_backend(
                     ],
                     device=device,
                 )
-                wp.launch(
+                _launch_kernel(
                     kernel=detect_nonfinite_field_kernel,
                     dim=dim2d,
                     inputs=[h_iter_wp, head_nonfinite_flag_buf, self.nx, self.ny],
                     device=device,
                 )
-                wp.launch(
+                _launch_kernel(
                     kernel=compute_active_rhs_l2_kernel,
                     dim=dim2d,
                     inputs=[rhs_eff_wp, self.active_wp, self.bc_mask_wp, rhs_rTr_buf, self.nx, self.ny],
@@ -861,8 +864,8 @@ def solve_transient_unconfined_backend(
             require_strict: bool = False,
         ) -> dict[str, Any]:
             """Refresh the nonlinear operator and evaluate authoritative acceptance."""
-            wp.launch(kernel=copy_field_kernel, dim=dim2d, inputs=[storage_diag_wp, storage_diag_prev_wp, self.nx, self.ny], device=device)
-            wp.launch(
+            _launch_kernel(kernel=copy_field_kernel, dim=dim2d, inputs=[storage_diag_wp, storage_diag_prev_wp, self.nx, self.ny], device=device)
+            _launch_kernel(
                 kernel=update_unconfined_transmissivity_from_head_kernel,
                 dim=dim2d,
                 inputs=[h_iter_wp, k_field_wp, bottom_wp, top_wp, self.active_wp, min_sat_f, self.nx, self.ny, self.T_wp],
@@ -943,7 +946,7 @@ def solve_transient_unconfined_backend(
                 self._upload_well_depth_rates(entries=well_schedule[period_index])
             self.update_uniform_recharge_in_place(float(rates[period_index]))
             counters["R_device_updates"] += 1
-            wp.launch(
+            _launch_kernel(
                 kernel=copy_field_kernel,
                 dim=dim2d,
                 inputs=[h_prev_wp, h_substep_start_wp, self.nx, self.ny],
@@ -970,7 +973,7 @@ def solve_transient_unconfined_backend(
             if startup_mode == "confined_pre_solve":
                 startup_t0 = _fast_path_phase_start()
                 phase_t0 = _fast_path_phase_start()
-                wp.launch(
+                _launch_kernel(
                     kernel=update_unconfined_transmissivity_from_head_kernel,
                     dim=dim2d,
                     inputs=[h_iter_wp, k_field_wp, bottom_wp, top_wp, self.active_wp, min_sat_f, self.nx, self.ny, self.T_wp],
@@ -1029,7 +1032,7 @@ def solve_transient_unconfined_backend(
                 startup_inner_cycles = int(startup_info.get("n_cycles_used", 0) or 0)
                 startup_converged = bool(startup_info.get("converged", False))
                 phase_t0 = _fast_path_phase_start()
-                wp.launch(
+                _launch_kernel(
                     kernel=clamp_unconfined_head_kernel,
                     dim=dim2d,
                     inputs=[
@@ -1115,7 +1118,7 @@ def solve_transient_unconfined_backend(
                 else:
                     storage_t0 = _fast_path_phase_start()
                     phase_t0 = _fast_path_phase_start()
-                    wp.launch(
+                    _launch_kernel(
                         kernel=update_unconfined_transmissivity_from_head_kernel,
                         dim=dim2d,
                         inputs=[h_iter_wp, k_field_wp, bottom_wp, top_wp, self.active_wp, min_sat_f, self.nx, self.ny, self.T_wp],
@@ -1130,7 +1133,7 @@ def solve_transient_unconfined_backend(
                         head_previous=h_prev_wp,
                         dt_value=actual_dt_f,
                     )
-                    wp.launch(kernel=copy_field_kernel, dim=dim2d, inputs=[storage_diag_wp, storage_diag_prev_wp, self.nx, self.ny], device=device)
+                    _launch_kernel(kernel=copy_field_kernel, dim=dim2d, inputs=[storage_diag_wp, storage_diag_prev_wp, self.nx, self.ny], device=device)
                     storage_kernel_seconds += _fast_path_phase_elapsed(phase_t0)
                     counters["storage_device_updates"] += 1
                     storage_assembly_seconds += _fast_path_phase_elapsed(storage_t0)
@@ -1167,7 +1170,7 @@ def solve_transient_unconfined_backend(
                     _launch_rhs_build_face()
                     rhs_assembly_seconds += _fast_path_phase_elapsed(rhs_t0)
 
-                wp.launch(kernel=copy_field_kernel, dim=dim2d, inputs=[h_iter_wp, h_snapshot_wp, self.nx, self.ny], device=device)
+                _launch_kernel(kernel=copy_field_kernel, dim=dim2d, inputs=[h_iter_wp, h_snapshot_wp, self.nx, self.ny], device=device)
                 # Incremental Picard: materialise the nonlinear residual field
                 # r^k = b - A*h^k (h_snapshot == h^k here) and reset the correction
                 # to zero, so the inner solve targets A*delta = r^k with delta=0 on
@@ -1176,7 +1179,7 @@ def solve_transient_unconfined_backend(
                 if use_correction_form:
                     if transient_face_operator_enabled_b:
                         fl0 = face_levels[0]
-                        wp.launch(
+                        _launch_kernel(
                             kernel=face_residual_f64_kernel,
                             dim=dim2d,
                             inputs=[
@@ -1196,8 +1199,8 @@ def solve_transient_unconfined_backend(
                             device=device,
                         )
                     else:
-                        wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[rhs_rTr_buf], device=device)
-                        wp.launch(
+                        _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[rhs_rTr_buf], device=device)
+                        _launch_kernel(
                             kernel=compute_residual_kernel,
                             dim=dim2d,
                             inputs=[
@@ -1216,7 +1219,7 @@ def solve_transient_unconfined_backend(
                             ],
                             device=device,
                         )
-                    wp.launch(kernel=zero_field_kernel, dim=dim2d, inputs=[delta_wp, self.nx, self.ny], device=device)
+                    _launch_kernel(kernel=zero_field_kernel, dim=dim2d, inputs=[delta_wp, self.nx, self.ny], device=device)
                     if mixed_session is not None:
                         mixed_session.begin_outer(residual_wp)
                 adaptive_fallback_reason = ""
@@ -1279,7 +1282,7 @@ def solve_transient_unconfined_backend(
                             if use_correction_form:
                                 # Snapshot the running correction so a divergent
                                 # block can be rolled back; continue delta in place.
-                                wp.launch(
+                                _launch_kernel(
                                     kernel=copy_field_kernel,
                                     dim=dim2d,
                                     inputs=[delta_wp, delta_snapshot_wp, self.nx, self.ny],
@@ -1300,7 +1303,7 @@ def solve_transient_unconfined_backend(
                                 inner_solver_seconds += _fast_path_phase_elapsed(block_t0)
                                 # Sync h_iter = h^k + delta so the (unchanged) residual
                                 # check measures ||b - A*(h^k + delta)|| = ||r^k - A*delta||.
-                                wp.launch(
+                                _launch_kernel(
                                     kernel=apply_relaxed_correction_kernel,
                                     dim=dim2d,
                                     inputs=[
@@ -1333,7 +1336,7 @@ def solve_transient_unconfined_backend(
                                     "head_nonfinite": bool(head_nonfinite_after),
                                     "numerical_breakdown": False,
                                 }
-                            wp.launch(
+                            _launch_kernel(
                                 kernel=copy_field_kernel,
                                 dim=dim2d,
                                 inputs=[h_iter_wp, h_inner_snapshot_wp, self.nx, self.ny],
@@ -1371,7 +1374,7 @@ def solve_transient_unconfined_backend(
 
                         def _rollback_adaptive_block() -> None:
                             if use_correction_form:
-                                wp.launch(
+                                _launch_kernel(
                                     kernel=copy_field_kernel,
                                     dim=dim2d,
                                     inputs=[delta_snapshot_wp, delta_wp, self.nx, self.ny],
@@ -1380,7 +1383,7 @@ def solve_transient_unconfined_backend(
                                 if mixed_session is not None:
                                     mixed_session.sync_correction_in(delta_wp)
                                 return
-                            wp.launch(
+                            _launch_kernel(
                                 kernel=copy_field_kernel,
                                 dim=dim2d,
                                 inputs=[h_inner_snapshot_wp, h_iter_wp, self.nx, self.ny],
@@ -1604,7 +1607,7 @@ def solve_transient_unconfined_backend(
                     inner_cycles_used_i,
                 )
                 if use_correction_form:
-                    wp.launch(
+                    _launch_kernel(
                         kernel=apply_relaxed_correction_kernel,
                         dim=dim2d,
                         inputs=[
@@ -1622,7 +1625,7 @@ def solve_transient_unconfined_backend(
                         device=device,
                     )
                 else:
-                    wp.launch(
+                    _launch_kernel(
                         kernel=apply_relaxed_clipped_picard_update_kernel,
                         dim=dim2d,
                         inputs=[
@@ -1643,7 +1646,7 @@ def solve_transient_unconfined_backend(
                 outer_check_t0 = _fast_path_phase_start()
                 if transient_face_operator_enabled_b:
                     fl0 = face_levels[0]
-                    wp.launch(
+                    _launch_kernel(
                         kernel=face_check_dh_dual_residual_f64_kernel,
                         dim=n_cells0,
                         inputs=[
@@ -1672,11 +1675,11 @@ def solve_transient_unconfined_backend(
                     launch_combine_partials(partials=fl0.partials_c, out=flow_rTr_buf, n_partials=fl0.n_partials, device=device)
                     launch_combine_partials(partials=fl0.partials_d, out=head_rTr_buf, n_partials=fl0.n_partials, device=device)
                 else:
-                    wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[dh_rms_buf], device=device)
-                    wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[dh_max_buf], device=device)
-                    wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[flow_rTr_buf], device=device)
-                    wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[head_rTr_buf], device=device)
-                    wp.launch(
+                    _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[dh_rms_buf], device=device)
+                    _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[dh_max_buf], device=device)
+                    _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[flow_rTr_buf], device=device)
+                    _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[head_rTr_buf], device=device)
+                    _launch_kernel(
                         kernel=kcycle_check_dh_and_dual_residual_kernel,
                         dim=dim2d,
                         inputs=[
@@ -1893,7 +1896,7 @@ def solve_transient_unconfined_backend(
                         adaptive_dt_substep_dts.append(float(actual_dt_f))
                         accepted_substep_balances.append(refreshed_result["physical_period_balance"])
                         remaining_dt_f = max(0.0, remaining_dt_f - actual_dt_f)
-                        wp.launch(
+                        _launch_kernel(
                             kernel=copy_field_kernel,
                             dim=dim2d,
                             inputs=[h_iter_wp, h_substep_start_wp, self.nx, self.ny],
@@ -1902,7 +1905,7 @@ def solve_transient_unconfined_backend(
                         if remaining_dt_f <= max(1.0e-12, period_dt_f * 1.0e-12):
                             accepted_refresh = refreshed_result
                             break
-                        wp.launch(
+                        _launch_kernel(
                             kernel=copy_field_kernel,
                             dim=dim2d,
                             inputs=[h_substep_start_wp, h_prev_wp, self.nx, self.ny],
@@ -2008,13 +2011,13 @@ def solve_transient_unconfined_backend(
                         adaptive_dt_retry_count += 1
                         if adaptive_dt_early_shrink_b:
                             adaptive_dt_early_shrink_count += 1
-                        wp.launch(
+                        _launch_kernel(
                             kernel=copy_field_kernel,
                             dim=dim2d,
                             inputs=[h_substep_start_wp, h_prev_wp, self.nx, self.ny],
                             device=device,
                         )
-                        wp.launch(
+                        _launch_kernel(
                             kernel=copy_field_kernel,
                             dim=dim2d,
                             inputs=[h_substep_start_wp, h_iter_wp, self.nx, self.ny],
@@ -2034,13 +2037,13 @@ def solve_transient_unconfined_backend(
                         adaptive_dt_practical_at_min_b = True
                         adaptive_dt_practical_fallback_count += 1
                         substep_outer_limit_i = max_outer
-                        wp.launch(
+                        _launch_kernel(
                             kernel=copy_field_kernel,
                             dim=dim2d,
                             inputs=[h_substep_start_wp, h_prev_wp, self.nx, self.ny],
                             device=device,
                         )
-                        wp.launch(
+                        _launch_kernel(
                             kernel=copy_field_kernel,
                             dim=dim2d,
                             inputs=[h_substep_start_wp, h_iter_wp, self.nx, self.ny],
@@ -2060,8 +2063,8 @@ def solve_transient_unconfined_backend(
                 outer_iter += 1
 
             phase_t0 = _fast_path_phase_start()
-            wp.launch(kernel=copy_field_kernel, dim=dim2d, inputs=[storage_diag_wp, storage_diag_prev_wp, self.nx, self.ny], device=device)
-            wp.launch(
+            _launch_kernel(kernel=copy_field_kernel, dim=dim2d, inputs=[storage_diag_wp, storage_diag_prev_wp, self.nx, self.ny], device=device)
+            _launch_kernel(
                 kernel=update_unconfined_transmissivity_from_head_kernel,
                 dim=dim2d,
                 inputs=[h_iter_wp, k_field_wp, bottom_wp, top_wp, self.active_wp, min_sat_f, self.nx, self.ny, self.T_wp],
@@ -2085,7 +2088,7 @@ def solve_transient_unconfined_backend(
             if transient_face_operator_enabled_b:
                 refresh_transient_face_levels(self, self.mg_levels, face_levels, level0_only=True)
                 fl0 = face_levels[0]
-                wp.launch(
+                _launch_kernel(
                     kernel=face_dual_residual_f64_kernel,
                     dim=n_cells0,
                     inputs=[
@@ -2108,7 +2111,7 @@ def solve_transient_unconfined_backend(
                 )
                 launch_combine_partials(partials=fl0.partials, out=flow_rTr_buf, n_partials=fl0.n_partials, device=device)
                 launch_combine_partials(partials=fl0.partials_b, out=head_rTr_buf, n_partials=fl0.n_partials, device=device)
-                wp.launch(
+                _launch_kernel(
                     kernel=dot_partials_f64_kernel,
                     dim=n_cells0,
                     inputs=[rhs_eff_wp, rhs_eff_wp, self.active_wp, self.bc_mask_wp,
@@ -2117,10 +2120,10 @@ def solve_transient_unconfined_backend(
                 )
                 launch_combine_partials(partials=fl0.partials, out=rhs_rTr_buf, n_partials=fl0.n_partials, device=device)
             else:
-                wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[flow_rTr_buf], device=device)
-                wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[head_rTr_buf], device=device)
-                wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[rhs_rTr_buf], device=device)
-                wp.launch(
+                _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[flow_rTr_buf], device=device)
+                _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[head_rTr_buf], device=device)
+                _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[rhs_rTr_buf], device=device)
+                _launch_kernel(
                     kernel=compute_dual_residual_kernel,
                     dim=dim2d,
                     inputs=[
@@ -2139,7 +2142,7 @@ def solve_transient_unconfined_backend(
                     ],
                     device=device,
                 )
-                wp.launch(
+                _launch_kernel(
                     kernel=compute_active_rhs_l2_kernel,
                     dim=dim2d,
                     inputs=[rhs_eff_wp, self.active_wp, self.bc_mask_wp, rhs_rTr_buf, self.nx, self.ny],
@@ -2253,7 +2256,7 @@ def solve_transient_unconfined_backend(
                 )
 
             if production_acceptance_passed:
-                wp.launch(kernel=copy_field_kernel, dim=dim2d, inputs=[h_iter_wp, h_prev_wp, self.nx, self.ny], device=device)
+                _launch_kernel(kernel=copy_field_kernel, dim=dim2d, inputs=[h_iter_wp, h_prev_wp, self.nx, self.ny], device=device)
 
             period_times[period_index] = time.perf_counter() - period_t0
             counters["device_to_host_full_grid_copies"] += 1
@@ -2460,7 +2463,7 @@ def solve_transient_unconfined_backend(
                 period_head_old = head_prev
             period_t0 = time.perf_counter()
             head, info = self.solve(
-                solver="unconfined_picard_kcycle",
+                solver=None if implicit_picard else "unconfined_picard_kcycle",
                 formulation="unconfined",
                 initial_head=head_prev,
                 K_field=k,
@@ -2616,8 +2619,11 @@ def solve_transient_unconfined(
             f"production driver; choose one of: {capable}."
         )
     if backend.name == "unconfined_picard_kcycle":
-        # Production default: the Picard period driver, byte-for-byte unchanged.
-        result = solve_transient_unconfined_backend(model=context.model, **kwargs)
+        # Let the single-step driver choose its CPU algorithm only when
+        # the user left both the history backend and implementation open.
+        result = solve_transient_unconfined_backend(
+            model=context.model, implicit_picard=solver is None, **kwargs
+        )
     else:
         # Explicitly selected nonlinear backends run through the alternate
         # capability-gated driver (per-timestep solves, retry, fallback,

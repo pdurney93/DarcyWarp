@@ -8,6 +8,7 @@ prescribed accepted volumes; this module does not solve the hydraulic coupling.
 
 from __future__ import annotations
 
+from DARCY_WARP_PACKAGE._rust.dispatch import transport_class, transport_threads
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -301,7 +302,8 @@ class CoupledTransportSolver:
     Every supplied interval is a transaction, including any requested substeps.
 
     :param grids: Domain names mapped to physical orthogonal grids.
-    :param backend: ``numpy`` or ``warp``.
+    :param backend: ``numpy``, ``warp`` or ``rust``.
+    :param threads: Worker count for the Rust CPU backend.
     :param device: Warp device; NumPy uses ``cpu``.
     :param precision_policy: Concentration precision with FP64 reductions.
     :param maximum_time_step: Optional upper bound on transport substep seconds.
@@ -323,6 +325,7 @@ class CoupledTransportSolver:
         grids: Mapping[str, StructuredGrid3D],
         *,
         backend: str = "numpy",
+        threads: int | None = None,
         device: str = "cpu",
         precision_policy: PrecisionPolicy | None = None,
         maximum_time_step: float = np.inf,
@@ -355,7 +358,7 @@ class CoupledTransportSolver:
             size += grid.size
         if size >= np.iinfo(np.int32).max:
             raise ValueError("Combined domains exceed the supported int32 range.")
-        if backend not in ("numpy", "warp") or (backend == "numpy" and device != "cpu"):
+        if backend not in ("numpy", "warp", "rust") or (backend in ("numpy", "rust") and device != "cpu"):
             raise ValueError("Use NumPy on cpu or a supported Warp device.")
         if np.isnan(maximum_time_step) or maximum_time_step <= 0.0:
             raise ValueError("maximum_time_step must be positive.")
@@ -384,6 +387,7 @@ class CoupledTransportSolver:
         self.active = np.concatenate(
             [grid.active.reshape(-1) for grid in self.grids.values()]
         )
+        self.threads = transport_threads(backend, threads)
         from .packed_cpu import enabled
 
         self.linear_preconditioner = linear_preconditioner
@@ -478,7 +482,7 @@ class CoupledTransportSolver:
         else:
             from .warp_coupled import WarpCoupledBackend
 
-            backend = WarpCoupledBackend(
+            backend = transport_class(WarpCoupledBackend, self.backend_name, self.device, self.threads)(
                 self.size, self.active, self.policy, self.device, self.use_cuda_graphs
             )
         backend.reset(concentration, water, mass)

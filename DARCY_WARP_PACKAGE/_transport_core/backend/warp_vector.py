@@ -8,6 +8,7 @@ data on the selected device.
 
 from __future__ import annotations
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from typing import Any
 
 import numpy as np
@@ -395,7 +396,7 @@ class WarpVectorOps:
         :param value: Scalar fill value.
         """
         self._validate(values, "values")
-        wp.launch(
+        _launch_kernel(
             self._fill_kernel,
             dim=self.size,
             inputs=[values, value],
@@ -410,7 +411,7 @@ class WarpVectorOps:
         """
         self._validate(source, "source")
         self._validate(destination, "destination")
-        wp.launch(
+        _launch_kernel(
             self._copy_kernel,
             dim=self.size,
             inputs=[source],
@@ -425,7 +426,7 @@ class WarpVectorOps:
         :param factor: Scalar multiplier.
         """
         self._validate(values, "values")
-        wp.launch(
+        _launch_kernel(
             self._scale_kernel,
             dim=self.size,
             inputs=[values, factor],
@@ -441,7 +442,7 @@ class WarpVectorOps:
         """
         self._validate(source, "source")
         self._validate(destination, "destination")
-        wp.launch(
+        _launch_kernel(
             self._axpy_kernel,
             dim=self.size,
             inputs=[source, factor],
@@ -468,7 +469,7 @@ class WarpVectorOps:
         self._validate(left, "left")
         self._validate(right, "right")
         self._validate(output, "output")
-        wp.launch(
+        _launch_kernel(
             self._linear_combination_kernel,
             dim=self.size,
             inputs=[left, left_factor, right, right_factor],
@@ -486,7 +487,7 @@ class WarpVectorOps:
         self._validate(left, "left")
         self._validate(right, "right")
         self._validate(output, "output")
-        wp.launch(
+        _launch_kernel(
             self._multiply_kernel,
             dim=self.size,
             inputs=[left, right],
@@ -507,7 +508,7 @@ class WarpVectorOps:
         self._validate(source, "source")
         self._validate(destination, "destination")
         self._validate_auxiliary(active, "active", wp.int32)
-        wp.launch(
+        _launch_kernel(
             self._masked_axpy_kernel,
             dim=self.size,
             inputs=[source, factor, active],
@@ -528,7 +529,7 @@ class WarpVectorOps:
         self._validate_auxiliary(weights, "weights", self.wp_reduction_dtype)
         self._validate_auxiliary(active, "active", wp.int32)
         count = self.size
-        wp.launch(
+        _launch_kernel(
             self._dot_kernel,
             dim=(count + _REDUCTION_CHUNK - 1) // _REDUCTION_CHUNK,
             inputs=[left, right, weights, active, count],
@@ -540,7 +541,7 @@ class WarpVectorOps:
         count = (count + _REDUCTION_CHUNK - 1) // _REDUCTION_CHUNK
         while count > 1:
             next_count = (count + _REDUCTION_CHUNK - 1) // _REDUCTION_CHUNK
-            wp.launch(
+            _launch_kernel(
                 self._sum_kernel,
                 dim=next_count,
                 inputs=[source, count],
@@ -561,7 +562,7 @@ class WarpVectorOps:
         :param active: Integer device mask.
         """
         squared = self.dot_device(values, values, weights, active)
-        wp.launch(
+        _launch_kernel(
             self._sqrt_kernel,
             dim=1,
             inputs=[squared],
@@ -610,7 +611,7 @@ class WarpVectorOps:
         :param values: Storage-precision device vector to inspect.
         """
         self._validate(values, "values")
-        wp.launch(
+        _launch_kernel(
             self._finite_kernel,
             dim=1,
             inputs=[values, self.size],

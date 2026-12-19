@@ -53,6 +53,8 @@ support GHB; production GHB runs therefore select the face operator.
 
 from __future__ import annotations
 
+from DARCY_WARP_PACKAGE._rust.dispatch import capture_launch as _replay_graph
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from typing import Any
 
 import numpy as np
@@ -367,7 +369,7 @@ class TransientFaceLevel:
 
 
 def _launch_face_build(fl: TransientFaceLevel, level, device: str) -> None:
-    wp.launch(
+    _launch_kernel(
         kernel=face_build_storage_f64_kernel,
         dim=(fl.ny, fl.nx),
         inputs=[
@@ -441,7 +443,7 @@ def refresh_transient_face_levels(
             coarse = levels[lid]
             if getattr(fine, "storage_diag_wp", None) is None or getattr(coarse, "storage_diag_wp", None) is None:
                 raise RuntimeError("transient device hierarchy is missing storage diagonal buffers")
-            wp.launch(
+            _launch_kernel(
                 kernel=coarsen_transient_operator_level_kernel,
                 dim=(int(coarse.ny), int(coarse.nx)),
                 inputs=[
@@ -463,7 +465,7 @@ def refresh_transient_face_levels(
         # Coarsest-level classic M_inv for the classic PCG sweep (one small
         # launch; the coarsest grid is tiny by construction).
         coarsest = levels[-1]
-        wp.launch(
+        _launch_kernel(
             kernel=build_diag_preconditioner_kernel,
             dim=(int(coarsest.ny), int(coarsest.nx)),
             inputs=[
@@ -604,7 +606,7 @@ def solve_kcycle_face_transient_device_buffers(
     lvl0.bc_mask_wp = bc_mask_wp
     lvl0.bc_values_wp = bc_values_wp
 
-    wp.launch(
+    _launch_kernel(
         kernel=copy_field_kernel,
         dim=dim0,
         inputs=[lvl0.x_wp, lvl0.x_prev_wp, nx0, ny0],
@@ -651,7 +653,7 @@ def solve_kcycle_face_transient_device_buffers(
     n0 = nx0 * ny0
 
     def face_residual_into(fl, x_arr, b_arr, r_arr, level) -> None:
-        wp.launch(
+        _launch_kernel(
             kernel=face_residual_f64_kernel,
             dim=(fl.ny, fl.nx),
             inputs=[x_arr, b_arr, fl.Te, fl.Tw, fl.Tn, fl.Ts, fl.diag,
@@ -665,7 +667,7 @@ def solve_kcycle_face_transient_device_buffers(
         x_in = level.x_wp
         x_out = level.Ax_wp
         for omega_step in omegas:
-            wp.launch(
+            _launch_kernel(
                 kernel=face_jacobi_f64_kernel,
                 dim=dimL,
                 inputs=[level.b_wp, x_in, fl.Te, fl.Tw, fl.Tn, fl.Ts, fl.diag,
@@ -675,7 +677,7 @@ def solve_kcycle_face_transient_device_buffers(
             )
             x_in, x_out = x_out, x_in
         if x_in is not level.x_wp:
-            wp.launch(kernel=copy_field_kernel, dim=dimL,
+            _launch_kernel(kernel=copy_field_kernel, dim=dimL,
                       inputs=[x_in, level.x_wp, nxL, nyL], device=device)
 
     def pcg_solve_level_classic(level, max_iter_level: int) -> None:
@@ -686,10 +688,10 @@ def solve_kcycle_face_transient_device_buffers(
         nyL = int(level.ny)
         dimL = (nyL, nxL)
 
-        wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[level.rho_buf], device=device)
-        wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[level.rTr_buf], device=device)
+        _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[level.rho_buf], device=device)
+        _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[level.rTr_buf], device=device)
 
-        wp.launch(
+        _launch_kernel(
             kernel=init_pcg_with_A_kernel,
             dim=dimL,
             inputs=[
@@ -702,8 +704,8 @@ def solve_kcycle_face_transient_device_buffers(
         )
 
         for _ in range(int(max_iter_level)):
-            wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[level.pAp_buf], device=device)
-            wp.launch(
+            _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[level.pAp_buf], device=device)
+            _launch_kernel(
                 kernel=apply_A_and_pAp_kernel,
                 dim=dimL,
                 inputs=[
@@ -713,15 +715,15 @@ def solve_kcycle_face_transient_device_buffers(
                 ],
                 device=device,
             )
-            wp.launch(
+            _launch_kernel(
                 kernel=compute_alpha_kernel,
                 dim=1,
                 inputs=[level.rho_buf, level.pAp_buf, level.alpha_buf],
                 device=device,
             )
-            wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[level.rho_new_buf], device=device)
-            wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[level.rTr_buf], device=device)
-            wp.launch(
+            _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[level.rho_new_buf], device=device)
+            _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[level.rTr_buf], device=device)
+            _launch_kernel(
                 kernel=update_x_r_z_rho_rTr_kernel,
                 dim=dimL,
                 inputs=[
@@ -731,13 +733,13 @@ def solve_kcycle_face_transient_device_buffers(
                 ],
                 device=device,
             )
-            wp.launch(
+            _launch_kernel(
                 kernel=compute_beta_and_update_rho_kernel,
                 dim=1,
                 inputs=[level.rho_buf, level.rho_new_buf, level.beta_buf],
                 device=device,
             )
-            wp.launch(
+            _launch_kernel(
                 kernel=update_p_kernel,
                 dim=dimL,
                 inputs=[level.p_wp, level.z_wp, level.active_wp, level.bc_mask_wp,
@@ -764,7 +766,7 @@ def solve_kcycle_face_transient_device_buffers(
         nxC, nyC = fc.nx, fc.ny
         dimC = (nyC, nxC)
 
-        wp.launch(kernel=restrict_blockavg_kernel, dim=dimC,
+        _launch_kernel(kernel=restrict_blockavg_kernel, dim=dimC,
                   inputs=[level.r_wp, level.active_wp, level.bc_mask_wp, coarse.b_wp,
                           nxL, nyL, nxC, nyC],
                   device=device)
@@ -773,17 +775,17 @@ def solve_kcycle_face_transient_device_buffers(
 
         coarse_is_coarsest = (level_id + 1) == len(levels) - 1
         if coarse_is_coarsest:
-            wp.launch(kernel=copy_field_kernel, dim=dimC,
+            _launch_kernel(kernel=copy_field_kernel, dim=dimC,
                       inputs=[coarse.x_wp, coarse.e_wp, nxC, nyC], device=device)
             z1_wp = coarse.e_wp
         else:
-            wp.launch(kernel=copy_field_kernel, dim=dimC,
+            _launch_kernel(kernel=copy_field_kernel, dim=dimC,
                       inputs=[coarse.x_wp, coarse.z_wp, nxC, nyC], device=device)
             z1_wp = coarse.z_wp
 
         # r1 = b - A z1, then second descent on r1
         face_residual_into(fc, z1_wp, coarse.b_wp, coarse.r_wp, coarse)
-        wp.launch(kernel=copy_field_kernel, dim=dimC,
+        _launch_kernel(kernel=copy_field_kernel, dim=dimC,
                   inputs=[coarse.r_wp, coarse.b_wp, nxC, nyC], device=device)
 
         coarse.x_wp.fill_(WP_FLOAT(0.0))
@@ -791,18 +793,18 @@ def solve_kcycle_face_transient_device_buffers(
 
         # alpha = (r1 . z2) / (z2 . A z2); z1 += alpha * z2
         n_c = nxC * nyC
-        wp.launch(kernel=dot_partials_f64_kernel, dim=n_c,
+        _launch_kernel(kernel=dot_partials_f64_kernel, dim=n_c,
                   inputs=[coarse.b_wp, coarse.x_wp, coarse.active_wp,
                           coarse.bc_mask_wp, fc.partials, nxC, nyC, _BLOCK],
                   device=device)
         launch_combine_partials(partials=fc.partials, out=coarse.rho_buf, n_partials=fc.n_partials, device=device)
-        wp.launch(kernel=applyA_dot_partials_f64_kernel, dim=n_c,
+        _launch_kernel(kernel=applyA_dot_partials_f64_kernel, dim=n_c,
                   inputs=[coarse.x_wp, fc.Te, fc.Tw, fc.Tn, fc.Ts, fc.diag,
                           coarse.active_wp, coarse.bc_mask_wp, fc.partials,
                           nxC, nyC, _BLOCK],
                   device=device)
         launch_combine_partials(partials=fc.partials, out=coarse.pAp_buf, n_partials=fc.n_partials, device=device)
-        wp.launch(kernel=compute_safe_alpha_kernel, dim=1,
+        _launch_kernel(kernel=compute_safe_alpha_kernel, dim=1,
                   inputs=[coarse.rho_buf, coarse.pAp_buf, coarse.alpha_buf],
                   device=device)
 
@@ -810,14 +812,14 @@ def solve_kcycle_face_transient_device_buffers(
             _axpy_k = axpy_active_scalar_kernel
         else:
             _axpy_k = axpy_active_scalar_2dmask_kernel
-        wp.launch(kernel=_axpy_k, dim=dimC,
+        _launch_kernel(kernel=_axpy_k, dim=dimC,
                   inputs=[z1_wp, coarse.x_wp, coarse.active_wp, coarse.bc_mask_wp,
                           coarse.alpha_buf, nxC, nyC],
                   device=device)
 
-        wp.launch(kernel=prolong_bilinear_any_kernel, dim=dimL,
+        _launch_kernel(kernel=prolong_bilinear_any_kernel, dim=dimL,
                   inputs=[z1_wp, level.e_wp, nxL, nyL, nxC, nyC], device=device)
-        wp.launch(kernel=add_correction_kernel, dim=dimL,
+        _launch_kernel(kernel=add_correction_kernel, dim=dimL,
                   inputs=[level.x_wp, level.e_wp, level.active_wp, level.bc_mask_wp,
                           level.bc_values_wp, nxL, nyL],
                   device=device)
@@ -867,7 +869,7 @@ def solve_kcycle_face_transient_device_buffers(
                 if graph is not None:
                     graph_cache[graph_key] = graph
                     for _ in range(max_cycles_i):
-                        wp.capture_launch(graph)
+                        _replay_graph(graph)
                 else:
                     graph_cache[graph_key] = False
                     remaining = max_cycles_i - (1 if executed_eagerly else 0)
@@ -879,7 +881,7 @@ def solve_kcycle_face_transient_device_buffers(
                     kcycle(0)
             else:
                 for _ in range(max_cycles_i):
-                    wp.capture_launch(entry)
+                    _replay_graph(entry)
         return {
             "converged": False,
             "n_cycles_used": int(max_cycles_i),
@@ -897,7 +899,7 @@ def solve_kcycle_face_transient_device_buffers(
     # Scalar-info mode (startup confined pre-solve): classic convergence
     # semantics with face-kernel checks.
     face_residual_into(f0, lvl0.x_wp, lvl0.b_wp, lvl0.r_wp, lvl0)
-    wp.launch(kernel=dot_partials_f64_kernel, dim=n0,
+    _launch_kernel(kernel=dot_partials_f64_kernel, dim=n0,
               inputs=[lvl0.r_wp, lvl0.r_wp, lvl0.active_wp, lvl0.bc_mask_wp,
                       f0.partials, nx0, ny0, _BLOCK],
               device=device)
@@ -915,8 +917,8 @@ def solve_kcycle_face_transient_device_buffers(
     dh_max_lastcheck = 0.0
 
     if rTr0 <= thr_rTr:
-        wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[lvl0.dh_max_buf], device=device)
-        wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[lvl0.rho_buf], device=device)
+        _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[lvl0.dh_max_buf], device=device)
+        _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[lvl0.rho_buf], device=device)
         return {
             "converged": True,
             "n_cycles_used": 0,
@@ -981,7 +983,7 @@ def solve_kcycle_face_transient_device_buffers(
     def run_one_cycle(cycle_index: int) -> None:
         nonlocal graph_replays
         if graph_entry is not None:
-            wp.capture_launch(graph_entry)
+            _replay_graph(graph_entry)
             graph_replays += 1
         elif graph_null_executed and int(cycle_index) == 0:
             return
@@ -995,7 +997,7 @@ def solve_kcycle_face_transient_device_buffers(
         if (cyc % check_every) != (check_every - 1):
             continue
 
-        wp.launch(
+        _launch_kernel(
             kernel=face_check_dh_residual_f64_kernel,
             dim=n0,
             inputs=[lvl0.x_wp, lvl0.x_prev_wp, lvl0.b_wp,
@@ -1008,7 +1010,7 @@ def solve_kcycle_face_transient_device_buffers(
         launch_combine_partials(partials=f0.partials, out=lvl0.rho_buf, n_partials=f0.n_partials, device=device)
         launch_combine_partials(partials=f0.partials_b, out=lvl0.dh_max_buf, n_partials=f0.n_partials, device=device, maximum=True)
         launch_combine_partials(partials=f0.partials_c, out=lvl0.rTr_buf, n_partials=f0.n_partials, device=device)
-        wp.launch(kernel=check_rtr_converged_kernel, dim=1,
+        _launch_kernel(kernel=check_rtr_converged_kernel, dim=1,
                   inputs=[lvl0.rTr_buf, wp.float64(thr_rTr), lvl0.converged_flag],
                   device=device)
 
@@ -1031,7 +1033,7 @@ def solve_kcycle_face_transient_device_buffers(
 
     # Final flow residual RMS (face residual + block reduction).
     face_residual_into(f0, lvl0.x_wp, lvl0.b_wp, lvl0.r_wp, lvl0)
-    wp.launch(kernel=dot_partials_f64_kernel, dim=n0,
+    _launch_kernel(kernel=dot_partials_f64_kernel, dim=n0,
               inputs=[lvl0.r_wp, lvl0.r_wp, lvl0.active_wp, lvl0.bc_mask_wp,
                       f0.partials, nx0, ny0, _BLOCK],
               device=device)
@@ -1041,7 +1043,7 @@ def solve_kcycle_face_transient_device_buffers(
     r_rms_end = float(np.sqrt(max(rTr_end, 0.0) / float(n_free0)))
 
     # Final head-equivalent residual RMS (face dual residual, head partial).
-    wp.launch(
+    _launch_kernel(
         kernel=face_dual_residual_f64_kernel,
         dim=n0,
         inputs=[lvl0.x_wp, lvl0.b_wp,

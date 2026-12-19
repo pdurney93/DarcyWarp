@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Parallel inlet corrections for rectangular SFR networks."""
+from DARCY_WARP_PACKAGE._rust.dispatch import capture_launch as _replay_graph
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from weakref import proxy
 
 import numpy as np
@@ -295,12 +297,12 @@ class ParallelInlets:
     def seed_chain(self):
         """Avoid marching the first nonzero headwater through a dry initial guess."""
         r = self.router
-        wp.launch(kernel=initial_chain_inlet, dim=r.count, device=r.device,
+        _launch_kernel(kernel=initial_chain_inlet, dim=r.count, device=r.device,
                   inputs=[r.inflow, r.channel, r.upstream])
 
     def _local(self, *, reuse, differentiate):
         r = self.router
-        wp.launch(kernel=local_solutions, dim=r.count, device=r.device,
+        _launch_kernel(kernel=local_solutions, dim=r.count, device=r.device,
             inputs=[self.guess, r.inputs[0], self.independent, r.head, r.inputs[3], r.surface, *r.inputs[6:],
                     r.depth, r.upstream, r.outflow, r.exchange, r.errors, r.diagnostics,
                     self.slope, self.diversion, reuse, differentiate])
@@ -317,7 +319,7 @@ class ParallelInlets:
         r = self.router
         self._local(reuse=reuse, differentiate=True)
         self.pending.zero_()
-        wp.launch(kernel=balance_inlets, dim=r.count, device=r.device,
+        _launch_kernel(kernel=balance_inlets, dim=r.count, device=r.device,
                   inputs=[r.connections, r.modes, r.inflow, r.upstream, self.slope, self.diversion,
                           self.weights, self.defect, self.pending])
 
@@ -336,18 +338,18 @@ class ParallelInlets:
             target = self.next_weights
             span = 1
             while span < r.count:
-                wp.launch(kernel=chain_correction, dim=r.count, device=r.device,
+                _launch_kernel(kernel=chain_correction, dim=r.count, device=r.device,
                           inputs=[span, previous, old, target, new])
                 previous, target = target, previous
                 old, new = new, old
                 span *= 2
         for offsets, sources, pairs, weights in self.factors:
             if pairs.size:
-                wp.launch(kernel=compose_weights, dim=pairs.size, device=r.device, inputs=[pairs, previous, weights])
-            wp.launch(kernel=upstream_sum, dim=r.count, device=r.device, inputs=[offsets, sources, weights, old, new])
+                _launch_kernel(kernel=compose_weights, dim=pairs.size, device=r.device, inputs=[pairs, previous, weights])
+            _launch_kernel(kernel=upstream_sum, dim=r.count, device=r.device, inputs=[offsets, sources, weights, old, new])
             previous = weights
             old, new = new, old
-        wp.launch(kernel=correct_inlets, dim=r.count, device=r.device, inputs=[r.upstream, old, self.guess])
+        _launch_kernel(kernel=correct_inlets, dim=r.count, device=r.device, inputs=[r.upstream, old, self.guess])
         self._evaluate(reuse=True)
 
     def _ordered_fallback(self):
@@ -355,7 +357,7 @@ class ParallelInlets:
 
         :return: None.
         """
-        wp.launch(kernel=count_fallback, dim=1, device=self.router.device, inputs=[self.fallbacks])
+        _launch_kernel(kernel=count_fallback, dim=1, device=self.router.device, inputs=[self.fallbacks])
         self.router._launch(reuse_inlet=True)
 
     def route(self):
@@ -372,4 +374,4 @@ class ParallelInlets:
                     wp.capture_if(condition=self.pending, on_true=self._correct)
                 wp.capture_if(condition=self.pending, on_true=self._ordered_fallback)
             self.graph = capture.graph
-        wp.capture_launch(graph=self.graph)
+        _replay_graph(graph=self.graph)

@@ -35,6 +35,8 @@ per fixed-work block cycle, mirroring the FP64 face path).
 
 from __future__ import annotations
 
+from DARCY_WARP_PACKAGE._rust.dispatch import capture_launch as _replay_graph
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from typing import Any
 
 import warp as wp
@@ -356,7 +358,7 @@ class MixedTransientInnerSession:
         Launch-stable and pointer-stable — safe inside the driver's captured
         per-outer refresh graph."""
         for fl, level in zip(self.f32_levels, self.levels):
-            wp.launch(
+            _launch_kernel(
                 kernel=face_build_storage_f32_kernel,
                 dim=(fl.ny, fl.nx),
                 inputs=[
@@ -373,7 +375,7 @@ class MixedTransientInnerSession:
         """Cast the FP64 nonlinear residual to FP32 and reset the FP32
         correction (called once per Picard outer iteration)."""
         fl0 = self.f32_levels[0]
-        wp.launch(
+        _launch_kernel(
             kernel=_mp_cast_r64_to_r32_kernel,
             dim=(fl0.ny, fl0.nx),
             inputs=[residual_wp, fl0.b, fl0.nx, fl0.ny],
@@ -385,7 +387,7 @@ class MixedTransientInnerSession:
         """Re-cast the FP64 correction into FP32 (used after an adaptive
         rollback restores the FP64 correction from its snapshot)."""
         fl0 = self.f32_levels[0]
-        wp.launch(
+        _launch_kernel(
             kernel=_mp_cast_r64_to_r32_kernel,
             dim=(fl0.ny, fl0.nx),
             inputs=[delta_wp, fl0.x, fl0.nx, fl0.ny],
@@ -395,7 +397,7 @@ class MixedTransientInnerSession:
     def cast_correction_out(self, delta_wp) -> None:
         """Cast the accumulated FP32 correction back to FP64 (per block)."""
         fl0 = self.f32_levels[0]
-        wp.launch(
+        _launch_kernel(
             kernel=cast_r32_to_r64_kernel,
             dim=(fl0.ny, fl0.nx),
             inputs=[fl0.x, delta_wp, fl0.nx, fl0.ny],
@@ -433,7 +435,7 @@ class MixedTransientInnerSession:
             x_out = fl.Ax
             bc_vals = self._bc_values(level_id)
             for omega_step in omegas:
-                wp.launch(
+                _launch_kernel(
                     kernel=_mf3_jacobi_f32,
                     dim=dimL,
                     inputs=[fl.b, x_in, fl.Te, fl.Tw, fl.Tn, fl.Ts, fl.diag,
@@ -443,11 +445,11 @@ class MixedTransientInnerSession:
                 )
                 x_in, x_out = x_out, x_in
             if x_in is not fl.x:
-                wp.launch(kernel=copy_field_f32_kernel, dim=dimL,
+                _launch_kernel(kernel=copy_field_f32_kernel, dim=dimL,
                           inputs=[x_in, fl.x, fl.nx, fl.ny], device=device)
 
         def residual(fl, level, x_arr, b_arr, r_arr) -> None:
-            wp.launch(
+            _launch_kernel(
                 kernel=_mf3_residual_f32,
                 dim=(fl.ny, fl.nx),
                 inputs=[x_arr, b_arr, fl.Te, fl.Tw, fl.Tn, fl.Ts, fl.diag,
@@ -475,7 +477,7 @@ class MixedTransientInnerSession:
             nxC, nyC = fc.nx, fc.ny
             dimC = (nyC, nxC)
 
-            wp.launch(kernel=restrict_blockavg_f32_kernel, dim=dimC,
+            _launch_kernel(kernel=restrict_blockavg_f32_kernel, dim=dimC,
                       inputs=[fl.r, level.active_wp, level.bc_mask_wp, fc.b,
                               nxL, nyL, nxC, nyC], device=device)
             fc.x.fill_(wp.float32(0.0))
@@ -483,40 +485,40 @@ class MixedTransientInnerSession:
 
             coarse_is_coarsest = (level_id + 1) == len(f32_levels) - 1
             if coarse_is_coarsest:
-                wp.launch(kernel=copy_field_f32_kernel, dim=dimC,
+                _launch_kernel(kernel=copy_field_f32_kernel, dim=dimC,
                           inputs=[fc.x, fc.e, nxC, nyC], device=device)
                 z1_wp = fc.e
             else:
-                wp.launch(kernel=copy_field_f32_kernel, dim=dimC,
+                _launch_kernel(kernel=copy_field_f32_kernel, dim=dimC,
                           inputs=[fc.x, fc.z, nxC, nyC], device=device)
                 z1_wp = fc.z
 
             residual(fc, coarse, z1_wp, fc.b, fc.r)
-            wp.launch(kernel=copy_field_f32_kernel, dim=dimC,
+            _launch_kernel(kernel=copy_field_f32_kernel, dim=dimC,
                       inputs=[fc.r, fc.b, nxC, nyC], device=device)
 
             fc.x.fill_(wp.float32(0.0))
             kcycle(level_id + 1)
 
             n_c = nxC * nyC
-            wp.launch(kernel=_mf3_dot_partials_f32, dim=n_c,
+            _launch_kernel(kernel=_mf3_dot_partials_f32, dim=n_c,
                       inputs=[fc.b, fc.x, coarse.active_wp, coarse.bc_mask_wp,
                               fc.partials, nxC, nyC, _BLOCK], device=device)
             launch_combine_partials(partials=fc.partials, out=fc.rho_buf, n_partials=fc.n_partials, device=device)
-            wp.launch(kernel=_mf3_applyA_dot_partials_f32, dim=n_c,
+            _launch_kernel(kernel=_mf3_applyA_dot_partials_f32, dim=n_c,
                       inputs=[fc.x, fc.Te, fc.Tw, fc.Tn, fc.Ts, fc.diag,
                               coarse.active_wp, coarse.bc_mask_wp, fc.partials,
                               nxC, nyC, _BLOCK], device=device)
             launch_combine_partials(partials=fc.partials, out=fc.pAp_buf, n_partials=fc.n_partials, device=device)
-            wp.launch(kernel=self._compute_safe_alpha_kernel, dim=1,
+            _launch_kernel(kernel=self._compute_safe_alpha_kernel, dim=1,
                       inputs=[fc.rho_buf, fc.pAp_buf, fc.alpha_buf], device=device)
-            wp.launch(kernel=axpy_active_scalar_2dmask_f32_kernel, dim=dimC,
+            _launch_kernel(kernel=axpy_active_scalar_2dmask_f32_kernel, dim=dimC,
                       inputs=[z1_wp, fc.x, coarse.active_wp, coarse.bc_mask_wp,
                               fc.alpha_buf, nxC, nyC], device=device)
 
-            wp.launch(kernel=prolong_bilinear_f32_kernel, dim=dimL,
+            _launch_kernel(kernel=prolong_bilinear_f32_kernel, dim=dimL,
                       inputs=[z1_wp, fl.e, nxL, nyL, nxC, nyC], device=device)
-            wp.launch(kernel=add_correction_f32_kernel, dim=dimL,
+            _launch_kernel(kernel=add_correction_f32_kernel, dim=dimL,
                       inputs=[fl.x, fl.e, level.active_wp, level.bc_mask_wp,
                               self._bc_values(level_id), nxL, nyL], device=device)
 
@@ -571,7 +573,7 @@ class MixedTransientInnerSession:
             if graph is not None:
                 graph_cache[key] = graph
                 for _ in range(n):
-                    wp.capture_launch(graph)
+                    _replay_graph(graph)
             else:
                 graph_cache[key] = False
                 remaining = n - (1 if executed_eagerly else 0)
@@ -582,7 +584,7 @@ class MixedTransientInnerSession:
                 self._launch_one_kcycle(solve_controls)
         else:
             for _ in range(n):
-                wp.capture_launch(entry)
+                _replay_graph(entry)
 
 
 __all__ = [

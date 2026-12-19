@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from dataclasses import dataclass, replace
 import time
 from typing import Any
@@ -71,7 +72,7 @@ def _head_equivalent_rms(
     vectors: NewtonVectors2D,
 ) -> float:
     vectors.head_equivalent_sq.fill_(wp.float64(0.0))
-    wp.launch(
+    _launch_kernel(
         kernel=_k.head_equivalent_norm_kernel,
         dim=operator.ctx.shape,
         inputs=[
@@ -444,7 +445,7 @@ def solve_semismooth_newton(*, context: SolverContext, acceptance_mode="device",
                     iteration_rtol = forcing_eta_min
             else:
                 iteration_rtol = krylov_rtol
-            wp.launch(
+            _launch_kernel(
                 kernel=_k.masked_copy_kernel,
                 dim=shape,
                 inputs=[
@@ -493,7 +494,7 @@ def solve_semismooth_newton(*, context: SolverContext, acceptance_mode="device",
                 vector_workspace.change_sq.fill_(wp.float64(0.0))
                 vector_workspace.change_max.fill_(wp.float64(0.0))
                 vector_workspace.finite_flag.fill_(wp.int32(0))
-                wp.launch(
+                _launch_kernel(
                     kernel=_k.masked_candidate_kernel,
                     dim=shape,
                     inputs=[

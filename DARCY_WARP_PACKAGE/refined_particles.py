@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Pollock tracking for extruded local cells, with subface lookup on exit."""
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from dataclasses import dataclass
 
 import numpy as np
@@ -198,7 +199,7 @@ class LocalParticleTracker:
             wp.empty(len(p), dtype=wp.float64, device=self.device),
             wp.empty(len(p), dtype=wp.int32, device=self.device),
         ]
-        wp.launch(
+        _launch_kernel(
             _track,
             dim=len(p),
             inputs=[

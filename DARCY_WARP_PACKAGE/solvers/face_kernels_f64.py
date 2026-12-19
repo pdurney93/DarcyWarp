@@ -28,6 +28,7 @@ the acceptance semantics.
 
 from __future__ import annotations
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from typing import Any
 
 import numpy as np
@@ -358,7 +359,7 @@ def launch_combine_partials(*, partials, out, n_partials, device, maximum=False)
         kernel = combine_partials_max_tiled_kernel if parallel else combine_partials_max_kernel
     else:
         kernel = combine_partials_tiled_kernel if parallel else combine_partials_kernel
-    wp.launch(kernel=kernel, dim=_BLOCK if parallel else 1, block_dim=_BLOCK,
+    _launch_kernel(kernel=kernel, dim=_BLOCK if parallel else 1, block_dim=_BLOCK,
         inputs=[partials, out, n_partials], device=device)
 
 

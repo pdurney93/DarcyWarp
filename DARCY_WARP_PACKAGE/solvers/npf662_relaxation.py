@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Accepted-state delta-bar-delta recovery for the NPF Newton line search."""
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 import warp as wp
 
 
@@ -95,7 +96,7 @@ class DeltaBarDelta:
         """Observe an evaluated trial immediately before it becomes accepted."""
         boundary = workspace.boundary_tangent if workspace.has_head_dependent_boundary else workspace.zero
         trial_boundary = workspace.trial_boundary_tangent if workspace.has_head_dependent_boundary else workspace.zero
-        wp.launch(kernel=record_accepted_correction, dim=workspace.n, device=workspace.device,
+        _launch_kernel(kernel=record_accepted_correction, dim=workspace.n, device=workspace.device,
             inputs=[workspace.free, workspace.types, workspace.bottom, workspace.thickness,
                     workspace.head, workspace.trial, boundary, trial_boundary, self.previous,
                     self.factor, self.reversing, self.threshold, self.decrease, self.increase, self.floor])
@@ -103,7 +104,7 @@ class DeltaBarDelta:
     def apply(self, *, workspace):
         """Damp the numerical direction and report whether any cell changed."""
         self.changed.zero_()
-        wp.launch(kernel=relax_oscillating_correction, dim=workspace.n, device=workspace.device,
+        _launch_kernel(kernel=relax_oscillating_correction, dim=workspace.n, device=workspace.device,
             inputs=[workspace.delta, self.previous, self.factor, self.reversing, self.changed,
                     self.threshold, self.decrease, self.floor])
         return bool(self.changed.numpy()[0])

@@ -5,6 +5,7 @@ CHANNELAREA and the ICALC=2 branch of CALC_UNSAT_INFIL in gwf2sfr7_NWT.f
 are from MODFLOW-ORG/mfnwt commit d21872ae899b2401680a7213211f774443521853.
 """
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from dataclasses import dataclass
 
 import numpy as np
@@ -126,7 +127,7 @@ def eight_point_compartments(*, stations, elevations, compartments, device="cpu"
             or not isinstance(compartments, int) or compartments < 1):
         raise ValueError("Invalid eight-point SFR2 cross section")
     from_device = wp.empty((len(stations), compartments), dtype=wp.float64, device=device)
-    wp.launch(kernel=_channel_perimeters, dim=len(stations), device=device,
+    _launch_kernel(kernel=_channel_perimeters, dim=len(stations), device=device,
               inputs=[wp.array(data=stations, dtype=wp.float32, device=device),
                       wp.array(data=elevations, dtype=wp.float32, device=device), compartments, from_device])
     widths = from_device.numpy()
@@ -181,7 +182,7 @@ def route_eight_point_compartments(*, previous, widths, water_table_depth, strea
     options.exponent = soil.exponent
     options.air_entry_head = float(np.float32(soil.air_entry_head))
     flux = wp.zeros(widths.size, dtype=wp.float64, device=device)
-    wp.launch(kernel=_allocate_infiltration, dim=reaches, device=device, inputs=[
+    _launch_kernel(kernel=_allocate_infiltration, dim=reaches, device=device, inputs=[
         options, wp.array(data=widths, dtype=wp.float64, device=device),
         wp.array(data=previous.counts, dtype=wp.int32, device=device),
         wp.array(data=previous.waves, dtype=wp.vec4d, device=device), compartments, flux])

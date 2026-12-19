@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Coupled legacy SFR2 driver. The MF6 SFR package uses a different formulation."""
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -262,7 +263,7 @@ class _Routing:
         if self.device.is_cpu:
             return np.all(head.numpy()[self.cells] < self.bottom)
         self.connected.zero_()
-        wp.launch(
+        _launch_kernel(
             kernels.check_connection,
             len(self.cells),
             device=self.device,
@@ -307,7 +308,7 @@ class _Routing:
                         if self.lak is not None:
                             self.lak.route(self, lakes, args)
                         else:
-                            wp.launch(
+                            _launch_kernel(
                                 kernels.route_lakes,
                                 lakes,
                                 device=self.device,
@@ -315,7 +316,7 @@ class _Routing:
                             )
                         offset += lakes
                     if size:
-                        wp.launch(
+                        _launch_kernel(
                             router,
                             size,
                             device=self.device,
@@ -335,20 +336,20 @@ class _Routing:
             if self.lak is not None and self.lak.delayed:
                 self.land.route(self, head, under=True)
             if self.transient and self.steady:
-                wp.launch(
+                _launch_kernel(
                     kernels.initialise_channel,
                     n,
                     device=self.device,
                     inputs=[self.r, self.network, self.result],
                 )
         if self.r.unsat:
-            wp.launch(
+            _launch_kernel(
                 kernels.infiltrate,
                 n,
                 device=self.device,
                 inputs=[self.r, self.old, self.trial, head, self.slots, self.result],
             )
-            wp.launch(
+            _launch_kernel(
                 kernels.advance,
                 n * self.slots,
                 device=self.device,
@@ -362,7 +363,7 @@ class _Routing:
                     int(self.steady),
                 ],
             )
-            wp.launch(
+            _launch_kernel(
                 kernels.combine,
                 n,
                 device=self.device,
@@ -386,7 +387,7 @@ class _Routing:
 
     def assemble(self, head, streams, flags):
         self.route(head, self.dt, True)
-        wp.launch(
+        _launch_kernel(
             kernels.local_exchange,
             streams.size,
             device=self.device,

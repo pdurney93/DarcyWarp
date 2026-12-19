@@ -5,6 +5,7 @@ Only reach-local slopes are retained. The same DAG as the physical solve
 propagates inlet perturbations downstream and outlet cotangents upstream.
 The Newton preconditioner includes local leakage, not this routed coupling.
 """
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from contextlib import ExitStack, contextmanager
 
 import numpy as np
@@ -555,7 +556,7 @@ class _NetworkActions:
         partial.fixed_history = wp.zeros(n, dtype=wp.int32, device=dev)
         partial.diversion = wp.zeros(state.connections.diversion_rates.size, dtype=wp.vec2d, device=dev)
         invalid = wp.zeros(2, dtype=wp.int32, device=dev)
-        wp.launch(_prepare, dim=n, device=dev, inputs=[*state.inputs, partial, invalid])
+        _launch_kernel(_prepare, dim=n, device=dev, inputs=[*state.inputs, partial, invalid])
         failure, fixed = map(int, invalid.numpy())
         self.fixed_history = partial.fixed_history if fixed else None
         self.invalid = invalid
@@ -581,7 +582,7 @@ class _NetworkActions:
             self.buffers.routed.zero_()
             self.buffers.diverted.zero_()
         for order in reversed(self.order) if reverse else self.order:
-            wp.launch(_reverse if reverse else _tangent, dim=order.size, device=self.device,
+            _launch_kernel(_reverse if reverse else _tangent, dim=order.size, device=self.device,
                       inputs=[order, *self.inputs, x, y, mode])
         if check:
             failure = int(self.invalid.numpy()[0])
@@ -654,7 +655,7 @@ class StreamActions:
         # stream_cell contains *all* packages' local slopes. Remove them
         # once before applying the fully routed actions in the Krylov loop.
         op.diagonal = wp.empty_like(w.operator_tangent)
-        wp.launch(_remove_local, dim=w.n, device=dev,
+        _launch_kernel(_remove_local, dim=w.n, device=dev,
                   inputs=[w.operator_tangent, w.sfr_cells, w.sfr_slots, op.diagonal])
 
     def apply(self, x, y, *, mode, reverse):

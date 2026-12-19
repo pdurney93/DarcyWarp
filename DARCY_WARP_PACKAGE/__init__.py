@@ -35,10 +35,14 @@ __all__ = [
     "WarpDarcySolver3D",
     "create_solver",
     "run_sfr2",
+    "rust_cpu",
 ]
 
 
 def __getattr__(name: str):
+    if name == "rust_cpu":
+        from ._rust.dispatch import rust_cpu
+        return rust_cpu
     if name in ("LakeBudget", "SFR2Lake"):
         from . import sfr2_lakes
         return getattr(sfr2_lakes, name)

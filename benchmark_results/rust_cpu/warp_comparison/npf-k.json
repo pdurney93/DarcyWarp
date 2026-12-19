@@ -1,0 +1,173 @@
+{
+  "shape": [
+    4,
+    192,
+    320
+  ],
+  "fraction": 0.65,
+  "mixed": true,
+  "warp_profile": "dense-k",
+  "free": 158608,
+  "threads": 4,
+  "cold": {
+    "rust": {
+      "update": 0.018790226000419352,
+      "forward": 1.0296501369994076,
+      "audit": 0.1683154160000413,
+      "adjoint_iterations": 66,
+      "reverse": 0.400942944000235,
+      "total": 1.449383307000062,
+      "krylov": 129,
+      "loss": 416.4212187592934,
+      "relative": 3.062534737706631e-11,
+      "dot": 2.6499027355840805e-10
+    },
+    "warp": {
+      "update": 0.024921795000409475,
+      "forward": 8.794322785999611,
+      "audit": 0.25260921500012046,
+      "adjoint_iterations": null,
+      "reverse": 7.374939189000543,
+      "total": 16.194183770000564,
+      "krylov": 48,
+      "loss": 416.42121875899005,
+      "relative": 3.122128975871387e-11,
+      "layout": "dense",
+      "cycle": "k",
+      "smoother": "vertical_line",
+      "rtol": 1e-12,
+      "levels": 5,
+      "applications": 48,
+      "dot": 2.0094374114032974e-11
+    },
+    "head": 2.611244553918368e-13,
+    "gradient": 4.331048975814666e-12
+  },
+  "runs": [
+    {
+      "rust": {
+        "update": 0.014645426000242878,
+        "forward": 1.073821859000418,
+        "audit": 0.23279848200036213,
+        "adjoint_iterations": 66,
+        "reverse": 0.378693232999467,
+        "total": 1.467160518000128,
+        "krylov": 129,
+        "loss": 415.8076904257949,
+        "relative": 3.080795721013787e-11
+      },
+      "warp": {
+        "update": 0.024371757000153593,
+        "forward": 8.67424451199986,
+        "audit": 0.2510165700005018,
+        "adjoint_iterations": null,
+        "reverse": 7.5002245189998575,
+        "total": 16.19884078799987,
+        "krylov": 49,
+        "loss": 415.8076904258959,
+        "relative": 3.1063237488122635e-11,
+        "layout": "dense",
+        "cycle": "k",
+        "smoother": "vertical_line",
+        "rtol": 1e-12,
+        "levels": 5,
+        "applications": 49
+      },
+      "head": 1.0658141036401503e-13,
+      "gradient": 4.1483451212503864e-12
+    },
+    {
+      "rust": {
+        "update": 0.015381164000245917,
+        "forward": 0.9374852119999559,
+        "audit": 0.13983556699986366,
+        "adjoint_iterations": 66,
+        "reverse": 0.367107568999927,
+        "total": 1.3199739450001289,
+        "krylov": 129,
+        "loss": 415.7583727362943,
+        "relative": 3.0694291820426503e-11
+      },
+      "warp": {
+        "update": 0.023989329999494657,
+        "forward": 8.590350796000166,
+        "audit": 0.14504737100014609,
+        "adjoint_iterations": null,
+        "reverse": 7.6357459290002225,
+        "total": 16.250086054999883,
+        "krylov": 49,
+        "loss": 415.7583727363851,
+        "relative": 3.0860521009913554e-11,
+        "layout": "dense",
+        "cycle": "k",
+        "smoother": "vertical_line",
+        "rtol": 1e-12,
+        "levels": 5,
+        "applications": 49
+      },
+      "head": 8.881784197001252e-14,
+      "gradient": 4.166078714991073e-12
+    },
+    {
+      "rust": {
+        "update": 0.012748711000313051,
+        "forward": 1.0943710880001163,
+        "audit": 0.20013777100029984,
+        "adjoint_iterations": 66,
+        "reverse": 0.37828846299998986,
+        "total": 1.4854082620004192,
+        "krylov": 129,
+        "loss": 416.3181085190112,
+        "relative": 3.063641397875107e-11
+      },
+      "warp": {
+        "update": 0.022265140999479627,
+        "forward": 8.527387498999815,
+        "audit": 0.1417716810001366,
+        "adjoint_iterations": null,
+        "reverse": 7.473637245000646,
+        "total": 16.02328988499994,
+        "krylov": 47,
+        "loss": 416.31810851889634,
+        "relative": 3.304031845695913e-11,
+        "layout": "dense",
+        "cycle": "k",
+        "smoother": "vertical_line",
+        "rtol": 1e-12,
+        "levels": 5,
+        "applications": 47
+      },
+      "head": 5.524469770534779e-13,
+      "gradient": 4.510178647215688e-12
+    }
+  ],
+  "system": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "construction_rust_warp": [
+    0.07476803999998083,
+    0.11039296400031162
+  ],
+  "peak_process_rss": 1042364,
+  "versions": {
+    "numpy": "2.3.1",
+    "scipy": "1.17.0",
+    "warp-lang": "1.17.0",
+    "darcywarp-rust": "0.1.0"
+  },
+  "python": "3.12.14",
+  "seed": 732,
+  "successful_pairs": 3,
+  "failures": 0,
+  "median_rust_warp": [
+    1.467160518000128,
+    16.19884078799987
+  ],
+  "p90_rust_warp": [
+    1.481758713200361,
+    16.23983700159988
+  ],
+  "speedup": 11.040946501259693,
+  "ci_95": [
+    10.78712855913509,
+    12.310914254446361
+  ]
+}

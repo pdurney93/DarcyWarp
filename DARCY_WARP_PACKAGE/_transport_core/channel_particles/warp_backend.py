@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from DARCY_WARP_PACKAGE._rust.dispatch import capture_launch as _replay_graph
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 import numpy as np
 
 from ..particles.warp_backend import _advance_fraction, _exit_clock, wp
@@ -362,7 +364,7 @@ class WarpChannelBackend:
         inputs.extend(self._accepted[name] for name in _MUTABLE)
         inputs.extend(self._trial[name] for name in _MUTABLE)
         inputs.append(self._failure)
-        wp.launch(_advance, dim=self._count, inputs=inputs, device=self.device)
+        _launch_kernel(_advance, dim=self._count, inputs=inputs, device=self.device)
 
     def advance(self, packet, start, target, direction, stop, maximum, seed) -> None:
         if not self._count:
@@ -388,7 +390,7 @@ class WarpChannelBackend:
             if self._graph is False:
                 self._launch()
             else:
-                wp.capture_launch(self._graph)
+                _replay_graph(self._graph)
         failure = int(self._failure.numpy()[0])
         if failure:
             descriptions = {
@@ -441,7 +443,7 @@ class WarpChannelBackend:
     def statistics(self) -> np.ndarray:
         self._statistics.zero_()
         if self._count:
-            wp.launch(
+            _launch_kernel(
                 _statistics,
                 dim=self._count,
                 inputs=[

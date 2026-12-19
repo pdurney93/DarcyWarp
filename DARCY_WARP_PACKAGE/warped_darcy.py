@@ -1,4 +1,6 @@
 from __future__ import annotations
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
+from DARCY_WARP_PACKAGE._rust import prepare as _prepare
 import warp as wp
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
@@ -480,6 +482,11 @@ def _coarsen_level_host_2x2(
     storage_diag_f: np.ndarray | None = None,
 ):
     del bc_values_f, gh_head_f
+    if NP_FLOAT == np.float64:
+        prepared = _prepare.planar(T_f, active_f, bc_mask_f, gh_mask_f, ghb_factor_f,
+                                   storage_diag_f, recharge=R_f, width=gh_width_f)
+        if prepared is not None:
+            return prepared
 
     ny_f, nx_f = np.asarray(T_f).shape
     nx_c = (int(nx_f) + 1) // 2
@@ -2399,6 +2406,12 @@ def build_diag_preconditioner(
         thickness_f = 1.0
 
     ny, nx = T_field.shape
+
+    if NP_FLOAT == np.float64 and (not use_ghb or ghb_factor_arr is not None):
+        prepared = _prepare.planar(T_field, active, bc_mask, gh_mask_arr,
+                                   ghb_factor_arr, storage_diag)
+        if prepared is not None:
+            return prepared
 
     if assume_finite_T:
         T_pos = T_field > NP_FLOAT(0.0)
@@ -5216,14 +5229,21 @@ class WarpDarcySolver(NativeTransportMethods):
 
     def _require_grounded_steady_components(self) -> None:
         """Reject a steady component without a prescribed or GHB head datum."""
+        self._require_grounded_components(None)
+
+    def _require_grounded_components(self, diagonal) -> None:
+        """Positive backward-Euler storage also anchors a transient component."""
         from scipy.ndimage import label
 
         active = self.active_host != 0
         positive = active & (self.T_field_host > 0.0)
         fixed = active & (self.bc_mask_host != 0)
         anchored = fixed | (positive & (self.ghb_factor_host > 0.0))
+        mode = "steady" if diagonal is None else "transient"
+        if diagonal is not None:
+            anchored |= positive & (diagonal > 0.)
         if np.any(active & ~positive & ~fixed):
-            raise ValueError("Ungrounded steady active cell with zero transmissivity.")
+            raise ValueError(f"Ungrounded {mode} active cell with zero transmissivity.")
         cached = getattr(self, "_steady_grounding", None)
         if cached is not None and np.array_equal(cached[0], positive) and np.array_equal(cached[1], anchored):
             return
@@ -5231,6 +5251,8 @@ class WarpDarcySolver(NativeTransportMethods):
         has_anchor = np.zeros(count + 1, dtype=bool)
         has_anchor[components[anchored]] = True
         if not np.all(has_anchor[1:]):
+            if diagonal is not None:
+                raise ValueError("Ungrounded transient component: provide storage or a head datum.")
             raise ValueError("Ungrounded steady active component: prescribe a CHD or GHB head.")
         self._steady_grounding = positive, anchored
 
@@ -5811,7 +5833,7 @@ class WarpDarcySolver(NativeTransportMethods):
         if storage_diag_wp is None:
             # Steady no-storage path: no storage array to read, so use the
             # no-storage kernel variant and skip allocating a throwaway zero.
-            wp.launch(
+            _launch_kernel(
                 build_diag_preconditioner_no_storage_kernel,
                 dim=(int(ny), int(nx)),
                 inputs=[
@@ -5828,7 +5850,7 @@ class WarpDarcySolver(NativeTransportMethods):
                 device=self.device_str,
             )
         else:
-            wp.launch(
+            _launch_kernel(
                 build_diag_preconditioner_kernel,
                 dim=(int(ny), int(nx)),
                 inputs=[
@@ -5875,7 +5897,7 @@ class WarpDarcySolver(NativeTransportMethods):
             if getattr(fine, "storage_diag_wp", None) is None or getattr(coarse, "storage_diag_wp", None) is None:
                 raise RuntimeError("transient device hierarchy is missing storage diagonal buffers")
 
-            wp.launch(
+            _launch_kernel(
                 kernel=coarsen_transient_operator_level_kernel,
                 dim=(int(coarse.ny), int(coarse.nx)),
                 inputs=[
@@ -6026,7 +6048,7 @@ class WarpDarcySolver(NativeTransportMethods):
         if b_out_wp is None or tuple(b_out_wp.shape) != (ny, nx):
             raise RuntimeError("RHS destination buffer has wrong shape or is missing.")
 
-        wp.launch(
+        _launch_kernel(
             kernel=build_rhs_kernel,
             dim=(ny, nx),
             inputs=[
@@ -7255,7 +7277,7 @@ class WarpDarcySolver(NativeTransportMethods):
             self.R_field_host[np.asarray(self.active_host, dtype=np.int32) == 0] = NP_FLOAT(0.0)
         if self.wel_depth_rate_host is not None:
             self.R_field_host += self.wel_depth_rate_host
-        wp.launch(
+        _launch_kernel(
             kernel=fill_uniform_recharge_kernel,
             dim=(int(self.ny), int(self.nx)),
             inputs=[
@@ -7268,7 +7290,7 @@ class WarpDarcySolver(NativeTransportMethods):
             device=self.device_str,
         )
         if self.wel_depth_wp is not None:
-            wp.launch(
+            _launch_kernel(
                 kernel=add_well_depth_rates_kernel,
                 dim=(int(self.ny), int(self.nx)),
                 inputs=[self.wel_depth_wp, self.R_wp],
@@ -7579,9 +7601,10 @@ class WarpDarcySolver(NativeTransportMethods):
         if args:
             raise TypeError("solve_transient_2d_unconfined accepts keyword arguments only.")
         if solver is None:
-            solver = ("unconfined_semismooth_newton_kcycle"
-                      if self.sfr_packages or kwargs.get("sfr_packages_per_period") is not None
-                      else "unconfined_picard_kcycle")
+            if self.sfr_packages or kwargs.get("sfr_packages_per_period") is not None:
+                solver = "unconfined_semismooth_newton_kcycle"
+            elif self.solver_type != "kcycle" or "use_device_transient_fast_path" in (kwargs.get("solve_controls") or {}):
+                solver = "unconfined_picard_kcycle"
         if ((self.sfr_packages or kwargs.get("sfr_packages_per_period") is not None)
                 and solver != "unconfined_semismooth_newton_kcycle"):
             raise ValueError("2D SFR requires the unconfined_semismooth_newton_kcycle backend")
@@ -7674,7 +7697,7 @@ class WarpDarcySolver(NativeTransportMethods):
             Hydraulic conductivity, aquifer bottom, and optional aquifer top
             fields for unconfined solves.
         transient:
-            If true, add backward-Euler storage to the K-cycle operator and RHS.
+            If true, add backward-Euler storage to the fine operator and RHS.
         storage_coeff:
             Scalar or ``(ny, nx)`` storage coefficient. The solver forms
             ``storage_coeff * dx**2 / dt`` on active non-boundary cells.
@@ -7714,6 +7737,27 @@ class WarpDarcySolver(NativeTransportMethods):
         if self.sfr_packages and backend_name != "unconfined_semismooth_newton_kcycle":
             raise ValueError("2D SFR requires the unconfined_semismooth_newton_kcycle backend")
         self._require_drn_riv_supported(backend_name)
+        # Explicit solve-time backends and implementations retain their
+        # controls. The default confined factory route uses fixed T, while
+        # Picard assembles a new T and possibly a new storage secant per step.
+        if (
+            backend_name in {"confined_kcycle", "unconfined_picard_kcycle"}
+            and solver is None and not self.solver_type.startswith("unconfined_")
+            and "inner_implementation" not in kwargs and "implementation" not in kwargs
+            and self.device_str == "cpu" and NP_FLOAT == np.float64
+            and min(self.ny, self.nx) >= 7 and not self.use_ghb
+            and self.active_host is not None
+            and np.any((self.active_host != 0) & (self.bc_mask_host == 0))
+            and (form_mode == "unconfined" or
+                 np.all((self.active_host == 0) | (self.T_field_host > 0.)))
+        ):
+            from DARCY_WARP_PACKAGE.solvers.warp_v_fcg import v_fcg_options
+
+            tuned = v_fcg_options(confined=form_mode == "confined", transient=transient)
+            # Honour caller-imposed caps from the first Picard update.
+            if "max_head_change_per_outer_iteration" in kwargs:
+                tuned.pop("unconfined_startup_mode", None)
+            kwargs = tuned | kwargs
         context = self._make_solver_context(
             formulation=form_mode,
             transient=bool(transient),

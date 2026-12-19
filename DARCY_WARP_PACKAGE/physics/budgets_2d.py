@@ -479,7 +479,7 @@ def _rounded_cell_balances_close(*, residual, free, head, budget, local_limit, r
 def evaluate_picard_transient_balance(
     *, model, head, previous, conductivity, bottom, top, min_sat, dt, sy, ss,
     storage_coeff, head_tolerance, relative_tolerance=1e-3, local_head_tolerance=None,
-    sfr_rates=None, absolute_tolerance=0., require_datum=False,
+    sfr_rates=None, absolute_tolerance=0., require_datum=False, max_head_tolerance=None,
 ):
     """Evaluate recharge, faces and storage at the returned heads.
 
@@ -529,6 +529,7 @@ def evaluate_picard_transient_balance(
     equivalent = np.divide(residual, diagonal, out=np.zeros_like(residual), where=diagonal > 0.0)
     equivalent[(diagonal <= 0.0) & (residual != 0.0)] = np.inf
     head_rms = float(np.sqrt(np.mean(equivalent[free] ** 2))) if np.any(free) else 0.0
+    peak_ok = max_head_tolerance is None or np.all(np.abs(equivalent[free]) <= max_head_tolerance)
     flow_rms = float(np.sqrt(np.mean(residual[free] ** 2))) if np.any(free) else 0.0
     storage_in = float(np.sum(np.maximum(-storage_volume, 0.0)))
     storage_out = float(np.sum(np.maximum(storage_volume, 0.0)))
@@ -624,7 +625,7 @@ def evaluate_picard_transient_balance(
                             and np.isfinite([imbalance, floor]).all()
                             and abs(imbalance) <= max(floor, absolute_tolerance + relative_tolerance * acceptance_throughflow))
     return dict(accepted=bool(balance_accepted and np.isfinite([head_rms, flow_rms]).all()
-                              and head_rms <= head_tolerance),
+                              and peak_ok and head_rms <= head_tolerance),
         balance_accepted=balance_accepted, local_balance_accepted=local_ok,
         head_residual_rms=head_rms, flow_residual_rms=flow_rms, total_in=total_in, total_out=total_out,
         storage_in=storage_in, storage_out=storage_out, in_minus_out=imbalance,

@@ -7,6 +7,9 @@ This optimisation is invalid for a flexible or nonlinear preconditioner.
 Inactive rows start at zero and both operators preserve that subspace.
 """
 
+from DARCY_WARP_PACKAGE._rust.dispatch import capture_launch as _replay_graph
+from DARCY_WARP_PACKAGE._rust.dispatch import preload as _preload_kernels
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 import numpy as np
 import warp as wp
 
@@ -259,7 +262,7 @@ class HeatGMRES:
             self.graph_status = "unsupported conditional graphs"
 
     def _launch(self, kernel, dim, *inputs):
-        wp.launch(kernel, dim, inputs=list(inputs), device=self.device, block_dim=256)
+        _launch_kernel(kernel, dim, inputs=list(inputs), device=self.device, block_dim=256)
 
     def _products(self, x, rows, norm):
         count = rows + int(norm)
@@ -342,7 +345,7 @@ class HeatGMRES:
         # All addresses in a replay are persistent, including the RHS. The
         # hydraulic bindings and Newton coefficients are refreshed in place.
         # Upwind can reach here before the vector module's first launch.
-        wp.load_module(
+        _preload_kernels(
             module=WarpVectorOps.__module__, device=self.device, block_dim=256
         )
         try:
@@ -376,7 +379,7 @@ class HeatGMRES:
             self._capture(rhs, operator, precondition)
         self._launch(_start, 1, self.state, self.dots, norm, relative, absolute, limit)
         if self.graph is not None:
-            wp.capture_launch(self.graph)
+            _replay_graph(self.graph)
         else:
             while self.state.more.numpy()[0]:
                 self._restart(rhs, operator, precondition, False)

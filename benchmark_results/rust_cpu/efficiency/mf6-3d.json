@@ -1,0 +1,499 @@
+{
+  "confined": {
+    "shape": [
+      4,
+      48,
+      64
+    ],
+    "free": 7688,
+    "dt": 7.0,
+    "multipliers": [
+      1.0,
+      -5.0,
+      3.0
+    ],
+    "max_backend_difference_m": 1.7763568394002505e-15,
+    "native": {
+      "settings": {
+        "complexity": "SIMPLE",
+        "outer_maximum": 200,
+        "inner_maximum": 2000
+      },
+      "mf6_version": "mf6: 6.6.2 05/12/2025",
+      "mf6_independent_acceptance": false,
+      "engine_s": 0.12184611299744574,
+      "mf6_balance": [
+        {
+          "relative_cell_imbalance": 0.013801070095698923,
+          "gross_throughput_m3_day": 50.194319574040705,
+          "source_allocation_valid": true,
+          "ghb_law_valid": true,
+          "chd_budget_valid": true,
+          "storage_law_error_over_throughput": 2.2344184030296077e-17
+        },
+        {
+          "relative_cell_imbalance": 0.018012591721226625,
+          "gross_throughput_m3_day": 51.431002543517494,
+          "source_allocation_valid": true,
+          "ghb_law_valid": true,
+          "chd_budget_valid": true,
+          "storage_law_error_over_throughput": 2.1828040433914805e-17
+        },
+        {
+          "relative_cell_imbalance": 0.01887133276706709,
+          "gross_throughput_m3_day": 50.838263600570066,
+          "source_allocation_valid": true,
+          "ghb_law_valid": true,
+          "chd_budget_valid": true,
+          "storage_law_error_over_throughput": 2.2356255740584033e-17
+        }
+      ],
+      "warp": [
+        {
+          "max_head_m": 0.0005398370223748117,
+          "flow_relative_l2": 0.0014496732963452461,
+          "storage_relative_l2": 0.0032679417188933384,
+          "storage_l2_m3_day": 0.0012727785442992478,
+          "storage_error_l2_m3_day": 4.159366103827845e-06,
+          "storage_abs_error_m3_day": 0.00025343552951903885,
+          "storage_net_error_m3_day": -0.0001437184964411641,
+          "storage_abs_error_over_throughput": 5.049087858342234e-06
+        },
+        {
+          "max_head_m": 0.002086721164857863,
+          "flow_relative_l2": 0.002986949226778647,
+          "storage_relative_l2": 0.07330855524562221,
+          "storage_l2_m3_day": 0.00021101034281411922,
+          "storage_error_l2_m3_day": 1.546886337358654e-05,
+          "storage_abs_error_m3_day": 0.0009272218705329198,
+          "storage_net_error_m3_day": -0.00021499660643044103,
+          "storage_abs_error_over_throughput": 1.802846191357764e-05
+        },
+        {
+          "max_head_m": 0.0031776402915522084,
+          "flow_relative_l2": 0.004384320411460961,
+          "storage_relative_l2": 0.13753976590846378,
+          "storage_l2_m3_day": 0.0002692702473849457,
+          "storage_error_l2_m3_day": 3.703536679143957e-05,
+          "storage_abs_error_m3_day": 0.002253490819457846,
+          "storage_net_error_m3_day": 0.0010975290965237739,
+          "storage_abs_error_over_throughput": 4.432666774701914e-05
+        }
+      ],
+      "rust": [
+        {
+          "max_head_m": 0.0005398370223748117,
+          "flow_relative_l2": 0.0014496732963454144,
+          "storage_relative_l2": 0.003267941718893063,
+          "storage_l2_m3_day": 0.0012727785442992478,
+          "storage_error_l2_m3_day": 4.159366103827494e-06,
+          "storage_abs_error_m3_day": 0.00025343552951902334,
+          "storage_net_error_m3_day": -0.00014371849644110056,
+          "storage_abs_error_over_throughput": 5.049087858341925e-06
+        },
+        {
+          "max_head_m": 0.002086721164857863,
+          "flow_relative_l2": 0.0029869492267786332,
+          "storage_relative_l2": 0.07330855524562033,
+          "storage_l2_m3_day": 0.00021101034281411922,
+          "storage_error_l2_m3_day": 1.5468863373586144e-05,
+          "storage_abs_error_m3_day": 0.0009272218705328795,
+          "storage_net_error_m3_day": -0.00021499660643050815,
+          "storage_abs_error_over_throughput": 1.8028461913576854e-05
+        },
+        {
+          "max_head_m": 0.0031776402915522084,
+          "flow_relative_l2": 0.0043843204114609804,
+          "storage_relative_l2": 0.1375397659084638,
+          "storage_l2_m3_day": 0.0002692702473849457,
+          "storage_error_l2_m3_day": 3.7035366791439574e-05,
+          "storage_abs_error_m3_day": 0.00225349081945785,
+          "storage_net_error_m3_day": 0.0010975290965237645,
+          "storage_abs_error_over_throughput": 4.4326667747019214e-05
+        }
+      ]
+    },
+    "strict": {
+      "settings": {
+        "complexity": "SIMPLE",
+        "outer_maximum": 200,
+        "inner_maximum": 2000,
+        "outer_dvclose": 1e-10,
+        "inner_dvclose": 1e-11,
+        "rcloserecord": [
+          1e-10,
+          "STRICT"
+        ]
+      },
+      "mf6_version": "mf6: 6.6.2 05/12/2025",
+      "mf6_independent_acceptance": true,
+      "engine_s": 0.2947406109960866,
+      "mf6_balance": [
+        {
+          "relative_cell_imbalance": 2.04706177563487e-09,
+          "gross_throughput_m3_day": 50.18576915469051,
+          "source_allocation_valid": true,
+          "ghb_law_valid": true,
+          "chd_budget_valid": true,
+          "storage_law_error_over_throughput": 2.186856469219537e-17
+        },
+        {
+          "relative_cell_imbalance": 1.9302211156749013e-09,
+          "gross_throughput_m3_day": 51.39142701662417,
+          "source_allocation_valid": true,
+          "ghb_law_valid": true,
+          "chd_budget_valid": true,
+          "storage_law_error_over_throughput": 2.1801949542581557e-17
+        },
+        {
+          "relative_cell_imbalance": 1.7723546810949377e-09,
+          "gross_throughput_m3_day": 50.94205086975474,
+          "source_allocation_valid": true,
+          "ghb_law_valid": true,
+          "chd_budget_valid": true,
+          "storage_law_error_over_throughput": 2.2086896952696205e-17
+        }
+      ],
+      "warp": [
+        {
+          "max_head_m": 1.0196643529525318e-10,
+          "flow_relative_l2": 3.8608432687906206e-10,
+          "storage_relative_l2": 7.34291967261267e-10,
+          "storage_l2_m3_day": 0.0012727305736119966,
+          "storage_error_l2_m3_day": 9.345558366911137e-13,
+          "storage_abs_error_m3_day": 6.643508108954265e-11,
+          "storage_net_error_m3_day": -1.120293501826405e-11,
+          "storage_abs_error_over_throughput": 1.3237832598473472e-12
+        },
+        {
+          "max_head_m": 2.1251622683848836e-10,
+          "flow_relative_l2": 5.267311731918406e-10,
+          "storage_relative_l2": 1.00865577900937e-08,
+          "storage_l2_m3_day": 0.00021391131714773825,
+          "storage_error_l2_m3_day": 2.1576288623657234e-12,
+          "storage_abs_error_m3_day": 1.3703639980352958e-10,
+          "storage_net_error_m3_day": 1.5814607702251316e-11,
+          "storage_abs_error_over_throughput": 2.6665225653142665e-12
+        },
+        {
+          "max_head_m": 1.7039525346262963e-10,
+          "flow_relative_l2": 4.91091975048656e-10,
+          "storage_relative_l2": 1.0686690501000242e-08,
+          "storage_l2_m3_day": 0.00028215069855813934,
+          "storage_error_l2_m3_day": 3.0152571901318502e-12,
+          "storage_abs_error_m3_day": 1.813404995993446e-10,
+          "storage_net_error_m3_day": -4.635926025782583e-12,
+          "storage_abs_error_over_throughput": 3.5597408526598974e-12
+        }
+      ],
+      "rust": [
+        {
+          "max_head_m": 1.0196643529525318e-10,
+          "flow_relative_l2": 3.860843035815621e-10,
+          "storage_relative_l2": 7.342920379363409e-10,
+          "storage_l2_m3_day": 0.0012727305736119966,
+          "storage_error_l2_m3_day": 9.34555926641441e-13,
+          "storage_abs_error_m3_day": 6.64350993322666e-11,
+          "storage_net_error_m3_day": -1.1202871491683052e-11,
+          "storage_abs_error_over_throughput": 1.3237836233512698e-12
+        },
+        {
+          "max_head_m": 2.1251622683848836e-10,
+          "flow_relative_l2": 5.267311710310544e-10,
+          "storage_relative_l2": 1.0086560259581244e-08,
+          "storage_l2_m3_day": 0.00021391131714773825,
+          "storage_error_l2_m3_day": 2.1576293906170565e-12,
+          "storage_abs_error_m3_day": 1.370364215667706e-10,
+          "storage_net_error_m3_day": 1.5814540644823404e-11,
+          "storage_abs_error_over_throughput": 2.666522988794257e-12
+        },
+        {
+          "max_head_m": 1.7039525346262963e-10,
+          "flow_relative_l2": 4.91091971125831e-10,
+          "storage_relative_l2": 1.0686690544150175e-08,
+          "storage_l2_m3_day": 0.00028215069855813934,
+          "storage_error_l2_m3_day": 3.015257202306634e-12,
+          "storage_abs_error_m3_day": 1.8134050004467217e-10,
+          "storage_net_error_m3_day": -4.635935352250607e-12,
+          "storage_abs_error_over_throughput": 3.5597408614017437e-12
+        }
+      ]
+    }
+  },
+  "mixed": {
+    "shape": [
+      4,
+      48,
+      64
+    ],
+    "free": 7688,
+    "dt": 7.0,
+    "multipliers": [
+      1.0,
+      -5.0,
+      3.0
+    ],
+    "max_backend_difference_m": 1.4477308241112041e-12,
+    "native": {
+      "settings": {
+        "complexity": "SIMPLE",
+        "outer_maximum": 200,
+        "inner_maximum": 2000,
+        "linear_acceleration": "BICGSTAB"
+      },
+      "mf6_version": "mf6: 6.6.2 05/12/2025",
+      "mf6_independent_acceptance": false,
+      "engine_s": 0.11689202499837847,
+      "mf6_balance": [
+        {
+          "relative_cell_imbalance": 0.007806190271487792,
+          "gross_throughput_m3_day": 70.2108989317886,
+          "source_allocation_valid": true,
+          "ghb_law_valid": true,
+          "chd_budget_valid": true,
+          "storage_law_error_over_throughput": 3.5313567095923045e-15
+        },
+        {
+          "relative_cell_imbalance": 0.00615523884563189,
+          "gross_throughput_m3_day": 62.35761233630946,
+          "source_allocation_valid": true,
+          "ghb_law_valid": true,
+          "chd_budget_valid": true,
+          "storage_law_error_over_throughput": 3.970281454370857e-15
+        },
+        {
+          "relative_cell_imbalance": 0.007881452381620913,
+          "gross_throughput_m3_day": 56.580709689367644,
+          "source_allocation_valid": true,
+          "ghb_law_valid": true,
+          "chd_budget_valid": true,
+          "storage_law_error_over_throughput": 4.347070369014962e-15
+        }
+      ],
+      "warp": [
+        {
+          "max_head_m": 0.0018747121520714671,
+          "flow_relative_l2": 0.0025160222810748875,
+          "storage_relative_l2": 0.014314768100778788,
+          "storage_l2_m3_day": 0.5847225862174484,
+          "storage_error_l2_m3_day": 0.008370168224990406,
+          "storage_abs_error_m3_day": 0.2770477881623032,
+          "storage_net_error_m3_day": -0.23618848890488284,
+          "storage_abs_error_over_throughput": 0.003945937060732709
+        },
+        {
+          "max_head_m": 0.0016059062036379856,
+          "flow_relative_l2": 0.002002484941605012,
+          "storage_relative_l2": 0.013897392016461002,
+          "storage_l2_m3_day": 0.3126218412276608,
+          "storage_error_l2_m3_day": 0.004344628280448632,
+          "storage_abs_error_m3_day": 0.15816260624611653,
+          "storage_net_error_m3_day": -0.15451039808442876,
+          "storage_abs_error_over_throughput": 0.0025363800876965575
+        },
+        {
+          "max_head_m": 0.0023320234605037626,
+          "flow_relative_l2": 0.0028631398681935104,
+          "storage_relative_l2": 0.03334362347269999,
+          "storage_l2_m3_day": 0.17922294977101302,
+          "storage_error_l2_m3_day": 0.005975942554831282,
+          "storage_abs_error_m3_day": 0.20474533096250339,
+          "storage_net_error_m3_day": -0.15097602197751445,
+          "storage_abs_error_over_throughput": 0.0036186419733257266
+        }
+      ],
+      "rust": [
+        {
+          "max_head_m": 0.0018747121520981125,
+          "flow_relative_l2": 0.002516022281121042,
+          "storage_relative_l2": 0.014314768100889403,
+          "storage_l2_m3_day": 0.5847225862174484,
+          "storage_error_l2_m3_day": 0.008370168225055085,
+          "storage_abs_error_m3_day": 0.27704778816449677,
+          "storage_net_error_m3_day": -0.23618848891053054,
+          "storage_abs_error_over_throughput": 0.003945937060763951
+        },
+        {
+          "max_head_m": 0.0016059062033146887,
+          "flow_relative_l2": 0.002002484940886514,
+          "storage_relative_l2": 0.013897392011862507,
+          "storage_l2_m3_day": 0.3126218412276608,
+          "storage_error_l2_m3_day": 0.004344628279011042,
+          "storage_abs_error_m3_day": 0.1581626061630598,
+          "storage_net_error_m3_day": -0.15451039800012586,
+          "storage_abs_error_over_throughput": 0.0025363800863646155
+        },
+        {
+          "max_head_m": 0.002332023460143162,
+          "flow_relative_l2": 0.0028631398675824115,
+          "storage_relative_l2": 0.033343623467517784,
+          "storage_l2_m3_day": 0.17922294977101302,
+          "storage_error_l2_m3_day": 0.005975942553902511,
+          "storage_abs_error_m3_day": 0.20474533094289338,
+          "storage_net_error_m3_day": -0.1509760219003745,
+          "storage_abs_error_over_throughput": 0.003618641972979142
+        }
+      ]
+    },
+    "strict": {
+      "settings": {
+        "complexity": "SIMPLE",
+        "outer_maximum": 200,
+        "inner_maximum": 2000,
+        "outer_dvclose": 1e-10,
+        "inner_dvclose": 1e-11,
+        "rcloserecord": [
+          1e-10,
+          "STRICT"
+        ],
+        "linear_acceleration": "BICGSTAB"
+      },
+      "mf6_version": "mf6: 6.6.2 05/12/2025",
+      "mf6_independent_acceptance": true,
+      "engine_s": 3.7948455229998217,
+      "mf6_balance": [
+        {
+          "relative_cell_imbalance": 3.5778264563971416e-10,
+          "gross_throughput_m3_day": 70.27222598454944,
+          "source_allocation_valid": true,
+          "ghb_law_valid": true,
+          "chd_budget_valid": true,
+          "storage_law_error_over_throughput": 3.477804244016662e-15
+        },
+        {
+          "relative_cell_imbalance": 7.996697596711231e-10,
+          "gross_throughput_m3_day": 62.41292989844219,
+          "source_allocation_valid": true,
+          "ghb_law_valid": true,
+          "chd_budget_valid": true,
+          "storage_law_error_over_throughput": 3.875849945427059e-15
+        },
+        {
+          "relative_cell_imbalance": 1.220863685432737e-09,
+          "gross_throughput_m3_day": 56.54200670235653,
+          "source_allocation_valid": true,
+          "ghb_law_valid": true,
+          "chd_budget_valid": true,
+          "storage_law_error_over_throughput": 4.472097525031817e-15
+        }
+      ],
+      "warp": [
+        {
+          "max_head_m": 9.266543088415347e-11,
+          "flow_relative_l2": 1.1542805586983937e-10,
+          "storage_relative_l2": 5.939597233722883e-10,
+          "storage_l2_m3_day": 0.5847428946725101,
+          "storage_error_l2_m3_day": 3.4731372796359516e-10,
+          "storage_abs_error_m3_day": 1.1196198827938692e-08,
+          "storage_net_error_m3_day": 1.0337991352423816e-08,
+          "storage_abs_error_over_throughput": 1.593260875271031e-10
+        },
+        {
+          "max_head_m": 1.21977095091097e-10,
+          "flow_relative_l2": 2.1963337128606476e-10,
+          "storage_relative_l2": 2.1950228191134157e-09,
+          "storage_l2_m3_day": 0.31455928214785916,
+          "storage_error_l2_m3_day": 6.904648022784862e-10,
+          "storage_abs_error_m3_day": 2.255413806777253e-08,
+          "storage_net_error_m3_day": -1.9415170013882162e-08,
+          "storage_abs_error_over_throughput": 3.613696409457534e-10
+        },
+        {
+          "max_head_m": 2.8189361955810455e-10,
+          "flow_relative_l2": 3.5580684918215165e-10,
+          "storage_relative_l2": 5.6039571727695034e-09,
+          "storage_l2_m3_day": 0.18068055559517462,
+          "storage_error_l2_m3_day": 1.012526095507558e-09,
+          "storage_abs_error_m3_day": 3.219265766981556e-08,
+          "storage_net_error_m3_day": -3.110141803818651e-08,
+          "storage_abs_error_over_throughput": 5.693582443807013e-10
+        }
+      ],
+      "rust": [
+        {
+          "max_head_m": 9.263700917472306e-11,
+          "flow_relative_l2": 1.153964641164125e-10,
+          "storage_relative_l2": 5.937398261100295e-10,
+          "storage_l2_m3_day": 0.5847428946725101,
+          "storage_error_l2_m3_day": 3.4718514460193143e-10,
+          "storage_abs_error_m3_day": 1.1193357613341223e-08,
+          "storage_net_error_m3_day": 1.033234364487123e-08,
+          "storage_abs_error_over_throughput": 1.592856559830946e-10
+        },
+        {
+          "max_head_m": 1.212701050690157e-10,
+          "flow_relative_l2": 2.1896003683964235e-10,
+          "storage_relative_l2": 2.1899098492420237e-09,
+          "storage_l2_m3_day": 0.31455928214785916,
+          "storage_error_l2_m3_day": 6.888564701460974e-10,
+          "storage_abs_error_m3_day": 2.2496729065961237e-08,
+          "storage_net_error_m3_day": -1.9330867160431584e-08,
+          "storage_abs_error_over_throughput": 3.604498154880364e-10
+        },
+        {
+          "max_head_m": 2.8137669971783907e-10,
+          "flow_relative_l2": 3.5531845671476936e-10,
+          "storage_relative_l2": 5.591870723354152e-09,
+          "storage_l2_m3_day": 0.18068055559517462,
+          "storage_error_l2_m3_day": 1.0103423091120193e-09,
+          "storage_abs_error_m3_day": 3.211884635367655e-08,
+          "storage_net_error_m3_day": -3.102427809751781e-08,
+          "storage_abs_error_over_throughput": 5.68052819963638e-10
+        }
+      ]
+    }
+  },
+  "steady-confined": {
+    "shape": [
+      4,
+      48,
+      64
+    ],
+    "free": 7688,
+    "max_backend_difference_m": 1.7763568394002505e-15,
+    "native": {
+      "settings": {
+        "complexity": "SIMPLE",
+        "outer_maximum": 200,
+        "inner_maximum": 2000
+      },
+      "mf6_version": "mf6: 6.6.2 05/12/2025",
+      "mf6_independent_acceptance": false,
+      "engine_s": 0.06813609499658924,
+      "relative_cell_imbalance": 0.014076347041527385,
+      "warp": {
+        "max_head_m": 0.0005511754424087911,
+        "flow_relative_l2": 0.0014743568517331654
+      },
+      "rust": {
+        "max_head_m": 0.0005511754424087911,
+        "flow_relative_l2": 0.001474356851733249
+      }
+    },
+    "strict": {
+      "settings": {
+        "complexity": "SIMPLE",
+        "outer_maximum": 200,
+        "inner_maximum": 2000,
+        "outer_dvclose": 1e-10,
+        "inner_dvclose": 1e-11,
+        "rcloserecord": [
+          1e-10,
+          "STRICT"
+        ]
+      },
+      "mf6_version": "mf6: 6.6.2 05/12/2025",
+      "mf6_independent_acceptance": true,
+      "engine_s": 0.09885549599857768,
+      "relative_cell_imbalance": 2.0401183943614866e-09,
+      "warp": {
+        "max_head_m": 1.0148681894861511e-10,
+        "flow_relative_l2": 3.843038515976492e-10
+      },
+      "rust": {
+        "max_head_m": 1.0148681894861511e-10,
+        "flow_relative_l2": 3.843038889570942e-10
+      }
+    }
+  }
+}

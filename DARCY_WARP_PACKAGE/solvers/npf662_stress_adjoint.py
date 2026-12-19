@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Local NPF package pullbacks. Every exchange is positive out of groundwater."""
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 import warp as wp
 
 from . import npf662_kernels as physical
@@ -170,11 +171,11 @@ class StressActions:
             if name == "ghb":
                 if not c.size:
                     raise ValueError("No GHB entries at this step")
-                wp.launch(_ghb, dim=op.n, device=op.device, inputs=[head, c, level,
+                _launch_kernel(_ghb, dim=op.n, device=op.device, inputs=[head, c, level,
                     op.fields["ghb_conductance"], op.fields["ghb_head"], state, flow, mode-1])
             else:
                 kind, offsets, cond, stage, bed = self.records[name]
-                wp.launch(_records, dim=op.n, device=op.device, inputs=[mode, kind, head, offsets, cond,
+                _launch_kernel(_records, dim=op.n, device=op.device, inputs=[mode, kind, head, offsets, cond,
                     stage, bed, self.state.evt, self.state.wells, op.fields[name], state, flow])
             if mode == 1:
                 result[name] = op._get(flow, device, packed=True)

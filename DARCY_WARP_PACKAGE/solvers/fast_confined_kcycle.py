@@ -10,6 +10,8 @@ kernel changes.
 
 from __future__ import annotations
 
+from DARCY_WARP_PACKAGE._rust.dispatch import capture_launch as _replay_graph
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from typing import Any
 
 import numpy as np
@@ -53,7 +55,7 @@ class FastFaceLevel:
     def refresh(self, level, device: str) -> None:
         """Recompute face conductances in place (arrays stay put, so CUDA
         graphs captured against them remain valid after T/GHB updates)."""
-        wp.launch(
+        _launch_kernel(
             kernel=face_build_f64_kernel,
             dim=(self.ny, self.nx),
             inputs=[
@@ -290,7 +292,7 @@ def solve_confined_kcycle_fast_backend(
     wp.copy(lvl0.x_wp, self._kcycle_stage_x)
 
     # Snapshot initial x for dvclose-like metrics
-    wp.launch(kernel=copy_field_kernel, dim=dim0,
+    _launch_kernel(kernel=copy_field_kernel, dim=dim0,
               inputs=[lvl0.x_wp, lvl0.x_prev_wp, nx0, ny0], device=device)
 
     # Zero coarse level buffers (still standalone; no reallocs)
@@ -329,7 +331,7 @@ def solve_confined_kcycle_fast_backend(
     n0 = nx0 * ny0
 
     def face_residual_into(fl, x_arr, b_arr, r_arr, level):
-        wp.launch(
+        _launch_kernel(
             kernel=face_residual_f64_kernel,
             dim=(fl.ny, fl.nx),
             inputs=[x_arr, b_arr, fl.Te, fl.Tw, fl.Tn, fl.Ts, fl.diag,
@@ -339,7 +341,7 @@ def solve_confined_kcycle_fast_backend(
 
     # Initial residual for tol computation (one scalar readback per solve)
     face_residual_into(f0, lvl0.x_wp, lvl0.b_wp, lvl0.r_wp, lvl0)
-    wp.launch(kernel=dot_partials_f64_kernel, dim=n0,
+    _launch_kernel(kernel=dot_partials_f64_kernel, dim=n0,
               inputs=[lvl0.r_wp, lvl0.r_wp, lvl0.active_wp, lvl0.bc_mask_wp,
                       f0.partials, nx0, ny0, _BLOCK],
               device=device)
@@ -358,7 +360,7 @@ def solve_confined_kcycle_fast_backend(
         x_in = level.x_wp
         x_out = level.Ax_wp
         for omega_step in omegas:
-            wp.launch(
+            _launch_kernel(
                 kernel=face_jacobi_f64_kernel,
                 dim=dimL,
                 inputs=[level.b_wp, x_in, fl.Te, fl.Tw, fl.Tn, fl.Ts, fl.diag,
@@ -368,7 +370,7 @@ def solve_confined_kcycle_fast_backend(
             )
             x_in, x_out = x_out, x_in
         if x_in is not level.x_wp:
-            wp.launch(kernel=copy_field_kernel, dim=dimL,
+            _launch_kernel(kernel=copy_field_kernel, dim=dimL,
                       inputs=[x_in, level.x_wp, nxL, nyL], device=device)
 
     def kcycle(level_id: int) -> None:
@@ -390,7 +392,7 @@ def solve_confined_kcycle_fast_backend(
         nxC, nyC = fc.nx, fc.ny
         dimC = (nyC, nxC)
 
-        wp.launch(kernel=restrict_blockavg_kernel, dim=dimC,
+        _launch_kernel(kernel=restrict_blockavg_kernel, dim=dimC,
                   inputs=[level.r_wp, level.active_wp, level.bc_mask_wp, coarse.b_wp,
                           nxL, nyL, nxC, nyC],
                   device=device)
@@ -399,17 +401,17 @@ def solve_confined_kcycle_fast_backend(
 
         coarse_is_coarsest = (level_id + 1) == len(levels) - 1
         if coarse_is_coarsest:
-            wp.launch(kernel=copy_field_kernel, dim=dimC,
+            _launch_kernel(kernel=copy_field_kernel, dim=dimC,
                       inputs=[coarse.x_wp, coarse.e_wp, nxC, nyC], device=device)
             z1_wp = coarse.e_wp
         else:
-            wp.launch(kernel=copy_field_kernel, dim=dimC,
+            _launch_kernel(kernel=copy_field_kernel, dim=dimC,
                       inputs=[coarse.x_wp, coarse.z_wp, nxC, nyC], device=device)
             z1_wp = coarse.z_wp
 
         # r1 = b - A z1, then second descent on r1
         face_residual_into(fc, z1_wp, coarse.b_wp, coarse.r_wp, coarse)
-        wp.launch(kernel=copy_field_kernel, dim=dimC,
+        _launch_kernel(kernel=copy_field_kernel, dim=dimC,
                   inputs=[coarse.r_wp, coarse.b_wp, nxC, nyC], device=device)
 
         coarse.x_wp.fill_(WP_FLOAT(0.0))
@@ -417,18 +419,18 @@ def solve_confined_kcycle_fast_backend(
 
         # alpha = (r1 . z2) / (z2 . A z2); z1 += alpha * z2
         n_c = nxC * nyC
-        wp.launch(kernel=dot_partials_f64_kernel, dim=n_c,
+        _launch_kernel(kernel=dot_partials_f64_kernel, dim=n_c,
                   inputs=[coarse.b_wp, coarse.x_wp, coarse.active_wp,
                           coarse.bc_mask_wp, fc.partials, nxC, nyC, _BLOCK],
                   device=device)
         launch_combine_partials(partials=fc.partials, out=coarse.rho_buf, n_partials=fc.n_partials, device=device)
-        wp.launch(kernel=applyA_dot_partials_f64_kernel, dim=n_c,
+        _launch_kernel(kernel=applyA_dot_partials_f64_kernel, dim=n_c,
                   inputs=[coarse.x_wp, fc.Te, fc.Tw, fc.Tn, fc.Ts, fc.diag,
                           coarse.active_wp, coarse.bc_mask_wp, fc.partials,
                           nxC, nyC, _BLOCK],
                   device=device)
         launch_combine_partials(partials=fc.partials, out=coarse.pAp_buf, n_partials=fc.n_partials, device=device)
-        wp.launch(kernel=compute_safe_alpha_kernel, dim=1,
+        _launch_kernel(kernel=compute_safe_alpha_kernel, dim=1,
                   inputs=[coarse.rho_buf, coarse.pAp_buf, coarse.alpha_buf],
                   device=device)
 
@@ -436,14 +438,14 @@ def solve_confined_kcycle_fast_backend(
             _axpy_k = axpy_active_scalar_kernel
         else:
             _axpy_k = axpy_active_scalar_2dmask_kernel
-        wp.launch(kernel=_axpy_k, dim=dimC,
+        _launch_kernel(kernel=_axpy_k, dim=dimC,
                   inputs=[z1_wp, coarse.x_wp, coarse.active_wp, coarse.bc_mask_wp,
                           coarse.alpha_buf, nxC, nyC],
                   device=device)
 
-        wp.launch(kernel=prolong_bilinear_any_kernel, dim=dimL,
+        _launch_kernel(kernel=prolong_bilinear_any_kernel, dim=dimL,
                   inputs=[z1_wp, level.e_wp, nxL, nyL, nxC, nyC], device=device)
-        wp.launch(kernel=add_correction_kernel, dim=dimL,
+        _launch_kernel(kernel=add_correction_kernel, dim=dimL,
                   inputs=[level.x_wp, level.e_wp, level.active_wp, level.bc_mask_wp,
                           level.bc_values_wp, nxL, nyL],
                   device=device)
@@ -510,17 +512,17 @@ def solve_confined_kcycle_fast_backend(
                 graph_built_this_call = True
                 # ScopedCapture records without executing; launch immediately
                 # so every counted cycle is an executed cycle.
-                wp.capture_launch(self._kcycle_fast_graph)
+                _replay_graph(self._kcycle_fast_graph)
                 graph_replays += 1
         else:
-            wp.capture_launch(self._kcycle_fast_graph)
+            _replay_graph(self._kcycle_fast_graph)
             graph_replays += 1
 
         if (cyc % int(check_every)) != (int(check_every) - 1):
             continue
 
         # dh stats + flux residual check in one face-kernel pass
-        wp.launch(
+        _launch_kernel(
             kernel=face_check_dh_residual_f64_kernel,
             dim=n0,
             inputs=[lvl0.x_wp, lvl0.x_prev_wp, lvl0.b_wp,
@@ -533,7 +535,7 @@ def solve_confined_kcycle_fast_backend(
         launch_combine_partials(partials=f0.partials, out=lvl0.rho_buf, n_partials=f0.n_partials, device=device)
         launch_combine_partials(partials=f0.partials_b, out=lvl0.dh_max_buf, n_partials=f0.n_partials, device=device, maximum=True)
         launch_combine_partials(partials=f0.partials_c, out=lvl0.rTr_buf, n_partials=f0.n_partials, device=device)
-        wp.launch(kernel=check_rtr_converged_kernel, dim=1,
+        _launch_kernel(kernel=check_rtr_converged_kernel, dim=1,
                   inputs=[lvl0.rTr_buf, thr_rTr, lvl0.converged_flag], device=device)
 
         dh2 = float(lvl0.rho_buf.numpy()[0])
@@ -591,7 +593,7 @@ def solve_confined_kcycle_fast_backend(
 
     # Final flux residual RMS for reporting (face residual + block reduction)
     face_residual_into(f0, lvl0.x_wp, lvl0.b_wp, lvl0.r_wp, lvl0)
-    wp.launch(kernel=dot_partials_f64_kernel, dim=n0,
+    _launch_kernel(kernel=dot_partials_f64_kernel, dim=n0,
               inputs=[lvl0.r_wp, lvl0.r_wp, lvl0.active_wp, lvl0.bc_mask_wp,
                       f0.partials, nx0, ny0, _BLOCK],
               device=device)
@@ -600,8 +602,8 @@ def solve_confined_kcycle_fast_backend(
     r_rms_end = float(np.sqrt(max(rTr_end, 0.0) / float(n_free0)))
 
     # Head-equivalent residual RMS for reporting (classic kernel, once)
-    wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[lvl0.rTr_buf], device=device)
-    wp.launch(
+    _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[lvl0.rTr_buf], device=device)
+    _launch_kernel(
         kernel=compute_head_residual_no_storage_kernel,
         dim=dim0,
         inputs=[lvl0.x_wp, lvl0.b_wp, lvl0.T_wp, lvl0.active_wp, lvl0.bc_mask_wp,

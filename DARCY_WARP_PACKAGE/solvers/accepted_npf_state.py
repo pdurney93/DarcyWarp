@@ -3,6 +3,7 @@
 The public token is an opaque lookup key. It grants no authority to replace
 owned equation inputs or outputs with caller-provided arrays or hashes.
 """
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from dataclasses import dataclass
 from uuid import uuid4
 import weakref
@@ -165,7 +166,7 @@ def own_accepted_state(*, session, workspace, dt, resident_outputs, record_trans
                            'hydraulic_thickness_start', 'hydraulic_thickness_end')
         for name in thickness_names:
             fields[name] = wp.zeros(shape=workspace.n, dtype=wp.float64, device=workspace.device)
-        wp.launch(kernel=accepted_saturated_thickness, dim=workspace.n, device=workspace.device,
+        _launch_kernel(kernel=accepted_saturated_thickness, dim=workspace.n, device=workspace.device,
             inputs=[workspace.head, workspace.storage_previous, workspace.bottom, workspace.thickness,
                     workspace.types, workspace.free, workspace.fixed, int(dt is not None)],
             outputs=[fields[name] for name in thickness_names])

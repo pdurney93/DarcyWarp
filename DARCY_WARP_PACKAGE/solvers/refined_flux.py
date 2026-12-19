@@ -5,6 +5,7 @@ The gradient operators map oriented centre differences to physical x,y,z
 derivatives. A split face always has just one rate, shared by both cells.
 """
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from functools import cached_property
 
 import numpy as np
@@ -202,13 +203,13 @@ class FluxLimiter:
             return raw
         for buf, x in zip(self.data, (old, state, diagonal, raw), strict=True):
             buf.assign(x)
-        wp.launch(
+        _launch_kernel(
             _allowance,
             dim=len(old),
             inputs=[*self.mesh, *self.ends, *self.data, self.ratios],
             device=self.device,
         )
-        wp.launch(
+        _launch_kernel(
             _limit,
             dim=len(raw),
             inputs=[*self.ends, self.ratios, self.data[-1]],

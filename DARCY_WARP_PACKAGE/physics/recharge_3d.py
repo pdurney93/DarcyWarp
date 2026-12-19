@@ -2,6 +2,7 @@
 """Map areal groundwater recharge to the finite-volume cell source."""
 
 import numpy as np
+from DARCY_WARP_PACKAGE._rust import prepare as _prepare
 from DARCY_WARP_PACKAGE.grid import cell_area
 
 from DARCY_WARP_PACKAGE.physics.inputs_3d import floating_field
@@ -32,6 +33,11 @@ def surface_recharge_cells(active, bc_mask):
         whose uppermost active cell is fixed receives no recharge.
     """
     nz, ny, nx = active.shape
+    native = _prepare.backend()
+    if (native is not None and min(active.shape) > 0 and active.shape == bc_mask.shape
+            and active.dtype in (np.bool_, np.int32) and bc_mask.dtype in (np.bool_, np.int32)):
+        return native.warp_receivers(active.shape, _prepare.flat(active, np.int32),
+                                     _prepare.flat(bc_mask, np.int32))
     layers = np.argmax(active, axis=0)
     rows, columns = np.ogrid[:ny, :nx]
     receives = (active[layers, rows, columns] != 0) & (bc_mask[layers, rows, columns] == 0)

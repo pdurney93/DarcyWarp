@@ -20,6 +20,8 @@ def create_solver(
     dx: float | Sequence[float],
     dy: float | Sequence[float] | None = None,
     device: str = "cuda:0",
+    backend: str = "warp",
+    threads: int | None = None,
     **kwargs: Any,
 ):
     """
@@ -49,6 +51,14 @@ def create_solver(
         this defaults to scalar ``dx``. Layered NPF accepts ny row widths.
     device
         Warp device string, e.g. ``'cuda:0'``.
+    backend
+        Use ``'rust'`` for the standalone layered FP64 solver or a 2D or
+        legacy CPU solve. Use ``'rust-dev'`` to retain the full dev API
+        and execute its numerical kernels with Rust, including layered NPF.
+    threads
+        Rust CPU workers. Explicit settings, rust_cpu scopes and
+        DARCYWARP_CPU_THREADS take precedence. Large models with the
+        current Rust extension use up to four available workers.
     **kwargs
         Extra arguments forwarded to the solver constructor. For 3D, supply
         ``nz`` and ``dz`` here.
@@ -58,6 +68,20 @@ def create_solver(
     WarpDarcySolver or WarpDarcySolver3D
         A solver instance exposing ``build_*`` and ``solve`` methods.
     """
+    if backend not in ("warp", "rust", "rust-dev"):
+        raise ValueError("Unknown solver backend")
+    if backend != "warp" and str(device) != "cpu":
+        raise ValueError("Rust requires device='cpu'")
+    if backend == "warp" and threads is not None:
+        raise ValueError("threads is only available for a Rust CPU backend")
+    if (backend == "rust" and dim == 3 and solver == "kcycle"
+            and kwargs.get("formulation", "mf6_6_6_2_npf") == "mf6_6_6_2_npf"
+            and kwargs.get("implementation", "fast") == "fast"):
+        from .solvers.rust_cpu import RustDarcySolver3D
+        return RustDarcySolver3D(nx=nx, ny=ny, dx=dx, dy=dy, device=device, solver=solver, threads=threads, **kwargs)
+    from ._rust.dispatch import cpu_class
+    from ._rust.executor import model_width
+
     if dim == 3:
         solver_norm = str(solver).strip().lower()
         if solver_norm not in {"kcycle", "chebyshev"}:
@@ -68,7 +92,10 @@ def create_solver(
 
         from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
 
-        return WarpDarcySolver3D(
+        cls = WarpDarcySolver3D if backend == "warp" else cpu_class(
+            WarpDarcySolver3D, model_width(threads, nx * ny * kwargs["nz"])
+        )
+        return cls(
             nx=nx, ny=ny, dx=dx, dy=dy, device=device, solver=solver_norm, **kwargs
         )
     if dim != 2:
@@ -106,7 +133,10 @@ def create_solver(
     else:
         solver_type = "kcycle"
 
-    return WarpDarcySolver(
+    cls = WarpDarcySolver if backend == "warp" else cpu_class(
+        WarpDarcySolver, model_width(threads, nx * ny)
+    )
+    return cls(
         nx=nx,
         ny=ny,
         dx=dx,

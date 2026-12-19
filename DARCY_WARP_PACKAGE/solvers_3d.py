@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 import gc
 from functools import partial
 
@@ -433,7 +434,7 @@ def _fill_m_inv_wp_7point(
     Populate a device M_inv array via the device-side diag kernel, using the
     already-uploaded conductance/active/bc/storage Warp arrays in ``level_wp_arrays``.
     """
-    wp.launch(
+    _launch_kernel(
         kernel=build_diag_preconditioner_7point_kernel,
         dim=dim,
         inputs=[
@@ -1171,8 +1172,8 @@ def _solve_chebyshev_7point_3d_linear(
     rTr_buf = wp.zeros(1, dtype=wp.float64, device=device)
 
     def _compute_rms(x_arr_wp) -> tuple[float, float]:
-        wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[rTr_buf], device=device)
-        wp.launch(
+        _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[rTr_buf], device=device)
+        _launch_kernel(
             kernel=compute_residual_7point_kernel,
             dim=dim,
             inputs=[
@@ -1202,8 +1203,8 @@ def _solve_chebyshev_7point_3d_linear(
     tol_abs = float(max(abs_tol_min, rel_tol * r_rms0))
 
     def head_residual_rms() -> float:
-        wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[rTr_buf], device=device)
-        wp.launch(
+        _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[rTr_buf], device=device)
+        _launch_kernel(
             kernel=compute_head_residual_7point_kernel,
             dim=dim,
             inputs=[
@@ -1259,7 +1260,7 @@ def _solve_chebyshev_7point_3d_linear(
         x_out = x_tmp_wp
 
         for omega_step in omegas:
-            wp.launch(
+            _launch_kernel(
                 kernel=jacobi_applyA_fused_7point_kernel,
                 dim=dim,
                 inputs=[
@@ -3215,7 +3216,7 @@ def solve_multigrid_kcycle_7point_3d(
         x_in = level["x_wp"]
         x_out = level["Ax_wp"]
         for om in omegas:
-            wp.launch(
+            _launch_kernel(
                 kernel=jacobi_applyA_fused_7point_kernel,
                 dim=level["dim"],
                 inputs=[
@@ -3245,7 +3246,7 @@ def solve_multigrid_kcycle_7point_3d(
             x_out = tmp
 
         if x_in is not level["x_wp"]:
-            wp.launch(
+            _launch_kernel(
                 kernel=copy_field_3d_kernel,
                 dim=level["dim"],
                 inputs=[x_in, level["x_wp"], int(level["nx"]), int(level["ny"]), int(level["nz"])],
@@ -3260,7 +3261,7 @@ def solve_multigrid_kcycle_7point_3d(
         x_in = level["x_wp"]
         x_out = level["Ax_wp"]
         for _ in range(int(n_sweeps)):
-            wp.launch(
+            _launch_kernel(
                 kernel=vertical_line_relaxation_7point_kernel,
                 dim=(level["ny"] * level["nx"],),
                 inputs=[
@@ -3291,7 +3292,7 @@ def solve_multigrid_kcycle_7point_3d(
             x_out = tmp
 
         if x_in is not level["x_wp"]:
-            wp.launch(
+            _launch_kernel(
                 kernel=copy_field_3d_kernel,
                 dim=level["dim"],
                 inputs=[x_in, level["x_wp"], int(level["nx"]), int(level["ny"]), int(level["nz"])],
@@ -3308,8 +3309,8 @@ def solve_multigrid_kcycle_7point_3d(
             smooth_point_level(level, point_omegas)
 
     def compute_residual_norm(level: dict, x_in_wp, r_out_wp, rtr_buf) -> float:
-        wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[rtr_buf], device=device)
-        wp.launch(
+        _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[rtr_buf], device=device)
+        _launch_kernel(
             kernel=compute_residual_7point_kernel,
             dim=level["dim"],
             inputs=[
@@ -3354,7 +3355,7 @@ def solve_multigrid_kcycle_7point_3d(
 
         coarse = levels[level_id + 1]
 
-        wp.launch(
+        _launch_kernel(
             kernel=restrict_blockavg_axes_3d_kernel,
             dim=coarse["dim"],
             inputs=[
@@ -3376,7 +3377,7 @@ def solve_multigrid_kcycle_7point_3d(
 
         coarse["x_wp"].fill_(WP_FLOAT(0.0))
         kcycle(level_id + 1)  # z1
-        wp.launch(
+        _launch_kernel(
             kernel=copy_field_3d_kernel,
             dim=coarse["dim"],
             inputs=[coarse["x_wp"], coarse["z1_wp"], int(coarse["nx"]), int(coarse["ny"]), int(coarse["nz"])],
@@ -3385,13 +3386,13 @@ def solve_multigrid_kcycle_7point_3d(
 
         # r1 = b - A z1
         compute_residual_norm(coarse, coarse["z1_wp"], coarse["r_wp"], coarse["rTr_buf"])
-        wp.launch(
+        _launch_kernel(
             kernel=copy_field_3d_kernel,
             dim=coarse["dim"],
             inputs=[coarse["r_wp"], coarse["r1_wp"], int(coarse["nx"]), int(coarse["ny"]), int(coarse["nz"])],
             device=device,
         )
-        wp.launch(
+        _launch_kernel(
             kernel=copy_field_3d_kernel,
             dim=coarse["dim"],
             inputs=[coarse["r1_wp"], coarse["b_wp"], int(coarse["nx"]), int(coarse["ny"]), int(coarse["nz"])],
@@ -3401,8 +3402,8 @@ def solve_multigrid_kcycle_7point_3d(
         coarse["x_wp"].fill_(WP_FLOAT(0.0))
         kcycle(level_id + 1)  # z2 in coarse.x_wp
 
-        wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[coarse["dot_buf"]], device=device)
-        wp.launch(
+        _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[coarse["dot_buf"]], device=device)
+        _launch_kernel(
             kernel=dot_active_3d_kernel,
             dim=coarse["dim"],
             inputs=[
@@ -3419,8 +3420,8 @@ def solve_multigrid_kcycle_7point_3d(
         )
         num = float(coarse["dot_buf"].numpy()[0])
 
-        wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[coarse["pAp_buf"]], device=device)
-        wp.launch(
+        _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[coarse["pAp_buf"]], device=device)
+        _launch_kernel(
             kernel=apply_A_and_pAp_7point_kernel,
             dim=coarse["dim"],
             inputs=[
@@ -3447,7 +3448,7 @@ def solve_multigrid_kcycle_7point_3d(
         if np.isfinite(num) and np.isfinite(den) and abs(den) > 0.0:
             alpha = num / den
 
-        wp.launch(
+        _launch_kernel(
             kernel=axpy_active_scalar_3d_kernel,
             dim=coarse["dim"],
             inputs=[
@@ -3463,7 +3464,7 @@ def solve_multigrid_kcycle_7point_3d(
             device=device,
         )
 
-        wp.launch(
+        _launch_kernel(
             kernel=prolong_bilinear_axes_3d_kernel,
             dim=level["dim"],
             inputs=[
@@ -3480,7 +3481,7 @@ def solve_multigrid_kcycle_7point_3d(
             ],
             device=device,
         )
-        wp.launch(
+        _launch_kernel(
             kernel=add_correction_3d_kernel,
             dim=level["dim"],
             inputs=[
@@ -3505,8 +3506,8 @@ def solve_multigrid_kcycle_7point_3d(
     tol_abs = float(max(abs_tol_min, rel_tol * r_rms0))
 
     def head_residual_rms() -> float:
-        wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[lvl0["rTr_buf"]], device=device)
-        wp.launch(
+        _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[lvl0["rTr_buf"]], device=device)
+        _launch_kernel(
             kernel=compute_head_residual_7point_kernel,
             dim=lvl0["dim"],
             inputs=[
@@ -3576,9 +3577,9 @@ def solve_multigrid_kcycle_7point_3d(
         if benchmark_observer is not None:
             benchmark_observer(event="residual", cycle=n_cycles_used, residual_rms=r_rms_now)
 
-        wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[lvl0["dot_buf"]], device=device)
-        wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[lvl0["dh_max_buf"]], device=device)
-        wp.launch(
+        _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[lvl0["dot_buf"]], device=device)
+        _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[lvl0["dh_max_buf"]], device=device)
+        _launch_kernel(
             kernel=dh_change_reduce_3d_kernel,
             dim=lvl0["dim"],
             inputs=[

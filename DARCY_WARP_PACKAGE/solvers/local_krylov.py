@@ -6,6 +6,9 @@ matvec also accumulates its dot products. A block writes one partial per
 dot, then one block finishes the reduction and advances the recurrence.
 """
 
+from DARCY_WARP_PACKAGE._rust.dispatch import capture_launch as _replay_graph
+from DARCY_WARP_PACKAGE._rust.dispatch import preload as _preload_kernels
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 import numpy as np
 import warp as wp
 
@@ -238,10 +241,10 @@ class LocalKrylov:
             (_finish, lanes, [w, lanes]),
             (_direction, w.b.size, [w]),
         ):
-            wp.launch(kernel, dim=dim, block_dim=256, inputs=args, device=self.device)
+            _launch_kernel(kernel, dim=dim, block_dim=256, inputs=args, device=self.device)
 
     def _capture(self):
-        wp.load_module(module=__name__, device=self.device, block_dim=self.lanes)
+        _preload_kernels(module=__name__, device=self.device, block_dim=self.lanes)
         with wp.ScopedCapture(device=self.device) as capture:
             if self.conditional:
                 wp.capture_while(condition=self.work.pending, while_body=self._iteration)
@@ -258,9 +261,9 @@ class LocalKrylov:
         w = self.work
         target = max(atol, 1.0e-12 * norm)
         w.stats.assign(np.array([0.0, norm**2, target**2, norm**2, 0.0, 0.0, 0.0, maxiter]))
-        wp.launch(_start, dim=w.b.size, inputs=[w], device=self.device)
+        _launch_kernel(_start, dim=w.b.size, inputs=[w], device=self.device)
         while True:
-            wp.capture_launch(self.graph)
+            _replay_graph(self.graph)
             if self.conditional or not w.pending.numpy()[0]:
                 break
         count, rr = w.stats.numpy()[:2]

@@ -5,6 +5,7 @@ small thermal changes resolvable even on short hydraulic substeps. Face heat
 fluxes are oriented once and shared by the two neighbouring cells.
 """
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from dataclasses import dataclass
 
 import numpy as np
@@ -508,7 +509,7 @@ class HeatSolver:
                 data.assign(
                     np.ascontiguousarray(_field(value, faces.shape, side).ravel())
                 )
-            wp.launch(
+            _launch_kernel(
                 _side_data,
                 faces.size,
                 inputs=[indices, data, result],
@@ -537,7 +538,7 @@ class HeatSolver:
         self._water, self.time_s, self.last_budget = saved[2:]
 
     def _apply(self, source, destination):
-        wp.launch(
+        _launch_kernel(
             _operator,
             self.grid.size,
             inputs=[self._binding, source, destination],
@@ -548,7 +549,7 @@ class HeatSolver:
         if self._packed is not None:
             self._packed.apply(source, destination)
             return
-        wp.launch(
+        _launch_kernel(
             _jacobi,
             self.grid.size,
             inputs=[self._diagonal, source, destination],
@@ -724,7 +725,7 @@ class HeatSolver:
             self._slope,
             self._flags,
         )
-        wp.launch(
+        _launch_kernel(
             _assemble,
             self.grid.size,
             inputs=[
@@ -778,7 +779,7 @@ class HeatSolver:
         self._solver.vectors.linear_combination(
             self._temperature, 1.0, delta, 1.0, self._candidate
         )
-        wp.launch(
+        _launch_kernel(
             _budget,
             self._blocks * self._lanes,
             inputs=[
@@ -793,7 +794,7 @@ class HeatSolver:
             device=self.device,
             block_dim=256,
         )
-        wp.launch(
+        _launch_kernel(
             _reduce,
             6 * self._lanes,
             inputs=[self._partial, self._blocks, self._lanes, self._totals],

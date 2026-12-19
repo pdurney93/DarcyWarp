@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Connect MF6 SFR routing to the native volumetric 2D groundwater residual."""
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from dataclasses import replace
 
 import numpy as np
@@ -148,7 +149,7 @@ class StreamCoupling2D:
         self.rows.failed.zero_()
         routed_head = head.flatten()
         if self.fp64_heads is not None:
-            wp.launch(kernel=kernels.stream_heads_fp64, dim=head.size, device=self.device,
+            _launch_kernel(kernel=kernels.stream_heads_fp64, dim=head.size, device=self.device,
                       inputs=[routed_head, self.fp64_heads])
             routed_head = self.fp64_heads
         for router in self.routers:
@@ -196,9 +197,9 @@ class StreamCoupling2D:
         self.audit_error.zero_()
         for router in self.routers:
             router.enqueue_endpoint_check(absolute=absolute, relative=relative)
-            wp.launch(kernel=sum_audited_cell_exchange, dim=router.count, device=self.device,
+            _launch_kernel(kernel=sum_audited_cell_exchange, dim=router.count, device=self.device,
                       inputs=[router.mapping, router.exchange, self.audited_exchange])
-        wp.launch(kernel=check_assembled_cell_exchange, dim=self.active.size, device=self.device,
+        _launch_kernel(kernel=check_assembled_cell_exchange, dim=self.active.size, device=self.device,
                   inputs=[self.audited_exchange, self.rows.exchange, absolute, relative, self.audit_error])
         failed, error = self.audit_error.numpy()
         checks = tuple(router.endpoint_check() for router in self.routers)
@@ -215,7 +216,7 @@ class StreamCoupling2D:
         from DARCY_WARP_PACKAGE.physics.budgets_2d import modflow_percent_discrepancy
 
         totals = wp.zeros((7, 2), dtype=wp.float64, device=self.device)
-        wp.launch(kernel=kernels.stream_groundwater_budget, dim=self.active.size, device=self.device,
+        _launch_kernel(kernel=kernels.stream_groundwater_budget, dim=self.active.size, device=self.device,
                   inputs=[self.rows, totals])
         flows = totals.numpy()
         report = {}

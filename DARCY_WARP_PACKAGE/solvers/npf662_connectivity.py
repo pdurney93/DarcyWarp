@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Device connectivity and common-head restraint weights for wet NPF faces."""
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 import warp as wp
 
 
@@ -109,19 +110,19 @@ class DeviceHydraulicComponents:
         :return: Whether the physical connectivity was rebuilt.
         """
         self.flags.zero_()
-        wp.launch(kernel=_update_face_mask, dim=(self.count, 3), device=self.device,
+        _launch_kernel(kernel=_update_face_mask, dim=(self.count, 3), device=self.device,
                   inputs=[conductance, right, mask, self.flags])
         changed, invalid = self.flags.numpy()
         if invalid:
             raise ValueError('Current face conductances must be finite and nonnegative')
         if not changed:
             return False
-        wp.launch(kernel=_init_components, dim=self.count, device=self.device,
+        _launch_kernel(kernel=_init_components, dim=self.count, device=self.device,
                   inputs=[self.parent, self.size, self.prescribed])
-        wp.launch(kernel=_join_wet_faces, dim=(self.count, 3), device=self.device,
+        _launch_kernel(kernel=_join_wet_faces, dim=(self.count, 3), device=self.device,
                   inputs=[right, mask, self.parent])
-        wp.launch(kernel=_count_components, dim=self.count, device=self.device,
+        _launch_kernel(kernel=_count_components, dim=self.count, device=self.device,
                   inputs=[self.parent, free, fixed, labels, self.size, self.prescribed])
-        wp.launch(kernel=_write_weights, dim=self.count, device=self.device,
+        _launch_kernel(kernel=_write_weights, dim=self.count, device=self.device,
                   inputs=[labels, self.size, self.prescribed, weights])
         return True

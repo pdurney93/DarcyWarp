@@ -7,6 +7,8 @@ on device; only compact deterministic diagnostics are transferred normally.
 
 from __future__ import annotations
 
+from DARCY_WARP_PACKAGE._rust.dispatch import capture_launch as _replay_graph
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from typing import Any
 
 import numpy as np
@@ -927,7 +929,7 @@ class WarpRandomWalkBackend:
             return dict(self._last_statistics)
         state = self._accepted
         if self._count:
-            wp.launch(
+            _launch_kernel(
                 _mass_partials,
                 dim=(self._blocks, _MASS_COLUMNS),
                 inputs=[
@@ -939,7 +941,7 @@ class WarpRandomWalkBackend:
                 ],
                 device=self.device,
             )
-            wp.launch(
+            _launch_kernel(
                 _integer_partials,
                 dim=(self._blocks, _COUNT_COLUMNS),
                 inputs=[
@@ -971,7 +973,7 @@ class WarpRandomWalkBackend:
                 count = self._blocks
                 while count > 1:
                     next_count = (count + _CHUNK - 1) // _CHUNK
-                    wp.launch(
+                    _launch_kernel(
                         kernel,
                         dim=(next_count, columns),
                         inputs=[source, count, destination],
@@ -979,7 +981,7 @@ class WarpRandomWalkBackend:
                     )
                     source, destination = destination, source
                     count = next_count
-                wp.launch(
+                _launch_kernel(
                     _copy_summary,
                     dim=columns,
                     inputs=[source, summary],
@@ -1055,7 +1057,7 @@ class WarpRandomWalkBackend:
 
     def _launch_advection(self, first_half: int) -> None:
         packet, state = self._packet, self._trial
-        wp.launch(
+        _launch_kernel(
             _advect,
             dim=self._count,
             inputs=[
@@ -1091,7 +1093,7 @@ class WarpRandomWalkBackend:
         for name in _FIELDS:
             wp.copy(self._trial[name], self._accepted[name])
         packet, state = self._packet, self._trial
-        wp.launch(
+        _launch_kernel(
             _remobilise,
             dim=self._count,
             inputs=[
@@ -1106,7 +1108,7 @@ class WarpRandomWalkBackend:
             device=self.device,
         )
         self._launch_advection(1)
-        wp.launch(
+        _launch_kernel(
             _diffuse,
             dim=self._count,
             inputs=[
@@ -1141,7 +1143,7 @@ class WarpRandomWalkBackend:
             device=self.device,
         )
         self._launch_advection(0)
-        wp.launch(
+        _launch_kernel(
             _physical_positions,
             dim=self._count,
             inputs=[
@@ -1219,7 +1221,7 @@ class WarpRandomWalkBackend:
             if self._graph is False:
                 self._launch()
             else:
-                wp.capture_launch(self._graph)
+                _replay_graph(self._graph)
         failure = int(self._failure.numpy()[0])
         if failure:
             descriptions = {

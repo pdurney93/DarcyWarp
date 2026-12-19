@@ -181,13 +181,15 @@ def run_reference_mf6(*,case,directory,executable,prescribed_state=None,head_tol
     except subprocess.TimeoutExpired as error:
         (directory/'stdout.log').write_bytes(error.stdout or b'')
         native=False;returncode=None;reason='wall_timeout'
+    # Native SIMPLE can leave the closure criteria to MF6. Record omitted
+    # options as null so the report distinguishes them from explicit settings.
     result=dict(native_success=native,returncode=returncode,stop_reason=reason,seconds=perf_counter()-start,
         input_hash=case.digest(),mf6_version=version,mf6_sha256=checksum,mf6_build_identity=build_identity,
         native_solver_options=ims_options,timeout_seconds=timeout_seconds,source_package=source_package,
         contract=case.contract+('_Newton' if newton else '_confined'),geometry=case.geometry,supplied_state_verification=prescribed_state is not None,
-        settings=dict(xt3d=False,icelltype=case.cell_types.tolist(),newton=newton,linear_acceleration=ims_options['linear_acceleration'],variablecv=False,perched=False,thickstrt=False,rewet=False,
-            steady=True,outer_dvclose_m=ims_options['outer_dvclose'],inner_dvclose_m=ims_options['inner_dvclose'],
-            inner_rclose_m3_day=ims_options['rcloserecord'][0],scaling_method=ims_options['scaling_method'],
+        settings=dict(xt3d=False,icelltype=case.cell_types.tolist(),newton=newton,linear_acceleration=ims_options.get('linear_acceleration'),variablecv=False,perched=False,thickstrt=False,rewet=False,
+            steady=True,outer_dvclose_m=ims_options.get('outer_dvclose'),inner_dvclose_m=ims_options.get('inner_dvclose'),
+            inner_rclose_m3_day=ims_options.get('rcloserecord', [None])[0],scaling_method=ims_options.get('scaling_method'),
             preconditioner_levels=ims_options.get('preconditioner_levels'),
             preconditioner_drop_tolerance=ims_options.get('preconditioner_drop_tolerance'),
             relaxation_factor=ims_options.get('relaxation_factor')))

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Explicit reservoirs and LAK3 geometry for the coupled groundwater driver."""
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from dataclasses import dataclass
 
 import numpy as np
@@ -271,7 +272,7 @@ class LakePackage:
     def route(self, stream, count, args):
         from .physics import lak
 
-        wp.launch(lak.route, count, device=stream.device, inputs=[self.device, *args])
+        _launch_kernel(lak.route, count, device=stream.device, inputs=[self.device, *args])
 
     def read(self, values):
         r = values[self.rows]

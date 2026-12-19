@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Advance repeated upwind solves without staging the cell or face fields per step."""
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from dataclasses import replace
 
 import numpy as np
@@ -104,7 +105,7 @@ def repeat(solver, water, count, seconds, forcing):
 
         def flux():
             if a.flow.size:
-                wp.launch(
+                _launch_kernel(
                     _transfer,
                     dim=a.flow.size,
                     device=device,
@@ -130,7 +131,7 @@ def repeat(solver, water, count, seconds, forcing):
                     raise RuntimeError("Resident transport GMRES failed")
             if limited is not None:
                 wp.copy(dest=limited.old, src=a.head)
-            wp.launch(
+            _launch_kernel(
                 _commit,
                 dim=a.rhs.size,
                 inputs=[a.head, a.rows[0], eq.gmres.solution],
@@ -139,7 +140,7 @@ def repeat(solver, water, count, seconds, forcing):
             flux()
             if limited is not None:
                 limited.correct(solver)
-            wp.launch(
+            _launch_kernel(
                 _check,
                 dim=blocks * lanes,
                 block_dim=lanes,
@@ -160,7 +161,7 @@ def repeat(solver, water, count, seconds, forcing):
                 # Corrected rates close this interval. Restart the next
                 # low-order predictor at the limited endpoint.
                 flux()
-                wp.launch(
+                _launch_kernel(
                     _balance,
                     dim=a.rhs.size,
                     device=device,
@@ -168,7 +169,7 @@ def repeat(solver, water, count, seconds, forcing):
                 )
             if not step:
                 continue
-            wp.launch(
+            _launch_kernel(
                 _reduce,
                 dim=6 * lanes,
                 block_dim=lanes,

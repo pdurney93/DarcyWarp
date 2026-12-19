@@ -5,6 +5,7 @@ one call. The caller may update physical K between calls. Source multipliers,
 areal recharge rates and timestep lengths can vary per step. A failed physical
 acceptance check stops the history.
 """
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from dataclasses import replace
 from math import fsum
 from time import perf_counter
@@ -252,10 +253,10 @@ class HistorySources:
         :param index: Requested period.
         :return: None.
         """
-        wp.launch(kernel=kernels.scale_period_source, dim=workspace.n,
+        _launch_kernel(kernel=kernels.scale_period_source, dim=workspace.n,
             inputs=[self.device_base, workspace.source, self.factors[index]], device=workspace.device)
         if self.requires_gross:
-            wp.launch(kernel=kernels.scale_period_source, dim=workspace.n,
+            _launch_kernel(kernel=kernels.scale_period_source, dim=workspace.n,
                 inputs=[self.device_gross_base, workspace.source_gross, abs(self.factors[index])], device=workspace.device)
         if self.rates is not None and self.receivers.size:
             uniform = self.rates.ndim < 2
@@ -266,10 +267,10 @@ class HistorySources:
                       self.area if self.device_areas is None else 0.,
                       self.device_rates if self.device_areas is None else self.device_areas,
                       int(uniform), scalar_rate]
-            wp.launch(kernel=kernels.add_surface_recharge, dim=self.receivers.size,
+            _launch_kernel(kernel=kernels.add_surface_recharge, dim=self.receivers.size,
                 inputs=[*inputs, workspace.source], device=workspace.device)
             if self.requires_gross:
-                wp.launch(kernel=kernels.add_surface_recharge_gross, dim=self.receivers.size,
+                _launch_kernel(kernel=kernels.add_surface_recharge_gross, dim=self.receivers.size,
                     inputs=[*inputs, workspace.source_gross], device=workspace.device)
         if self.sparse_wells is not None:
             cells, rates, gross = self.sparse_wells[index]
@@ -278,7 +279,7 @@ class HistorySources:
                 self.device_well_cells[:count].assign(cells.astype(np.int32))
                 self.device_well_rates[:count].assign(rates)
                 self.device_well_gross[:count].assign(gross)
-                wp.launch(kernel=kernels.add_sparse_period_wells, dim=count,
+                _launch_kernel(kernel=kernels.add_sparse_period_wells, dim=count,
                     inputs=[self.device_well_cells, self.device_well_rates, self.device_well_gross,
                         workspace.source, workspace.source if workspace.source_gross is None else workspace.source_gross,
                         int(workspace.source_gross is not None)], device=workspace.device)
@@ -344,14 +345,14 @@ def prepare_next_step(*, workspace, sources, index, dt, area, activation_head=No
     sources.apply(workspace, index)
     workspace.gross_source_adjustment = None
     workspace.storage_factor = area/dt
-    wp.launch(kernel=kernels.storage_terms, dim=workspace.active_rows.size or workspace.n,
+    _launch_kernel(kernel=kernels.storage_terms, dim=workspace.active_rows.size or workspace.n,
         inputs=[workspace.storage_previous, workspace.storage_previous, workspace.bottom, workspace.thickness,
             workspace.types, workspace.storage_ss, workspace.storage_sy, workspace.free,
             workspace.storage_rate, workspace.previous_storage_tangent, workspace.storage_factor,
             workspace.active_rows], device=workspace.device)
     workspace.refresh_previous_operator(activation_head=activation_head)
     workspace.maximum.zero_()
-    wp.launch(kernel=kernels.previous_storage_scale, dim=workspace.n,
+    _launch_kernel(kernel=kernels.previous_storage_scale, dim=workspace.n,
         inputs=[workspace.principal, workspace.previous_operator_tangent, workspace.scale, workspace.maximum],
         device=workspace.device)
     if workspace.maximum.numpy()[0] != 0.:
@@ -569,7 +570,7 @@ def solve_transient_history(*, model, dt, head_prev, ss, sy,
                     workspace.head.assign(seeded_head.ravel())
                     workspace.refresh_previous_operator(activation_head=workspace.head)
                     workspace.maximum.zero_()
-                    wp.launch(kernel=kernels.previous_storage_scale, dim=workspace.n,
+                    _launch_kernel(kernel=kernels.previous_storage_scale, dim=workspace.n,
                         inputs=[workspace.principal, workspace.previous_operator_tangent,
                             workspace.scale, workspace.maximum], device=workspace.device)
                     if workspace.maximum.numpy()[0] != 0.:

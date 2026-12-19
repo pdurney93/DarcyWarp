@@ -15,6 +15,54 @@ and repeated solves with changing recharge or aquifer properties. The repository
 includes the solver, small reproducible examples, MODFLOW 6 comparisons and
 ensemble benchmarks.
 
+**Rust CPU backend** · [Install, run and verify](docs/rust_cpu.md) · [Benchmark records](benchmark_results/rust_cpu/)
+
+**High priority** · [Compare V-cycle and K-cycle on GPU for high-contrast transmissivity](docs/rust_dev_validation.md#gpu-cycle-comparison)
+
+For steady and transient 2D confined and unconfined flow the [native command](docs/rust_cpu.md#native-2d-solver)
+builds and runs with Cargo alone. The default uses a multithreaded FP64
+V-cycle as a preconditioner for flexible conjugate gradients. See the
+[CPU accuracy and performance checks](benchmark_results/rust_cpu/review/results.md)
+or try the million-cell [MF6 comparison](docs/rust_dev_validation.md#native-2d-results)
+from the repository root.
+
+```bash
+cargo build --manifest-path rust/Cargo.toml --locked --release
+rust/target/release/dw tests/fixtures/unconfined_2d/truth_1000x1000.npz.lzma --threads 4 --check
+```
+
+For layered CPU groundwater flow, install the extension below and use
+`create_solver(dim=3, device="cpu", backend="rust", ...)`. The dedicated
+solver uses its native physical checks by default, including for transient
+schedules. Select `acceptance_mode="independent"` on a solve for a second
+groundwater check. See the [Hāwea results](benchmark_results/rust_cpu/hawea/README.md).
+
+For the full development workflow, install the current Rayon extension with
+`python -m pip install ./rust/dw-python`. Keep `rustc` on `PATH` and set
+`DARCYWARP_CPU_BACKEND=rust DARCYWARP_CPU_THREADS=4` before launching the
+model with `device="cpu"`. With the current extension, Rust models
+created through `create_solver` default to up to four available workers
+from 62,500 cells upwards. Set `threads=1` to run a model serially.
+See the CPU comparisons for [steady unconfined flow](benchmark_results/rust_cpu/warp_comparison/README.md)
+and [confined and transient flow](benchmark_results/rust_cpu/storage/README.md).
+
+The Python development API compiles kernels on first use, including 2D and 3D
+flow, channel routing, UZF1 and LAK3, refinement, heat, transport, particles
+and adjoints. Independent work runs on Rayon. Dependent updates keep their
+original order. This workflow uses Warp arrays and the CPU graph runtime. See the [CPU guide](docs/rust_cpu.md) for per-model options and
+[threaded verification](docs/rust_dev_validation.md#multiple-cpu-workers).
+
+The standalone [Rust library](rust/dw-core) provides the dedicated FP64
+layered solver, calibration and integrated hydrology with optional Rayon
+parallelism. The [five-cell example](rust/dw-core/examples/five_cells.rs)
+runs directly with Cargo. Default Warp and CUDA execution is unchanged.
+
+The experimental [integrated hydrology driver](docs/integrated_hydrology.md)
+routes surface runoff and run-on, computes irrigation from soil moisture,
+and passes delayed recharge, withdrawals and reach inflows to the 3D solver.
+Run `python -m examples.integrated_hydrology` for a self-contained CPU example
+or `python -m examples.integrated_uncertainty` for a paired ensemble.
+
 The current package release adds explicit 2D/3D WEL and native 3D DRN/RIV to
 the fast `mf6_6_6_2_npf` formulation, together with sparse multi-entry
 boundaries, accepted exchange/source budgets and independent transient source
@@ -119,9 +167,9 @@ it shows a numerical solution and its analytical reference, not field observatio
 
 | Formulation | Grid | Supported physics and modes | Solvers |
 | --- | --- | --- | --- |
-| 2D thickness-integrated | Square cells, `(ny, nx)` | Confined or unconfined, steady or transient; GHB, explicit WEL and 2D Newton DRN/RIV | PCG, K-cycle, Picard, semismooth Newton; experimental FAS |
+| 2D thickness-integrated | Square cells, `(ny, nx)` | Confined or unconfined, steady or transient; GHB, explicit WEL and 2D Newton DRN/RIV | PCG, K-cycle, V-FCG on eligible FP64 CPU grids for confined and Picard solves, semismooth Newton, experimental FAS |
 | 3D legacy Cartesian | Uniform layers, `(nz, ny, nx)` | Confined or unconfined, steady or transient; native GHB | Classic and fast K-cycle; opt-in confined FGMRES |
-| 3D MF6 6.6.2 NPF/STO | Uniform Cartesian or layered DIS, `(nz, ny, nx)`, including vertical pass-through | Confined or convertible, steady or backward-Euler transient Ss/Sy, GHB, DRN, RIV, HFB, WEL, EVT/EVTA and coupled MF6 SFR | Packed CPU V-cycle with FGMRES or symmetric PCG, explicit dense and diagonal options, CUDA transient history |
+| 3D MF6 6.6.2 NPF/STO | Uniform Cartesian or layered DIS, `(nz, ny, nx)`, including vertical pass-through | Confined or convertible, steady or backward-Euler transient Ss/Sy, GHB, DRN, RIV, HFB, WEL, EVT/EVTA and coupled MF6 SFR | Packed V-cycle on eligible steady and transient CPU grids, dense K-cycle FGMRES, direct confined fast path, explicit diagonal reference and device-resident transient history |
 
 All formulations run on CPU or NVIDIA CUDA using Warp and support active-cell
 and fixed-head masks. In 2D and 3D, pass surface recharge as `R_field`

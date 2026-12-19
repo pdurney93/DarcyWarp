@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from DARCY_WARP_PACKAGE._rust.dispatch import transport_class, transport_threads
 from dataclasses import replace
 from typing import Any
 
@@ -65,7 +66,8 @@ class ParticleTracker:
     estimates captured mass fractions. Evaporation alone is not a solute sink.
 
     :param grid: Physical Cartesian or layer-following geometry, copied on construction.
-    :param backend: NumPy reference or Warp implementation.
+    :param backend: NumPy, Warp or Rust CPU implementation.
+    :param threads: Worker count for the Rust CPU backend.
     :param device: Warp device; NumPy supports cpu only.
     :param direction: Forward or backward physical-time tracking.
     :param sink_policy: Stop or pass distributed extraction/source cells.
@@ -80,6 +82,7 @@ class ParticleTracker:
         grid: StructuredGrid3D | LayeredParticleGrid,
         *,
         backend: str = "numpy",
+        threads: int | None = None,
         device: str = "cpu",
         direction: str = "forward",
         sink_policy: str = "stop",
@@ -92,8 +95,8 @@ class ParticleTracker:
             raise TypeError(
                 "ParticleTracker requires StructuredGrid3D or LayeredParticleGrid geometry."
             )
-        if backend not in ("numpy", "warp"):
-            raise ValueError("Particle backend must be numpy or warp.")
+        if backend not in ("numpy", "warp", "rust"):
+            raise ValueError("Particle backend must be numpy, warp or rust.")
         if direction not in ("forward", "backward"):
             raise ValueError("Particle direction must be forward or backward.")
         if sink_policy not in ("stop", "pass"):
@@ -120,6 +123,7 @@ class ParticleTracker:
         self.water_balance_rtol = float(water_balance_rtol)
         self._sign = 1 if direction == "forward" else -1
         self._lower, self._width, self._neighbours = _geometry(self.grid)
+        self.threads = transport_threads(backend, threads)
         if backend == "numpy":
             if str(device) != "cpu":
                 raise ValueError(
@@ -129,7 +133,7 @@ class ParticleTracker:
         else:
             from .warp_backend import WarpParticleBackend
 
-            self._backend = WarpParticleBackend(
+            self._backend = transport_class(WarpParticleBackend, backend, device, self.threads)(
                 self.grid, device=device, use_cuda_graphs=self.use_cuda_graphs
             )
         self.device = str(self._backend.device)

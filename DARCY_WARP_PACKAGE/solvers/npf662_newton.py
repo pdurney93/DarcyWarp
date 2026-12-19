@@ -1,10 +1,13 @@
 """Device-resident endpoint Newton/GMRES for the pinned Cartesian contract."""
+from DARCY_WARP_PACKAGE._rust.dispatch import capture_launch as _replay_graph
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from dataclasses import asdict,dataclass,replace
 from functools import partial
 from time import perf_counter
 from warnings import warn
 import numpy as np
 from DARCY_WARP_PACKAGE.grid import cell_area
+from DARCY_WARP_PACKAGE._rust import prepare as _prepare
 import warp as wp
 from warp.optim.linear import LinearOperator
 from DARCY_WARP_PACKAGE.solvers.terrain_gmres_3d import TerrainGMRES3D
@@ -113,13 +116,18 @@ class NPF662Workspace:
             setattr(self,name,wp.zeros(shape=(self.n,3),dtype=wp.float64,device=self.device))
         for name in ('free','fixed','types'):
             setattr(self,name,wp.zeros(shape=self.n,dtype=wp.int32,device=self.device))
-        ids=np.arange(self.n).reshape(self.shape)
-        left=np.full((self.n,3),-1,dtype=np.int32);right=left.copy()
-        for a,axis in enumerate((2,1,0)):
-            l,u=[slice(None)]*3,[slice(None)]*3;l[axis],u[axis]=slice(None,-1),slice(1,None);l,u=tuple(l),tuple(u)
-            mask=(case.active[l]!=0)&(case.active[u]!=0)
-            i,j=ids[l][mask],ids[u][mask]
-            right[i,a]=j;left[j,a]=i
+        native = _prepare.backend()
+        if native is not None:
+            left, right = (a.reshape(self.n, 3) for a in
+                           native.warp_links(self.shape, _prepare.flat(case.active, np.int32)))
+        else:
+            ids=np.arange(self.n).reshape(self.shape)
+            left=np.full((self.n,3),-1,dtype=np.int32);right=left.copy()
+            for a,axis in enumerate((2,1,0)):
+                l,u=[slice(None)]*3,[slice(None)]*3;l[axis],u[axis]=slice(None,-1),slice(1,None);l,u=tuple(l),tuple(u)
+                mask=(case.active[l]!=0)&(case.active[u]!=0)
+                i,j=ids[l][mask],ids[u][mask]
+                right[i,a]=j;left[j,a]=i
         links = model._session.vertical_links
         self.has_vertical_links = links is not None and links[0].size > 0
         if self.has_vertical_links:
@@ -217,7 +225,7 @@ class NPF662Workspace:
         self.component_anchor = None
         component_links = {}
         if self.has_vertical_links:
-            component_links = dict(left=np.broadcast_to(ids.reshape(-1, 1), right.shape).ravel(),
+            component_links = dict(left=np.broadcast_to(np.arange(self.n)[:, None], right.shape).ravel(),
                                    right=right.ravel(), face_conductance=(right.ravel() >= 0))
         unused_anchor, labels, weights = npf_ghb_component_anchor(
             conductance=None, active=case.active, fixed=case.fixed,
@@ -282,7 +290,7 @@ class NPF662Workspace:
             self.connectivity_label_rebuilds += int(rebuilt)
             return
         self.component_connectivity_changed.zero_()
-        wp.launch(kernel=kernels.detect_connectivity_change, dim=(self.n, 3),
+        _launch_kernel(kernel=kernels.detect_connectivity_change, dim=(self.n, 3),
             inputs=[conductance, self.right, self.component_face_mask,
                     self.component_connectivity_changed], device=self.device)
         if self.component_connectivity_changed.numpy()[0] == 0:
@@ -428,7 +436,7 @@ class NPF662Workspace:
         if initial_head_device is None:
             self.head.assign(np.where(case.active,np.where(case.fixed,case.values,case.initial),0.).ravel())
         else:
-            wp.launch(kernel=kernels.load_resident_heads, dim=self.n, device=self.device,
+            _launch_kernel(kernel=kernels.load_resident_heads, dim=self.n, device=self.device,
                       inputs=[initial_head_device, self.prescribed, self.free, self.fixed], outputs=[self.head])
         # Production C0 comes from the Cartesian session, not the CPU oracle.
         faces=model._session.faces
@@ -440,7 +448,7 @@ class NPF662Workspace:
             self.principal.assign(sum(faces).ravel())
             self._faces_snapshot = tuple(face.copy() for face in faces) if native and not resident else None
         if self.confined and (self.faces_changed or types_changed):
-            wp.launch(kernel=kernels.confined_right_derivative, dim=self.n, device=self.device,
+            _launch_kernel(kernel=kernels.confined_right_derivative, dim=self.n, device=self.device,
                       inputs=[self.c0, self.dr])
         self._resident_session = session if resident else None
         self._resident_revisions = (dict(source=session.source_revision, faces=session.face_revision,
@@ -455,7 +463,7 @@ class NPF662Workspace:
             if same_resident_head:
                 wp.copy(dest=self.storage_previous, src=self.head)
             elif native and reference.previous_device is not None:
-                wp.launch(kernel=kernels.load_resident_heads, dim=self.n, device=self.device,
+                _launch_kernel(kernel=kernels.load_resident_heads, dim=self.n, device=self.device,
                           inputs=[reference.previous_device, self.prescribed, self.free, self.fixed],
                           outputs=[self.storage_previous])
             else:
@@ -477,7 +485,7 @@ class NPF662Workspace:
                 self._storage_revision = reference.storage_revision if native else None
             self.storage_factor = (1. if variable_area else case.dx*case.dy)/reference.dt
             if native:
-                wp.launch(kernel=kernels.storage_terms,dim=self.active_rows.size or self.n,
+                _launch_kernel(kernel=kernels.storage_terms,dim=self.active_rows.size or self.n,
                     inputs=[self.storage_previous,self.storage_previous,self.bottom,self.thickness,
                         self.types,self.storage_ss,self.storage_sy,self.free,self.storage_rate,
                         self.previous_storage_tangent,self.storage_factor,self.active_rows],device=self.device)
@@ -494,7 +502,7 @@ class NPF662Workspace:
         # follows the initial active set, including a threshold recovery seed.
         self.refresh_previous_operator(activation_head=None if same_resident_head else self.head)
         self.maximum.zero_()
-        wp.launch(kernel=kernels.previous_storage_scale,dim=self.n,
+        _launch_kernel(kernel=kernels.previous_storage_scale,dim=self.n,
             inputs=[self.principal,self.previous_operator_tangent,self.scale,self.maximum],device=self.device)
         if native and self.maximum.numpy()[0] != 0.:
             raise ValueError('Invalid device previous-state storage tangent')
@@ -686,7 +694,7 @@ class NPF662Workspace:
             if self.flexible is not None:
                 self.flexible.invalidate_graphs()
         weights = self.scale if conductance_scale is None else conductance_scale
-        wp.launch(kernel=kernels.shift_linear_diagonal, dim=self.n,
+        _launch_kernel(kernel=kernels.shift_linear_diagonal, dim=self.n,
                   inputs=[self.operator_tangent, weights, value, typical_scale,
                           self.linear_diagonal], device=self.device)
 
@@ -836,10 +844,10 @@ class NPF662Workspace:
             router.enqueue_endpoint_check(absolute=absolute, relative=relative)
             if self.sfr_cells.size:
                 mapping = self._sfr_audit_mappings[index] if self._sfr_audit_mappings else router.mapping
-                wp.launch(kernel=sum_audited_cell_exchange, dim=router.count, device=self.device,
+                _launch_kernel(kernel=sum_audited_cell_exchange, dim=router.count, device=self.device,
                           inputs=[mapping, router.exchange, self.sfr_audit_cells])
         if self.sfr_cells.size:
-            wp.launch(kernel=check_assembled_cell_exchange, dim=self.sfr_cells.size, device=self.device,
+            _launch_kernel(kernel=check_assembled_cell_exchange, dim=self.sfr_cells.size, device=self.device,
                       inputs=[self.sfr_audit_cells, self.sfr_cells, absolute, relative, self.sfr_audit_metrics])
         flag, error = self.sfr_audit_metrics.numpy()
         audits = tuple(router.endpoint_check() for router in self.sfr_routers)
@@ -865,7 +873,7 @@ class NPF662Workspace:
 
         self.sfr_heads_changed.zero_()
         for router in self.sfr_routers:
-            wp.launch(kernel=compare_reach_heads, dim=router.count, device=self.device,
+            _launch_kernel(kernel=compare_reach_heads, dim=router.count, device=self.device,
                       inputs=[head, router.mapping, router.head, self.sfr_heads_changed])
         return self.sfr_heads_changed.numpy()[0] == 0
 
@@ -889,7 +897,7 @@ class NPF662Workspace:
                 # This tangent is an approximate preconditioner coefficient.
                 # The physical previous state and previous storage derivative
                 # remain untouched. Trial buffers are scratch at refresh time.
-                wp.launch(kernel=kernels.storage_terms, dim=self.active_rows.size or self.n,
+                _launch_kernel(kernel=kernels.storage_terms, dim=self.active_rows.size or self.n,
                     inputs=[head, self.storage_previous, self.bottom, self.thickness,
                         self.types, self.storage_ss, self.storage_sy, self.free,
                         self.trial_storage_rate, self.trial_storage_tangent, self.storage_factor,self.active_rows],
@@ -899,7 +907,7 @@ class NPF662Workspace:
             if self.has_sfr:
                 self._route_sfr(head=head, parallel=True)
                 self.sfr_activation_routed = True
-            wp.launch(kernel=kernels.previous_restraint_diagonal, dim=self.n,
+            _launch_kernel(kernel=kernels.previous_restraint_diagonal, dim=self.n,
                 inputs=[self.previous_storage_tangent, activation_tangent,
                     self.ghb_conductance if has_ghb else self.zero,
                     self.drn_offsets, self.drn_entry_c, self.drn_entry_elev,
@@ -919,13 +927,13 @@ class NPF662Workspace:
                       riv_inflow=0.,riv_outflow=0.,riv_net=0.)
         if self.ghb_conductance is not None:
             self.ghb_totals.zero_()
-            wp.launch(kernel=kernels.ghb_budget,dim=self.n,
+            _launch_kernel(kernel=kernels.ghb_budget,dim=self.n,
                 inputs=[self.head,self.ghb_conductance,self.ghb_head,self.ghb_totals],device=self.device)
             inflow,outflow=self.ghb_totals.numpy()
             result.update(ghb_inflow=float(inflow),ghb_outflow=float(outflow),ghb_net=float(inflow-outflow))
         if self.has_drn_riv and self.boundary_budget_rows.size:
             self.package_totals.zero_()
-            wp.launch(kernel=kernels.drn_riv_budget,dim=self.boundary_budget_rows.size,inputs=[self.head,
+            _launch_kernel(kernel=kernels.drn_riv_budget,dim=self.boundary_budget_rows.size,inputs=[self.head,
                 self.drn_offsets,self.drn_entry_c,self.drn_entry_elev,
                 self.riv_offsets,self.riv_entry_c,self.riv_entry_stage,self.riv_entry_bottom,
                 self.drn_entry_rate,self.riv_entry_rate,
@@ -935,14 +943,14 @@ class NPF662Workspace:
                           riv_inflow=float(riv_in),riv_outflow=float(riv_out),riv_net=float(riv_in-riv_out))
         if self.has_reducing_wel:
             self.well_totals.zero_()
-            wp.launch(kernel=kernels.reducing_wel_budget, dim=len(self.well_entries),
+            _launch_kernel(kernel=kernels.reducing_wel_budget, dim=len(self.well_entries),
                 inputs=[self.head, self.well_cells, self.well_entries, self.reducing_wel_entry_rate, self.well_totals],
                 device=self.device)
             requested, realised = self.well_totals.numpy()
             result.update(reducing_wel_requested_outflow=float(requested), reducing_wel_outflow=float(realised))
         if self.has_evt:
             self.evt_totals.zero_()
-            wp.launch(kernel=kernels.evt_budget, dim=len(self.evt_cells),
+            _launch_kernel(kernel=kernels.evt_budget, dim=len(self.evt_cells),
                 inputs=[self.head, self.evt_cells, self.evt, self.evt_entry_rate, self.evt_totals],
                 device=self.device)
             inflow, outflow = self.evt_totals.numpy()
@@ -955,7 +963,7 @@ class NPF662Workspace:
             for router in self.sfr_routers:
                 if not fresh or not router.last_route_ordered:
                     router.evaluate(head=self.head)
-                wp.launch(kernel=sum_exchange, dim=router.count, device=self.device,
+                _launch_kernel(kernel=sum_exchange, dim=router.count, device=self.device,
                           inputs=[router.exchange, self.sfr_totals])
             inflow, outflow = self.sfr_totals.numpy()
             result.update(sfr_inflow=float(inflow), sfr_outflow=float(outflow))
@@ -972,7 +980,7 @@ class NPF662Workspace:
 
     def chd_budget(self):
         totals = wp.zeros(shape=2, dtype=wp.float64, device=self.device)
-        wp.launch(kernel=kernels.chd_budget, dim=self.n,
+        _launch_kernel(kernel=kernels.chd_budget, dim=self.n,
                   inputs=[self.fixed, self.source, self.left, self.right, self.q, totals], device=self.device)
         inflow, outflow = totals.numpy()
         return dict(chd_inflow=float(inflow), chd_outflow=float(outflow))
@@ -995,19 +1003,19 @@ class NPF662Workspace:
         dl=self.trial_dl if cache_trial else self.dl
         dr=self.trial_dr if cache_trial else self.dr
         if self.transient:
-            wp.launch(kernel=kernels.storage_terms,dim=self.active_rows.size or self.n,
+            _launch_kernel(kernel=kernels.storage_terms,dim=self.active_rows.size or self.n,
                 inputs=[head,self.storage_previous,self.bottom,self.thickness,self.types,
                         self.storage_ss,self.storage_sy,self.free,storage,tangent,
                         self.storage_factor,self.active_rows],device=self.device)
         if self.ghb_conductance is not None and not self.has_head_dependent_boundary:
-            wp.launch(kernel=kernels.ghb_diagonal,dim=self.n,
+            _launch_kernel(kernel=kernels.ghb_diagonal,dim=self.n,
                 inputs=[tangent,self.ghb_conductance,self.trial_ghb_operator if trial else self.ghb_operator],device=self.device)
         face_row_count = self.active_rows.size or self.n
         if self.confined:
-            wp.launch(kernel=kernels.confined_fluxes, dim=face_row_count, device=self.device,
+            _launch_kernel(kernel=kernels.confined_fluxes, dim=face_row_count, device=self.device,
                       inputs=[head, self.right, self.c0, q, self.active_rows])
         else:
-            wp.launch(kernel=kernels.physical_faces,dim=face_row_count,inputs=[head,self.bottom,self.types,self.right,
+            _launch_kernel(kernel=kernels.physical_faces,dim=face_row_count,inputs=[head,self.bottom,self.types,self.right,
                 self.c0,q,c,dl,dr,self.thickness,int(linearize or cache_trial),self.active_rows],device=self.device)
         if not self.cpu:
             self.metric_partials.zero_()
@@ -1047,16 +1055,16 @@ class NPF662Workspace:
         span = block_size if self.cpu else 1
         if not tiled:
             row_inputs.append(span)
-        wp.launch(kernel=row_kernel,dim=(row_count + span - 1) // span,inputs=row_inputs,
+        _launch_kernel(kernel=row_kernel,dim=(row_count + span - 1) // span,inputs=row_inputs,
             device=self.device,block_dim=self.metric_block_size)
         metric_count = kernels.PHYSICAL_METRIC_COUNT
-        wp.launch(kernel=kernels.combine_metrics_tiled if tiled else kernels.combine_physical_metrics,
+        _launch_kernel(kernel=kernels.combine_metrics_tiled if tiled else kernels.combine_physical_metrics,
             dim=256*metric_count if tiled else metric_count,
             inputs=[self.metric_partials,self.metrics,(row_count+block_size-1)//block_size],device=self.device,block_dim=256)
         if self.has_sfr:
-            wp.launch(kernel=kernels.mark_sfr_failure, dim=1, inputs=[self.sfr_failed, self.metrics], device=self.device)
+            _launch_kernel(kernel=kernels.mark_sfr_failure, dim=1, inputs=[self.sfr_failed, self.metrics], device=self.device)
         if search_current is not None:
-            wp.launch(kernel=kernels.initial_trial_merit, dim=1, device=self.device,
+            _launch_kernel(kernel=kernels.initial_trial_merit, dim=1, device=self.device,
                       inputs=[self.metrics, max(self.free_count, 1), search_current['physical_rms'],
                               search_current['acceptance_head_residual_rms']])
         self.residual_evaluations+=1
@@ -1066,7 +1074,7 @@ class NPF662Workspace:
         if self.source_gross is not None:
             if self.gross_source_adjustment is None:
                 self.source_gross_correction.zero_()
-                wp.launch(kernel=kernels.gross_source_correction, dim=self.n,
+                _launch_kernel(kernel=kernels.gross_source_correction, dim=self.n,
                     inputs=[self.source, self.source_gross, self.free, self.source_gross_correction], device=self.device)
                 self.gross_source_adjustment = float(self.source_gross_correction.numpy()[0])
             gross_correction = self.gross_source_adjustment
@@ -1089,16 +1097,16 @@ class NPF662Workspace:
             # components. An allocated but inactive package supplies no restraint.
             self._refresh_component_layout(conductance=c)
             self.component_sums.zero_()
-            wp.launch(kernel=kernels.sum_component_restraint, dim=self.n,
+            _launch_kernel(kernel=kernels.sum_component_restraint, dim=self.n,
                 inputs=[self.component_labels, self.component_weight, tangent,
                     (self.trial_boundary_tangent if trial else self.boundary_tangent)
                     if self.has_head_dependent_boundary else (self.ghb_conductance if self.ghb_conductance is not None else self.zero),
                     self.component_sums], device=self.device)
-            wp.launch(kernel=kernels.share_component_restraint, dim=self.n,
+            _launch_kernel(kernel=kernels.share_component_restraint, dim=self.n,
                 inputs=[self.component_labels, self.component_sums, self.active_component_anchor], device=self.device)
             self.maximum.zero_()
             if self.has_head_dependent_boundary:
-                wp.launch(kernel=kernels.check_local_balance_drn_riv, dim=self.n,
+                _launch_kernel(kernel=kernels.check_local_balance_drn_riv, dim=self.n,
                     inputs=[head, self.free, self.fixed,
                         self.source, self.left, self.right, q, c,
                         storage, tangent, r,
@@ -1108,7 +1116,7 @@ class NPF662Workspace:
                         self.physical_tolerance, self.relative_tolerance,
                         self.anchored_head_tolerance_m, self.maximum], device=self.device)
             else:
-                wp.launch(kernel=kernels.check_local_balance, dim=self.n,
+                _launch_kernel(kernel=kernels.check_local_balance, dim=self.n,
                     inputs=[head, self.free, self.fixed,
                         self.source, self.left, self.right, q, c,
                             storage, tangent, r, int(self.ghb_conductance is not None),
@@ -1124,7 +1132,7 @@ class NPF662Workspace:
                     self.roundoff_zero=wp.zeros(shape=self.n,dtype=wp.float64,device=self.device)
                 self.roundoff_partials.zero_();self.maximum.zero_()
                 if self.has_head_dependent_boundary:
-                    wp.launch(kernel=kernels.roundoff_rows_drn_riv,dim=self.n,inputs=[head,self.source,r,self.free,
+                    _launch_kernel(kernel=kernels.roundoff_rows_drn_riv,dim=self.n,inputs=[head,self.source,r,self.free,
                         self.left,self.right,c,self.roundoff_zero if self.ghb_conductance is None else self.ghb_conductance,
                         self.roundoff_zero if self.ghb_head is None else self.ghb_head,storage,tangent,
                         self.storage_previous,self.previous_storage_tangent,self.types,self.bottom,self.thickness,
@@ -1133,12 +1141,12 @@ class NPF662Workspace:
                         self.well_offsets,self.well_entries,self.evt,
                         self.roundoff_partials],device=self.device)
                 else:
-                    wp.launch(kernel=kernels.roundoff_rows,dim=self.n,inputs=[head,self.source,r,self.free,
+                    _launch_kernel(kernel=kernels.roundoff_rows,dim=self.n,inputs=[head,self.source,r,self.free,
                         self.left,self.right,c,self.roundoff_zero if self.ghb_conductance is None else self.ghb_conductance,
                         self.roundoff_zero if self.ghb_head is None else self.ghb_head,storage,tangent,
                         self.storage_previous,self.previous_storage_tangent,self.types,self.bottom,self.thickness,
                         self.roundoff_partials],device=self.device)
-                wp.launch(kernel=kernels.combine_roundoff,dim=self.roundoff_partials.size,
+                _launch_kernel(kernel=kernels.combine_roundoff,dim=self.roundoff_partials.size,
                     inputs=[self.roundoff_partials,self.maximum],device=self.device)
                 ratio=float(self.maximum.numpy()[0])
                 result.update(roundoff_bound_ratio_max=ratio,roundoff_accepted=bool(np.isfinite(ratio) and ratio<=1.))
@@ -1151,7 +1159,7 @@ class NPF662Workspace:
         return result
 
     def matvec(self,x,y,z,alpha,beta):
-        wp.launch(kernel=kernels.jacobian_action,dim=self.n,inputs=[x,y,z,self.free,self.left,self.right,
+        _launch_kernel(kernel=kernels.jacobian_action,dim=self.n,inputs=[x,y,z,self.free,self.left,self.right,
             self.dl,self.dr,self.c,self.c0,self.scale,self.mode,self.jv_counter,alpha,beta,
             self.linear_operator_tangent,self.active_rows,self.active_rows,False],device=self.device)
 
@@ -1164,18 +1172,18 @@ class NPF662Workspace:
         :param slots: Compact index for each free full grid row.
         :return: None.
         """
-        wp.launch(kernel=kernels.jacobian_action, dim=rows.size,
+        _launch_kernel(kernel=kernels.jacobian_action, dim=rows.size,
             inputs=[vector,out,out,self.free,self.left,self.right,self.dl,self.dr,self.c,self.c0,
                     self.scale,self.mode,self.jv_counter,1.,0.,self.linear_operator_tangent,
                     rows,slots,True], device=self.device)
 
     def precondition(self,x,y,z,alpha,beta):
-        wp.launch(kernel=increment_work, dim=1, inputs=[self.preconditioner_counter, 0], device=self.device)
-        wp.launch(kernel=kernels.diagonal_action,dim=self.n,inputs=[x,y,z,self.free,self.left,self.right,
+        _launch_kernel(kernel=increment_work, dim=1, inputs=[self.preconditioner_counter, 0], device=self.device)
+        _launch_kernel(kernel=kernels.diagonal_action,dim=self.n,inputs=[x,y,z,self.free,self.left,self.right,
             self.dl,self.dr,self.c,self.c0,self.scale,self.mode,alpha,beta,self.linear_operator_tangent],device=self.device)
 
     def candidate(self,*,alpha):
-        wp.launch(kernel=kernels.candidate_head,dim=self.n,inputs=[self.head,self.delta,self.free,self.trial,
+        _launch_kernel(kernel=kernels.candidate_head,dim=self.n,inputs=[self.head,self.delta,self.free,self.trial,
             alpha,self.bottom,self.types,int(self.damp_drying),self.right,self.left,self.c0,self.source],
             device=self.device)
         return self.evaluate(trial=True)
@@ -1191,14 +1199,14 @@ class NPF662Workspace:
         limits = self.correction_limits if sfr_transient else self.maximum
         limits.zero_()
         if sfr_transient:
-            wp.launch(kernel=kernels.correction_limits, dim=self.n, device=self.device,
+            _launch_kernel(kernel=kernels.correction_limits, dim=self.n, device=self.device,
                       inputs=[self.delta, self.head, self.bottom, self.types, limits])
         else:
-            wp.launch(kernel=kernels.correction_max, dim=self.n, device=self.device,
+            _launch_kernel(kernel=kernels.correction_max, dim=self.n, device=self.device,
                       inputs=[self.delta, limits])
-        wp.launch(kernel=kernels.initial_trial_length, dim=1, device=self.device,
+        _launch_kernel(kernel=kernels.initial_trial_length, dim=1, device=self.device,
                   inputs=[limits, sfr_transient, correction_limit, self.metrics])
-        wp.launch(kernel=kernels.capped_candidate_head, dim=self.n, device=self.device,
+        _launch_kernel(kernel=kernels.capped_candidate_head, dim=self.n, device=self.device,
             inputs=[self.head,self.delta,self.free,self.trial,self.metrics,self.bottom,self.types,
                     int(self.damp_drying),self.right,self.left,self.c0,self.source])
         return self.evaluate(trial=True,search_current=current)
@@ -1240,7 +1248,7 @@ class NPF662Workspace:
                     physical_tolerance=physical_tolerance, relative_tolerance=relative_tolerance)):
             return trial, False
         self._prepare_transition_buffers()
-        wp.launch(kernel=kernels.rebalance_drain_trial, dim=self.n, device=self.device,
+        _launch_kernel(kernel=kernels.rebalance_drain_trial, dim=self.n, device=self.device,
             inputs=[self.head, self.trial, self.residual, self.trial_residual, self.free,
                 self.bottom, self.thickness, self.types, self.left, self.right, self.c0, self.source,
                 self.zero if self.ghb_conductance is None else self.ghb_conductance,
@@ -1265,7 +1273,7 @@ class NPF662Workspace:
                 physical_tolerance=physical_tolerance, relative_tolerance=relative_tolerance):
             return trial, False
         self._prepare_transition_buffers()
-        wp.launch(kernel=kernels.rebalance_wetting_trial, dim=self.n, device=self.device,
+        _launch_kernel(kernel=kernels.rebalance_wetting_trial, dim=self.n, device=self.device,
             inputs=[self.head, self.trial, self.residual, self.trial_residual, self.free,
                 self.bottom, self.thickness, self.types, self.left, self.right, self.c0, self.c,
                 self.trial_c, self.q, self.trial_q, self.dl, self.dr, self.source,
@@ -1289,7 +1297,7 @@ class NPF662Workspace:
 
         :param head_tolerance: Maximum allowed head displacement.
         """
-        wp.launch(kernel=kernels.project_dry_trial, dim=self.n,
+        _launch_kernel(kernel=kernels.project_dry_trial, dim=self.n,
                   inputs=[self.head,self.bottom,self.types,self.free,self.source,
                           self.zero if self.ghb_conductance is None else self.ghb_conductance,
                           head_tolerance,self.trial,self.left,self.c0], device=self.device)
@@ -1331,7 +1339,7 @@ class NPF662Workspace:
                 except Exception:
                     self.commit_graph_failed=True
             if not self.commit_graph_failed:
-                wp.capture_launch(graph=self.commit_graph)
+                _replay_graph(graph=self.commit_graph)
             else:self._enqueue_commit()
         else:self._enqueue_commit()
         if self.has_sfr:
@@ -1345,12 +1353,12 @@ class NPF662Workspace:
         """
         boundary = self.boundary_tangent if self.has_head_dependent_boundary else self.ghb_conductance
         self.component_sums.zero_()
-        wp.launch(kernel=kernels.mark_grounded_components, dim=self.n, device=self.device,
+        _launch_kernel(kernel=kernels.mark_grounded_components, dim=self.n, device=self.device,
                   inputs=[self.component_labels, self.free, self.fixed, self.storage_tangent,
                           self.zero if boundary is None else boundary, boundary is not None,
                           self.sfr_cells, self.sfr_slots, self.component_sums])
         self.certificate.zero_()
-        wp.launch(kernel=kernels.final_storage_certificate,dim=self.n,
+        _launch_kernel(kernel=kernels.final_storage_certificate,dim=self.n,
             inputs=[self.head,self.prescribed,self.free,self.fixed,self.storage_tangent,self.dl,self.dr,
                     self.component_labels,self.component_sums,self.certificate],device=self.device)
         values=self.certificate.numpy()
@@ -1538,7 +1546,7 @@ def search_direction(*,workspace,current,controls,physical_tolerance=1e-12,relat
     :return: Proposed step length, acceptance and physical trial diagnostics.
     """
     if controls.steady_initial_shift > 0. and not workspace.transient:
-        wp.launch(kernel=kernels.hold_disconnected_dry_head, dim=workspace.n, device=workspace.device,
+        _launch_kernel(kernel=kernels.hold_disconnected_dry_head, dim=workspace.n, device=workspace.device,
                   inputs=[workspace.head, workspace.bottom, workspace.types, workspace.free, workspace.source,
                           workspace.residual, workspace.operator_tangent, workspace.left, workspace.dl,
                           workspace.dr, workspace.delta])
@@ -1551,12 +1559,12 @@ def search_direction(*,workspace,current,controls,physical_tolerance=1e-12,relat
         maximum, first, first_merit = first_trial.pop('_search')
     elif not sfr_transient:
         workspace.maximum.zero_()
-        wp.launch(kernel=kernels.correction_max, dim=workspace.n,
+        _launch_kernel(kernel=kernels.correction_max, dim=workspace.n,
                   inputs=[workspace.delta, workspace.maximum], device=workspace.device)
         maximum = cap_maximum = float(workspace.maximum.numpy()[0])
     else:
         workspace.correction_limits.zero_()
-        wp.launch(kernel=kernels.correction_limits, dim=workspace.n,
+        _launch_kernel(kernel=kernels.correction_limits, dim=workspace.n,
                   inputs=[workspace.delta, workspace.head, workspace.bottom, workspace.types,
                           workspace.correction_limits], device=workspace.device)
         maximum, cap_maximum = map(float, workspace.correction_limits.numpy())
@@ -1644,7 +1652,7 @@ def search_direction(*,workspace,current,controls,physical_tolerance=1e-12,relat
         for index in range(count + 1):
             factor = 1. if index == 0 else reduction
             workspace.maximum.zero_()
-            wp.launch(kernel=kernels.backtrack_head, dim=workspace.n, device=workspace.device,
+            _launch_kernel(kernel=kernels.backtrack_head, dim=workspace.n, device=workspace.device,
                       inputs=[workspace.head, workspace.trial, factor, workspace.maximum])
             displacement = float(workspace.maximum.numpy()[0])
             if index:
@@ -2196,7 +2204,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                 np.array_equal(reference.previous,last_head) and np.array_equal(case.initial,reference.previous)):
             predictor_continuation=True
             quadratic=controls.timestep_predictor_order == 2 and quadratic_available and reference.dt == last_dt
-            wp.launch(kernel=kernels.predict_timestep_head,dim=workspace.n,
+            _launch_kernel(kernel=kernels.predict_timestep_head,dim=workspace.n,
                 inputs=[workspace.head,workspace.predictor_increment,workspace.predictor_older_increment,
                     workspace.free,workspace.trial,reference.dt/last_dt,int(quadratic)],
                 device=workspace.device)
@@ -2266,7 +2274,15 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             # A small backward flow error can coexist with a finite head
             # correction in a weakly restrained patch. Confirm the endpoint
             # at half the 5 mm regional head comparison scale when possible.
-            if workspace.backtracking is None or displacement <= 0.0025:
+            # Routed tributaries can accumulate small groundwater errors
+            # at one outlet. As in the native CPU solver, try a final
+            # correction near the relative limit. The polishing line search
+            # retains the accepted state unless the trial also improves it.
+            refine_routed = (packed and workspace.cpu and head_refinements == 0
+                and current['physical_rms'] > physical_tolerance
+                and current['relative_cell_imbalance'] > 0.9 * relative_tolerance
+                and any(np.any(pkg.reach_status > 0) for pkg in case.sfr_packages))
+            if not refine_routed and (workspace.backtracking is None or displacement <= 0.0025):
                 reason = 'converged'
                 break
             if progress_callback is not None:
@@ -2413,7 +2429,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             direction={1:'newton',0:'picard',2:'full_saturated_safeguard'}[mode]
             if mode!=1:fallbacks+=1
             workspace.maximum.zero_()
-            wp.launch(kernel=kernels.impossible_linear_rows,dim=workspace.n,inputs=[workspace.rhs,workspace.free,
+            _launch_kernel(kernel=kernels.impossible_linear_rows,dim=workspace.n,inputs=[workspace.rhs,workspace.free,
                 workspace.left,workspace.right,workspace.dl,workspace.dr,workspace.c,workspace.c0,mode,workspace.maximum,
                 workspace.linear_operator_tangent],device=workspace.device)
             impossible=int(workspace.maximum.numpy()[0])
@@ -2780,7 +2796,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                         workspace.relaxation.reset()
                     workspace.refresh_previous_operator(activation_head=workspace.head)
                     workspace.maximum.zero_()
-                    wp.launch(kernel=kernels.previous_storage_scale, dim=workspace.n,
+                    _launch_kernel(kernel=kernels.previous_storage_scale, dim=workspace.n,
                         inputs=[workspace.principal, workspace.previous_operator_tangent,
                             workspace.scale, workspace.maximum], device=workspace.device)
                     if workspace.maximum.numpy()[0] != 0.:
@@ -2984,7 +3000,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         workspace.predictor_checkpoint = None
     if controls.timestep_predictor and workspace.transient and converged:
         wp.copy(dest=workspace.predictor_older_increment,src=workspace.predictor_increment)
-        wp.launch(kernel=kernels.store_head_increment,dim=workspace.n,
+        _launch_kernel(kernel=kernels.store_head_increment,dim=workspace.n,
             inputs=[workspace.head,workspace.storage_previous,workspace.free,workspace.predictor_increment],device=workspace.device)
         workspace.predictor_checkpoint = (None if resident_outputs else head.copy(), reference.dt,
             bool(predictor_continuation and reference.dt == checkpoint[1]))

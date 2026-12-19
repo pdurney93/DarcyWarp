@@ -1,0 +1,111 @@
+[
+  {
+    "options": {},
+    "accepted_steps": 14,
+    "max_interval_residual_m3": 3.213074251107173e-10,
+    "max_land_residual_m3": 3.943512183468556e-13,
+    "max_ground_residual_m3": 3.200142373316339e-10,
+    "cumulative_signed_m3": -3.1862690264006233e-10,
+    "cumulative_absolute_m3": 3.421871674902377e-10,
+    "total_recharge_m3": 777.8511178420545,
+    "total_pumped_m3": 800.0,
+    "max_delivery_iterations": 1,
+    "step_retries": 0
+  },
+  {
+    "options": {
+      "storage": 1.0
+    },
+    "accepted_steps": 14,
+    "max_interval_residual_m3": 7.597247275725749e-10,
+    "max_land_residual_m3": 3.943512183468556e-13,
+    "max_ground_residual_m3": 7.606235641333114e-10,
+    "cumulative_signed_m3": -7.562839243746566e-10,
+    "cumulative_absolute_m3": 7.788796274610377e-10,
+    "total_recharge_m3": 777.8511178420545,
+    "total_pumped_m3": 800.0,
+    "max_delivery_iterations": 1,
+    "step_retries": 0
+  },
+  {
+    "options": {
+      "kc": 0.65,
+      "efficiency": 0.5,
+      "delay": 0.08
+    },
+    "accepted_steps": 14,
+    "max_interval_residual_m3": 1.2155609852015914e-11,
+    "max_land_residual_m3": 3.028688411177427e-13,
+    "max_ground_residual_m3": 1.0388430856285897e-11,
+    "cumulative_signed_m3": -1.2031264873257896e-11,
+    "cumulative_absolute_m3": 2.7563729076973686e-11,
+    "total_recharge_m3": 1147.8077201187027,
+    "total_pumped_m3": 1000.0,
+    "max_delivery_iterations": 1,
+    "step_retries": 0
+  },
+  {
+    "options": {
+      "local_runoff": true
+    },
+    "accepted_steps": 14,
+    "max_interval_residual_m3": 3.169020601490047e-11,
+    "max_land_residual_m3": 2.0317081350640365e-13,
+    "max_ground_residual_m3": 3.281996896475903e-11,
+    "cumulative_signed_m3": -3.373656909388956e-11,
+    "cumulative_absolute_m3": 4.6359360794667737e-11,
+    "total_recharge_m3": 0.0,
+    "total_pumped_m3": 800.0,
+    "max_delivery_iterations": 1,
+    "step_retries": 0
+  },
+  {
+    "options": {
+      "factor": 2
+    },
+    "accepted_steps": 14,
+    "max_interval_residual_m3": 2.290718725816987e-10,
+    "max_land_residual_m3": 2.8421709430404007e-13,
+    "max_ground_residual_m3": 2.2784618636251253e-10,
+    "cumulative_signed_m3": -2.3925039727146213e-10,
+    "cumulative_absolute_m3": 2.4847324198162823e-10,
+    "total_recharge_m3": 795.6015222812141,
+    "total_pumped_m3": 800.0,
+    "max_delivery_iterations": 1,
+    "step_retries": 0
+  },
+  {
+    "options": {
+      "operating_heads": [
+        11.0,
+        13.0
+      ]
+    },
+    "accepted_steps": 14,
+    "max_interval_residual_m3": 2.1504931169147312e-10,
+    "max_land_residual_m3": 2.69562150378988e-13,
+    "max_ground_residual_m3": 2.170503776710575e-10,
+    "cumulative_signed_m3": -2.1943513672795234e-10,
+    "cumulative_absolute_m3": 2.3355184453066613e-10,
+    "total_recharge_m3": 514.7256158981115,
+    "total_pumped_m3": 334.0093009465103,
+    "max_delivery_iterations": 27,
+    "step_retries": 0
+  },
+  {
+    "options": {
+      "rain": 0.0,
+      "deficit": 30.0
+    },
+    "accepted_steps": 14,
+    "max_interval_residual_m3": 1.9317525357109844e-10,
+    "max_land_residual_m3": 3.1530333899354446e-13,
+    "max_ground_residual_m3": 1.9133879665863182e-10,
+    "cumulative_signed_m3": -1.844000507844612e-10,
+    "cumulative_absolute_m3": 2.092939155318163e-10,
+    "total_recharge_m3": 145.4789970270754,
+    "total_pumped_m3": 635.0000000000001,
+    "max_delivery_iterations": 1,
+    "step_retries": 0
+  }
+]

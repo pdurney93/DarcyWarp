@@ -5,6 +5,7 @@ import math
 import numpy as np
 import pytest
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch
 from DARCY_WARP_PACKAGE.physics.sfr import (
     Reach, SFRNetwork, channel_smoothing, groundwater_exchange,
     kinematic_residual, kinematic_storage, manning_depth, manning_flow,
@@ -287,8 +288,8 @@ def _check_sfr_routed_correction_cap_preserves_branch_crossings(*, solver_device
     bottom = floats(values=[0.] * 7)
     types = wp.array(data=[1, 1, 1, 0, 1, 1, 1], dtype=wp.int32, device=solver_device)
     maximum = wp.zeros(shape=2, dtype=wp.float64, device=solver_device)
-    wp.launch(kernel=correction_limits, dim=delta.size,
-              inputs=[delta, head, bottom, types, maximum], device=solver_device)
+    launch(kernel=correction_limits, dim=delta.size,
+           inputs=[delta, head, bottom, types, maximum], device=solver_device)
     np.testing.assert_array_equal(maximum.numpy(), [800., 12.])
 
 

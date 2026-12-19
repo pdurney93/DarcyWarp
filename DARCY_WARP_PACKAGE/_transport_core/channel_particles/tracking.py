@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from DARCY_WARP_PACKAGE._rust.dispatch import transport_class, transport_threads
 from typing import Any
 
 import numpy as np
@@ -40,7 +41,8 @@ class ChannelParticleTracker:
     groundwater contact is inferred from reach distance.
 
     :param network: Static reach geometry and directed connectivity, copied on construction.
-    :param backend: NumPy reference or Warp device implementation.
+    :param backend: NumPy, Warp or Rust CPU implementation.
+    :param threads: Worker count for the Rust CPU backend.
     :param device: Warp device; NumPy accepts cpu only.
     :param direction: Forward or backward physical-time tracking.
     :param sink_policy: Stop at eligible distributed exchanges, or pass through them.
@@ -56,6 +58,7 @@ class ChannelParticleTracker:
         network: ChannelNetwork,
         *,
         backend: str = "numpy",
+        threads: int | None = None,
         device: str = "cpu",
         direction: str = "forward",
         sink_policy: str = "stop",
@@ -67,8 +70,8 @@ class ChannelParticleTracker:
     ) -> None:
         if not isinstance(network, ChannelNetwork):
             raise TypeError("ChannelParticleTracker requires ChannelNetwork geometry.")
-        if backend not in ("numpy", "warp"):
-            raise ValueError("backend must be numpy or warp.")
+        if backend not in ("numpy", "warp", "rust"):
+            raise ValueError("backend must be numpy, warp or rust.")
         if direction not in ("forward", "backward"):
             raise ValueError("direction must be forward or backward.")
         if sink_policy not in ("stop", "pass"):
@@ -102,6 +105,7 @@ class ChannelParticleTracker:
         self.flow_balance_rtol = float(flow_balance_rtol)
         self.use_cuda_graphs = bool(use_cuda_graphs)
         self._sign = 1 if direction == "forward" else -1
+        self.threads = transport_threads(backend, threads)
         if backend == "numpy":
             if str(device) != "cpu":
                 raise ValueError("The NumPy channel backend requires device='cpu'.")
@@ -109,7 +113,7 @@ class ChannelParticleTracker:
         else:
             from .warp_backend import WarpChannelBackend
 
-            self._backend = WarpChannelBackend(
+            self._backend = transport_class(WarpChannelBackend, backend, device, self.threads)(
                 device=device, use_cuda_graphs=use_cuda_graphs
             )
         self.device = str(self._backend.device)

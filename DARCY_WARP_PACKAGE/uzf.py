@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Map UZF1 land forcing onto the DIS or refined groundwater mesh."""
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from dataclasses import dataclass
 
 import numpy as np
@@ -202,7 +203,7 @@ class UnsaturatedZone:
         self.land.forcing.assign(f)
 
     def route(self, stream, head, under=False):
-        wp.launch(
+        _launch_kernel(
             uzf.route_land,
             len(self.cells),
             device=stream.device,
@@ -220,7 +221,7 @@ class UnsaturatedZone:
             ],
         )
         if self.base is not None and not under:
-            wp.launch(
+            _launch_kernel(
                 uzf.runoff,
                 len(stream.order),
                 device=stream.device,

@@ -4,6 +4,7 @@
 Only corrections live on the reduced grid. Physical state, CHD fluxes, boundary
 packages, storage, observations and independent acceptance retain DIS indexing.
 """
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from dataclasses import dataclass, replace
 from time import perf_counter
 
@@ -11,6 +12,7 @@ import numpy as np
 import warp as wp
 
 from .npf662_fgmres import scatter_vector
+from DARCY_WARP_PACKAGE._rust import prepare as _prepare
 
 
 I = wp.array(dtype=wp.int32)
@@ -182,7 +184,7 @@ def _indices(values, device):
     return wp.array(np.ascontiguousarray(values, dtype=np.int32), dtype=wp.int32, device=device)
 
 
-def _level(shape, rows, slots, device, direction_major, lines=False):
+def _level(shape, rows, slots, device, direction_major, lines=False, *, prepared=None):
     """Row-major, four or six neighbours. A missing face points at its own row.
 
     A common zero index would read another thread's update during relaxation,
@@ -190,20 +192,25 @@ def _level(shape, rows, slots, device, direction_major, lines=False):
     """
     axes = 2 if shape[0] == 1 else 3
     n = rows.size
-    local = np.arange(n, dtype=np.int32)
-    adj = np.broadcast_to(local[:, None], (n, 2*axes)).copy()
-    coords = np.unravel_index(rows, shape)
-    stride = 1
-    for a in range(axes):
-        inside = coords[2-a] + 1 < shape[2-a]
-        i = local[inside]
-        j = slots[rows[inside] + stride]
-        valid = j >= 0
-        adj[i[valid], a] = j[valid]
-        adj[j[valid], axes+a] = i[valid]
-        stride *= shape[2-a]
-    # A vertical block has one colour throughout the column.
-    even = ((coords[1] + coords[2] + (0 if lines else coords[0])) & 1) == 0
+    if prepared is not None and not lines:
+        adjacency, red, black, _, _ = prepared
+        adj = adjacency.reshape(n, 2 * axes)
+    else:
+        local = np.arange(n, dtype=np.int32)
+        adj = np.broadcast_to(local[:, None], (n, 2*axes)).copy()
+        coords = np.unravel_index(rows, shape)
+        stride = 1
+        for a in range(axes):
+            inside = coords[2-a] + 1 < shape[2-a]
+            i = local[inside]
+            j = slots[rows[inside] + stride]
+            valid = j >= 0
+            adj[i[valid], a] = j[valid]
+            adj[j[valid], axes+a] = i[valid]
+            stride *= shape[2-a]
+        # A vertical block has one colour throughout the column.
+        even = ((coords[1] + coords[2] + (0 if lines else coords[0])) & 1) == 0
+        red, black = np.flatnonzero(even), np.flatnonzero(~even)
     x = wp.zeros(n, dtype=wp.float64, device=device)
     if direction_major:
         # Retain [cell, direction] semantics, with adjacent lanes reading
@@ -213,8 +220,8 @@ def _level(shape, rows, slots, device, direction_major, lines=False):
     else:
         indices = _indices(adj, device)
         weights = wp.zeros(adj.shape, dtype=wp.float64, device=device)
-    level = Level(shape, indices, _indices(np.flatnonzero(even), device),
-                 _indices(np.flatnonzero(~even), device), weights,
+    level = Level(shape, indices, _indices(red, device),
+                 _indices(black, device), weights,
                  wp.empty_like(x), wp.empty_like(x), wp.empty_like(x), x, wp.empty_like(x))
     if lines:
         top = adj[:, 5] == np.arange(n)
@@ -259,16 +266,23 @@ class PackedHierarchy:
                 self.slots = _indices(slots, w.device)
             more = (rows.size >= 128 and depth + 1 < controls.levels
                     and not (self.lines and shape[1:] == (1, 1)))
-            level = _level(shape, rows, slots, w.device, direction_major, lines=self.lines)
+            prepared = None
+            native = None if self.lines else _prepare.backend()
+            if native is not None:
+                prepared = native.warp_packed(shape, rows, slots, more)
+            level = _level(shape, rows, slots, w.device, direction_major, lines=self.lines, prepared=prepared)
             self.levels.append(level)
             if not more:
                 break
             factors = (1 if self.lines else 2, 2, 2)
             coarse = tuple((n + f - 1)//f for n, f in zip(shape, factors, strict=True))
-            coordinates = np.unravel_index(rows, shape)
-            labels = np.ravel_multi_index(tuple(axis//f for axis, f in zip(coordinates, factors, strict=True)), coarse)
-            rows, parent = np.unique(labels, return_inverse=True)
-            rows = rows.astype(np.int32)
+            if prepared is not None:
+                rows, parent = prepared[3:]
+            else:
+                coordinates = np.unravel_index(rows, shape)
+                labels = np.ravel_multi_index(tuple(axis//f for axis, f in zip(coordinates, factors, strict=True)), coarse)
+                rows, parent = np.unique(labels, return_inverse=True)
+                rows = rows.astype(np.int32)
             shape = coarse
             level.parent = _indices(parent, w.device)
         self.refresh(w)
@@ -286,21 +300,21 @@ class PackedHierarchy:
         for depth, level in enumerate(self.levels):
             level.weights.zero_()
             if not depth:
-                wp.launch(_fine, dim=level.n, device=self.device,
+                _launch_kernel(_fine, dim=level.n, device=self.device,
                           inputs=[self.rows, self.slots, w.left, w.right, coefficients, restraint,
                                   level.adj, level.weights, level.anchor])
             else:
                 level.anchor.zero_()
                 child = self.levels[depth-1]
-                wp.launch(_aggregate, dim=child.n, device=self.device,
+                _launch_kernel(_aggregate, dim=child.n, device=self.device,
                           inputs=[child.parent, child.adj, child.weights, child.anchor,
                                   level.weights, level.anchor])
-            wp.launch(_finish_coefficients, dim=level.n, device=self.device,
+            _launch_kernel(_finish_coefficients, dim=level.n, device=self.device,
                       inputs=[level.adj, level.weights, level.anchor, level.diag, level.inv, self.invalid])
             if self.lines:
                 for tops in (level.red_tops, level.black_tops):
                     if tops.size:
-                        wp.launch(_factor_lines, dim=tops.size, device=self.device,
+                        _launch_kernel(_factor_lines, dim=tops.size, device=self.device,
                                   inputs=[tops, level.adj, level.weights, level.diag, level.inv, self.invalid])
         self.invalid_count = int(self.invalid.numpy()[0])
         self.value_refresh_count += 1
@@ -312,7 +326,7 @@ class PackedHierarchy:
         w = workspace
         restraint = w.linear_operator_tangent
         if mode == 1 and not w.confined:
-            wp.launch(add_newton_diagonal, dim=w.n, device=w.device,
+            _launch_kernel(add_newton_diagonal, dim=w.n, device=w.device,
                       inputs=[restraint, w.left, w.c, w.dl, w.dr, self.newton_restraint])
             restraint = self.newton_restraint
         self.refresh(w, restraint, coefficients=w.c0 if mode == 2 else w.c)
@@ -327,10 +341,10 @@ class PackedHierarchy:
         if self.lines:
             tops = level.red_tops if ids is level.red else level.black_tops
             if tops.size:
-                wp.launch(_solve_lines, dim=tops.size, device=self.device, record_tape=False,
+                _launch_kernel(_solve_lines, dim=tops.size, device=self.device, record_tape=False,
                           inputs=[tops, level.adj, level.weights, level.inv, level.b, level.x, int(zero)])
         elif ids.size:
-            wp.launch(_relax, dim=ids.size, device=self.device, record_tape=False,
+            _launch_kernel(_relax, dim=ids.size, device=self.device, record_tape=False,
                       inputs=[level.x, level.adj, level.weights, level.inv, level.b, ids])
 
     def _cycle(self, depth):
@@ -338,18 +352,18 @@ class PackedHierarchy:
         if self.lines:
             self._smooth(level, level.red, zero=True)
         elif level.red.size:
-            wp.launch(_start, dim=level.red.size, device=self.device, record_tape=False,
+            _launch_kernel(_start, dim=level.red.size, device=self.device, record_tape=False,
                       inputs=[level.x, level.inv, level.b, level.red])
         self._smooth(level, level.black)
         if level.parent is not None:
             coarse = self.levels[depth+1]
             coarse.b.zero_()
             if level.red.size:
-                wp.launch(_restrict, dim=level.red.size, device=self.device, record_tape=False,
+                _launch_kernel(_restrict, dim=level.red.size, device=self.device, record_tape=False,
                           inputs=[level.x, level.adj, level.weights, level.diag, level.b,
                                   level.red, level.parent, coarse.b])
             self._cycle(depth+1)
-            wp.launch(_prolong, dim=level.n, device=self.device, record_tape=False,
+            _launch_kernel(_prolong, dim=level.n, device=self.device, record_tape=False,
                       inputs=[level.x, level.parent, coarse.x, self.coarse_gain])
             self._smooth(level, level.black)
         else:
@@ -361,7 +375,7 @@ class PackedHierarchy:
 
     def enqueue_apply(self, *, vector, out, diagonal, free, rows, slots):
         level = self.levels[0]
-        wp.launch(_unscale, dim=level.n, device=self.device, record_tape=False,
+        _launch_kernel(_unscale, dim=level.n, device=self.device, record_tape=False,
                   inputs=[vector, self.rows, diagonal, level.b])
         self._cycle(0)
         wp.copy(dest=out, src=level.x)
@@ -459,7 +473,7 @@ class PackedCG:
         while True:
             if used or reason == "nonpositive_curvature":
                 owner.compact_matvec(vector=self.x, out=self.ap, rows=mg.rows, slots=mg.slots)
-            wp.launch(_residual, dim=n, device=device, inputs=[owner.rhs, mg.rows, owner.scale,
+            _launch_kernel(_residual, dim=n, device=device, inputs=[owner.rhs, mg.rows, owner.scale,
                       self.ap, r, self.scaled, self.inverse_scale])
             error = np.sqrt(self.dot(self.scaled, self.scaled))
             history.append(dict(iterations=used, true_residual=error))
@@ -483,14 +497,14 @@ class PackedCG:
                     reason = "nonpositive_curvature"
                     break
                 beta = 0. if previous is None else rho/previous
-                wp.launch(_direction, dim=n, device=device, inputs=[self.p, z, beta])
-                wp.launch(_product, dim=n, device=device,
+                _launch_kernel(_direction, dim=n, device=device, inputs=[self.p, z, beta])
+                _launch_kernel(_product, dim=n, device=device,
                           inputs=[self.p, level.adj, level.weights, level.diag, self.ap])
                 curvature = self.dot(self.p, self.ap)
                 if not np.isfinite(curvature) or curvature <= 0.:
                     reason = "nonpositive_curvature"
                     break
-                wp.launch(_advance, dim=n, device=device, inputs=[self.x, self.p, r, self.ap,
+                _launch_kernel(_advance, dim=n, device=device, inputs=[self.x, self.p, r, self.ap,
                           self.inverse_scale, rho/curvature, self.scaled])
                 used += 1
                 previous = rho
@@ -498,7 +512,7 @@ class PackedCG:
                 if not np.isfinite(estimate) or estimate <= absolute_tolerance**2:
                     break
         owner.delta.zero_()
-        wp.launch(scatter_vector, dim=n, device=device, inputs=[self.x, owner.delta, mg.rows])
+        _launch_kernel(scatter_vector, dim=n, device=device, inputs=[self.x, owner.delta, mg.rows])
         krylov.preconditioner_seconds = pc_seconds
         krylov._finish(used=used, beta=error, absolute_tolerance=absolute_tolerance,
                        blocks=blocks, reason=reason, history=history, initial_residual=initial,

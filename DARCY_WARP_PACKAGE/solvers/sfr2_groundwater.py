@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Three-dimensional DIS stencil for MODFLOW-2005 LPF and MODFLOW-NWT UPW runs."""
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 import numpy as np
 import warp as wp
 
@@ -335,7 +336,7 @@ class Groundwater:
         prop = a.prop
         check = int(iteration % max(int(prop.iwetit or 1), 1) == 0)
         self.changed.zero_()
-        wp.launch(
+        _launch_kernel(
             _wetting,
             self.n,
             device=self.device,
@@ -354,7 +355,7 @@ class Groundwater:
         )
         changed = self.changed.numpy()[0]
         if changed:
-            wp.launch(_switch, self.n, device=self.device, inputs=[self.grid, self.head, self.seed])
+            _launch_kernel(_switch, self.n, device=self.device, inputs=[self.grid, self.head, self.seed])
         if changed or (reset and self.dry.any()):
             active = self.grid.active.numpy()
             self.dry = (active == 0) & (a.active > 0)
@@ -377,8 +378,8 @@ class Groundwater:
         return bool(changed)
 
     def residual(self, budget, invdt):
-        wp.launch(_gather, self.n, inputs=[*self.gather, self.head, budget, self.stream], device=self.device)
-        wp.launch(
+        _launch_kernel(_gather, self.n, inputs=[*self.gather, self.head, budget, self.stream], device=self.device)
+        _launch_kernel(
             _assemble,
             self.n,
             inputs=[
@@ -400,4 +401,4 @@ class Groundwater:
 
     def correct(self, norm):
         self.linear.solve(norm, min(norm * 1.0e-4, 1.0e-10), min(2000, 2 * self.n + 20))
-        wp.launch(_update, self.n, inputs=[self.head, self.delta], device=self.device)
+        _launch_kernel(_update, self.n, inputs=[self.head, self.delta], device=self.device)

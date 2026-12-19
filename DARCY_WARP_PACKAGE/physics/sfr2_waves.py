@@ -5,6 +5,7 @@ The source routines are in gwf2sfr7_NWT.f at d21872ae899b2401680a7213211f7744435
 Per-compartment wave propagation is implemented in :mod:`sfr2_wave_routing`.
 """
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 import numpy as np
 import warp as wp
 
@@ -124,7 +125,7 @@ def initialize_trailing_waves(*, previous_theta, new_flux, residual, saturated, 
     count = wp.empty(shape=len(flux), dtype=wp.int32, device=device)
     waves = wp.zeros(shape=(len(flux), ntrail), dtype=wp.vec4d, device=device)
     flags = wp.zeros(shape=(len(flux), ntrail), dtype=wp.vec2i, device=device)
-    wp.launch(kernel=_initialize_trailing, dim=len(flux), device=device,
+    _launch_kernel(kernel=_initialize_trailing, dim=len(flux), device=device,
         inputs=[wp.array(data=moisture, dtype=wp.float64, device=device), wp.array(data=flux, dtype=wp.float64, device=device),
                 residual, saturated, vertical_k, epsilon, ntrail, near_zero], outputs=[count, waves, flags])
     return count.numpy(), waves.numpy(), flags.numpy()

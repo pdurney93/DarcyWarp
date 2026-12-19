@@ -9,6 +9,8 @@ extended here by integrating the supplied affine physical water inventory.
 
 from __future__ import annotations
 
+from DARCY_WARP_PACKAGE._rust.dispatch import capture_launch as _replay_graph
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from typing import Any
 
 import numpy as np
@@ -586,7 +588,7 @@ class WarpParticleBackend:
         """Return five status counts and total crossings as six exact integers."""
         self._statistics.zero_()
         if self._count:
-            wp.launch(
+            _launch_kernel(
                 _count_particles,
                 dim=self._count,
                 inputs=[
@@ -647,7 +649,7 @@ class WarpParticleBackend:
         else:
             current_dry.assign(dry)
         self._failure.zero_()
-        wp.launch(
+        _launch_kernel(
             _remap_particle_geometry,
             dim=self._count,
             inputs=[
@@ -705,7 +707,7 @@ class WarpParticleBackend:
         segment = self._segment
         accepted = self._accepted
         trial = self._trial
-        wp.launch(
+        _launch_kernel(
             _advance_particles,
             dim=self._count,
             inputs=[
@@ -793,7 +795,7 @@ class WarpParticleBackend:
             if self._graph is False:
                 self._launch()
             else:
-                wp.capture_launch(self._graph)
+                _replay_graph(self._graph)
         failure = int(self._failure.numpy()[0])
         if failure:
             descriptions = {

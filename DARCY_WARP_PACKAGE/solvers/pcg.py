@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from typing import Any
 
 import numpy as np
@@ -69,7 +70,7 @@ def solve_pcg_device_loop(
         # when recurrence drift is significant, start a fresh Krylov search.
         model.rho_buf.zero_()
         model.rTr_buf.zero_()
-        wp.launch(
+        _launch_kernel(
             kernel=kernels.init_pcg_with_A_no_storage_kernel,
             dim=dim,
             inputs=[
@@ -83,7 +84,7 @@ def solve_pcg_device_loop(
         return float(np.sqrt(squared_norm / max(model.n_active, 1)))
 
     r_rms0_scaled = restart_from_head()
-    wp.launch(
+    _launch_kernel(
         kernel=kernels.enforce_constraints_kernel,
         dim=dim,
         inputs=[
@@ -117,8 +118,8 @@ def solve_pcg_device_loop(
         })
     for iteration in range(0 if converged else int(max_iter)):
         n_iter_used = iteration + 1
-        wp.launch(kernel=kernels.zero_scalar_kernel, dim=1, inputs=[model.pAp_buf], device=device)
-        wp.launch(
+        _launch_kernel(kernel=kernels.zero_scalar_kernel, dim=1, inputs=[model.pAp_buf], device=device)
+        _launch_kernel(
             kernel=kernels.apply_A_and_pAp_no_storage_kernel,
             dim=dim,
             inputs=[
@@ -127,15 +128,15 @@ def solve_pcg_device_loop(
             ],
             device=device,
         )
-        wp.launch(
+        _launch_kernel(
             kernel=kernels.compute_alpha_kernel,
             dim=1,
             inputs=[model.rho_buf, model.pAp_buf, model.alpha_buf],
             device=device,
         )
-        wp.launch(kernel=kernels.zero_scalar_kernel, dim=1, inputs=[model.rho_new_buf], device=device)
-        wp.launch(kernel=kernels.zero_scalar_kernel, dim=1, inputs=[model.rTr_buf], device=device)
-        wp.launch(
+        _launch_kernel(kernel=kernels.zero_scalar_kernel, dim=1, inputs=[model.rho_new_buf], device=device)
+        _launch_kernel(kernel=kernels.zero_scalar_kernel, dim=1, inputs=[model.rTr_buf], device=device)
+        _launch_kernel(
             kernel=kernels.update_x_r_z_rho_rTr_kernel,
             dim=dim,
             inputs=[
@@ -145,7 +146,7 @@ def solve_pcg_device_loop(
             ],
             device=device,
         )
-        wp.launch(
+        _launch_kernel(
             kernel=kernels.check_convergence_kernel,
             dim=1,
             inputs=[model.rTr_buf, int(model.n_active), float(krylov_tol), model.converged_flag],
@@ -156,7 +157,7 @@ def solve_pcg_device_loop(
         record_history = history_every_i is not None and n_iter_used % history_every_i == 0
         if candidate or last_iteration:
             if residual_restarts:
-                wp.launch(
+                _launch_kernel(
                     kernel=kernels.add_correction_kernel, dim=dim,
                     inputs=[model.x_wp, iterate, model.active_wp, model.bc_mask_wp, model.bc_values_wp, nx, ny],
                     device=device,
@@ -188,13 +189,13 @@ def solve_pcg_device_loop(
             krylov_tol = min(0.1 * krylov_tol, 0.1 * r_rms_final_scaled)
             residual_restarts += 1
             continue
-        wp.launch(
+        _launch_kernel(
             kernel=kernels.compute_beta_and_update_rho_kernel,
             dim=1,
             inputs=[model.rho_buf, model.rho_new_buf, model.beta_buf],
             device=device,
         )
-        wp.launch(
+        _launch_kernel(
             kernel=kernels.update_p_kernel,
             dim=dim,
             inputs=[model.p_wp, model.z_wp, model.active_wp, model.bc_mask_wp, model.beta_buf, nx, ny],

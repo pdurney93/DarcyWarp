@@ -14,6 +14,11 @@ to run an implicit solve. `CoupledTransportSolver` includes the directed
 transfers between domains in the same hierarchy. Particle walks, explicit
 stages and time-step controls are unchanged.
 
+Use `backend="rust"` for the generated native CPU kernels. The packed
+cycle is a single serial kernel. Other eligible kernels keep their existing
+worker policy. The Python API and NumPy/SciPy still assemble the hierarchy
+from host arrays. This implementation adds no dependency on another checkout.
+
 `HeatSolver` uses the same choice for implicit heat transport, including
 the inner linear solves for TVD advection. The heat capacity and thermal
 face coefficients enter the approximation in energy units.
@@ -55,8 +60,8 @@ They are medians of three warmed trials with alternating solver order.
 
 | Dispersion | Iterations, diagonal / packed | Diagonal | Packed | Maximum packed error vs discrete solution |
 |---:|---:|---:|---:|---:|
-| 0.05 | 11 / 5 | 208 ms | 171 ms | 1.06e-13 |
-| 8 | 87 / 12 | 2,300 ms | 374 ms | 9.17e-10 |
+| 0.05 | 11 / 5 | 216 ms | 165 ms | 1.06e-13 |
+| 8 | 87 / 12 | 2,230 ms | 318 ms | 9.17e-10 |
 
 The reference divides each orthonormal Neumann cosine coefficient by
 `1 + 2 D sum(1 - cos(pi k / n))` over the three axes before inversion.
@@ -83,7 +88,7 @@ nx, ny, nz = 128, 96, 8
 grid = StructuredGrid3D(nx, ny, nz, x_faces=np.arange(nx + 1),
                         y_faces=np.arange(ny + 1), z_faces=np.arange(nz + 1))
 initial = np.random.default_rng(815).uniform(.25, 1.25, grid.shape)
-options = dict(backend="warp", method="backward_euler", advection="upwind",
+options = dict(backend="rust", threads=1, method="backward_euler", advection="upwind",
                maximum_time_step=1., linear_relative_tolerance=1.e-10,
                linear_maximum_iterations=1200)
 for d in (.05, 8.):

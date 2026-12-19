@@ -19,6 +19,7 @@ reduction-cost changes belong to Phase 3.
 
 from __future__ import annotations
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from typing import Any
 
 import warp as wp
@@ -103,7 +104,7 @@ def solve_vcycle_device_buffers(
         x_in = level.x_wp
         x_out = level.Ax_wp
         for omega_step in omegas:
-            wp.launch(
+            _launch_kernel(
                 kernel=jacobi_applyA_fused_no_storage_kernel,
                 dim=dimL,
                 inputs=[
@@ -116,7 +117,7 @@ def solve_vcycle_device_buffers(
             )
             x_in, x_out = x_out, x_in
         if x_in is not level.x_wp:
-            wp.launch(
+            _launch_kernel(
                 kernel=copy_field_kernel,
                 dim=dimL,
                 inputs=[x_in, level.x_wp, nxL, nyL],
@@ -131,8 +132,8 @@ def solve_vcycle_device_buffers(
 
         smooth(level, pre_omegas)
 
-        wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[level.rTr_buf], device=device)
-        wp.launch(
+        _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[level.rTr_buf], device=device)
+        _launch_kernel(
             kernel=compute_residual_no_storage_kernel,
             dim=dimL,
             inputs=[
@@ -153,7 +154,7 @@ def solve_vcycle_device_buffers(
         nyC = int(coarse.ny)
         dimC = (nyC, nxC)
 
-        wp.launch(
+        _launch_kernel(
             kernel=restrict_blockavg_kernel,
             dim=dimC,
             inputs=[level.r_wp, level.active_wp, level.bc_mask_wp, coarse.b_wp,
@@ -169,16 +170,16 @@ def solve_vcycle_device_buffers(
             # z1 <- z1 + (alpha - 1) * z1 via the existing axpy kernel.
             # This is the K-cycle's overshoot safeguard without its second
             # recursive descent.
-            wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[coarse.rho_buf], device=device)
-            wp.launch(
+            _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[coarse.rho_buf], device=device)
+            _launch_kernel(
                 kernel=dot_active_kernel,
                 dim=dimC,
                 inputs=[coarse.b_wp, coarse.x_wp, coarse.active_wp,
                         coarse.bc_mask_wp, coarse.rho_buf, nxC, nyC],
                 device=device,
             )
-            wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[coarse.pAp_buf], device=device)
-            wp.launch(
+            _launch_kernel(kernel=zero_scalar_kernel, dim=1, inputs=[coarse.pAp_buf], device=device)
+            _launch_kernel(
                 kernel=apply_A_and_pAp_no_storage_kernel,
                 dim=dimC,
                 inputs=[coarse.T_wp, coarse.active_wp, coarse.bc_mask_wp,
@@ -186,7 +187,7 @@ def solve_vcycle_device_buffers(
                         coarse.x_wp, coarse.Ax_wp, coarse.pAp_buf, nxC, nyC],
                 device=device,
             )
-            wp.launch(
+            _launch_kernel(
                 kernel=compute_safe_alpha_kernel,
                 dim=1,
                 inputs=[coarse.rho_buf, coarse.pAp_buf, coarse.alpha_buf],
@@ -195,7 +196,7 @@ def solve_vcycle_device_buffers(
             # alpha_buf <- alpha - 1 in-place is not available; reuse the
             # production axpy form z1 += alpha * z1 with (alpha - 1) computed
             # on device by a dedicated tiny kernel.
-            wp.launch(
+            _launch_kernel(
                 kernel=_alpha_minus_one_kernel,
                 dim=1,
                 inputs=[coarse.alpha_buf],
@@ -205,7 +206,7 @@ def solve_vcycle_device_buffers(
                 _axpy_k = axpy_active_scalar_kernel
             else:
                 _axpy_k = axpy_active_scalar_2dmask_kernel
-            wp.launch(
+            _launch_kernel(
                 kernel=_axpy_k,
                 dim=dimC,
                 inputs=[coarse.x_wp, coarse.x_wp, coarse.active_wp,
@@ -213,13 +214,13 @@ def solve_vcycle_device_buffers(
                 device=device,
             )
 
-        wp.launch(
+        _launch_kernel(
             kernel=prolong_bilinear_any_kernel,
             dim=dimL,
             inputs=[coarse.x_wp, level.e_wp, nxL, nyL, nxC, nyC],
             device=device,
         )
-        wp.launch(
+        _launch_kernel(
             kernel=add_correction_kernel,
             dim=dimL,
             inputs=[level.x_wp, level.e_wp, level.active_wp, level.bc_mask_wp,
@@ -260,7 +261,7 @@ class MixedPrecisionVcycleSession(MixedPrecisionDefectCorrectionSession):
 
         model = self.model
 
-        wp.launch(
+        _launch_kernel(
             kernel=_mp_cast_r64_to_r32_kernel,
             dim=(self.ny, self.nx),
             inputs=[self.r64, self.r32, self.nx, self.ny],

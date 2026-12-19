@@ -22,6 +22,8 @@ Structure:
 
 from __future__ import annotations
 
+from DARCY_WARP_PACKAGE._rust.dispatch import capture_launch as _replay_graph
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from typing import Any
 
 import numpy as np
@@ -310,12 +312,12 @@ def _run_kcycles(
 
     def residual_into(level: dict[str, Any], x: Any, out: Any) -> None:
         level["partials_a"].fill_(0.0)
-        wp.launch(
+        _launch_kernel(
             residual_partials_3d_f64_kernel, dim=level["n_cells"],
             inputs=[x, level["rhs"], *level["faces"], level["storage"], level["active"], level["bc_mask"],
                     out, level["partials_a"], level["nx"], level["ny"], level["nz"], BLOCK_SIZE_3D], device=device,
         )
-        wp.launch(combine_partials_3d_f64_kernel, dim=1, inputs=[level["partials_a"], level["num"], level["n_partials"]], device=device)
+        _launch_kernel(combine_partials_3d_f64_kernel, dim=1, inputs=[level["partials_a"], level["num"], level["n_partials"]], device=device)
 
     def residual_norm(level: dict[str, Any], x: Any, out: Any) -> float:
         residual_into(level, x, out)
@@ -326,11 +328,11 @@ def _run_kcycles(
     def head_residual_norm() -> float:
         nonlocal head_rms_cached
         fine["partials_a"].fill_(0.0)
-        wp.launch(head_residual_partials_3d_f64_kernel, dim=fine["n_cells"],
+        _launch_kernel(head_residual_partials_3d_f64_kernel, dim=fine["n_cells"],
                   inputs=[fine["residual"], fine["diag"], fine["active"], fine["bc_mask"],
                           fine["partials_a"], fine["nx"], fine["ny"], fine["nz"], BLOCK_SIZE_3D],
                   device=device)
-        wp.launch(combine_partials_3d_f64_kernel, dim=1,
+        _launch_kernel(combine_partials_3d_f64_kernel, dim=1,
                   inputs=[fine["partials_a"], fine["num"], fine["n_partials"]], device=device)
         head_rms_cached = float(np.sqrt(max(float(fine["num"].numpy()[0]), 0.0) / n_free))
         return head_rms_cached
@@ -338,12 +340,12 @@ def _run_kcycles(
     def smooth(level: dict[str, Any], omegas: tuple[float, ...]) -> None:
         x_in, x_out = level["x"], level["work"]
         for step in omegas:
-            wp.launch(face_jacobi_3d_f64_kernel, dim=level["dim"],
+            _launch_kernel(face_jacobi_3d_f64_kernel, dim=level["dim"],
                       inputs=[level["rhs"], x_in, *level["faces"], level["diag"], level["active"], level["bc_mask"],
                               level["bc_values"], float(step), level["nx"], level["ny"], level["nz"], x_out], device=device)
             x_in, x_out = x_out, x_in
         if x_in is not level["x"]:
-            wp.launch(copy_field_3d_kernel, dim=level["dim"], inputs=[x_in, level["x"], level["nx"], level["ny"], level["nz"]], device=device)
+            _launch_kernel(copy_field_3d_kernel, dim=level["dim"], inputs=[x_in, level["x"], level["nx"], level["ny"], level["nz"]], device=device)
 
     def kcycle(level_id: int) -> None:
         level = levels[level_id]
@@ -353,31 +355,31 @@ def _run_kcycles(
             smooth(level, coarse_omegas)
             return
         coarse = levels[level_id + 1]
-        wp.launch(restrict_blockavg_axes_3d_kernel, dim=coarse["dim"],
+        _launch_kernel(restrict_blockavg_axes_3d_kernel, dim=coarse["dim"],
                   inputs=[level["residual"], level["active"], level["bc_mask"], coarse["rhs"],
                           level["nx"], level["ny"], level["nz"], coarse["nx"], coarse["ny"], coarse["nz"],
                           level["coarsen_y"], level["coarsen_x"]], device=device)
         coarse["x"].fill_(0.0)
         kcycle(level_id + 1)
-        wp.launch(copy_field_3d_kernel, dim=coarse["dim"], inputs=[coarse["x"], coarse["z1"], coarse["nx"], coarse["ny"], coarse["nz"]], device=device)
+        _launch_kernel(copy_field_3d_kernel, dim=coarse["dim"], inputs=[coarse["x"], coarse["z1"], coarse["nx"], coarse["ny"], coarse["nz"]], device=device)
         residual_into(coarse, coarse["z1"], coarse["residual"])
-        wp.launch(copy_field_3d_kernel, dim=coarse["dim"], inputs=[coarse["residual"], coarse["rhs"], coarse["nx"], coarse["ny"], coarse["nz"]], device=device)
+        _launch_kernel(copy_field_3d_kernel, dim=coarse["dim"], inputs=[coarse["residual"], coarse["rhs"], coarse["nx"], coarse["ny"], coarse["nz"]], device=device)
         coarse["x"].fill_(0.0)
         kcycle(level_id + 1)
         coarse["partials_a"].fill_(0.0)
-        wp.launch(dot_partials_3d_f64_kernel, dim=coarse["n_cells"],
+        _launch_kernel(dot_partials_3d_f64_kernel, dim=coarse["n_cells"],
                   inputs=[coarse["rhs"], coarse["x"], coarse["active"], coarse["bc_mask"], coarse["partials_a"],
                           coarse["nx"], coarse["ny"], coarse["nz"], BLOCK_SIZE_3D], device=device)
-        wp.launch(combine_partials_3d_f64_kernel, dim=1, inputs=[coarse["partials_a"], coarse["num"], coarse["n_partials"]], device=device)
+        _launch_kernel(combine_partials_3d_f64_kernel, dim=1, inputs=[coarse["partials_a"], coarse["num"], coarse["n_partials"]], device=device)
         coarse["partials_b"].fill_(0.0)
-        wp.launch(apply_a_dot_partials_3d_f64_kernel, dim=coarse["n_cells"],
+        _launch_kernel(apply_a_dot_partials_3d_f64_kernel, dim=coarse["n_cells"],
                   inputs=[coarse["x"], *coarse["faces"], coarse["diag"], coarse["active"], coarse["bc_mask"], coarse["partials_b"],
                           coarse["nx"], coarse["ny"], coarse["nz"], BLOCK_SIZE_3D], device=device)
-        wp.launch(combine_partials_3d_f64_kernel, dim=1, inputs=[coarse["partials_b"], coarse["den"], coarse["n_partials"]], device=device)
-        wp.launch(compute_safe_alpha_3d_kernel, dim=1, inputs=[coarse["num"], coarse["den"], coarse["alpha"]], device=device)
-        wp.launch(axpy_active_device_scalar_3d_kernel, dim=coarse["dim"],
+        _launch_kernel(combine_partials_3d_f64_kernel, dim=1, inputs=[coarse["partials_b"], coarse["den"], coarse["n_partials"]], device=device)
+        _launch_kernel(compute_safe_alpha_3d_kernel, dim=1, inputs=[coarse["num"], coarse["den"], coarse["alpha"]], device=device)
+        _launch_kernel(axpy_active_device_scalar_3d_kernel, dim=coarse["dim"],
                   inputs=[coarse["z1"], coarse["x"], coarse["active"], coarse["bc_mask"], coarse["alpha"], coarse["nx"], coarse["ny"], coarse["nz"]], device=device)
-        wp.launch(prolong_bilinear_axes_3d_kernel, dim=level["dim"],
+        _launch_kernel(prolong_bilinear_axes_3d_kernel, dim=level["dim"],
                   inputs=[coarse["z1"], level["correction"], level["nx"], level["ny"], level["nz"], coarse["nx"], coarse["ny"], coarse["nz"],
                           level["coarsen_y"], level["coarsen_x"]], device=device)
         if level["project_correction"]:
@@ -385,26 +387,26 @@ def _run_kcycles(
             # prolongation. A full coarse correction can increase fine energy.
             # Minimise that energy along the correction using device scalars;
             # this segment is captured in the existing K-cycle CUDA graph.
-            wp.launch(mask_correction_3d_kernel, dim=level["dim"],
+            _launch_kernel(mask_correction_3d_kernel, dim=level["dim"],
                       inputs=[level["correction"], level["active"], level["bc_mask"]], device=device)
             level["partials_a"].fill_(0.0)
-            wp.launch(dot_partials_3d_f64_kernel, dim=level["n_cells"],
+            _launch_kernel(dot_partials_3d_f64_kernel, dim=level["n_cells"],
                       inputs=[level["residual"], level["correction"], level["active"], level["bc_mask"],
                               level["partials_a"], level["nx"], level["ny"], level["nz"], BLOCK_SIZE_3D], device=device)
-            wp.launch(combine_partials_3d_f64_kernel, dim=1,
+            _launch_kernel(combine_partials_3d_f64_kernel, dim=1,
                       inputs=[level["partials_a"], level["num"], level["n_partials"]], device=device)
             level["partials_b"].fill_(0.0)
-            wp.launch(apply_a_dot_partials_3d_f64_kernel, dim=level["n_cells"],
+            _launch_kernel(apply_a_dot_partials_3d_f64_kernel, dim=level["n_cells"],
                       inputs=[level["correction"], *level["faces"], level["diag"], level["active"], level["bc_mask"],
                               level["partials_b"], level["nx"], level["ny"], level["nz"], BLOCK_SIZE_3D], device=device)
-            wp.launch(combine_partials_3d_f64_kernel, dim=1,
+            _launch_kernel(combine_partials_3d_f64_kernel, dim=1,
                       inputs=[level["partials_b"], level["den"], level["n_partials"]], device=device)
-            wp.launch(compute_safe_alpha_3d_kernel, dim=1, inputs=[level["num"], level["den"], level["alpha"]], device=device)
-            wp.launch(axpy_active_device_scalar_3d_kernel, dim=level["dim"],
+            _launch_kernel(compute_safe_alpha_3d_kernel, dim=1, inputs=[level["num"], level["den"], level["alpha"]], device=device)
+            _launch_kernel(axpy_active_device_scalar_3d_kernel, dim=level["dim"],
                       inputs=[level["x"], level["correction"], level["active"], level["bc_mask"], level["alpha"],
                               level["nx"], level["ny"], level["nz"]], device=device)
         else:
-            wp.launch(add_correction_3d_kernel, dim=level["dim"],
+            _launch_kernel(add_correction_3d_kernel, dim=level["dim"],
                       inputs=[level["x"], level["correction"], level["active"], level["bc_mask"], level["bc_values"], level["nx"], level["ny"], level["nz"]], device=device)
         smooth(level, post_omegas)
 
@@ -474,23 +476,23 @@ def _run_kcycles(
                     graph_built = graph is not None
                     workspace_record["cycle_graph"] = graph
                     if graph is not None:
-                        wp.capture_launch(graph)
+                        _replay_graph(graph)
                 except Exception:
                     graph = False
                     workspace_record["cycle_graph"] = False
                     graph_failed = True
                     kcycle(0)
             else:
-                wp.capture_launch(graph)
+                _replay_graph(graph)
         else:
             kcycle(0)
         if cycle % int(check_every_no) != int(check_every_no) - 1 and cycle + 1 != int(max_cycles):
             continue
         rtr = residual_norm(fine, fine["x"], fine["residual"])
         rms = float(np.sqrt(max(rtr, 0.0) / n_free))
-        wp.launch(zero_scalar_kernel, dim=1, inputs=[fine["num"]], device=device)
-        wp.launch(zero_scalar_kernel, dim=1, inputs=[fine["dh_max"]], device=device)
-        wp.launch(dh_change_reduce_3d_kernel, dim=fine["dim"],
+        _launch_kernel(zero_scalar_kernel, dim=1, inputs=[fine["num"]], device=device)
+        _launch_kernel(zero_scalar_kernel, dim=1, inputs=[fine["dh_max"]], device=device)
+        _launch_kernel(dh_change_reduce_3d_kernel, dim=fine["dim"],
                   inputs=[fine["x"], fine["x_prev"], fine["active"], fine["bc_mask"], fine["num"], fine["dh_max"], fine["nx"], fine["ny"], fine["nz"]], device=device)
         dh_rms = float(np.sqrt(max(float(fine["num"].numpy()[0]), 0.0) / n_free))
         dh_max = float(fine["dh_max"].numpy()[0])
@@ -498,7 +500,7 @@ def _run_kcycles(
         # the original initial head makes dh shrink artificially over time and
         # can report a false convergence; the 2D solvers use this same
         # check-to-check definition.
-        wp.launch(copy_field_3d_kernel, dim=fine["dim"],
+        _launch_kernel(copy_field_3d_kernel, dim=fine["dim"],
                   inputs=[fine["x"], fine["x_prev"], fine["nx"], fine["ny"], fine["nz"]], device=device)
         dh_ok = (dh_rms_tol is None or dh_rms <= float(dh_rms_tol)) and (dh_max_tol is None or dh_max <= float(dh_max_tol))
         if rms <= tolerance and dh_ok and head_residual_norm() <= head_tolerance:
