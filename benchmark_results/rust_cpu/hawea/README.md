@@ -9,19 +9,23 @@ The [solver at 1c1afeb](https://github.com/pdurney93/DarcyWarp/commit/1c1afeb496
 | MODFLOW 6.6.2 | 637.46 | 611.69 | — |
 | Native Rust, 4 threads requested | 545.60 | 481.84 | 314.02 |
 | Native Rust, 1 thread | 507.48 | 496.87 | 289.94 |
+| Native Rust, 4 threads requested, repeat | 499.26 | 491.41 | 287.29 |
+| Published Warp CPU runner with SuperLU | 1,666.74 | 1,651.47 | — |
 | Earlier Rust kernels with SuperLU | 1,481.83 | — | — |
 
 ## Interpreting the timings
 
 The [thread comparison](threads.csv) reports process CPU time divided by elapsed time as mean cores. Hāwea has 32,436 active cells. The parallel nonsymmetric matrix action and blocked reductions start at 65,536 unknowns. Four workers can help with face setup while the main linear solves stay serial. Changing the worker count produced identical head arrays and identical numerical diagnostics at every step.
 
-The machine had a shared four-core quota. The initial four-thread run overlapped builds and tests. The single-thread run used the checked-in driver while other model comparisons ran in the background. These runs measure workflow time on this machine. The native solve column sums the individual calls into the Rust extension. Elapsed time also includes forcing updates, independent acceptance, reach checks and snapshot writes after loading the model and seed. MF6 includes its own initialisation and output. The Warp CPU benchmark invokes the original [direct override](https://github.com/Lincoln-Environmental/DarcyWarp/blob/hawea-mf6-adjoint/benchmark_results/hawea/direct.py).
+The machine had a shared four-core quota. The initial four-thread run overlapped builds and tests. The one-thread run and four-thread repeat ran back to back while other simulations continued. Both used about 0.98 cores on average. The 1.6% elapsed time difference is small relative to the variation between runs. These runs measure workflow time on this machine. The native solve column sums the individual calls into the Rust extension. Elapsed time also includes forcing updates, independent acceptance, reach checks and snapshot writes after loading the model and seed. MF6 includes its own initialisation and output. The published Warp CPU timer includes first-use compilation. Its process CPU time also includes startup. The Warp CPU benchmark invokes the original [direct override](https://github.com/Lincoln-Environmental/DarcyWarp/blob/hawea-mf6-adjoint/benchmark_results/hawea/direct.py).
 
 ## Accuracy and reproducibility
 
 [Step diagnostics](native_4_steps.csv) · [Saved-time checks](native_4_weekly.csv) · [Summary](native_4_comparison.json) · [Environment and hashes](environment.json)
 
 Independent groundwater acceptance passed at every step. The maximum audited relative imbalance was 1.79e-06. The largest difference in per-reach exchange from the independent routing calculation was 9.09e-13 m³/day. The comparison to MF6 used all 8,400,924 active head values from the steady state and step five of 258 transient weeks. RMS difference was 0.3762 mm, with a maximum of 5.6590 mm and 0 wet or dry disagreements.
+
+The native and published Warp CPU trajectories differed by 0.0102 mm RMS and at most 5.378 mm across the same 259 saved states.
 
 To repeat the run, follow the [Hāwea instructions](https://github.com/Lincoln-Environmental/DarcyWarp/blob/hawea-mf6-adjoint/benchmark_results/hawea/RUST.md) with this checkout on `PYTHONPATH` and its release extension installed. Set `--threads 1` or `--threads 4` and give each run a fresh output directory. All DarcyWarp runs use the MF6 steady solution as the initial Newton guess. Storage evolves from the previous DarcyWarp solution. No archived transient head enters the solve.
 
