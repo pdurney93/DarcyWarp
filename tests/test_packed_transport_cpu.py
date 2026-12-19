@@ -1,9 +1,12 @@
 """Independent CPU transport and multigrid checks."""
 
+import itertools
+
 import numpy as np
 import pytest
 from scipy.fft import dctn, idctn
 
+from DARCY_WARP_PACKAGE._transport_core.transport.packed_cpu import from_links
 from DARCY_WARP_PACKAGE.transport import (
     FlowInterval,
     StructuredGrid3D,
@@ -11,7 +14,6 @@ from DARCY_WARP_PACKAGE.transport import (
     TransportProblem,
     TransportSolver,
 )
-from DARCY_WARP_PACKAGE._transport_core.transport.packed_cpu import from_links
 
 
 def unit_grid(nx, ny, nz):
@@ -25,13 +27,13 @@ def test_auto_3d_backward_euler_against_discrete_neumann_solution(backend):
     grid = unit_grid(13, 9, 5)
     initial = np.random.default_rng(8253).uniform(0.25, 1.25, grid.shape)
     problem = TransportProblem(grid, 0.3, 0.0, 0.0, 0.0, dispersion=4.0)
-    options = dict(
-        backend=backend,
-        method="backward_euler",
-        advection="upwind",
-        maximum_time_step=0.5,
-        linear_relative_tolerance=1.0e-11,
-    )
+    options = {
+        "backend": backend,
+        "method": "backward_euler",
+        "advection": "upwind",
+        "maximum_time_step": 0.5,
+        "linear_relative_tolerance": 1.0e-11,
+    }
     solver = TransportSolver(problem, **options)
     result = solver.run(initial, stop_time=1.125)
     assert solver.backend._packed is not None
@@ -50,12 +52,12 @@ def test_auto_3d_backward_euler_against_discrete_neumann_solution(backend):
 def test_changing_donor_and_dispersion_match_diagonal(backend):
     grid = unit_grid(15, 7, 2)
     initial = np.random.default_rng(330).uniform(0.2, 1.0, grid.shape)
-    options = dict(
-        backend=backend,
-        method="backward_euler",
-        advection="upwind",
-        linear_relative_tolerance=1.0e-11,
-    )
+    options = {
+        "backend": backend,
+        "method": "backward_euler",
+        "advection": "upwind",
+        "linear_relative_tolerance": 1.0e-11,
+    }
     solver = TransientTransportSolver(grid, **options)
     reference = TransientTransportSolver(grid, linear_preconditioner="diagonal", **options)
     for run in (solver, reference):
@@ -98,7 +100,7 @@ def test_every_level_is_galerkin_and_frozen_transpose_is_dual():
     exact[dst, src] -= weights
     cycle = from_links(diagonal, dst, src, weights, shape=shape)
     offsets, parent, ptr, col, data, diag = map(np.asarray, cycle.buffers[:6])
-    for a, b in zip(offsets, offsets[1:]):
+    for a, b in itertools.pairwise(offsets):
         actual = np.diag(diag[a:b])
         for i in range(a, b):
             sl = slice(ptr[i], ptr[i + 1])
@@ -209,3 +211,28 @@ def test_cpu_heat_packed_and_diagonal_match():
         assert (solver._packed is not None) == (choice == "auto")
         results.append(solver.temperature)
     np.testing.assert_allclose(results[0], results[1], atol=1.0e-8, rtol=0.0)
+
+
+def test_packed_sweep_overwrites_stale_scratch_and_resizes_for_new_links():
+    # Include empty rows, a partial aggregate and an initially one-way graph.
+    n = 43
+    edges = np.arange(n - 3, dtype=np.int32)[::-1]
+    diag = np.full(n, 5.0)
+    weights = np.ones(edges.size)
+    one = from_links(diag, edges, edges + 1, weights, shape=(1, 1, n))
+    values = np.linspace(-2.0, 3.0, n)
+    for cycle in (one, one.snapshot(transpose=True)):
+        expected = cycle.numpy(values)
+        for buf in cycle.buffers[-2:]:
+            np.asarray(buf).fill(np.nan)
+        np.testing.assert_array_equal(cycle.numpy(values), expected)
+    rows = np.r_[edges, edges + 1]
+    cols = np.r_[edges + 1, edges]
+    data = np.r_[weights, 2.0 * weights]
+    both = from_links(diag, rows, cols, data, shape=(1, 1, n), previous=one)
+    assert both.buffers is not one.buffers
+    fresh = from_links(diag, rows, cols, data, shape=(1, 1, n))
+    np.testing.assert_array_equal(both.numpy(values), fresh.numpy(values))
+    smaller = from_links(diag, edges, edges + 1, weights, shape=(1, 1, n), previous=both)
+    assert smaller.buffers is both.buffers
+    np.testing.assert_array_equal(smaller.numpy(values), one.numpy(values))

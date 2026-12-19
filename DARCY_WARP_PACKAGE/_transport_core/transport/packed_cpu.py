@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 import warp as wp
 from scipy import sparse
+
 from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 
 
@@ -39,8 +40,8 @@ def _vcycle(
     # One serial CPU launch, including restriction and prolongation. Each
     # application starts at zero, including applications after an aborted step.
     last = offsets.shape[0] - 2
-    for k in range(diagonal.shape[0]):
-        x[k] = wp.float64(0.0)
+    # Overwrite the entire fine RHS. Only coarse sums need clearing.
+    for k in range(source.shape[0], diagonal.shape[0]):
         rhs[k] = wp.float64(0.0)
     for i in range(source.shape[0]):
         rhs[i] = wp.float64(source[i])
@@ -50,6 +51,10 @@ def _vcycle(
         for i in range(begin, end):
             value = rhs[i]
             for j in range(pointers[i], pointers[i + 1]):
+                # A forward sweep from zero only reads earlier rows.
+                # Sorted CSR makes this independent of stale scratch.
+                if columns[j] >= i:
+                    break
                 value += weights[j] * x[columns[j]]
             x[i] = value / diagonal[i]
         if level < last:
@@ -141,40 +146,38 @@ class Cycle:
             if max(offsets[-1], nz + a.nnz) >= np.iinfo(np.int32).max:
                 raise ValueError("Packed hierarchy exceeds int32 indexing")
             diagonals.append(d)
-            columns.append(a.indices + start)
+            a.sort_indices()
+            columns.append(a.indices + start if start else a.indices)
             data.append(a.data)
             ptr.append(a.indptr[1:] + nz)
             nz += a.nnz
             if group is not None:
                 parents.append(group + offsets[-1])
 
+        # Pack straight into solver memory. Reuse existing edge capacity for
+        # donor changes. If a larger stencil needs new addresses, bind()
+        # invalidates the old capture before the next application.
         fields = (
-            np.asarray(offsets, dtype=np.int32),
-            np.concatenate(parents) if parents else np.zeros(1, np.int32),
-            np.concatenate(ptr),
-            np.concatenate(columns),
-            np.concatenate(data),
-            np.concatenate(diagonals),
+            [np.asarray(offsets, dtype=np.int32)],
+            parents or [np.zeros(1, np.int32)],
+            ptr,
+            columns,
+            data,
+            diagonals,
         )
-        # Refresh the same CPU memory on receipt changes. Reserve both flow
-        # directions so a change of donor need not invalidate a recorded graph.
+        sizes = [sum(a.size for a in parts) for parts in fields]
         if previous is not None and all(
-            buf.size == arr.size or (i in (3, 4) and buf.size >= arr.size)
-            for i, (buf, arr) in enumerate(zip(previous.buffers, fields))
+            buf.size == size or (i in (3, 4) and buf.size >= size)
+            for i, (buf, size) in enumerate(zip(previous.buffers, sizes))
         ):
             self.buffers = previous.buffers
         else:
-            edge_capacity = max(2 * nz, offsets[-1])
             self.buffers = [
-                wp.empty(
-                    edge_capacity if i in (3, 4) else arr.size,
-                    dtype=wp.int32 if i < 4 else wp.float64,
-                    device="cpu",
-                )
-                for i, arr in enumerate(fields)
+                wp.empty(size, dtype=wp.int32 if i < 4 else wp.float64, device="cpu")
+                for i, size in enumerate(sizes)
             ] + [wp.empty(offsets[-1], dtype=wp.float64, device="cpu") for _ in range(2)]
-        for buf, arr in zip(self.buffers, fields):
-            np.asarray(buf)[: arr.size] = arr
+        for buf, parts, size in zip(self.buffers, fields, sizes):
+            np.concatenate(parts, out=np.asarray(buf)[:size])
 
     def snapshot(self, *, transpose=False):
         """Freeze all levels for a differential that may outlive this trial.
@@ -190,6 +193,7 @@ class Cycle:
             links = sparse.csr_matrix(
                 (np.asarray(data)[:nnz], np.asarray(col)[:nnz], np.asarray(ptr)), shape=(n, n)
             ).T.tocsr()
+            links.sort_indices()
             csr = [wp.array(a, device="cpu") for a in (links.indptr, links.indices, links.data)]
         else:
             csr = [wp.clone(a) for a in (ptr, col, data)]
