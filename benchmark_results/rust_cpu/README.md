@@ -1,5 +1,8 @@
 # Rust CPU qualification
 
+[Hāwea](hawea/README.md) covers all 1,807 steps with prescribed-stage streams,
+independent groundwater and routing checks, and timings against MODFLOW 6.
+
 The [efficiency audit](efficiency/README.md) compares native solves, K updates,
 peak memory and adjoints against `6361c08`. It includes separate MF6 native
 and strict closure checks and the higher-datum convergence limit.
