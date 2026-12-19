@@ -1,5 +1,9 @@
 # Rust CPU qualification
 
+The [efficiency audit](efficiency/README.md) compares native solves, K updates,
+peak memory and adjoints against `6361c08`. It includes separate MF6 native
+and strict closure checks and the higher-datum convergence limit.
+
 [Confined and transient CPU results](storage/README.md) cover the 2D and
 layered defaults, storage budgets, MF6 comparisons and gradient checks.
 

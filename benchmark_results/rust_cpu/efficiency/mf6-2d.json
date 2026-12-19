@@ -1,0 +1,178 @@
+{
+  "confined": {
+    "dw": {
+      "seconds": 0.020834272,
+      "load_s": 0.003420676,
+      "cycles": 26,
+      "outer": 0,
+      "steps": [
+        {
+          "budget_pct": 3.709385024911336e-12,
+          "max_head_residual_m": 1.457920673798509e-13,
+          "storage_m3_day": 0.0,
+          "head_sha256": "3291e8a489d790c67af81a24ada7db9be0e047e97585f3fdd578104e15c55d6e"
+        }
+      ]
+    },
+    "native": {
+      "engine_s": 0.11967151499993633,
+      "faces_per_step": 32258,
+      "steps": [
+        {
+          "max_head_m": 6.46345482664401e-05,
+          "relative_flow_l2": 3.254443848962273e-05
+        }
+      ]
+    },
+    "strict": {
+      "engine_s": 0.11931816899596015,
+      "faces_per_step": 32258,
+      "steps": [
+        {
+          "max_head_m": 4.6199488679121714e-10,
+          "relative_flow_l2": 1.7742528380304268e-10
+        }
+      ]
+    }
+  },
+  "confined-sto": {
+    "dw": {
+      "seconds": 0.054915536,
+      "load_s": 0.00264053,
+      "cycles": 72,
+      "outer": 0,
+      "steps": [
+        {
+          "budget_pct": 8.263349625419156e-12,
+          "max_head_residual_m": 3.588906329558774e-14,
+          "storage_m3_day": 22481.12933015952,
+          "head_sha256": "90ba57dc169b5f198343f4d1ed1b6d029d0c6d6c2089b418239373c004a83989"
+        },
+        {
+          "budget_pct": 2.123007640053764e-10,
+          "max_head_residual_m": 2.7018626371386503e-13,
+          "storage_m3_day": -456.47404321131626,
+          "head_sha256": "3425448139e2cc9bdd69e4fbb9b43ceffb2a467ed97743017d5d42fc6d4c9253"
+        },
+        {
+          "budget_pct": 6.050033594798767e-11,
+          "max_head_residual_m": 4.790959894911299e-13,
+          "storage_m3_day": 2633.954412449378,
+          "head_sha256": "1d08719b12a8fa68c2e92847184ade9e2bedebf0cb66ead8454e4506b3ab722c"
+        }
+      ]
+    },
+    "native": {
+      "engine_s": 0.1867748680015211,
+      "faces_per_step": 32258,
+      "steps": [
+        {
+          "max_head_m": 9.295356563754353e-05,
+          "relative_flow_l2": 5.5816646105699327e-05,
+          "relative_storage_l2": 0.00011119446394395088
+        },
+        {
+          "max_head_m": 0.00016102202378931452,
+          "relative_flow_l2": 5.10970303499609e-05,
+          "relative_storage_l2": 0.0002858169971647992
+        },
+        {
+          "max_head_m": 0.000231096588986901,
+          "relative_flow_l2": 7.457727204676214e-05,
+          "relative_storage_l2": 0.0002379845468105386
+        }
+      ]
+    },
+    "strict": {
+      "engine_s": 0.23592252600064967,
+      "faces_per_step": 32258,
+      "steps": [
+        {
+          "max_head_m": 3.950759719373309e-10,
+          "relative_flow_l2": 1.3719544291144188e-10,
+          "relative_storage_l2": 2.9845757781342554e-10
+        },
+        {
+          "max_head_m": 2.816271660321945e-10,
+          "relative_flow_l2": 1.9164556590872622e-10,
+          "relative_storage_l2": 6.562018967643764e-10
+        },
+        {
+          "max_head_m": 3.2226665780399344e-10,
+          "relative_flow_l2": 1.520607354655122e-10,
+          "relative_storage_l2": 1.9279485659820645e-10
+        }
+      ]
+    }
+  },
+  "convertible-sto": {
+    "dw": {
+      "seconds": 0.057297082,
+      "load_s": 0.003527236,
+      "cycles": 68,
+      "outer": 4,
+      "steps": [
+        {
+          "budget_pct": 1.6449040000205885e-07,
+          "max_head_residual_m": 2.595463673611844e-09,
+          "storage_m3_day": 35943.79619537329,
+          "head_sha256": "14948c07a9ef41e64214c1d131d5f3247cb05b180e047c3814144207f556d937"
+        },
+        {
+          "budget_pct": 1.5585323404495695e-06,
+          "max_head_residual_m": 8.184205510640918e-09,
+          "storage_m3_day": 11177.419660310794,
+          "head_sha256": "86a137feb96c5276368b93f40a75adb15718f7f9f74c224ffe844a3a0a8c579f"
+        },
+        {
+          "budget_pct": 2.9845809816496665e-08,
+          "max_head_residual_m": 9.002880183712635e-11,
+          "storage_m3_day": 36884.59199965431,
+          "head_sha256": "6cf97c674368c117a1f6f142f0541af8c41ecd6babcff9f73e221c3b848b4de8"
+        }
+      ]
+    },
+    "native": {
+      "engine_s": 0.12443429999984801,
+      "faces_per_step": 32258,
+      "steps": [
+        {
+          "max_head_m": 9.50289765100365e-06,
+          "relative_flow_l2": 1.1289816457206859e-05,
+          "relative_storage_l2": 0.0001343084232252012
+        },
+        {
+          "max_head_m": 3.181121928008679e-05,
+          "relative_flow_l2": 2.080059518112505e-05,
+          "relative_storage_l2": 0.00020190014259582412
+        },
+        {
+          "max_head_m": 4.4328356331391205e-05,
+          "relative_flow_l2": 2.419042866415791e-05,
+          "relative_storage_l2": 0.0001103769237201375
+        }
+      ]
+    },
+    "strict": {
+      "engine_s": 0.23336856600508327,
+      "faces_per_step": 32258,
+      "steps": [
+        {
+          "max_head_m": 8.7725275932371e-09,
+          "relative_flow_l2": 2.0438792147216836e-08,
+          "relative_storage_l2": 1.1637617590232794e-07
+        },
+        {
+          "max_head_m": 1.0293405949823864e-07,
+          "relative_flow_l2": 7.57487639728784e-08,
+          "relative_storage_l2": 6.404856615314922e-07
+        },
+        {
+          "max_head_m": 3.596343844947114e-08,
+          "relative_flow_l2": 1.7017908496904733e-08,
+          "relative_storage_l2": 1.1772708451543923e-07
+        }
+      ]
+    }
+  }
+}

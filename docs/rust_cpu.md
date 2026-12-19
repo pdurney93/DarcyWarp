@@ -386,13 +386,19 @@ override it. The model and its replay workspaces share a Rayon pool.
 For ensembles, count the threads used by all concurrent workers against
 the available physical cores or CPU quota.
 
-Large dot products, matrix products and red-black smoothing already use
-that pool. Large PCG search-direction, solution and residual updates,
-multigrid restriction stencils and coarse corrections now use it as well.
-Restriction accumulates into coarse cells in the original order. Most setup,
-face assembly, gradient assembly and the separate Python acceptance check
-remain serial. Small grids stay below the parallel loop thresholds. See the
-[paired timings and thread counts](../benchmark_results/rust_cpu/audit.md).
+Large K replacements, dot products, red-black smoothing, restriction
+stencils, PCG updates and FGMRES projections use this team. Threaded
+nonsymmetric solves with at least 65,536 free rows can also use a
+shared 24-byte-per-row face index for forward and transpose actions.
+The index is allocated on first use. The serial path needs no extra index.
+Reduction blocks and per-row face order are independent of the worker count.
+
+Conductance links are reused while K is unchanged. Storage and boundary
+derivatives still refresh the multigrid diagonal. Nonlinear residuals,
+component checks, parameter-gradient accumulation and the separate
+Python acceptance audit still include serial work. See the
+[native timing and memory audit](../benchmark_results/rust_cpu/efficiency/README.md)
+and the [earlier end-to-end measurements](../benchmark_results/rust_cpu/audit.md).
 
 ## Install the optional Python extension
 
