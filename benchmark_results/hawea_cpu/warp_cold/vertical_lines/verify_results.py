@@ -61,7 +61,14 @@ def validate(root, name):
     return info
 
 
-def check(root):
+def check(root, *, revisions=None):
+    """Audit a pair of cold Warp runs against the same archived trajectory."""
+    if revisions is None:
+        revisions = (
+            read(ARCHIVE / "after/process.json")["source_sha256"],
+            "f3773170f2376970d9f58e94d3856d6e5ee673b48067f3db0e45afa749d13bcd",
+        )
+    baseline, updated = revisions
     pre, post = read(root / "pre.json"), read(root / "post.json")
     result = {}
     for name in ("baseline", "after", "checked", "planes"):
@@ -84,8 +91,6 @@ def check(root):
                 require(not submitted.get(other), ("Unexpected kernel", other))
         require(proc["driver_sha256"] == driver, "Different driver")
         data = result[name] = validate(root, name)
-        baseline = read(ARCHIVE / "after/process.json")["source_sha256"]
-        updated = "f3773170f2376970d9f58e94d3856d6e5ee673b48067f3db0e45afa749d13bcd"
         require(
             proc["source_sha256"] == (baseline if name == "baseline" else updated),
             (name, "Unexpected solver source"),
