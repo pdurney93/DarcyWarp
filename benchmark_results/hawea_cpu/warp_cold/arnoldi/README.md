@@ -86,7 +86,7 @@ The [separate independent run](results/checked/steps.csv.gz) took 447.36 seconds
 
 The production versions follow slightly different trajectories. Both had identical wet/dry classifications across every step. Five steps passed acceptance one Newton iteration earlier in the updated version. Only period 240, step 4 (zero-based) had head changes above 1 mm. Thirty cells exceeded that difference, including twenty wet cells. The maximum difference between Warp versions there was 5.1394 mm. It declined to 0.1713 mm on the next step and 0.1507 mm at period end. The maximum **against MF6 at this particular step** rose from 0.932 to 5.070 mm even though the overall peak stayed at period 3. This local difference matters when assessing a particular well or cell.
 
-An additional test tried one more Newton correction when the two normalized residuals jointly approached their limits. It reduced the local discrepancy but introduced a wet/dry disagreement. The shipped solver keeps the original acceptance and refinement rules. The follow-up measurements and experimental change are isolated under validation.
+An additional test tried one more Newton correction when the two normalized residuals jointly approached their limits. It reduced the local discrepancy but introduced a wet/dry disagreement. The shipped solver keeps the original acceptance and refinement rules. The [follow-up measurements and rejected change](validation/refinement/README.md) are available for inspection.
 
 ## Reuse the saved runs
 

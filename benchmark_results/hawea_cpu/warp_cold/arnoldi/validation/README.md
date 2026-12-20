@@ -31,6 +31,8 @@ python benchmark_results/hawea_cpu/warp_cold/compile_cuda.py --out fresh-ptx
 
 On [the solver commit](https://github.com/pdurney93/DarcyWarp/commit/ffe8f5a72c31dd6d25e40bfcfcd15285da482290), all three GitHub suites passed. See [numerical regression](https://github.com/pdurney93/DarcyWarp/actions/runs/50557859130), [Rust CPU](https://github.com/pdurney93/DarcyWarp/actions/runs/50557859170) and [native transport](https://github.com/pdurney93/DarcyWarp/actions/runs/50557859189).
 
+The [additional Newton correction trial](refinement/README.md) is separate from the shipped solver. It reduced two local peaks and failed the wet/dry comparison.
+
 ## Candidate selection
 
 [Short trial results](pilots.csv) and [per-trial traces](pilots.zip) cover the original steady solve plus the indicated transient prefix, one process at a time on vCPU 0. The two times in the CSV cover only the transient steps. Steal covers the entire process. These trials helped select a method. They do not establish a full-run speedup.

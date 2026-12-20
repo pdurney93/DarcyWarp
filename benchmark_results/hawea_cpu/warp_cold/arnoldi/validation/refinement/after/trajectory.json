@@ -1,0 +1,43 @@
+{
+  "sha256": {
+    "active_heads": "80fd3c3e633c03783aae3f2daca7e083006026579f7aa03960c9862f595af4d3",
+    "signed_reach_exchange": "65c13df5eb3cbccaf7839c33675d3502dc0913ca9c5153a6d086cd6dce6030ea"
+  },
+  "first_20_periods_sha256": [
+    "70aa55d5f8917cf0a288a304dccfa79fcf1852b757d29f3f9c6ee893da77b9cc",
+    "a40788f99ee485cb2671393f8743e3706b8b29985711259951253628de640a80"
+  ],
+  "vs_mf6": {
+    "vectors": 259,
+    "head_values": 8400924,
+    "reach_values": 108521,
+    "head_rms_m": 0.0003763139737611477,
+    "head_max_m": 0.005660317666638548,
+    "wet_dry_disagreements": 1,
+    "reach_rms_m3_d": 0.00681364579652564,
+    "reach_max_m3_d": 0.16165409343648207,
+    "max_abs_net_difference_m3_d": 1.3582404674190445
+  },
+  "snapshots_vs_archive": {
+    "vectors": 518,
+    "head_values": 16801848,
+    "reach_values": 217042,
+    "head_rms_m": 5.3893139511043906e-06,
+    "head_max_m": 0.008076861253755396,
+    "wet_dry_disagreements": 1,
+    "reach_rms_m3_d": 1.4459516815044834e-05,
+    "reach_max_m3_d": 0.0018302957726916702,
+    "max_abs_net_difference_m3_d": 0.011309002091502665
+  },
+  "all_vs_archive": {
+    "vectors": 1807,
+    "head_values": 58611852,
+    "reach_values": 757133,
+    "head_rms_m": 5.093515369507472e-06,
+    "head_max_m": 0.008076861253755396,
+    "wet_dry_disagreements": 1,
+    "reach_rms_m3_d": 6.8387552332199e-05,
+    "reach_max_m3_d": 0.0361123505224441,
+    "max_abs_net_difference_m3_d": 0.035398934279134514
+  }
+}

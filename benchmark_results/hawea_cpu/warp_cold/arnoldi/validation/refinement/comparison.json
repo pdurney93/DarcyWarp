@@ -1,0 +1,92 @@
+{
+  "optimized_differences_above_1mm": [
+    {
+      "key": [
+        240,
+        4
+      ],
+      "count": 30,
+      "wet": 20,
+      "max_mm": 5.139396139441033,
+      "next_steps_max_mm": [
+        0.17133078381448286,
+        0.1507067108832416
+      ]
+    }
+  ],
+  "rejected_wet_dry": [
+    {
+      "key": [
+        98,
+        4
+      ],
+      "cell": [
+        0,
+        68,
+        105
+      ],
+      "bottom_m": 322.7631,
+      "mf6_m": 322.7631038197507,
+      "previous_m": 322.76310026868254,
+      "optimized_m": 322.7631002656799,
+      "trial_m": 322.76309984192665
+    }
+  ],
+  "peaks_over_5mm": [
+    {
+      "key": [
+        3,
+        4
+      ],
+      "previous_mm": 5.660317679996751,
+      "optimized_mm": 5.660317666638548,
+      "trial_mm": 5.660317666638548
+    },
+    {
+      "key": [
+        171,
+        4
+      ],
+      "previous_mm": 5.37321844149119,
+      "optimized_mm": 5.3732162962774055,
+      "trial_mm": 1.2840894731880326
+    },
+    {
+      "key": [
+        240,
+        4
+      ],
+      "previous_mm": 0.9316381522808115,
+      "optimized_mm": 5.070468395160788,
+      "trial_mm": 0.931287248533863
+    }
+  ],
+  "trial_diagnostics": {
+    "steps": 1807,
+    "wall_s": 336.41274720300135,
+    "process_cpu_s": 336.08853022000005,
+    "steady_fgmres": 300,
+    "transient_fgmres": 77430,
+    "graph_cpu_s": 144.74271851900002,
+    "graph_us_per_column": 1869.3364137801889,
+    "scheduler_wait_to_final_step_s": 0.31120383700000004,
+    "newton": 5067,
+    "fgmres": 77730,
+    "mg_applications": 77730,
+    "restarts": 3,
+    "linear_solves": 5067,
+    "linear_misses": 0,
+    "sparse_solves": 0,
+    "graph_solves": 5053,
+    "skipped_second_passes": 47325,
+    "peak_relative_imbalance": 1.9361185070219135e-06,
+    "peak_head_residual_m": 9.676709362171834e-07,
+    "peak_linear_target_fraction": 0.9999299136929776,
+    "process_wall_s": 339.15594694100037,
+    "guest_vcpu_busy_pct": 90.88444498177161,
+    "steal_s": 30.93,
+    "steal_pct": 9.119698557248235,
+    "median_interval_steal_pct": 8.994771276492001,
+    "max_interval_steal_pct": 24.97519323944918
+  }
+}
