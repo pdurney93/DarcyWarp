@@ -116,6 +116,32 @@ def _check_galerkin_and_symmetric_inverse(nz, direction_major, *, lines=False, s
                     level.row_views = view
             w.c0.assign(rng.uniform(.1, 5., c.shape))
             mg.refresh(w)
+        # A switch in either direction must replace captured scalar bindings.
+        # Reuse the same irregular topology and coefficients in all three solves.
+        original = [(l.weights.numpy().copy(), l.anchor.numpy().copy()) for l in mg.levels]
+        invalidations = []
+        w.flexible = SimpleNamespace(invalidate_graphs=lambda: invalidations.append(True))
+        for transient in (True, False):
+            w.transient = transient
+            mg.refresh(w)
+            mg.refresh(w)
+            assert mg.coarse_gain == (1. if transient else 1.5)
+            assert mg.invalid_count == 0
+            for depth, (level, (weights, anchors)) in enumerate(zip(mg.levels, original, strict=True)):
+                expected = weights.copy()
+                if transient:
+                    expected[:, [0, 1, 3, 4]] *= .5**depth
+                np.testing.assert_array_equal(level.weights.numpy(), expected)
+                np.testing.assert_array_equal(level.anchor.numpy(), anchors)
+            fine.b.assign(u)
+            mg._cycle(0)
+            mu = fine.x.numpy().copy()
+            fine.b.assign(v)
+            mg._cycle(0)
+            mv = fine.x.numpy().copy()
+            assert u @ mu > 0. and v @ mv > 0.
+            np.testing.assert_allclose(u @ mv, v @ mu, rtol=1.e-12, atol=1.e-13)
+        assert len(invalidations) == 2
     mg.close()
 
 
@@ -512,6 +538,7 @@ def test_packed_mixed_boundaries(device, stage, masked):
         mg = info["multigrid"]
         assert mg["cycle_kind"] == "v" and mg["coefficient_state"] == "current"
         assert mg["smoother"] == "vertical_line_red_black"
+        assert mg["coarse_gain"] == 1. and mg["horizontal_coarse_scale"] == .5
         assert mg["packed_jacobian"] == bool(masked)
         assert len(mg["dimensions"]) > 1 and all(d[0] == nz for d in mg["dimensions"])
         if streams:
@@ -539,6 +566,8 @@ def test_packed_mixed_boundaries(device, stage, masked):
         if graphs:
             assert second["fgmres_graph_solves"] == len(second["linear_history"]) > 0
             assert second["krylov_scalar_readbacks"] == second["fgmres_graph_solves"]
+            for row in second["linear_history"]:
+                assert 0 <= row["reorthogonalizations_skipped"] <= max(0, row["iterations"] - 2)
         else:
             assert second["fgmres_graph_solves"] == 0
         assert all(row["true_residual"] <= row["target"] for row in second["linear_history"])
@@ -558,6 +587,32 @@ def test_packed_mixed_boundaries(device, stage, masked):
                 cached_line_factors=True, pass_through_line_factors=True), **opts)
         assert reference["converged"] and reference["npf_layout"] == "dense"
         np.testing.assert_allclose(h2[active], dense[active], rtol=0., atol=1.e-6)
+
+
+def test_reorthogonalization_checks_dependence_restart_and_reset():
+    from DARCY_WARP_PACKAGE._rust.dispatch import launch
+    from DARCY_WARP_PACKAGE.solvers import npf662_fgmres as gm
+
+    owner = SimpleNamespace(device="cpu", shape=(1, 1, 3), n=3,
+                            free=wp.ones(3, dtype=wp.int32, device="cpu"))
+    solver = gm.RestartedFGMRES3D(workspace=owner, restart=3)
+    solver._prepare_state(max_iterations=4)
+    state = solver.state
+    state.settings.numpy()[:4] = (1.e-8, 4, 0, 0.)
+    solver.scalar.fill_(1.)
+    launch(gm.start_flexible_solve, dim=1, inputs=[solver.scalar, state], device="cpu")
+    values = wp.array(np.array([1., 2., 3.]), device="cpu")
+    for remainder, restarts, repeat in [(10., 0, 0), (0., 0, 1), (1.e-16, 0, 1),
+                                         (np.inf, 0, 1), (np.nan, 0, 1), (10., 1, 1)]:
+        state.report.numpy()[1] = restarts
+        solver.scalar.fill_(remainder)
+        launch(gm.check_reorthogonalization, dim=1,
+               inputs=[state, values, solver.scalar, 2], device="cpu")
+        assert state.reorth.numpy()[0] == repeat
+    assert state.report.numpy()[-1] == 1
+    launch(gm.start_flexible_solve, dim=1, inputs=[solver.scalar, state], device="cpu")
+    assert state.report.numpy()[-1] == 0
+    solver.close()
 
 
 def test_restart_optimism_changes_only_estimate_and_resets_between_solves():

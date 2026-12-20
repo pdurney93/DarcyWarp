@@ -3155,6 +3155,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             multigrid=dict(controls=dict(levels=mg.controls.levels, use_cuda_graph=mg.controls.use_cuda_graph),
                 smoother='vertical_line_red_black' if mg.lines else 'red_black',
                 cycle_kind='v', coarse_gain=mg.coarse_gain,
+                horizontal_coarse_scale=.5 if mg.transient_lines else 1.,
                 storage_order='direction_major' if mg.direction_major else 'cell_major',
                 vertical_pass_through='diagonal preconditioner, exact Jacobian' if workspace.has_vertical_links else None,
                 coefficient_state=mg.controls.coefficient_state, precision='float64',

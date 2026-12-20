@@ -172,15 +172,18 @@ def _fine(rows: I, slots: I, left: Links, right: Links, c: Weights, restraint: F
 
 @wp.kernel(enable_backward=False)
 def _aggregate(parent: I, adj: Links, weights: Weights, anchor: F,
-               coarse_weights: Weights, coarse_anchor: F):
-    """Sum each positive face once. Internal fluxes cancel in P^T A P."""
+               coarse_weights: Weights, coarse_anchor: F, horizontal_scale: wp.float64):
+    """Sum the anchor and each crossing face once. Only horizontal spacing can change."""
     i = wp.tid()
     p = parent[i]
     wp.atomic_add(coarse_anchor, p, anchor[i])
     for a in range(weights.shape[1] // 2):
         q = parent[adj[i, a]]
         if p != q:
-            wp.atomic_add(coarse_weights, p, a, weights[i, a])
+            value = weights[i, a]
+            if a < 2:
+                value *= horizontal_scale
+            wp.atomic_add(coarse_weights, p, a, value)
 
 
 @wp.kernel(enable_backward=False)
@@ -541,6 +544,7 @@ class PackedHierarchy:
         # A fixed positive gain preserves symmetry and positivity of the
         # coarse term S P (gain B_c) P^T S^T, with S the post-smoother.
         self.lines = controls.coefficient_state == "current" and w.shape[0] > 1
+        self.transient_lines = False
         self.coarse_gain = 1.5 if self.lines else 1.7
         self.factor_graph = None
         self.capture_factors = (controls.use_cuda_graph and
@@ -627,7 +631,7 @@ class PackedHierarchy:
                 child = self.levels[depth-1]
                 _launch_kernel(_aggregate, dim=child.n, device=self.device,
                           inputs=[child.parent, child.adj, child.weights, child.anchor,
-                                  level.weights, level.anchor])
+                                  level.weights, level.anchor, .5 if self.transient_lines else 1.])
                 _launch_kernel(_finish_coefficients, dim=level.n, device=self.device,
                           inputs=[level.adj, level.weights, level.anchor, level.diag, level.inv, self.invalid])
             if self.lines:
@@ -643,6 +647,18 @@ class PackedHierarchy:
 
     def refresh(self, w, restraint=None, *, coefficients=None, newton=False):
         """Recompute numerical factors from the current faces and local tangents."""
+        # In a layered transient solve a 2x2 aggregate doubles the nominal
+        # horizontal spacing. Halve those face sums at each level, retaining
+        # the full vertical couplings and storage/boundary anchors. The
+        # resulting coarse solve needs no extra gain. The fine J is unchanged.
+        transient_lines = self.lines and getattr(w, "transient", False)
+        if transient_lines != self.transient_lines:
+            self.transient_lines = transient_lines
+            self.coarse_gain = 1. if transient_lines else 1.5
+            # Both captures bind these scalars by value. Retain the topology.
+            self.factor_graph = None
+            if getattr(w, "flexible", None) is not None:
+                w.flexible.invalidate_graphs()
         self.invalid.zero_()
         if restraint is None:
             restraint = w.previous_operator_tangent

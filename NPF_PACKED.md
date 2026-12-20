@@ -110,8 +110,13 @@ vectors retain their original kernels. CUDA retains tile reductions.
   coefficients in sweep order (72 bytes per row per level). Short segments
   retain their intermediate values through back substitution. Other Warp
   CPU grids sweep all rows of one colour, using zero end coefficients to
-  separate segments. CUDA assigns a thread per segment. The coarse
-  correction gain is 1.5.
+  separate segments. CUDA assigns a thread per segment. The steady
+  inverse uses summed faces and a gain of 1.5. For transient vertical
+  lines the nominal horizontal cell spacing doubles at each coarsening.
+  Each level halves the sums of crossing horizontal conductances and uses
+  unit gain. Vertical faces, storage and boundary anchors retain their full
+  sums. This approximation affects only the inverse. Changing between steady
+  and transient invalidates captured factors and restart graphs.
   Each coarse row gathers up to two red child contributions. A red line
   solved with zero black neighbours needs only its new horizontal coupling.
   Prolongation skips black values because the reverse sweep overwrites them.
@@ -145,9 +150,9 @@ vectors retain their original kernels. CUDA retains tile reductions.
   Red then black relaxation leaves zero black residual in exact
   arithmetic. Restriction therefore visits only red cells. The reverse
   sweep is black then red, including a symmetric bottom solve. A fixed
-  positive gain of 1.7 scales the point-smoothed coarse correction. Tests compare the
-  hierarchy to `P.T @ A @ P` and check symmetry and positivity using
-  independent probes.
+  positive gain of 1.7 scales the point-smoothed coarse correction. Tests compare
+  summed levels to `P.T @ A @ P`, check horizontal scaling separately and
+  probe symmetry and positivity in both cases.
 * PCG applies the unscaled operator. The row-scaled equation is generally
   nonsymmetric. Each estimated stop is checked against the true scaled
   native Jacobian action. Recurrence drift restarts the solve. Curvature
@@ -155,6 +160,14 @@ vectors retain their original kernels. CUDA retains tile reductions.
   Newton recovery, local balance, component, roundoff and independent
   acceptance policies still apply.
 * FGMRES uses the existing native scaled Jacobian and restart safeguards.
+  The packed forward graph with transient vertical lines performs two
+  modified Gram-Schmidt passes on the first two columns and after a restart.
+  On later columns of the first block it estimates the squared input norm
+  from the squared projections plus the remaining squared norm. It repeats
+  the pass when at most a quarter of the input norm survives or the estimate
+  is nonfinite. The decision stays on the device. The graph reports
+  `reorthogonalizations_skipped` with the true residual. Every block still
+  evaluates the true residual before accepting a linear solve.
   JVP and VJP share the forward hierarchy. The transpose solves
   `D^-1 A^T u = D^-1 g`. Gather and scatter preserve full-grid parameters
   and observations, including repeated observation indices. Routed

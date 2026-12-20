@@ -35,6 +35,7 @@ _REASONS = ('budget', 'estimated_target', 'happy_breakdown', 'nonfinite_arnoldi'
 class RestartState:
     """Device control and a packed report shared across conditional graph bodies."""
 
+    reorth: wp.array(dtype=wp.int32)
     restart_pending: wp.array(dtype=wp.int32)
     column_pending: wp.array(dtype=wp.int32)
     report: wp.array(dtype=wp.float64)
@@ -63,6 +64,7 @@ def start_flexible_solve(scalar: wp.array(dtype=wp.float64), state: RestartState
     state.report[2] = wp.float64(_BUDGET)
     state.report[3] = beta  # Latest true residual.
     state.report[4] = beta  # Initial true residual.
+    state.report[state.report.shape[0] - 1] = wp.float64(0.)  # Second MGS passes skipped.
     state.settings[4] = state.settings[0]  # Arnoldi estimate target for this solve.
     state.restart_pending[0] = int(wp.isfinite(beta) and beta > state.settings[0]
                                    and state.settings[1] > wp.float64(0.))
@@ -83,6 +85,25 @@ def normalize_vector(src: wp.array(dtype=wp.float64), dst: wp.array(dtype=wp.flo
     dst[i] = wp.float64(0.)
     if (free.shape[0] == 0 or free[i] != 0) and norm[index] > wp.float64(0.):
         dst[i] = src[i] * (wp.float64(1.) / norm[index])
+
+
+@wp.kernel(enable_backward=False)
+def check_reorthogonalization(state: RestartState, values: wp.array(dtype=wp.float64),
+                              square_norm: wp.array(dtype=wp.float64), column: int):
+    """Use the first MGS pass to estimate how much of the input norm survived."""
+    projected = wp.float64(0.)
+    for i in range(column + 1):
+        projected += values[i] * values[i]
+    remaining = square_norm[0]
+    # Pythagoras avoids an extra vector reduction. Repeat for a loss of two
+    # bits or more in magnitude, for nonfinite data and on every restart.
+    original = remaining + projected
+    repeat = (state.report[1] > wp.float64(0.) or not wp.isfinite(original)
+              or remaining <= wp.float64(.0625) * original)
+    state.reorth[0] = int(repeat)
+    if not repeat:
+        last = state.report.shape[0] - 1
+        state.report[last] = state.report[last] + wp.float64(1.)
 
 
 @wp.kernel
@@ -547,12 +568,12 @@ class RestartedFGMRES3D:
 
     def _prepare_state(self, *, max_iterations):
         max_iterations = max(max_iterations, self.iteration_capacity)
-        if self.state is not None and self.state.report.size >= 5 + 2 * max_iterations:
+        if self.state is not None and self.state.report.size >= 6 + 2 * max_iterations:
             return
         self.restart_graphs.clear()
         self.failed_restart_graphs.clear()
         state = RestartState()
-        for name in ('restart_pending', 'column_pending', 'columns'):
+        for name in ('reorth', 'restart_pending', 'column_pending', 'columns'):
             setattr(state, name, wp.empty(shape=1, dtype=wp.int32, device=self.device))
         state.settings = wp.empty(shape=5, dtype=wp.float64, device=self.device)
         state.rotations = wp.empty(shape=self.restart, dtype=wp.vec2d, device=self.device)
@@ -563,7 +584,7 @@ class RestartedFGMRES3D:
         state.length = wp.empty(shape=1, dtype=wp.float64, device=self.device)
         # Each completed block consumes at least one iteration, even when its
         # residual estimate stops Arnoldi early.
-        state.report = wp.empty(shape=5 + 2 * max_iterations, dtype=wp.float64, device=self.device)
+        state.report = wp.empty(shape=6 + 2 * max_iterations, dtype=wp.float64, device=self.device)
         if self.cpu:
             self.host_report = state.report
             self.host_settings = state.settings
@@ -601,7 +622,8 @@ class RestartedFGMRES3D:
             preconditioner.enqueue_apply(vector=vector, out=out,
                                          diagonal=self.owner.scale, free=self.owner.free)
         self._matvec(x=out, out=self.w, arnoldi=True)
-        self._enqueue_orthogonalize(column=column, record_norm=False)
+        selective = self.packed_forward and getattr(preconditioner, 'transient_lines', False)
+        self._enqueue_orthogonalize(column=column, record_norm=False, selective=selective)
         _launch_kernel(kernel=rotate_column, dim=1,
                   inputs=[self.state, self.column_state, self.scalar, column], device=self.device)
 
@@ -692,6 +714,7 @@ class RestartedFGMRES3D:
                      blocks=blocks, reason=_REASONS[reason], history=history,
                      initial_residual=initial_residual, mg_device_seconds=None,
                      device_restart=True)
+        self.last_info['reorthogonalizations_skipped'] = int(report[-1])
         return used, beta, absolute_tolerance
 
     def _copy(self, *, src, dst, scale=1.):
@@ -750,38 +773,54 @@ class RestartedFGMRES3D:
         self.readbacks += 1
         return value
 
-    def _enqueue_orthogonalize(self, *, column, record_norm=True):
+    def _first_product(self):
         if self.grouped:
             _launch_kernel(_dot_groups, dim=self.partials.size, device=self.device,
                            inputs=[self.w4, self.V4[0], self.partials])
             self._combine_partials(tiled=False)
         else:
             self._dot_device(x=self.w, y=self.V[0])
-        # Keep both modified Gram-Schmidt passes in order. The last
-        # projection of the first pass starts the second pass at V[0].
+
+    def _project(self, *, column, sweep, last):
         fused = self.cpu or self.compact or getattr(self.owner, 'device_tiled', False)
-        if not fused:
-            self.column_state.zero_()
         lanes = 1 if self.cpu else BLOCK_SIZE_3D
-        for sweep in range(2):
-            for row in range(column + 1):
-                norm = sweep == 1 and row == column
-                next_row = row + 1 if row < column else 0
-                if self.grouped:
-                    _launch_kernel(_project_groups, dim=(self.partials.size + 1) // 2, device=self.device,
-                                   inputs=[self.w4, self.V4[row], self.V4[next_row], self.scalar,
-                                           self.column_state, row, norm, sweep != 0, self.partials])
-                    self._combine_partials(tiled=False)
-                elif fused:
-                    _launch_kernel(kernel=project_and_dot, dim=self.partials.size * lanes,
-                              block_dim=BLOCK_SIZE_3D, device=self.device,
-                              inputs=[self.w, self.V[row], self.V[next_row], self.mask, self.scalar,
-                                      self.column_state, row, norm, sweep != 0, self.partials, BLOCK_SIZE_3D, lanes])
-                    self._combine_partials(tiled=not self.cpu)
-                else:
-                    _launch_kernel(kernel=masked_axpy_device_scalar, dim=self.vector_size, device=self.device,
-                              inputs=[self.w, self.V[row], self.mask, self.scalar, self.column_state, row])
-                    self._dot_device(x=self.w, y=self.w if norm else self.V[next_row])
+        for row in range(column + 1):
+            norm = last and row == column
+            next_row = row + 1 if row < column else 0
+            if self.grouped:
+                _launch_kernel(_project_groups, dim=(self.partials.size + 1) // 2, device=self.device,
+                               inputs=[self.w4, self.V4[row], self.V4[next_row], self.scalar,
+                                       self.column_state, row, norm, sweep != 0, self.partials])
+                self._combine_partials(tiled=False)
+            elif fused:
+                _launch_kernel(kernel=project_and_dot, dim=self.partials.size * lanes,
+                          block_dim=BLOCK_SIZE_3D, device=self.device,
+                          inputs=[self.w, self.V[row], self.V[next_row], self.mask, self.scalar,
+                                  self.column_state, row, norm, sweep != 0, self.partials, BLOCK_SIZE_3D, lanes])
+                self._combine_partials(tiled=not self.cpu)
+            else:
+                _launch_kernel(kernel=masked_axpy_device_scalar, dim=self.vector_size, device=self.device,
+                          inputs=[self.w, self.V[row], self.mask, self.scalar, self.column_state, row])
+                self._dot_device(x=self.w, y=self.w if norm else self.V[next_row])
+
+    def _second_pass(self, *, column):
+        self._first_product()
+        self._project(column=column, sweep=1, last=True)
+
+    def _enqueue_orthogonalize(self, *, column, record_norm=True, selective=False):
+        self._first_product()
+        if not (self.cpu or self.compact or getattr(self.owner, 'device_tiled', False)):
+            self.column_state.zero_()
+        # The first two columns are cheap to reorthogonalize. On the
+        # unconditional path fuse the final projection with the next V[0] dot.
+        check = selective and column >= 2
+        self._project(column=column, sweep=0, last=check)
+        if check:
+            _launch_kernel(kernel=check_reorthogonalization, dim=1, device=self.device,
+                           inputs=[self.state, self.column_state, self.scalar, column])
+            wp.capture_if(condition=self.state.reorth, on_true=self._second_pass, column=column)
+        else:
+            self._project(column=column, sweep=1, last=True)
         if record_norm:
             _launch_kernel(kernel=record_column_norm, dim=1,
                            inputs=[self.scalar, self.column_state, column+1], device=self.device)
