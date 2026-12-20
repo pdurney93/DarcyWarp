@@ -14,7 +14,10 @@ and [uncertainty](#uncertainty).
 
 ## Run a catchment
 
-From the repository root, use the normal DarcyWarp dependencies. The
+Sessions, direct aquifer solves and groundwater replay use native Rust
+by default. Pass `threads` to select the worker count or `backend="warp"`
+to use the earlier CPU solver. See [installation](rust_cpu.md#install-the-python-package).
+The
 [component sources and licences](../THIRD_PARTY_NOTICES.md#integrated-hydrology-components)
 are included in the distribution. No additional source repository, service,
 MODFLOW executable or input dataset is needed to simulate.

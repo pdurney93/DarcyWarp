@@ -28,4 +28,7 @@ outputs/
 
 # Native solver
 /rust/target/
+/darcywarp_rust*.so
+/darcywarp_rust*.pyd
+/dist/
 /packed_results/

@@ -16,7 +16,7 @@ if __name__ == "__main__":
     model_directory = archive / "models.01" / case_name
     output_directory = archive / "models.01" / "outputs" / "mf6_import"
     reference_head_file = archive / "outputs.01" / f"outputs.{case_name}" / f"{case_name}.hds"
-    device = "cuda:0"
+    device = "cpu"
 
     report = run_mf6_model(
         model_directory=model_directory,
@@ -27,6 +27,7 @@ if __name__ == "__main__":
         ignore_inactive_boundaries=True,
     )
 
+    print(f"Backend: {report['backend']}")
     print(f"Accepted steps: {report['accepted_steps']}")
     print(f"Run time: {report['run_seconds']:.3f} s")
     print(f"Head output: {report['head_file']}")

@@ -620,7 +620,7 @@ def _check_sfr_steady_to_transient_workspace(tmp_path, monkeypatch):
         return heads, info
 
     monkeypatch.setattr(WarpDarcySolver3D, "solve", check_step)
-    report = run_mf6_model(source, tmp_path / "output", device="cpu", verbose=False,
+    report = run_mf6_model(source, tmp_path / "output", device="cpu", backend="warp", verbose=False,
                            acceptance_mode="device")
     assert report["accepted_steps"] == 4 and report["recovered_step_count"] == 0
     assert reused == [False, True, True]
@@ -831,7 +831,7 @@ def _check_convertible_mixed_import_uses_continuation_only_during_steady_steps(t
     """The leading steady equation needs the ordinary steady continuation."""
     workspace = tmp_path / "mf6"
     make_simulation(workspace, convertible=True)
-    report = run_mf6_model(workspace, tmp_path / "dw", device=solver_device, verbose=False)
+    report = run_mf6_model(workspace, tmp_path / "dw", device=solver_device, backend="warp", verbose=False)
     assert report["steps"][0]["steady_continuation_shift"] > 0.
     assert all(step["steady_continuation_shift"] == 0. for step in report["steps"][1:])
 
@@ -973,7 +973,7 @@ def _check_stalled_confined_krylov_retries_in_flow_units(tmp_path, solver_device
     monkeypatch.setattr(RestartedFGMRES3D, "solve", stall_scaled)
     archive = tmp_path / "mf6"
     make_simulation(archive)
-    report = run_mf6_model(archive, tmp_path / "dw", device=solver_device, verbose=False)
+    report = run_mf6_model(archive, tmp_path / "dw", device=solver_device, backend="warp", verbose=False)
     assert scales[0] and not scales[-1]
     assert report["steps"][0]["physical_acceptance"]["production_accepted"]
 
@@ -1434,7 +1434,7 @@ def _check_import_progress_and_effective_controls(tmp_path, solver_device, capsy
     """Expose progress and actual native settings without altering acceptance."""
     workspace = tmp_path / "mf6"
     make_simulation(workspace)
-    report = run_mf6_model(workspace, tmp_path / "dw", device=solver_device, verbose=True)
+    report = run_mf6_model(workspace, tmp_path / "dw", device=solver_device, backend="warp", verbose=True)
     output = capsys.readouterr().out
     for phrase in ("Reading MF6 workspace", "Imported model", "Benchmark profile",
                    "Operator ready", "Solving step", "Preparing Newton workspace",
@@ -1459,7 +1459,7 @@ def _check_import_progress_and_effective_controls(tmp_path, solver_device, capsy
         assert step["independent_acceptance_seconds"] == 0.
     assert report["model_construction_seconds"] >= report["import_seconds"]
     assert report["head_output_seconds"] > 0.
-    quiet = run_mf6_model(workspace, tmp_path / "quiet", device=solver_device,
+    quiet = run_mf6_model(workspace, tmp_path / "quiet", device=solver_device, backend="warp",
                           verbose=False)
     assert quiet["accepted_steps"] == report["accepted_steps"]
     assert "[DarcyWarp MF6" not in capsys.readouterr().out
@@ -1481,6 +1481,8 @@ def _check_failed_import_writes_solver_diagnostics(tmp_path, solver_device):
     assert report["accepted_steps"] == 0
     assert report["failed_step"]["kper"] == 1
     assert "final_metrics" in report["failed_step"]
+    if str(solver_device) == "cpu" and os.environ.get("DARCYWARP_CPU_BACKEND", "rust") == "rust":
+        assert report["backend"] == "rust" and report["backend_reason"] is None
     assert not (output / "darcywarp.hds").exists()
 
 
@@ -1573,7 +1575,7 @@ def _check_newton_only_import_reaches_supported_below_bottom_head(tmp_path, solv
     simulation.write_simulation(silent=True)
 
     report = run_mf6_model(model_directory=directory, output_directory=tmp_path / "darcywarp",
-                           device=solver_device, verbose=False)
+                           device=solver_device, backend="warp", verbose=False)
     controls = report["resolved_solver_controls"]
     assert controls["npf_newton_controls"]["steady_initial_shift"] > 0.
     assert controls["mf6_newton_under_relaxation"] is False
@@ -1679,7 +1681,7 @@ def _check_disconnected_recharge_starts_at_imported_head(tmp_path, solver_device
 
     monkeypatch.setattr(NPF662Workspace, "evaluate", record_initial)
     report = run_mf6_model(model_directory=directory, output_directory=tmp_path / "darcywarp",
-                           device=solver_device, verbose=False)
+                           device=solver_device, backend="warp", verbose=False)
     np.testing.assert_array_equal(first_heads[0], [-1., 0.])
     assert report["steps"][0]["physical_acceptance"]["production_accepted"]
     with flopy.utils.HeadFile(filename=report["head_file"], precision="double") as reader:
@@ -1925,3 +1927,30 @@ def _check_authored_outer_closure_prepared(tmp_path, solver_device, override):
     for row in endpoints:
         if row["ims_closed"]:
             assert row["ims_outer_head_change"] <= expected_limit
+
+
+def test_native_packed_default_and_explicit_options(tmp_path, monkeypatch):
+    """Run an imported model with the public defaults and periodic verification."""
+    monkeypatch.delenv("DARCYWARP_CPU_BACKEND", raising=False)
+    source = tmp_path / "model"
+    make_simulation(source, convertible=True)
+    report = run_mf6_model(source, tmp_path / "native", verbose=False, threads=2,
+                           acceptance_mode="periodic", acceptance_interval=2)
+    assert report["backend"] == "rust" and report["backend_reason"] is None
+    assert report["threads"] == 2
+    steps = report["steps"]
+    assert [s["independent_audit_performed"] for s in steps] == [False, True] * 2
+    assert [s["hierarchy_reused"] for s in steps] == [False, True, True, True]
+    for step in steps:
+        assert step["backend"] == "rust"
+        assert step["preconditioner"] == "packed vertical-line V-cycle"
+        assert step["krylov_method"] == "FGMRES"
+        assert step["physical_acceptance"]["production_accepted"]
+        assert step["sources"]["volumetric"]["inflow"] > 0.
+        assert step["seeded_cells"] == 0
+    output = tmp_path / "override"
+    with pytest.raises(ValueError, match="mixed precision"):
+        run_mf6_model(source, output, precision="mixed_fast", backend="rust", verbose=False)
+    assert not (output / "darcywarp.hds").exists()
+    other = run_mf6_model(source, output, precision="mixed_fast", verbose=False)
+    assert other["backend"] == "warp" and other["backend_reason"] == "mixed precision"

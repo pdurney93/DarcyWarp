@@ -13,12 +13,15 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--existing-heads", type=Path)
     parser.add_argument("--reference", type=Path)
-    parser.add_argument("--device", default="cuda:0")
+    parser.add_argument("--device", default="cpu")
+    parser.add_argument("--backend", choices=("rust", "warp"))
+    parser.add_argument("--threads", type=int)
     parser.add_argument("--krylov-budget", type=int)
     arguments = parser.parse_args()
     output = arguments.output
     resume = (output / "darcywarp_checkpoint.npz").is_file()
     options = {} if arguments.krylov_budget is None else {"max_cycles": arguments.krylov_budget}
     run_mf6_model(model_directory=arguments.workspace, output_directory=output, device=arguments.device,
+                  backend=arguments.backend, threads=arguments.threads,
                   reference_head_file=arguments.reference, solver_options=options, resume=resume,
                   existing_heads=None if resume else arguments.existing_heads)

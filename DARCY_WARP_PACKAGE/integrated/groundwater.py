@@ -170,7 +170,20 @@ class Aquifer:
         upper = np.argmax(self.active, axis=0)[None]
         return self.active.any(axis=0) & ~np.take_along_axis(self.fixed, upper, axis=0)[0]
 
-    def solve(self, *, head, channel, seconds, recharge, wells, pumping, lateral):
+    def solve(self, *, head, channel, seconds, recharge, wells, pumping, lateral,
+              backend=None, threads=None):
+        """Solve an isolated step. Sessions and replays reuse a native workspace."""
+        from ..factory import resolve_backend
+
+        backend, _ = resolve_backend(backend, "cpu", threads=threads)
+        solve = self._solve_warp
+        if backend == "rust":
+            from .rust_backend import Groundwater
+            solve = Groundwater(self, threads).solve
+        return solve(head=head, channel=channel, seconds=seconds, recharge=recharge,
+                     wells=wells, pumping=pumping, lateral=lateral)
+
+    def _solve_warp(self, *, head, channel, seconds, recharge, wells, pumping, lateral):
         """All supplied flux arrays are volumes. Failed trials cannot advance a cached model."""
         dt = seconds / 86400.0
         recharge, pumping, lateral = (np.asarray(v, float) for v in (recharge, pumping, lateral))

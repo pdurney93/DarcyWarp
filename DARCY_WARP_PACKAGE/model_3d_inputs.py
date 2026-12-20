@@ -176,27 +176,33 @@ class Model3DInputs:
     def build_solver(
         self,
         *,
-        device: str = "cuda:0",
+        device: str | None = None,
+        backend: str | None = None,
         solver: str = "kcycle",
         face_conductance: FaceConductance | None = None,
         **solver_kwargs: Any,
     ):
-        """Build a ``WarpDarcySolver3D`` using its public build API.
+        """Build through the same CPU/GPU selection as ``create_solver``.
 
         ``face_conductance`` is an optional precomputed six-array tuple.  It
         lets callers that need boundary fluxes reuse the exact same faces for
-        solving and diagnostics; when omitted, faces are built from K fields by
-        ``WarpDarcySolver3D.build_from_K_fields``.
+        solving and diagnostics. Without it, the default CPU solver builds
+        the packed operator from K and either dz or the supplied interfaces.
         """
 
-        from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
+        from .factory import create_solver
 
         if self.z_interfaces is not None:
             if face_conductance is not None:
                 raise ValueError("Layered NPF builds conductances from physical K")
             solver_kwargs.setdefault("formulation", "mf6_6_6_2_npf")
             solver_kwargs.setdefault("implementation", "fast")
-        instance = WarpDarcySolver3D(
+        elif face_conductance is not None:
+            # The Cartesian API accepts preassembled faces and legacy controls.
+            solver_kwargs.setdefault("formulation", "legacy")
+        instance = create_solver(
+            dim=3,
+            backend=backend,
             nx=self.nx,
             ny=self.ny,
             nz=self.nz,

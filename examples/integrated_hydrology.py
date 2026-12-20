@@ -43,7 +43,7 @@ def experiment(
     k=10.0,
     ss=0.005,
     kc=0.9,
-    backend="warp",
+    backend=None,
     threads=None,
 ):
     """1 ha soil cells, two groundwater columns, a two-hour storm crossing midnight."""

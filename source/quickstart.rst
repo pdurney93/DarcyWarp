@@ -9,14 +9,14 @@ is needed.
 Install the environment
 -----------------------
 
-Clone the repository, then create and activate the supplied conda environment:
+From a ``dev`` checkout, activate the supplied conda environment and build the
+package, including the Rust CPU engine.
 
 .. code-block:: bash
 
-   git clone https://github.com/Lincoln-Environmental/DarcyWarp.git
-   cd DarcyWarp
    conda env create -f environment.yml
    conda activate darcywarp
+   python -m pip install .
 
 Run commands from the repository root so Python can import
 ``DARCY_WARP_PACKAGE``. If the environment already exists, refresh it with

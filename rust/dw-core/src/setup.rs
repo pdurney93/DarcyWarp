@@ -237,6 +237,12 @@ impl Model {
                 continue;
             }
             ensure!(i < n, "no recharge receiver");
+            // The highest active cell owns the column. A CHD here excludes
+            // areal recharge without moving it to the next layer. Explicit
+            // volumetric sources and signed wells keep their own locations.
+            if self.grid.status[i] == 2 {
+                continue;
+            }
             let q = r * self.area[i];
             recharge[i] = q;
             rhs[i] += q;
@@ -268,7 +274,13 @@ impl Model {
         let depth: Field = self
             .receivers
             .iter()
-            .map(|&i| if i < n { weights[i] * self.area[i] } else { 0. })
+            .map(|&i| {
+                if i < n && self.grid.status[i] == 1 {
+                    weights[i] * self.area[i]
+                } else {
+                    0.
+                }
+            })
             .collect();
         ensure!(
             depth.iter().all(|x| x.is_finite()),

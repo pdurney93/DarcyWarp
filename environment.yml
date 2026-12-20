@@ -9,6 +9,7 @@ dependencies:
   - numpy
   - pandas
   - python
+  - rust>=1.88
   - sphinx
   - openpyxl
   - pytables

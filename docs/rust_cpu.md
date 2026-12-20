@@ -1,5 +1,9 @@
 # Rust CPU solver
 
+The default Python factory uses the [native layered solver](#layered-solver-defaults)
+for 3D K fields and the Rust development kernels for 2D. See
+[installation](#install-the-python-package) and [MF6 selection](#automatic-mf6-selection).
+
 ## Native 2D solver
 
 Build with a recent stable Rust toolchain, Cargo and a system linker.
@@ -175,7 +179,6 @@ the repository root on Linux with Rust 1.88 or later and Cargo, run
 
 ```bash
 python -m pip install -e '.[test]'
-python -m pip install --no-deps ./rust/dw-python
 DARCY_FLOAT=float64 DARCYWARP_CPU_BACKEND=rust python your_model.py
 ```
 
@@ -400,21 +403,23 @@ Python acceptance audit still include serial work. See the
 [native timing and memory audit](../benchmark_results/rust_cpu/efficiency/README.md)
 and the [earlier end-to-end measurements](../benchmark_results/rust_cpu/audit.md).
 
-## Install the optional Python extension
+## Install the Python package
 
-Use Python 3.10 or later and a current stable Rust toolchain with Cargo
-(Rust 1.88 or later for slice chunking). In an activated virtual environment
-at the root of the `feature/rust-cpu` checkout, run
+Use Python 3.10 or later, a current stable Rust toolchain (1.88 or later),
+Cargo and a system linker. From the root of a `dev` checkout, run
 
 ```bash
-python -m pip install . ./rust/dw-python
+python -m pip install .
 ```
 
-Installing just `.` keeps the existing Python package and requires no Rust
-compiler. The extension builds separately with maturin. Python still imports
-the Warp dependency for existing model types and reference checks. A CUDA
-device is optional. The Rust crates build against the committed Cargo lock
-file and public dependencies.
+The root build compiles the native module in release mode against the
+committed Cargo lock file. An installed wheel already contains the native
+module. The 2D development API and `backend="rust-dev"` still need `rustc`
+at run time. Warp is a Python dependency. A CUDA device is optional.
+
+If a previous installation used `./rust/dw-python`, remove the standalone
+package with `python -m pip uninstall darcywarp-rust` before installing from
+the root. An older module may shadow the extension in the wheel.
 
 The numerical library runs without Python. Try the
 [five-cell calibration](../rust/dw-core/examples/five_cells.rs) directly.
@@ -425,7 +430,7 @@ cargo run --release --locked -p dw-core --example five_cells
 ```
 
 After pulling changes to this branch, rebuild the extension with
-`python -m pip install --no-deps ./rust/dw-python` and restart any Python
+`python -m pip install --no-deps --force-reinstall .` and restart any Python
 process that loaded the old extension. The adapter and extension share a
 version-specific calling convention.
 
@@ -551,7 +556,7 @@ parameterisation by applying its own pullback to the returned gradient.
   `dx` per column and `dy` per row. Use consistent length and time units.
 * `rhs` and individual WEL entries are volumes per time, positive into
   the aquifer. Areal `R_field` has units of length per time. It reaches the
-  uppermost active cell after multiplication by column area. Repeated well
+  uppermost active cell unless it has a prescribed head. Repeated well
   entries retain their identity even when signed rates cancel.
 * `solve()` returns heads and diagnostics. The layered Rust default,
   `acceptance_mode="native"`, checks physical convergence inside Rust.
@@ -566,6 +571,11 @@ parameterisation by applying its own pullback to the returned gradient.
   `chd` is injection by fixed heads. Positive `ghb`, `drn`, `riv`,
   `reducing_wel` and `evt` are outward. `residual` is the signed net inflow
   on free cells. `recharge` and `wel` are already in `source`.
+* For the latest accepted step, `accepted_riv_discharge(head=h, info=info)`
+  and `accepted_drn_discharge(head=h, info=info)` return per-cell rates.
+  Use `accepted_boundary_entry_rates(package="RIV", head=h, info=info)`
+  for separate entries, or `accepted_wel_rates(head=h, info=info)` for signed
+  well rates. These readers check the original metadata and accepted heads.
 * `update_K_fields`, `update_recharge`, `update_wel_entries`, `update_rhs`
   and other parameter changes invalidate bound derivatives and budgets.
   Rebuild for a new grid or mask. A failed solve on unchanged inputs
@@ -590,6 +600,12 @@ when it adjusts that guess. A dry cell with a path to a fixed head, positive
 storage slope or active boundary restraint can receive recharge while its
 head stays below the cell bottom. Vertical conductance remains active.
 
+When starting from the previous head, a recharging cell just above its
+bottom can have a vanishing storage slope. For cells with a water deficit,
+Rust predicts a rise from the positive source volume divided by area and
+specific yield, capped at 1% of layer thickness. It preserves an accepted
+equilibrium and the convergence limits.
+
 For a component without a restraint, Rust tries the existing 1% thickness
 guess on dry convertible cells receiving positive net source flow. It also
 checks for a source on the other side of a closed lateral face. The resulting
@@ -607,6 +623,12 @@ See the [Hāwea comparison](../benchmark_results/rust_cpu/hawea/WARM_START.md)
 for checks against MODFLOW and the original solver.
 
 ### Layered solver defaults
+
+For areal recharge (`R_field`), the top active cell owns the column.
+If it has a prescribed head, that column receives no areal recharge.
+The same mapping applies to source budgets, transient schedules and
+the adjoint. Explicit volumetric `rhs` and well entries stay at their
+assigned cells.
 
 The standalone Rust solver uses a **packed vertical-line V-cycle** on
 every multilayer grid. It coarsens horizontally and solves tridiagonal
@@ -654,12 +676,23 @@ apply to `solve_transient_npf`. Read `info["threads"]` and
 `info["effective_solver_settings"]` on an accepted step to see the values
 used. Independent checks apply those same limits.
 
-The [dispatch trace](../benchmark_results/rust_cpu/hawea/audit/SOURCE.md)
-explains which calls use the standalone layered solver. The MF6 import
-driver constructs a Warp solver even when `DARCYWARP_CPU_BACKEND=rust`
-routes its CPU kernels through Rust. Use the
-[prepared Hāwea runner](../benchmark_results/rust_cpu/hawea/run_rust.py)
-to run the standalone solver on `model.dw`.
+### Automatic MF6 selection
+
+`run_mf6_model(source, output)` uses the same native solver for an MF6 directory
+or a prepared `.dw` file. It keeps the existing head output, checkpoints,
+stress updates and periodic independent audit. Each accepted step reports
+the backend, Krylov method, preconditioner and dry-cell seed counts.
+The hierarchy timer measures topology construction only. The native solve
+timer includes its convergence tests.
+
+CUDA, mixed precision, IMS head-change closure, Warp-specific options
+and unsupported stream features such as diversions use Warp. The report
+records the selected backend and any compatibility reason. To require
+native execution, pass `backend="rust"`. Incompatible options then raise
+an error before the output is opened. Non-convergence always stops the
+run. Use `backend="warp", device="cpu"` or set `DARCYWARP_CPU_BACKEND=warp`
+for the original CPU workflow. The historical [Hāwea dispatch trace](../benchmark_results/rust_cpu/hawea/audit/SOURCE.md)
+describes the earlier importer.
 
 ### Tangent, adjoint and transient history
 
@@ -734,7 +767,7 @@ checks. Tests compare them with independently audited forward histories.
 ## Coupled recharge and demand
 
 Use the existing [integrated model](integrated_hydrology.md) with
-`Session(..., backend="rust", threads=1)`. The example runs from the checkout.
+the default `Session(...)` or pass `threads` to change the worker count.
 
 ```python
 from examples.integrated_hydrology import experiment

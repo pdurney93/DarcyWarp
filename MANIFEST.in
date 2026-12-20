@@ -1,0 +1,4 @@
+include rust/Cargo.toml rust/Cargo.lock
+recursive-include rust/dw-core *.rs Cargo.toml
+recursive-include rust/dw-python *.rs Cargo.toml
+recursive-include rust/dw-cli *.rs Cargo.toml

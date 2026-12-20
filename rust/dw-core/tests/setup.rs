@@ -29,19 +29,21 @@ fn period_receivers_duplicate_wells_and_transpose() {
         previous: vec![8.],
         dt: 1.,
         ss: vec![0.01],
-        depth: vec![0., 0.125, -0.125, 0.],
+        depth: vec![0.125, 0.125, -0.125, 0.],
         wells: vec![1, 0, 1, 1, 0, 1],
         rates: vec![2., -2.5],
         ..Period::default()
     };
     let step = m.prepare_period(p, &StressTable::default()).unwrap();
+    assert_eq!(step.recharge[0], 0.);
+    assert_eq!(step.step.source[0], 0.);
     assert_eq!(step.recharge[5], 0.5);
     assert_eq!(step.step.source[5], 0.);
     assert_eq!(step.gross[5], 5.);
     assert_eq!(step.step.source[2], -0.75);
     let q = [1., 2., 3., 4., 5., 6., 7., 8.];
     let (r, w) = m.forcing_transpose(&q, &[5, 5]).unwrap();
-    assert_eq!(r, [2., 24., 18., 0.]);
+    assert_eq!(r, [0., 24., 18., 0.]);
     assert_eq!(w, [6., 6.]);
     m.solve(step.step, Controls::default()).unwrap();
     let e = m.exchanges().unwrap();

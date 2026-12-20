@@ -393,7 +393,6 @@ impl Model {
             for (id, &(i, j, a)) in grid.barriers.iter().enumerate() {
                 ensure!(
                     a.is_finite()
-                        && a != 0.
                         && id < u32::MAX as usize
                         && map.insert((i.min(j), j.max(i)), id as u32).is_none(),
                     "invalid barrier"
@@ -486,6 +485,12 @@ impl Model {
             let mut dw = 0.;
             if let Some(id) = link.wall() {
                 let v = self.grid.barriers[id].2;
+                if v == 0. {
+                    // A sealed HFB is a fixed no-flow face, including on K
+                    // updates. Its conductance and sensitivities stay zero.
+                    *f = Face::default();
+                    return Ok(());
+                }
                 if v > 0. {
                     let w = 2. / (v * (self.height[i] + self.height[j]));
                     r += w;
@@ -979,6 +984,29 @@ impl Model {
             }
         }
         let mut a = self.evaluate(s, h, self.symmetric)?;
+        // Just above the bottom the smoothed yield slope can be arbitrarily
+        // small. Predict a bounded rise for recharging cells before forming
+        // the first Jacobian. Leave the storage datum and any user-supplied
+        // starting guess distinct from the previous head untouched.
+        if s.dt > 0. && report.dry_source_cells > 0 && !self.accepted_step(&a) {
+            for &i in self.ids.iter() {
+                if s.sy[i] <= 0. || a.residual[i] >= 0. || s.initial[i] != s.previous[i] {
+                    continue;
+                }
+                let bottom = self.grid.interfaces[i + self.grid.shape[1] * self.grid.shape[2]];
+                if s.initial[i] > bottom && self.dry_seed(s, i).is_some() {
+                    let rise = s.source[i] * s.dt / (self.area[i] * s.sy[i]);
+                    let seed = bottom + rise.min(0.01 * self.height[i]);
+                    if seed > a.head[i] {
+                        a.head[i] = seed;
+                        report.seeded_cells += 1;
+                    }
+                }
+            }
+            if report.seeded_cells > 0 {
+                a = self.evaluate(s, a.head, self.symmetric)?;
+            }
+        }
         let anchors = self.anchors(&a);
         let floating = self.ungrounded_cells(&a, &anchors);
         if floating.is_empty() {
@@ -986,17 +1014,17 @@ impl Model {
             return Ok(a);
         }
 
-        // Only disconnected components need help starting a transient
-        // solve. A seed may open a face to another component, so recheck
+        // A seed may open a face to another component, so recheck
         // the entire graph before the first Newton step, even at equilibrium.
         ensure!(s.dt > 0. && report.dry_source_cells > 0, UNGROUNDED);
+        let before = report.seeded_cells;
         for &i in &floating {
             if let Some(seed) = self.dry_seed(s, i) {
                 a.head[i] = seed;
                 report.seeded_cells += 1;
             }
         }
-        if report.seeded_cells > 0 {
+        if report.seeded_cells > before {
             a = self.evaluate(s, a.head, self.symmetric)?;
         }
         // A dry neighbour with its own restraint can be the only way
@@ -1012,9 +1040,9 @@ impl Model {
             disconnected[i] = true;
         }
         let before = report.seeded_cells;
-        for link in self.links.iter() {
+        for (link, face) in self.links.iter().zip(self.faces.iter()) {
             let (i, j, axis) = link.indices();
-            if axis == 2 || disconnected[i] == disconnected[j] {
+            if axis == 2 || face.c == 0. || disconnected[i] == disconnected[j] {
                 continue;
             }
             let (dry, neighbour) = if disconnected[i] { (i, j) } else { (j, i) };
@@ -1283,6 +1311,11 @@ impl Model {
 }
 
 impl Model {
+    /// Topology construction only. Coefficient refreshes are timed in the solve.
+    pub fn hierarchy_setup_seconds(&self) -> f64 {
+        self.mg.construction_seconds
+    }
+
     /// New workspace for replay. Forward receipts and solver state stay intact.
     pub fn workspace(&self) -> Result<Self> {
         // Immutable geometry, K and accepted steps can be shared. Conductivity

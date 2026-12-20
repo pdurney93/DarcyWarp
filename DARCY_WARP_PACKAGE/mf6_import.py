@@ -1922,7 +1922,7 @@ def _mf6_backtracking(*, simulation):
     return None
 
 
-def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
+def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=None, threads=None,
                   precision=None, solver_options=None, reference_head_file=None,
                   overwrite=False, ignore_inactive_boundaries=None, verbose=True,
                   acceptance_mode='device', acceptance_interval=None, sfr_routing_backend='device',
@@ -1934,7 +1934,11 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
 
     :param model_directory: Directory containing mfsim.nam, or a prepared .dw file.
     :param output_directory: Separate directory for DarcyWarp outputs.
-    :param device: Warp CPU or CUDA device.
+    :param device: CPU by default. CUDA selects Warp.
+    :param backend: Select "rust" to require the native packed V-cycle, or
+        "warp" for the original solver. By default, supported FP64 CPU runs
+        use Rust and Warp handles controls or stream physics outside its scope.
+    :param threads: Optional Rust worker count.
     :param precision: CPU defaults to 'float64' with packed multigrid.
         CUDA defaults to 'mixed_fast' (FP32 multigrid, FP64 physical state).
         Either precision may be selected explicitly. Explicit solver options
@@ -1975,13 +1979,17 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
         False disables progress without changing numerical controls.
     :return: Report containing run metadata and accepted-step diagnostics.
     """
+    from . import mf6_rust
+    from .factory import create_solver, resolve_backend
+
     started = perf_counter()
+    requested = backend
+    backend, device = resolve_backend(backend, device, threads=threads)
     if precision is None:
         precision = "float64" if str(device) == "cpu" else "mixed_fast"
     progress = _ImportProgress(enabled=verbose)
-    progress("Initialising Warp", device=device)
+    progress("Initialising groundwater model", device=device)
     from DARCY_WARP_PACKAGE.mf6_checkpoint import RunCheckpoint
-    from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
     source = Path(model_directory).expanduser().resolve()
     output = Path(output_directory).expanduser().resolve()
     if source == output:
@@ -2064,44 +2072,64 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
     )
     del active_head, thickness
     progress("Initial hydraulic state", **initial_diagnostics)
-    explicit_newton = options.get("npf_newton_controls") is not None
-    profile, options = _import_solver_options(model=model, device=device,
-                                              precision=precision, solver_options=options)
-    leading_steady = next((kper for kper, (transient, _) in enumerate(model.periods)
-                           if transient), 0)
-    authored_outer_dvclose = outer_dvclose
-    if closure == "mf6":
-        if outer_head_change_limit is not None:
-            outer_dvclose = float(outer_head_change_limit)
-        if outer_dvclose is None:
-            raise ValueError("This prepared model has no IMS head-change limit. Recompile it for MF6 closure.")
-        options["npf_newton_controls"] = replace(options["npf_newton_controls"], ims_outer_dvclose=outer_dvclose)
-    steady_newton = options["npf_newton_controls"]
-    if (not explicit_newton and (str(device) == "cpu" or options.get("npf_layout") == "packed")
-            and options.get("npf_layout") in ("auto", "packed")
-            and any(p.package_type == "sfr" for p in model.packages)):
-        steady_newton = replace(steady_newton, inner_forcing=1e-5)
-    if leading_steady and convertible.any() and not explicit_newton:
-        shift, _ = _steady_continuation_scale(model=model)
-        # A leading steady period poses the same unconfined equilibrium
-        # problem as a standalone steady run. The subsequent STO solve
-        # retains its own initial head, shift and nonlinear controls.
-        steady_newton = replace(steady_newton, steady_initial_shift=shift)
+    progress("Reading stress-period schedules")
+    schedules = _schedules(model=model) if prepared is None else prepared.schedules
+    reason = None
+    if backend == "rust":
+        reason = mf6_rust.incompatibility(precision=precision, closure=closure, options=options,
+                                          schedules=schedules, prepared=prepared)
+        if reason:
+            if requested == "rust" or threads is not None:
+                raise ValueError(f"Native Rust does not support {reason}. Select backend='warp'.")
+            backend = "warp"
+            progress("Using Warp", reason=reason)
+    native = backend == "rust"
+    if native:
+        options.pop("npf_cycle_kind", None)
+        options["npf_layout"] = "packed"
+        profile = "rust_" + str(options.get("npf_profile", "auto"))
+        leading_steady = 0
+    else:
+        explicit_newton = options.get("npf_newton_controls") is not None
+        profile, options = _import_solver_options(model=model, device=device,
+                                                  precision=precision, solver_options=options)
+        leading_steady = next((kper for kper, (transient, _) in enumerate(model.periods)
+                               if transient), 0)
+        authored_outer_dvclose = outer_dvclose
+        if closure == "mf6":
+            if outer_head_change_limit is not None:
+                outer_dvclose = float(outer_head_change_limit)
+            if outer_dvclose is None:
+                raise ValueError("This prepared model has no IMS head-change limit. Recompile it for MF6 closure.")
+            options["npf_newton_controls"] = replace(options["npf_newton_controls"], ims_outer_dvclose=outer_dvclose)
+        steady_newton = options["npf_newton_controls"]
+        if (not explicit_newton and (str(device) == "cpu" or options.get("npf_layout") == "packed")
+                and options.get("npf_layout") in ("auto", "packed")
+                and any(p.package_type == "sfr" for p in model.packages)):
+            steady_newton = replace(steady_newton, inner_forcing=1e-5)
+        if leading_steady and convertible.any() and not explicit_newton:
+            shift, _ = _steady_continuation_scale(model=model)
+            # A leading steady period poses the same unconfined equilibrium
+            # problem as a standalone steady run. The subsequent STO solve
+            # retains its own initial head, shift and nonlinear controls.
+            steady_newton = replace(steady_newton, steady_initial_shift=shift)
     del convertible
     resolved = _serialisable_controls(options)
     resolved["closure"] = closure
     if closure == "mf6":
         resolved["authored_outer_dvclose"] = authored_outer_dvclose
-    resolved["mf6_newton_under_relaxation"] = model.newton_under_relaxation
+    resolved["authored_newton_under_relaxation"] = model.newton_under_relaxation
+    resolved["mf6_newton_under_relaxation"] = not native and model.newton_under_relaxation
     progress("Benchmark profile", file=profile, precision=precision)
-    progress("Resolved solver controls", krylov=options.get("npf_krylov_method"),
-             preconditioner=options.get("npf_preconditioner"),
-             restart=options.get("krylov_restart"),
-             krylov_per_outer=options.get("max_cycles"), max_outer=options.get("max_outer"),
-             sfr_cudss_first=options["npf_newton_controls"].sfr_cudss_first,
-             initial_linear_shift=options["npf_newton_controls"].steady_initial_shift)
-    progress("Reading stress-period schedules")
-    schedules = _schedules(model=model) if prepared is None else prepared.schedules
+    if native:
+        progress("Resolved solver controls", backend=backend, layout="packed", cycle="v")
+    else:
+        progress("Resolved solver controls", krylov=options.get("npf_krylov_method"),
+                 preconditioner=options.get("npf_preconditioner"),
+                 restart=options.get("krylov_restart"),
+                 krylov_per_outer=options.get("max_cycles"), max_outer=options.get("max_outer"),
+                 sfr_cudss_first=options["npf_newton_controls"].sfr_cudss_first,
+                 initial_linear_shift=options["npf_newton_controls"].steady_initial_shift)
     for package, unused_records, controls in schedules:
         if package.package_type == 'sfr':
             controls['routing_backend'] = sfr_routing_backend
@@ -2158,15 +2186,16 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                 stream_history = _CudaStreamHistory(capacity=output_buffer_steps, schedules=schedules)
         checkpointed_steps = len(steps)
         model_started = perf_counter()
-        with WarpDarcySolver3D(nx=nx, ny=ny, nz=nz, dx=model.dx, dy=model.dy,
-                               device=device, formulation="mf6_6_6_2_npf",
-                               implementation="fast", solver="kcycle") as solver:
-            solver._mf6_newton_under_relaxation = model.newton_under_relaxation
-            solver._anchored_cell_head_tolerance_m = _regional_anchored_cell_head_tolerance(model=model)
-            if closure == "mf6":
-                solver._mf6_unshifted_trial_limit = authored_outer_dvclose
-            if backtracking is not None:
-                solver._mf6_backtracking = backtracking
+        with create_solver(dim=3, backend=backend, threads=threads, nx=nx, ny=ny, nz=nz,
+                           dx=model.dx, dy=model.dy, dz=1., device=device,
+                           formulation="mf6_6_6_2_npf", implementation="fast") as solver:
+            if not native:
+                solver._mf6_newton_under_relaxation = model.newton_under_relaxation
+                solver._anchored_cell_head_tolerance_m = _regional_anchored_cell_head_tolerance(model=model)
+                if closure == "mf6":
+                    solver._mf6_unshifted_trial_limit = authored_outer_dvclose
+                if backtracking is not None:
+                    solver._mf6_backtracking = backtracking
             model_assignment_seconds += perf_counter() - model_started
             for kper, (transient, lengths) in enumerate(model.periods):
                 if kper < start_period:
@@ -2199,14 +2228,20 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                 import_seconds += build_started - translation_started
                 rebuild = (current_mask is None or current_mask is not forcing["bc_mask"]
                            and not np.array_equal(current_mask, forcing["bc_mask"]))
+                if native and previous_forcing is not None:
+                    # Native barriers belong to the fixed topology, including removal.
+                    rebuild |= forcing.get("hfb_entries") != previous_forcing.get("hfb_entries")
                 progress("Building layered operator" if rebuild else "Updating boundary/source fields")
                 if rebuild:
+                    if native and previous_forcing is not None:
+                        restored_states = solver.sfr_state()
                     solver.build_from_layers(z_interfaces=model.interfaces,
                         kx_field=model.kx, ky_field=model.ky, kz_field=model.kz,
                         active=model.active, initial_head=previous, pass_through=model.pass_through, **forcing)
                     # This solver only publishes the import report, heads and
                     # checkpoints. It never exposes public solver state tokens.
-                    solver._importer_owned_session = solver._session
+                    if not native:
+                        solver._importer_owned_session = solver._session
                     if restored_states is not None:
                         solver.restore_sfr_state(states=restored_states)
                         restored_states = None
@@ -2217,7 +2252,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                 previous_forcing = forcing
                 previous_ghb = has_ghb
                 operator_seconds = perf_counter() - build_started
-                assembly_seconds = solver._layered_operator_assembly_seconds if rebuild else 0.
+                assembly_seconds = (operator_seconds if native else solver._layered_operator_assembly_seconds) if rebuild else 0.
                 boundary_update_seconds = 0.
                 if has_transient and kper > 0:
                     boundary_update_seconds = operator_seconds - assembly_seconds
@@ -2265,13 +2300,17 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                         if kper < leading_steady:
                             controls["npf_newton_controls"] = steady_newton
                         controls.pop("npf_device_native", None)
-                    if verbose:
+                    if verbose and not native:
                         controls["progress_callback"] = progress
                     progress("Solving step", period=kper + 1, step=kstp + 1,
                              global_step=f"{len(steps) + 1}/{total_steps}",
                              dt=float(dt), totim=elapsed + float(dt),
                              device_native=controls.get("npf_device_native", False))
-                    head, info = solver.solve(**controls)
+                    if native:
+                        head, info = mf6_rust.solve_step(solver, controls,
+                            rebuilt=rebuild and kstp == first_step, progress=progress)
+                    else:
+                        head, info = solver.solve(**controls)
                     metrics = info.get("device_final_metrics", {})
                     recovery = {name: info[name] for name in (
                         "head_refinements", "sparse_recovery_attempts", "sparse_recovery_updates",
@@ -2306,10 +2345,13 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                         timing['compact_krylov_solves'] = info['compact_krylov_solves']
                     if 'nonlinear_residual_evaluations' in info:
                         timing['nonlinear_residual_evaluations'] = info['nonlinear_residual_evaluations']
+                    if native:
+                        for name in ("dry_source_cells", "seeded_cells", "stalled_seeds"):
+                            timing[name] = info.get(name)
                     if has_transient:
                         multigrid = info.get("multigrid", {})
                         timing.update(state_update_seconds=state_update_seconds,
-                                      steady_continuation_shift=controls["npf_newton_controls"].steady_initial_shift,
+                                      steady_continuation_shift=None if native else controls["npf_newton_controls"].steady_initial_shift,
                                       workspace_reused=info.get("workspace_reused"),
                                       hierarchy_reused=multigrid.get("hierarchy_reused"),
                                       hierarchy_setup_seconds=multigrid.get("construction_seconds"),
@@ -2326,20 +2368,23 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                              solve_seconds=info.get("seconds"),
                              total_seconds=info.get("public_total_seconds"))
                     if not info["converged"]:
-                        workspace = solver._session._npf662_workspace_holder.get("workspace")
+                        workspace = None if native else solver._session._npf662_workspace_holder.get("workspace")
                         if history is not None:
                             history.flush()
                         if stream_history is not None:
                             stream_history.publish(steps=steps)
                         if history is not None:
                             head = head.numpy().reshape(model.shape)
-                        rejected = dict(head=np.asarray(head, dtype=np.float64),
-                                        active=model.active, fixed=forcing["bc_mask"])
+                        rejected = dict(active=model.active, fixed=forcing["bc_mask"])
+                        if head is None:
+                            rejected["previous_head"] = previous
+                        else:
+                            rejected["head"] = np.asarray(head, dtype=np.float64)
                         if workspace is not None:
                             rejected["residual"] = workspace.residual.numpy().reshape(model.shape)
                             rejected["scaled_residual"] = workspace.rhs.numpy().reshape(model.shape)
                         np.savez(rejected_path, **rejected)
-                        failed = dict(model=model.name, shape=list(model.shape),
+                        failed = dict(model=model.name, shape=list(model.shape), backend=backend, backend_reason=reason,
                             device=device, precision_profile=precision,
                             benchmark_profile=profile, resolved_solver_controls=resolved,
                             initial_hydraulic_state=initial_diagnostics,
@@ -2398,6 +2443,9 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
                                           info.get("physical_acceptance")),
                                       balanced_nullspace_datum=_serialisable_controls(
                                           info.get("balanced_nullspace_datum", [])),
+                                      backend=backend, threads=info.get("threads"),
+                                      preconditioner=info.get("preconditioner"),
+                                      krylov_method=info.get("krylov_method"),
                                       npf_layout=info.get("npf_layout"),
                                       layout_reason=info.get("layout_reason"),
                                       multigrid_cycle=info.get("multigrid", {}).get("cycle_kind",
@@ -2465,6 +2513,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cuda:0",
         if stream_history is not None:
             stream_history.publish(steps=steps)
     report = dict(model=model.name, shape=list(model.shape), device=device,
+                  backend=backend, backend_reason=reason, threads=solver.threads if native else None,
                   sfr_topology=_sfr_output_topology(schedules=schedules),
                   active_cells=int(model.active.sum()), import_seconds=import_seconds,
                   model_construction_seconds=import_seconds + model_assignment_seconds,

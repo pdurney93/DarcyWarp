@@ -118,6 +118,9 @@ def test_face_flux_and_conductivity_updates(subtests, solver_device):
     for layout in ["dense", "packed"]:
         with subtests.test("linear_field_with_k_update", layout=layout):
             _check_linear_field_with_k_update(solver_device, layout)
+    if str(solver_device) == "cpu":
+        with subtests.test("native_vertical_lines_with_k_update"):
+            _check_linear_field_with_k_update(solver_device, "packed", backend="rust")
 
 
 def _check_heterogeneous_face_resistances(dx, dy):
@@ -168,7 +171,7 @@ def _check_heterogeneous_face_resistances(dx, dy):
             assert faces[2 * p][cell] == faces[2 * p + 1][other]
 
 
-def _check_linear_field_with_k_update(solver_device, layout):
+def _check_linear_field_with_k_update(solver_device, layout, backend="warp"):
     g = RectilinearGrid(delr=[20.0, 10.0, 3.0, 1.0, 2.0, 8.0, 12.0], delc=[2.0, 6.0, 5.0, 3.0])
     shape = (2, g.ny, g.nx)
     one = np.ones(shape)
@@ -187,14 +190,17 @@ def _check_linear_field_with_k_update(solver_device, layout):
         dy=g.delc,
         z_interfaces=np.broadcast_to(np.array([10.0, 7.0, 0.0])[:, None, None], (3, *shape[1:])),
     )
-    with inputs.build_solver(device=solver_device) as s:
+    with inputs.build_solver(device=solver_device, backend=backend) as s:
         for factor in (1.0, 2.0):
             if factor != 1.0:
                 s.update_K_fields(kx_field=one * factor, ky_field=one, kz_field=one)
             head, info = s.solve(npf_layout=layout, acceptance_mode="independent")
             assert info["converged"]
             np.testing.assert_allclose(head, h, atol=1.0e-7, rtol=0.0)
-            flow = s._tx_p[:, :, :-1] * (head[:, :, :-1] - head[:, :, 1:])
+            if backend == "rust":
+                flow = s.budget()["flux"][:, :, :-1, 0]
+            else:
+                flow = s._tx_p[:, :, :-1] * (head[:, :, :-1] - head[:, :, 1:])
             np.testing.assert_allclose(flow.sum((0, 1)), 0.1 * factor * 10.0 * g.delc.sum(), rtol=1.0e-6)
 
 

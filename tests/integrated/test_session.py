@@ -76,7 +76,7 @@ def check_rejected_trial_restores_every_store(where, monkeypatch):
     before = s._state()
     target, attribute = {
         "soil": (Land, "advance"),
-        "stream": (Aquifer, "solve"),
+        "stream": (type(s._native_flow), "solve") if s._native_flow else (Aquifer, "_solve_warp"),
         "budget": (Budget, "verify"),
     }[where]
     original = getattr(target, attribute)
@@ -98,14 +98,15 @@ def check_rejected_trial_restores_every_store(where, monkeypatch):
 
 def check_subdivision_and_partial_delivery_restart(tmp_path, monkeypatch):
     s = experiment()
-    original = Aquifer.solve
+    target, attribute = (type(s._native_flow), "solve") if s._native_flow else (Aquifer, "_solve_warp")
+    original = getattr(target, attribute)
 
     def reject_long(a, **kwargs):
         if kwargs["seconds"] > 10800:
             raise RejectedStep("test interval limit")
         return original(a, **kwargs)
 
-    monkeypatch.setattr(Aquifer, "solve", reject_long)
+    monkeypatch.setattr(target, attribute, reject_long)
     a = s.advance()
     assert a.seconds == 10800 and a.retries == 1
     path = tmp_path / "part.bin"

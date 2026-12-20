@@ -82,6 +82,55 @@ fn reject_floating_component_even_if_balanced() {
 }
 
 #[test]
+fn sealed_horizontal_barrier_survives_conductivity_updates() {
+    let status = vec![2, 1, 1, 2];
+    let (_, mut step) = system(status.clone(), 1);
+    let grid = Grid {
+        shape: [1, 1, 4],
+        dx: vec![1.; 4],
+        dy: vec![1.],
+        interfaces: [vec![1.; 4], vec![0.; 4]].concat(),
+        status,
+        barriers: vec![(1, 2, 0.)],
+    };
+    let mut model = Model::new(grid.clone(), vec![1.; 12], 1).unwrap();
+    step.fixed[0] = 1.;
+    for k in [1., 2.] {
+        model.update_k(vec![k; 12]).unwrap();
+        model.solve(step.clone(), Controls::default()).unwrap();
+        let state = model.state().unwrap();
+        assert!((state.head[1] - 1.).abs() < 1e-12 && state.head[2].abs() < 1e-12);
+        assert!(state.flux.iter().all(|q| q.abs() < 1e-12));
+    }
+    let mut floating = grid;
+    floating.status[3] = 1;
+    let mut model = Model::new(floating, vec![1.; 12], 1).unwrap();
+    assert!(model
+        .solve(step, Controls::default())
+        .unwrap_err()
+        .contains("ungrounded"));
+}
+
+#[test]
+fn recharge_predictor_preserves_transient_storage_at_the_dry_transition() {
+    let (mut m, mut s) = system(vec![1], 1);
+    s.dt = 1.;
+    s.convertible[0] = 1;
+    s.sy[0] = 0.2;
+    s.initial[0] = 1e-10;
+    s.previous[0] = s.initial[0];
+    s.source[0] = 0.001;
+    let r = m.solve(s.clone(), Controls::default()).unwrap();
+    assert_eq!((r.dry_source_cells, r.seeded_cells), (1, 1));
+    let state = m.state().unwrap();
+    assert!((state.storage[0] - s.source[0]).abs() < 1e-12);
+    assert!((state.head[0] - 0.005).abs() < 1e-6);
+    s.initial[0] = 2e-7;
+    let r = m.solve(s, Controls::default()).unwrap();
+    assert_eq!(r.seeded_cells, 0);
+}
+
+#[test]
 fn transient_rewetting_is_local_and_preserves_the_storage_datum() {
     let (mut m, mut s) = system(vec![1, 0, 1], 1);
     s.dt = 1.;

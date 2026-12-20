@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=64", "wheel"]
+requires = ["setuptools>=68", "setuptools-rust>=1.10,<2", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -19,6 +19,13 @@ test = ["shapely>=2", "pytest>=9", "flopy", "filelock>=3"]
 
 [tool.setuptools.dynamic]
 version = {attr = "DARCY_WARP_PACKAGE.__version__"}
+
+[[tool.setuptools-rust.ext-modules]]
+target = "darcywarp_rust"
+path = "rust/dw-python/Cargo.toml"
+binding = "PyO3"
+debug = false
+args = ["--locked"]
 
 [tool.setuptools.packages.find]
 include = ["DARCY_WARP_PACKAGE", "DARCY_WARP_PACKAGE.*"]

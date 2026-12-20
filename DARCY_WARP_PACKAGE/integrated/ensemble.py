@@ -140,16 +140,18 @@ def score(predictions, observations, weights, *, threshold=None):
 
 
 def replay(aquifer, wells, steps, *, recharge_multiplier=1.0, pumping_multiplier=1.0,
-           backend="warp", threads=None):
+           backend=None, threads=None):
     """Groundwater-only counterfactual with fixed land fluxes and well schedule."""
+    from ..factory import resolve_backend
+
+    backend, _ = resolve_backend(backend, "cpu", threads=threads)
     head, state = aquifer.initial_head, None
+    solve = aquifer._solve_warp
     if backend == "rust":
         from .rust_backend import Groundwater
-        aquifer = Groundwater(aquifer, threads)
-    elif backend != "warp":
-        raise ValueError("Unknown replay backend")
+        solve = Groundwater(aquifer, threads).solve
     for step in steps:
-        result = aquifer.solve(
+        result = solve(
             head=head,
             channel=state,
             seconds=step.seconds,

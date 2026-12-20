@@ -24,6 +24,7 @@ __all__ = [
     "ParticleTracker",
     "RandomWalkTransportSolver",
     "RectilinearGrid",
+    "RustDarcySolver3D",
     "RefinedHeat",
     "SFR2Lake",
     "SFR2Step",
@@ -40,6 +41,9 @@ __all__ = [
 
 
 def __getattr__(name: str):
+    if name == "RustDarcySolver3D":
+        from .solvers.rust_cpu import RustDarcySolver3D
+        return RustDarcySolver3D
     if name == "rust_cpu":
         from ._rust.dispatch import rust_cpu
         return rust_cpu

@@ -285,6 +285,10 @@ class NPFLinearization:
     """
 
     def __new__(cls, solver=None, **options):
+        if cls is NPFLinearization and getattr(solver, "backend", None) == "rust":
+            if options:
+                raise ValueError("Native adjoints use the accepted solver controls")
+            return solver.linearize()
         # An adjoint can outlive the public solve() call that selected Rust.
         if cls is NPFLinearization and getattr(solver, "kernel_backend", None) == "rust":
             cls = cpu_class(cls, solver.threads)

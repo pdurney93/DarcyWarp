@@ -52,7 +52,7 @@ class Team(ctypes.Structure):
         except ImportError as exc:
             raise RuntimeError(
                 "Multithreaded CPU execution needs the current Rayon extension. "
-                "Run python -m pip install ./rust/dw-python from the repository."
+                "Run python -m pip install . from the repository root."
             ) from exc
         self.pool = KernelPool(threads)
         actual, workers, broadcast = self.pool._abi_v1()

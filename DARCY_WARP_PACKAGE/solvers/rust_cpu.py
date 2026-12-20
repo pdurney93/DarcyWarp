@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Explicit FP64 CPU backend. Rust owns all numerical solver workspaces.
+"""Native FP64 CPU backend. Rust owns all numerical solver workspaces.
 
 The public layered array order is (layer, row, column). The independent
 acceptance path deliberately uses the existing NumPy / SciPy implementation.
@@ -17,7 +17,7 @@ from ..physics.drn_riv_3d import _entry_records
 from ..physics.evt_3d import validate_evt_entries
 from ..physics.hfb_3d import validate_hfb_entries
 from ..physics.sfr import ChannelState
-from ..physics.wel import validate_well_entries
+from ..physics.wel import signed_rate_budget, validate_well_entries
 from ..validation.npf662_matrix_free import NPF662MatrixFreeReference
 from ..validation.npf662_reference import NPF662LayeredCase
 from ..validation.npf662_transient_reference import NPF662TransientReference
@@ -262,16 +262,23 @@ class RustDarcySolver3D:
         if min(nx, ny, nz) < 1 or any(int(n) != n for n in (nx, ny, nz)):
             raise ValueError("Positive integral dimensions required")
         try:
-            from darcywarp_rust import Engine
+            from darcywarp_rust import PACKED_VERTICAL_LINES, Engine
+            if not PACKED_VERTICAL_LINES:
+                raise ImportError("Outdated DarcyWarp extension")
         except ImportError as exc:
             raise ImportError(
-                "Build the Rust backend with python -m pip install ./rust/dw-python"
+                "Install the current packed solver with python -m pip install . "
+                "from the DarcyWarp checkout. Remove any older standalone "
+                "darcywarp-rust installation first, or select backend='warp'."
             ) from exc
         self._engine_type = Engine
         self.shape = (nz, ny, nx)
+        self.nz, self.ny, self.nx = self.shape
         self.dx = _array(dx, (nx,))
         self.dy = _array(dx if dy is None else dy, (ny,))
-        self.dz = dz
+        self.dz = None if dz is None else float(dz)
+        if self.dz is not None and (not np.isfinite(self.dz) or self.dz <= 0):
+            raise ValueError("dz must be finite and positive")
         self.threads = threads
         self._native = None
         self._epoch = 0
@@ -291,6 +298,22 @@ class RustDarcySolver3D:
     def _invalidate(self):
         self._epoch += 1
         self._valid = False
+        self._accepted_info = None
+
+    def build_from_K_fields(
+        self, kx_field, ky_field, kz_field, active, bc_mask, bc_values,
+        rhs=None, initial_head=None, *, top_elevation=0.0, **fields,
+    ):
+        """Construct a flat grid with constant dz, using the same packed engine."""
+        if self.dz is None:
+            raise ValueError("Specify dz for a uniform grid or use build_from_layers")
+        interfaces = float(top_elevation) - np.arange(self.nz + 1) * self.dz
+        self.build_from_layers(
+            z_interfaces=np.broadcast_to(interfaces[:, None, None], (self.nz + 1, self.ny, self.nx)),
+            kx_field=kx_field, ky_field=ky_field, kz_field=kz_field, active=active,
+            bc_mask=bc_mask, bc_values=bc_values, rhs=rhs, initial_head=initial_head, **fields,
+        )
+        return self
 
     def build_from_layers(
         self,
@@ -388,6 +411,7 @@ class RustDarcySolver3D:
         self._wells, self._recharge = wells, recharge
         self._history = ()
         self._invalidate()
+        return self
 
     def update_K_fields(self, *, kx_field, ky_field, kz_field):
         k = [_array(x, self.shape) for x in (kx_field, ky_field, kz_field)]
@@ -405,7 +429,7 @@ class RustDarcySolver3D:
         self._case = case
         self._invalidate()
 
-    def update_initial_head(self, *, initial_head):
+    def update_initial_head(self, initial_head):
         self._change(initial=_array(initial_head, self.shape))
 
     def update_recharge(self, *, R_field):
@@ -420,16 +444,16 @@ class RustDarcySolver3D:
         )
         self._invalidate()
 
-    def update_rhs(self, *, rhs):
+    def update_rhs(self, rhs):
         self._change(source=_array(rhs, self.shape))
 
-    def update_boundary_values(self, *, bc_values):
+    def update_boundary_values(self, bc_values):
         self._change(values=_array(bc_values, self.shape))
 
-    def update_drn_entries(self, *, entries):
+    def update_drn_entries(self, entries):
         self._change(drn_entries=entries)
 
-    def update_riv_entries(self, *, entries):
+    def update_riv_entries(self, entries):
         self._change(riv_entries=entries)
 
     def update_evt_entries(self, *, entries):
@@ -473,6 +497,7 @@ class RustDarcySolver3D:
         np.put_along_axis(
             r, top[None], (recharge * (self.dy[:, None] * self.dx))[None], axis=0
         )
+        r[self._case.fixed] = 0.0
         source = rhs + r
         gross = np.abs(rhs) + np.abs(r)
         if wells is not None:
@@ -499,6 +524,7 @@ class RustDarcySolver3D:
         acceptance_mode="native",
         npf_layout="packed",
         npf_krylov_method=None,
+        linear_acceleration=None,
         max_cycles=None,
         max_outer=80,
         krylov_restart=None,
@@ -514,8 +540,16 @@ class RustDarcySolver3D:
         """
         if self._native is None:
             raise RuntimeError("Build the model first")
-        if npf_layout != "packed" or npf_krylov_method not in (None, "auto", "fgmres"):
+        if linear_acceleration is not None:
+            # Uniform K-field callers also use the Cartesian spelling.
+            method = str(linear_acceleration).strip().lower()
+            if npf_krylov_method not in (None, method):
+                raise ValueError("Conflicting linear solver settings")
+            npf_krylov_method = method
+        if npf_layout not in ("packed", "auto") or npf_krylov_method not in (None, "auto", "fgmres"):
             raise ValueError("Rust requires packed storage and auto or fgmres")
+        if acceptance_mode == "device":
+            acceptance_mode = "native"
         if acceptance_mode not in ("independent", "native"):
             raise ValueError("Unknown acceptance mode")
         if transient and (head_prev is None or dt is None or not dt > 0.0):
@@ -692,6 +726,9 @@ class RustDarcySolver3D:
                 acceptance_mode=acceptance_mode,
                 independent_audit_performed=independent,
                 npf_layout="packed",
+                layout_reason="native packed Rust",
+                precision="float64",
+                multigrid={"cycle_kind": "v", "precision": "float64"},
                 converged=True,
                 stop_reason="accepted",
                 numerical_setup_seconds=clock - start if not j else 0.0,
@@ -711,6 +748,7 @@ class RustDarcySolver3D:
                     )
                 },
             )
+        self._accepted_info = result
         if _schedule is not None:
             return head, {
                 "converged": True,
@@ -718,7 +756,54 @@ class RustDarcySolver3D:
                 "periods": periods,
                 "backend": "rust",
             }
-        return (head, result) if return_info else head
+        if return_info:
+            result["source_budgets"] = {
+                "wel": signed_rate_budget(rates=None if wells is None else wells.rates),
+                "volumetric": signed_rate_budget(rates=rhs if _factor == 1.0 else _factor * rhs),
+                "recharge": signed_rate_budget(rates=r),
+            }
+            return head, result
+        return head
+
+    def _check_accepted(self, head, info):
+        if not self._valid or info is not self._accepted_info:
+            raise RuntimeError("Expected metadata from the latest accepted solve")
+        if info.get("revision") != self._epoch or not info.get("converged"):
+            raise ValueError("Invalid accepted solve metadata")
+        if np.shape(head) != self.shape or not self._native.matches_head(
+            np.ascontiguousarray(head, dtype=float).ravel()
+        ):
+            raise ValueError("Head does not match the latest accepted solve")
+
+    def _rates(self, package, head, info, per_cell):
+        self._check_accepted(head, info)
+        name = str(package).lower()
+        if name not in self._groups:
+            raise ValueError("Expected DRN, RIV, REDUCING_WEL or EVT")
+        group = self._groups[name]
+        if group.start == group.stop:
+            raise RuntimeError(f"No active {package} entries")
+        kind = tuple(self._groups).index(name)
+        rates = self._native.stress_rates(kind, per_cell)
+        return rates.reshape(self.shape) if per_cell else rates
+
+    def accepted_boundary_entry_rates(self, *, package, head, info):
+        """Return outward discharges in stable cell order for the latest step."""
+        return self._rates(package, head, info, False)
+
+    def accepted_riv_discharge(self, *, head, info):
+        """Signed groundwater discharge to rivers, summed by cell."""
+        return self._rates("riv", head, info, True)
+
+    def accepted_drn_discharge(self, *, head, info):
+        """Groundwater discharge to drains, summed by cell."""
+        return self._rates("drn", head, info, True)
+
+    def accepted_wel_rates(self, *, head, info):
+        """Return the original signed well rates from the latest step."""
+        self._check_accepted(head, info)
+        wells = self._last[1]
+        return np.empty(0) if wells is None else wells.rates.copy()
 
     def _coupled_budget(self):
         """Water ledger for a recharge, pumping and stream trial."""

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """
-Factory for creating structured 2D or 3D Warp Darcy solvers.
+Factory for creating structured 2D or 3D Darcy solvers.
 
 This module provides a single switch point so callers do not need to know
 which concrete solver class to instantiate.
@@ -8,8 +8,27 @@ which concrete solver class to instantiate.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Sequence
 from typing import Any
+
+
+def resolve_backend(backend=None, device=None, *, threads=None, allow_dev=False):
+    """Resolve public groundwater requests without importing a numerical runtime."""
+    if backend is None:
+        device = "cpu" if device is None else str(device)
+        backend = os.environ.get("DARCYWARP_CPU_BACKEND", "rust") if device == "cpu" else "warp"
+        if backend not in ("rust", "warp"):
+            raise ValueError("DARCYWARP_CPU_BACKEND must be 'warp' or 'rust'")
+    if backend not in ("warp", "rust") and not (allow_dev and backend == "rust-dev"):
+        raise ValueError("Unknown solver backend")
+    if device is None:
+        device = "cuda:0" if backend == "warp" else "cpu"
+    if backend != "warp" and str(device) != "cpu":
+        raise ValueError("Rust requires device='cpu'")
+    if backend == "warp" and threads is not None:
+        raise ValueError("threads is only available for a Rust CPU backend")
+    return backend, str(device)
 
 
 def create_solver(
@@ -21,12 +40,12 @@ def create_solver(
     dx: float | Sequence[float],
     dy: float | Sequence[float] | None = None,
     device: str | None = None,
-    backend: str = "warp",
+    backend: str | None = None,
     threads: int | None = None,
     **kwargs: Any,
 ):
     """
-    Create a structured Warp Darcy solver.
+    Create a structured Darcy solver. The default is Rust on CPU.
 
     Parameters
     ----------
@@ -51,9 +70,10 @@ def create_solver(
         cells, so omit this argument or pass the same value as ``dx``. In 3D
         this defaults to scalar ``dx``. Layered NPF accepts ny row widths.
     device
-        Defaults to ``'cpu'`` for Rust and ``'cuda:0'`` for Warp.
+        Defaults to CPU. An explicit CUDA device selects Warp. Explicit
+        ``backend="warp"`` retains its original CUDA device default.
     backend
-        Use ``'rust'`` for the standalone layered FP64 solver or a 2D or
+        Defaults to ``'rust'`` for the standalone layered FP64 solver or a 2D or
         legacy CPU solve. Use ``'rust-dev'`` to retain the full dev API
         and execute its numerical kernels with Rust, including layered NPF.
     threads
@@ -61,25 +81,20 @@ def create_solver(
         DARCYWARP_CPU_THREADS take precedence, in that order. Otherwise
         Rust uses one worker regardless of grid size.
     **kwargs
-        Extra arguments forwarded to the solver constructor. For 3D, supply
-        ``nz`` and ``dz`` here.
+        Extra arguments forwarded to the solver constructor. For 3D supply
+        ``nz``. Supply ``dz`` for uniform grids and the development API.
 
     Returns
     -------
-    WarpDarcySolver or WarpDarcySolver3D
+    RustDarcySolver3D, WarpDarcySolver or WarpDarcySolver3D
         A solver instance exposing ``build_*`` and ``solve`` methods.
     """
-    if backend not in ("warp", "rust", "rust-dev"):
-        raise ValueError("Unknown solver backend")
-    if device is None:
-        device = "cuda:0" if backend == "warp" else "cpu"
-    if backend != "warp" and str(device) != "cpu":
-        raise ValueError("Rust requires device='cpu'")
-    if backend == "warp" and threads is not None:
-        raise ValueError("threads is only available for a Rust CPU backend")
+    backend, device = resolve_backend(backend, device, threads=threads, allow_dev=True)
     # Use the same spelling for native dispatch and 3D validation.
     if dim == 3:
         solver = str(solver).strip().lower()
+        if kwargs.get("nz") is None:
+            raise ValueError("nz is required for the 3D solver")
     if (backend == "rust" and dim == 3 and solver == "kcycle"
             and kwargs.get("formulation", "mf6_6_6_2_npf") == "mf6_6_6_2_npf"
             and kwargs.get("implementation", "fast") == "fast"):
@@ -91,9 +106,8 @@ def create_solver(
     if dim == 3:
         if solver not in {"kcycle", "chebyshev"}:
             raise ValueError("3D solver must be 'kcycle' or 'chebyshev'")
-        for argument in ("nz", "dz"):
-            if kwargs.get(argument) is None:
-                raise ValueError(f"{argument} is required for the 3D solver")
+        if kwargs.get("dz") is None:
+            raise ValueError("dz is required for the 3D solver")
 
         from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
 

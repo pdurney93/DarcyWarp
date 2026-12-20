@@ -446,6 +446,7 @@ pub(crate) fn parent_cell(i: usize, nx: usize, ny: usize, cx: usize, cy: usize) 
 }
 
 pub(crate) struct Hierarchy {
+    pub construction_seconds: f64,
     levels: Vec<Level>,
     // Fully saturated free-free edges only depend on the grid and K.
     // Keep fixed and pass-through contributions in face order for rounding.
@@ -461,6 +462,7 @@ impl Hierarchy {
         self.levels[0].lines.is_some()
     }
     fn build(mut ids: Vec<usize>, [mut nz, mut ny, mut nx]: [usize; 3], lines: bool) -> Self {
+        let start = std::time::Instant::now();
         debug_assert!(!lines || nz > 1);
         let mut levels = vec![];
         loop {
@@ -506,6 +508,7 @@ impl Hierarchy {
             (nx, ny, nz) = (cx, cy, cz);
         }
         Self {
+            construction_seconds: start.elapsed().as_secs_f64(),
             levels,
             boundary: vec![],
             cached: false,

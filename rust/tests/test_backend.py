@@ -271,7 +271,7 @@ def test_transient_schedule_and_pass_through():
     ],
 )
 def test_coupled(settings, tmp_path):
-    w = experiment(**settings)
+    w = experiment(backend="warp", **settings)
     r = experiment(backend="rust", **settings)
     ours = list(r.run())
     for a, b in zip(w.run(), ours, strict=True):
@@ -740,6 +740,7 @@ def test_distributed_controls_and_prior():
 
 
 def test_low_courant_storage_derivative():
+    from DARCY_WARP_PACKAGE.mf6_rust import _stream_report
     from DARCY_WARP_PACKAGE.physics.sfr import ChannelState
 
     reach = Reach(10.0, 3.0, 8.0, 0.5, 0.001, 0.001, 0.03, (0, 0, 2))
@@ -762,6 +763,9 @@ def test_low_courant_storage_derivative():
         s.restore_sfr_state(states=(st,))
         h, info = s.solve(transient=True, dt=0.1, head_prev=8.5, ss=0.001)
         assert 0.0 < info["streams"][0, 5] < 1.0
+        _stream_report(s, h, info, (st,), transient=True)
+        metrics = info["physical_acceptance"]["sfr_physical_acceptance"]
+        assert metrics["continuity_max"] < 1e-8
         return s, h, info["streams"][:, :4]
 
     s, _, _ = run(0.0)
@@ -824,7 +828,7 @@ def test_threaded_ensemble_order_and_paired_predictions():
     rust = list(compare(**args, backend="rust", workers=2))
     serial = list(compare(**args, backend="rust"))
     assert rust == serial
-    for r, w in zip(rust, compare(**args), strict=True):
+    for r, w in zip(rust, compare(**args, backend="warp"), strict=True):
         assert r["model"] == w["model"]
         for k, v in r.items():
             if k != "model":

@@ -24,9 +24,10 @@ class Session:
     """Own one realisation. All integrations begin at midnight and use fixed model days."""
 
     def __init__(self, *, land, aquifer, irrigation, weather, controls=Controls(), seed=0,
-                 backend="warp", threads=None):
-        if backend not in ("warp", "rust"):
-            raise ValueError("Unknown integrated backend")
+                 backend=None, threads=None):
+        from ..factory import resolve_backend
+
+        backend, _ = resolve_backend(backend, "cpu", threads=threads)
         self.backend = backend
         self._terrain = self._native_flow = None
         if backend == "rust":
@@ -210,7 +211,8 @@ class Session:
             else:
                 lateral[o.reach] += volume
         paired("outlet destinations", soil.outlets.sum(), lateral.sum() + export)
-        gw = (self._native_flow or self.aquifer).solve(
+        solve = self._native_flow.solve if self._native_flow else self.aquifer._solve_warp
+        gw = solve(
             head=self.head,
             channel=self.channel,
             seconds=seconds,

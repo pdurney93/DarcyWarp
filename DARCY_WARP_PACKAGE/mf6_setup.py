@@ -321,6 +321,21 @@ class PreparedSetup:
             raise
         return database
 
+    def native_streams(self):
+        """Check only stream fields that affect solver selection, without loading the grids."""
+        with closing(self._connect()) as database:
+            values = _SetupValues(database=database)
+            for (payload,) in database.execute("SELECT inputs FROM forcing"):
+                for channel, (_, _, settings) in zip(json.loads(payload)["channels"], self.schedules, strict=True):
+                    if "evaporation" in channel and np.any(values.read(digest=channel["evaporation"])):
+                        return False
+                    if "reach_status" in channel:
+                        status = np.asarray(values.read(digest=channel["reach_status"]))
+                        if not (np.all(status == 1) or
+                                (np.all(status == -1) and settings["storage_weight"] is None)):
+                            return False
+        return True
+
     @contextmanager
     def for_run(self, *, routing_backend):
         """Read steps with bounded memory and preserve shared forcing identity.

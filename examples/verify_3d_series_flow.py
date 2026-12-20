@@ -6,7 +6,7 @@ Run: DARCY_FLOAT=float64 PYTHONPATH=. python examples/verify_3d_series_flow.py
 from pathlib import Path
 import json
 import numpy as np
-from DARCY_WARP_PACKAGE import WarpDarcySolver3D
+from DARCY_WARP_PACKAGE import create_solver
 
 
 def verify_series_flow(*, interfaces, conductivities, horizontal_shape, spacing,
@@ -21,7 +21,7 @@ def verify_series_flow(*, interfaces, conductivities, horizontal_shape, spacing,
     expected = np.broadcast_to(exact[:, None, None], shape)
     fixed = np.zeros(shape, dtype=bool)
     fixed[0] = fixed[-1] = True
-    with WarpDarcySolver3D(nx=shape[2], ny=shape[1], nz=shape[0], dx=spacing[0], dy=spacing[1],
+    with create_solver(dim=3, dz=1., nx=shape[2], ny=shape[1], nz=shape[0], dx=spacing[0], dy=spacing[1],
             device=device, implementation='fast', formulation='mf6_6_6_2_npf') as model:
         model.build_from_layers(z_interfaces=z, kx_field=k, ky_field=k, kz_field=k,
             active=np.ones(shape, dtype=bool), bc_mask=fixed, bc_values=expected,
@@ -37,7 +37,7 @@ def verify_series_flow(*, interfaces, conductivities, horizontal_shape, spacing,
                         expected_flux=flux, z_interfaces=z, conductivity=k)
     result = dict(head_error_max_m=head_error, face_flux_error_max_m3_day=flux_error,
                   expected_face_flux_m3_day=float(flux), info=info)
-    (output/'results.json').write_text(json.dumps(result, indent=2)+'\n')
+    (output/'results.json').write_text(json.dumps(result, indent=2, default=lambda x: x.tolist())+'\n')
     return result
 
 

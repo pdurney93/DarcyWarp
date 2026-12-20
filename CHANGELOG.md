@@ -7,6 +7,18 @@ release milestones selected from the recorded main history, not releases
 published on those original dates. Historical snapshots retain their original
 source, documentation, licences and validation evidence.
 
+## Unreleased
+
+- The Python package builds and includes the Rust extension. Groundwater
+  factories, integrated sessions and compatible MF6 imports default to Rust
+  on CPU. Multilayer native solves use a packed vertical-line V-cycle for
+  both confined and convertible cells. CUDA and explicit Warp remain available.
+- The native solver honours sealed horizontal barriers across K updates and
+  uses a bounded initial guess for recharging cells near the dry transition.
+  Transient storage continues to use the original previous head.
+- Surface recharge skips columns with a prescribed head at the top active
+  cell in native flow, source budgets and the recharge adjoint.
+
 ## v0.4.0
 
 ### Added and improved

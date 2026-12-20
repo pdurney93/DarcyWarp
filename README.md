@@ -9,7 +9,7 @@ Software version: **0.4.0** · [Releases](https://github.com/Lincoln-Environment
 
 [Quick start](#quick-start) · [Capabilities](#what-darcywarp-does) · [Documentation](#documentation) · [Validation](#validation-and-performance) · [Contributing](CONTRIBUTING.md) · [Citation](#citation)
 
-DarcyWarp solves saturated groundwater flow using [NVIDIA Warp](https://github.com/NVIDIA/warp).
+DarcyWarp solves saturated groundwater flow using Rust on CPU and [NVIDIA Warp](https://github.com/NVIDIA/warp) on GPU.
 It supports confined and unconfined aquifers, steady and transient simulations,
 and repeated solves with changing recharge or aquifer properties. The repository
 includes the solver, small reproducible examples, MODFLOW 6 comparisons and
@@ -31,12 +31,22 @@ cargo build --manifest-path rust/Cargo.toml --locked --release
 rust/target/release/dw tests/fixtures/unconfined_2d/truth_1000x1000.npz.lzma --check
 ```
 
-For layered CPU groundwater flow, install the extension with
-`python -m pip install ./rust/dw-python` and use
-`create_solver(dim=3, backend="rust", ...)`. Rust selects CPU and one worker
-at every grid size. Native physical checks cover steady and transient solves.
-Use `threads=4` to request a larger pool or `acceptance_mode="independent"`
-on a solve for an additional groundwater check.
+On `dev`, **Rust is the default groundwater solver**. Install from the
+repository root with `python -m pip install .` using a current Rust toolchain.
+The Python package includes the native engine. For a previous standalone
+installation, uninstall `darcywarp-rust` first and restart Python after upgrading.
+
+* `create_solver(dim=3, ...)` and `Model3DInputs.build_solver()` build a packed
+  FP64 V-cycle from layered or uniform K fields. Multilayer grids use vertical
+  lines for both confined and convertible flow. Single layers use point smoothing.
+* `run_mf6_model(workspace, output)` uses the same engine for supported FP64 CPU
+  runs from original workspaces and prepared `.dw` files. Check `report["backend"]`
+  and `report["backend_reason"]`. Pass `backend="rust"` to require native execution.
+* Integrated sessions and groundwater replay use Rust. The 2D factory and
+  explicit legacy 3D formulations use the development API with Rust kernels.
+* Set `threads=4` to override the one-worker default. Select `device="cuda:0"`
+  for GPU execution or `backend="warp", device="cpu"` for Warp on CPU.
+
 The [Hāwea runner](benchmark_results/rust_cpu/hawea/README.md) starts from
 the model's own heads. Its [numerical profile](docs/rust_cpu.md#layered-solver-defaults)
 uses the settings validated in the [Hāwea audit](benchmark_results/rust_cpu/hawea/audit/README.md).
@@ -57,7 +67,7 @@ original order. This workflow uses Warp arrays and the CPU graph runtime. See th
 The standalone [Rust library](rust/dw-core) provides the dedicated FP64
 layered solver, calibration and integrated hydrology with optional Rayon
 parallelism. The [five-cell example](rust/dw-core/examples/five_cells.rs)
-runs directly with Cargo. Default Warp and CUDA execution is unchanged.
+runs directly with Cargo.
 
 The experimental [integrated hydrology driver](docs/integrated_hydrology.md)
 routes surface runoff and run-on, computes irrigation from soil moisture,
@@ -65,11 +75,10 @@ and passes delayed recharge, withdrawals and reach inflows to the 3D solver.
 Run `python -m examples.integrated_hydrology` for a self-contained CPU example
 or `python -m examples.integrated_uncertainty` for a paired ensemble.
 
-The current package release adds explicit 2D/3D WEL and native 3D DRN/RIV to
+The v0.4.0 release added explicit 2D/3D WEL and native 3D DRN/RIV to
 the fast `mf6_6_6_2_npf` formulation, together with sparse multi-entry
 boundaries, accepted exchange/source budgets and independent transient source
-schedules. It also makes K-cycle-preconditioned FGMRES the nonlinear 3D NPF
-default and consolidates numerical qualification into 100 maintained cases.
+schedules. The release consolidated numerical qualification into 100 maintained cases.
 See the [concise release summary](source/package_audit.rst) for the inherited
 bug fixes, evidence scope and remaining limitations.
 
@@ -175,7 +184,7 @@ it shows a numerical solution and its analytical reference, not field observatio
 | 3D legacy Cartesian | Uniform layers, `(nz, ny, nx)` | Confined or unconfined, steady or transient; native GHB | Classic and fast K-cycle; opt-in confined FGMRES |
 | 3D MF6 6.6.2 NPF/STO | Uniform Cartesian or layered DIS, `(nz, ny, nx)`, including vertical pass-through | Confined or convertible, steady or backward-Euler transient Ss/Sy, GHB, DRN, RIV, HFB, WEL, EVT/EVTA and coupled MF6 SFR | Packed V-cycle on eligible steady and transient CPU grids, dense K-cycle FGMRES, direct confined fast path, explicit diagonal reference and device-resident transient history |
 
-All formulations run on CPU or NVIDIA CUDA using Warp and support active-cell
+The groundwater formulations support CPU or NVIDIA CUDA and active-cell
 and fixed-head masks. In 2D and 3D, pass surface recharge as `R_field`
 in length per unit time, positive into the aquifer. For example, in a
 metre/day model, 1 mm/day is `0.001` on any grid. In 3D you can also
@@ -183,10 +192,9 @@ supply explicit sparse `wel_entries` or raw volumetric per-cell `rhs`; these
 sources are independently owned. WEL rates are signed volumes per unit time,
 negative for abstraction and positive for injection. The native 3D NPF
 formulation and MF6 importer also support head-dependent `AUTO_FLOW_REDUCE`
-withdrawals in convertible cells. The MF6 importer defaults
-to mixed-fast execution: FP32 K-cycle preconditioning with FP64 heads,
-residuals, outer FGMRES and physical acceptance. Native NPF history calls
-can select mixed precision explicitly.
+withdrawals in convertible cells. The MF6 importer defaults to FP64 on CPU.
+CUDA uses mixed-fast execution with FP32 K-cycle preconditioning, FP64 heads,
+residuals, outer FGMRES and physical acceptance.
 
 The NPF Newton solver checks groundwater and stream conservation on the
 execution device. The independent CPU reference is available with
@@ -254,13 +262,12 @@ remains a separate step.
 
 ### 1. Create the environment
 
-From a terminal with Conda available:
+From the root of a `dev` checkout with Conda available, run
 
 ```bash
-git clone --depth 1 https://github.com/Lincoln-Environmental/DarcyWarp.git
-cd DarcyWarp
 conda env create -f environment.yml
 conda activate darcywarp
+python -m pip install .
 ```
 
 The environment installs the numerical and plotting dependencies, Sphinx,
@@ -287,11 +294,11 @@ if __name__ == "__main__":
     mf6_workspace = Path("models/mf6")
     setup_file = Path("models/aquifer.dw")
     output_directory = Path("outputs/aquifer")
-    device = "cuda:0"
 
     if not setup_file.exists():
         prepare_mf6_setup(model_directory=mf6_workspace, setup_file=setup_file)
-    report = run_mf6_model(model_directory=setup_file, output_directory=output_directory, device=device)
+    report = run_mf6_model(model_directory=setup_file, output_directory=output_directory)
+    print(report["backend"], report["steps"][0]["preconditioner"])
 ```
 
 Recompile with `overwrite=True` when the MF6 inputs change. Checkpoints are
@@ -323,7 +330,7 @@ Results are saved in `outputs/steady_recharge/`:
 | `steady_recharge.png` | Groundwater head map and comparison profile. |
 | `steady_recharge.svg` | The same figure in a scalable vector format. |
 
-The first run compiles Warp kernels, so its elapsed time includes setup. Edit the
+The first 2D run includes kernel compilation. Edit the
 explicit parameters in [examples/steady_recharge.py](examples/steady_recharge.py)
 to change the model or select `device="cuda:0"` on a compatible NVIDIA GPU.
 The [quickstart guide](source/quickstart.rst) explains the geometry, equation,

@@ -59,7 +59,7 @@ def prediction(steps, ground, without_pumping, multiplier=1.0):
     ]
 
 
-def compare(*, count, seed, backend="warp", workers=1, threads=None):
+def compare(*, count, seed, backend=None, workers=1, threads=None):
     """Apply a common observation operator on identical stress boundaries."""
     execution = dict(backend=backend, threads=threads)
     reference = experiment(**execution)

@@ -213,6 +213,10 @@ impl Engine {
             stresses: StressTable::default(),
         })
     }
+    #[getter]
+    fn hierarchy_setup_seconds(&self) -> f64 {
+        self.model.hierarchy_setup_seconds()
+    }
     fn receivers<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<bool>> {
         self.model.recharge_receivers().into_pyarray(py)
     }
@@ -492,6 +496,32 @@ impl Engine {
         }
         Ok(dict)
     }
+    fn matches_head(&self, head: Array<'_>) -> PyResult<bool> {
+        Ok(head.as_slice()? == self.model.state().map_err(runtime)?.head.as_slice())
+    }
+    fn stress_rates<'py>(
+        &self,
+        py: Python<'py>,
+        kind: usize,
+        per_cell: bool,
+    ) -> PyResult<Output<'py>> {
+        let state = self.model.state().map_err(runtime)?;
+        let table = &self.stresses;
+        if kind >= table.ends.len() || table.rows.len() != state.stress.len() {
+            return Err(value("invalid stress table or package".into()));
+        }
+        let start = if kind == 0 { 0 } else { table.ends[kind - 1] };
+        let stop = table.ends[kind];
+        let rates = &state.stress[start..stop];
+        if !per_cell {
+            return Ok(rates.to_vec().into_pyarray(py));
+        }
+        let mut sum = vec![0.; self.model.size()];
+        for (row, q) in table.rows[start..stop].iter().zip(rates) {
+            sum[row.cell] += q;
+        }
+        Ok(sum.into_pyarray(py))
+    }
     fn budget<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let a = self.model.state().map_err(runtime)?;
         let dict = PyDict::new(py);
@@ -589,6 +619,7 @@ impl Engine {
 fn darcywarp_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     prepare::register(m)?;
     m.add("DEFAULT_WORKERS", DEFAULT_WORKERS)?;
+    m.add("PACKED_VERTICAL_LINES", true)?;
     m.add_class::<Engine>()?;
     m.add_class::<kernels::KernelPool>()?;
     m.add_class::<cycle::KCycle2D>()?;

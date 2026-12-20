@@ -3,26 +3,27 @@
 The native 3D NPF solver can store Newton corrections, the Krylov basis
 and multigrid levels on free cells. The physical model, accepted heads,
 fluxes, stresses and parameters still use the original DIS indices.
-Fast FP64 CPU NPF solves select the packed V-cycle by default. The
-`kcycle` constructor name selects the multigrid family. Inspect
-`info["multigrid"]["cycle_kind"]` and `info["npf_layout"]` for the actual
-cycle and layout.
+The Python factory and compatible MF6 runs use the [native Rust engine](docs/rust_cpu.md#layered-solver-defaults)
+on CPU. It always uses packed multigrid. A V-cycle smooths along vertical
+lines for multiple layers and uses point smoothing for a single layer.
+Confined symmetric systems use PCG. Convertible and other nonsymmetric
+systems use FGMRES. Both use the same V-cycle.
 
 ```python
-head, info = model.solve(
-    npf_layout="packed",
-    acceptance_mode="independent",
-)
-print(info["npf_layout"], info["krylov_method"], info["layout_reason"])
+head, info = model.solve(acceptance_mode="independent")
+print(info["backend"], info["krylov_method"], info["preconditioner"])
 ```
 
-Use the same keyword with `solve_transient_npf`. For a compatible MF6
-import or Model Optimizers evaluation use `precision="float64"` and
-`solver_options={"npf_layout": "packed"}`. Retain the original physical
-and nonlinear controls for the comparison. Inspect the per-period records
-for the actual backend and for `multigrid["hierarchy_reused"]`.
+`solve_transient_npf` reports the same choices per period. For imported
+models inspect `report["backend"]` and `report["steps"]`. See
+[MF6 selection](docs/rust_cpu.md#automatic-mf6-selection) for overrides.
 
-## Selection
+## Development and Warp solver selection
+
+The following layout controls apply to `backend="rust-dev"` and
+`backend="warp"`. The `kcycle` constructor name selects the multigrid family.
+Inspect `info["multigrid"]["cycle_kind"]` and `info["npf_layout"]` for
+the actual cycle and layout.
 
 * `dense` keeps the established solver, including its existing compact
   CUDA basis optimisation on sparse grids.
