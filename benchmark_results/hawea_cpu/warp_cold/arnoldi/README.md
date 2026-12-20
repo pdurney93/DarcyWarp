@@ -84,6 +84,8 @@ The [separate independent run](results/checked/steps.csv.gz) took 447.36 seconds
 | Signed exchange RMS error over 108,521 values (m³/day) | 0.006813834 | 0.006813511 |
 | Maximum reach error (m³/day) | 0.161654079 | 0.161654093 |
 
+**Extended MF6 check.** Saving additional heads in a separate complete MODFLOW run reproduced the original observations and both budget file digests exactly. Across [all 518 archived vectors](extra/README.md) the updated solver had 0.375901 mm RMS, an 8.078636 mm maximum and no wet/dry disagreements. The earlier solver also had an 8.079 mm peak at period 157, step 6. That period end was absent from the original 259 observations.
+
 The production versions follow slightly different trajectories. Both had identical wet/dry classifications across every step. Five steps passed acceptance one Newton iteration earlier in the updated version. Only period 240, step 4 (zero-based) had head changes above 1 mm. Thirty cells exceeded that difference, including twenty wet cells. The maximum difference between Warp versions there was 5.1394 mm. It declined to 0.1713 mm on the next step and 0.1507 mm at period end. The maximum **against MF6 at this particular step** rose from 0.932 to 5.070 mm even though the overall peak stayed at period 3. This local difference matters when assessing a particular well or cell.
 
 An additional test tried one more Newton correction when the two normalized residuals jointly approached their limits. It reduced the local discrepancy but introduced a wet/dry disagreement. The shipped solver keeps the original acceptance and refinement rules. The [follow-up measurements and rejected change](validation/refinement/README.md) are available for inspection.
@@ -98,6 +100,7 @@ The [offline check](check.py) needs NumPy and this repository's existing [refere
 suite=benchmark_results/hawea_cpu/warp_cold/arnoldi
 OPENBLAS_NUM_THREADS=1 python "$suite/check.py"
 python "$suite/control.py"
+python "$suite/extra_heads.py"
 PYTHONPATH="$suite" python - <<'PY'
 from trajectory import load_step
 active, head, reach_exchange = load_step(258, 6)

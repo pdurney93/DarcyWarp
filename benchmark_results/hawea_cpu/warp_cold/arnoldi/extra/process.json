@@ -1,0 +1,28 @@
+{
+  "exit_code": 0,
+  "vcpu": 3,
+  "ticks_per_s": 100,
+  "max_threads_verified": 1,
+  "model": "AMD EPYC 9V74 80-Core Processor",
+  "input_hashes": {
+    "mfsim.nam": "165d10d8ad7d99f40ff8ea14cd5eb94a774d01ae2d02e984ecffa843181cd164",
+    "hawea.dis": "38132a4995fb478e4afce7a1028a81b6a7609b2c86b439e5f8edc99262121f8e",
+    "hawea.ghb": "75062868a0678f9d40cb8937a774476ea834ba8a1205d1eff76a210c68320995",
+    "hawea.ic": "159f239647258ef8b7cb41f530a7eab12f63c8be365138b2d7f68db4418dde26",
+    "hawea.ims": "2d054a7ec2245bd2e952049bf5fdc21314573953907d4cfeeb186f38bd13945f",
+    "hawea.nam": "3721e07fc9426922e22f4b717addcb634336eb1f623c998037fdc4aa354983c4",
+    "hawea.npf": "b5722074ebfee10231a1290c79702babdcac1a20ec60b766cb236f44ca7417e7",
+    "hawea.oc": "2adf547cc99ba38f413c98e6a830d3b27c8c4aff0fc00365e7a7005a906ae1ca",
+    "hawea.rch": "d59fac54eae9b5dbe9208297f66451db7b4e121110062c36f1176303268c6073",
+    "hawea.sfr": "23f9b2431cd503af9ebe233ebd9de61f60bdcae973ef83341ae891890c33b1fc",
+    "hawea.sto": "7f0c61fff7c80b1b0f2ce9be00b5b6e09ed91add0da55c9e53d5fec4473866b9",
+    "hawea.tdis": "d559fc7c350bd07903cb5e3802b2a9c58889dbd59d1bf884b90b777d95f24ec4",
+    "hawea.wel": "b34163867fbbebe9a88eff0f3d3811c9790b5ebb91fc47e6b4c3898180d72a7e"
+  },
+  "mf6_sha256": "9acdb07cae589555355b5d25b5ec1a7af7a0127ff95339ee14971ec7df6641ab",
+  "budgets": {
+    "hawea.bud.csv": "94ed62b0bc5ef09e2429db2047d39415f29e1909e5e8aa4df6e12ba6f6317a46",
+    "hawea.sfr.bud": "467f199c74f43c845460efc75eadc26cc5759de91c0d1d8215a78dd574bb35a3"
+  },
+  "output_sha256": "8f4b0eea9add25e4991272fbafc061c24ef7e236a0306c76001c5546637fb065"
+}
