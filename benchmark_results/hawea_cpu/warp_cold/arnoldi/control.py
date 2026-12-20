@@ -53,6 +53,11 @@ def check_control(root, primary):
         )
     rust = root / "rust"
     binary = read(rust / "run.json")["binary_sha256"]
+    if (root / "build.txt").is_file():
+        require(
+            (root / "build.txt").read_text().splitlines()[-1].split()[0] == binary,
+            "Rust build hash",
+        )
     data["rust"] = pinned.check(rust, binary)
     for file in [
         root / "post.json",
@@ -61,6 +66,7 @@ def check_control(root, primary):
         root / "before/process.json",
     ]:
         require(all(read(file)[k] == host[k] for k in ("model", "vcpu")), file)
+    data["steps"] = paired_periods(root, by_step=True)
     data["periods"] = paired_periods(root)
     return data
 
@@ -76,4 +82,10 @@ if __name__ == "__main__":
     if args.work:
         capture(args.work, args.wheel, args.inputs)
     else:
-        print(check_control(args.control, args.primary))
+        result = check_control(args.control, args.primary)
+        if (args.control / "summary.json").is_file():
+            require(
+                read(args.control / "summary.json") == result,
+                "Control summary mismatch",
+            )
+        print(result)

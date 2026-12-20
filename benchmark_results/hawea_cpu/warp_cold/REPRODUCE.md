@@ -1,6 +1,8 @@
 # Repeating the cold-start Warp tests
 
-[Verify the CPU comparisons on two servers](column_sweeps/README.md#reproduce)
+[Verify the current FGMRES test or read a saved step](arnoldi/README.md#reuse-the-saved-runs).
+
+[Verify the preceding CPU comparisons on two servers](column_sweeps/README.md#reproduce)
 or [repeat the earlier packed solver measurement](packed_cpu/README.md#reproduce).
 The instructions below cover the four original archived runs.
 

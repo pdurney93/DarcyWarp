@@ -1,0 +1,10 @@
+{
+  "exit_code": 0,
+  "vcpu": 3,
+  "ticks_per_s": 100,
+  "max_threads_verified": 1,
+  "model": "Intel(R) Xeon(R) 6975P-C",
+  "python": "3.12.16",
+  "source_sha256": "8ba807f50c2a690acd9d5720bbfa6c39330a98a1fc835aa4f83e2f515aab5819",
+  "driver_sha256": "c47d450a53e927da75382bad7c9e76fdc79326c7de20986c8b481fc126606706"
+}

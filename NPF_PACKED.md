@@ -168,6 +168,8 @@ vectors retain their original kernels. CUDA retains tile reductions.
   is nonfinite. The decision stays on the device. The graph reports
   `reorthogonalizations_skipped` with the true residual. Every block still
   evaluates the true residual before accepting a linear solve.
+  See [the paired Hāwea runs](benchmark_results/hawea_cpu/warp_cold/arnoldi/README.md)
+  for per-step work, graph timing and independent replay.
   JVP and VJP share the forward hierarchy. The transpose solves
   `D^-1 A^T u = D^-1 g`. Gather and scatter preserve full-grid parameters
   and observations, including repeated observation indices. Routed

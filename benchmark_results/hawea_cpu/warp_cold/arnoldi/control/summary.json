@@ -1,0 +1,108 @@
+{
+  "after": {
+    "steps": 1807,
+    "wall_s": 249.2522062370001,
+    "process_cpu_s": 249.230795013,
+    "steady_fgmres": 300,
+    "transient_fgmres": 76952,
+    "graph_cpu_s": 108.585294622,
+    "graph_us_per_column": 1411.0782646584885,
+    "scheduler_wait_to_final_step_s": 0.012146402,
+    "newton": 5035,
+    "fgmres": 77252,
+    "mg_applications": 77252,
+    "restarts": 3,
+    "linear_solves": 5035,
+    "linear_misses": 0,
+    "sparse_solves": 0,
+    "graph_solves": 5021,
+    "skipped_second_passes": 47060,
+    "peak_relative_imbalance": 1.998985690557666e-06,
+    "peak_head_residual_m": 9.949293807815658e-07,
+    "peak_linear_target_fraction": 0.9999299136929776,
+    "process_wall_s": 250.27810627300005,
+    "guest_vcpu_busy_pct": 99.9847744281082,
+    "steal_s": 0.0,
+    "steal_pct": 0.0,
+    "median_interval_steal_pct": 0.0,
+    "max_interval_steal_pct": 0.0,
+    "exact_trajectory_match": true
+  },
+  "before": {
+    "steps": 1807,
+    "wall_s": 288.86187141100004,
+    "process_cpu_s": 288.84295538,
+    "steady_fgmres": 300,
+    "transient_fgmres": 94440,
+    "graph_cpu_s": 151.038632538,
+    "graph_us_per_column": 1599.3078413595933,
+    "scheduler_wait_to_final_step_s": 0.012209393,
+    "newton": 5040,
+    "fgmres": 94740,
+    "mg_applications": 94740,
+    "restarts": 7,
+    "linear_solves": 5040,
+    "linear_misses": 0,
+    "sparse_solves": 0,
+    "graph_solves": 5026,
+    "skipped_second_passes": 0,
+    "peak_relative_imbalance": 1.9994238351734084e-06,
+    "peak_head_residual_m": 9.949333492903743e-07,
+    "peak_linear_target_fraction": 0.9997547948638158,
+    "process_wall_s": 289.845529446,
+    "guest_vcpu_busy_pct": 99.99119205114228,
+    "steal_s": 0.0,
+    "steal_pct": 0.0,
+    "median_interval_steal_pct": 0.0,
+    "max_interval_steal_pct": 0.0,
+    "exact_trajectory_match": true
+  },
+  "rust": {
+    "cpu": 3,
+    "driver_s": 128.5141424640001,
+    "process_wall_s": 129.87145343300017,
+    "vcpu_steal_s": 0.0,
+    "vcpu_steal_fraction": 0.0,
+    "process_wall_less_steal_s": 129.87145343300017
+  },
+  "steps": {
+    "fgmres": {
+      "improved": 1806,
+      "unchanged": 0,
+      "worse": 0,
+      "median_reduction_pct": 18.518518518518523
+    },
+    "graph_cpu_s": {
+      "improved": 1806,
+      "unchanged": 0,
+      "worse": 0,
+      "median_reduction_pct": 28.28763224899732
+    },
+    "seconds": {
+      "improved": 1801,
+      "unchanged": 0,
+      "worse": 5,
+      "median_reduction_pct": 13.977062815184226
+    }
+  },
+  "periods": {
+    "fgmres": {
+      "improved": 258,
+      "unchanged": 0,
+      "worse": 0,
+      "median_reduction_pct": 18.561738137613748
+    },
+    "graph_cpu_s": {
+      "improved": 258,
+      "unchanged": 0,
+      "worse": 0,
+      "median_reduction_pct": 28.219351644195555
+    },
+    "seconds": {
+      "improved": 258,
+      "unchanged": 0,
+      "worse": 0,
+      "median_reduction_pct": 13.866396075199972
+    }
+  }
+}

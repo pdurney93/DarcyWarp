@@ -1,6 +1,10 @@
 # Hāwea from the original heads on Warp CPU
 
-The [current Warp and Rust comparison](column_sweeps/README.md) measures
+The [latest FGMRES comparison](arnoldi/README.md) checks the complete
+step history, archived heads, MODFLOW differences and vCPU contention.
+The new solver uses 77,252 Krylov iterations, down from 94,740.
+
+The [previous Warp and Rust comparison](column_sweeps/README.md) measures
 short vertical sweeps and the effect of CPU contention. Its saved checks
 can be repeated without a new simulation.
 

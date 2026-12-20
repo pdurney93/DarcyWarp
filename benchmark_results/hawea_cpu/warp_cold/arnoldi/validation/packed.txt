@@ -1,0 +1,13 @@
+...............uuuuuuu.uu.uuuu.ssuuu...............s......uuuuuuu.suuuuu [ 67%]
+uuu.uuuuu.uuuuuuuuuuuuuuuuu.uuuu.uuu.uuuuu.uuuuu.uuuuu.uuuuu.uuuuu...... [ 88%]
+........                                                                 [100%]
+=============================== warnings summary ===============================
+../../..<runtime>/lib/python3.12/site-packages/anyio/pytest_plugin.py:14
+  <runtime>/lib/python3.12/site-packages/anyio/pytest_plugin.py:14: PytestRemovedIn10Warning: _pytest.python.CallSpec2 has been renamed to CallSpec.
+  The CallSpec2 alias will be removed in pytest 10.
+  Update imports to use CallSpec instead.
+  See https://docs.pytest.org/en/stable/deprecations.html#callspec2-renamed
+    from _pytest.python import CallSpec2
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+63 passed, 4 skipped, 1 warning, 85 subtests passed in 35.92s

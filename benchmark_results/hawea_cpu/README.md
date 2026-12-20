@@ -1,6 +1,13 @@
 # Hāwea on the packed Warp CPU V-cycle
 
-The [current CPU comparison](warp_cold/column_sweeps/README.md) pairs the
+The [packed FGMRES comparison](warp_cold/arnoldi/README.md) covers the
+current solver. On one cloud vCPU, graph replay dropped from 221.29 to
+150.18 CPU seconds and the complete simulation from 425.36 to 344.55
+seconds. All 1,806 transient steps needed fewer Krylov iterations.
+[Check the saved results](warp_cold/arnoldi/README.md#reuse-the-saved-runs)
+for all active heads and signed reach exchanges.
+
+The [earlier CPU comparison](warp_cold/column_sweeps/README.md) pairs the
 earlier and updated Warp solvers, checks the native Rust timing on two
 revisions and measures CPU contention on separate servers.
 

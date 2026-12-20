@@ -1,0 +1,43 @@
+{
+  "sha256": {
+    "active_heads": "8563f346b3fa0bb13ee0f7ea7d39d4dd54003d8ad1d8441c9b0cb42264907312",
+    "signed_reach_exchange": "065f0b99364ef083dda6bf9bf6fb4328f1dc6e26d79417175badd0c6b9cb141f"
+  },
+  "first_20_periods_sha256": [
+    "a635934240132be5e18de4b369529bcff2fcbb0fa630e910df2ef739f95b22c5",
+    "cf9cc2e36a5be457d8a9f1e9fa279f5a5180e3656f7de164fa78b5f7414ec5ad"
+  ],
+  "vs_mf6": {
+    "vectors": 259,
+    "head_values": 8400924,
+    "reach_values": 108521,
+    "head_rms_m": 0.00037637390040100055,
+    "head_max_m": 0.005660317679996751,
+    "wet_dry_disagreements": 0,
+    "reach_rms_m3_d": 0.006813833605845066,
+    "reach_max_m3_d": 0.16165407916491858,
+    "max_abs_net_difference_m3_d": 1.3566463251510523
+  },
+  "snapshots_vs_archive": {
+    "vectors": 518,
+    "head_values": 16801848,
+    "reach_values": 217042,
+    "head_rms_m": 0.0,
+    "head_max_m": 0.0,
+    "wet_dry_disagreements": 0,
+    "reach_rms_m3_d": 0.0,
+    "reach_max_m3_d": 0.0,
+    "max_abs_net_difference_m3_d": 0.0
+  },
+  "all_vs_archive": {
+    "vectors": 1807,
+    "head_values": 58611852,
+    "reach_values": 757133,
+    "head_rms_m": 0.0,
+    "head_max_m": 0.0,
+    "wet_dry_disagreements": 0,
+    "reach_rms_m3_d": 0.0,
+    "reach_max_m3_d": 0.0,
+    "max_abs_net_difference_m3_d": 0.0
+  }
+}

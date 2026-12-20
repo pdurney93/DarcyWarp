@@ -181,12 +181,14 @@ def check_profile(results, name, trajectory):
     )
 
 
-def paired_periods(results):
-    """Compare each seven-step period to the same forcing in the other run."""
+def paired_periods(results, *, by_step=False):
+    """Match each transient step or seven-step period to the same forcing."""
     fields = ("fgmres", "graph_cpu_s", "seconds")
 
     def periods(name):
         rows = steps(results / name / "steps.csv.gz")[1:]
+        if by_step:
+            return {key: [float(r[key]) for r in rows] for key in fields}
         values = {key: [] for key in fields}
         for _, group in itertools.groupby(rows, key=lambda r: r["period"]):
             items = list(group)
@@ -199,7 +201,7 @@ def paired_periods(results):
     comparison = {}
     for key in fields:
         ratios = [b / a for a, b in zip(old[key], new[key], strict=True)]
-        require(len(ratios) == 258, "Missing period")
+        require(len(ratios) == (1806 if by_step else 258), "Missing comparison")
         comparison[key] = {
             "improved": sum(r < 1.0 for r in ratios),
             "unchanged": sum(r == 1.0 for r in ratios),
@@ -251,6 +253,7 @@ def check(results):
     return {
         "runs": runs,
         "percent_reduction": changes,
+        "paired_steps": paired_periods(results, by_step=True),
         "paired_periods": paired_periods(results),
     }
 
