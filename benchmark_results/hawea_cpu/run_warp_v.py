@@ -45,7 +45,30 @@ def iterative_only():
         yield
 
 
-def run(inputs, out, profile, stop, independent, *, device="cpu", all_steps=False):
+@contextmanager
+def time_replays(enabled):
+    """Optional single-thread CPU instrumentation for the paired Hāwea runs."""
+    if not enabled:
+        yield None
+        return
+    from DARCY_WARP_PACKAGE.solvers import npf662_fgmres
+
+    original = npf662_fgmres._replay_graph
+    costs = []
+
+    def measured(*args, **kwargs):
+        started = time.process_time_ns()
+        original(*args, **kwargs)
+        costs.append(time.process_time_ns() - started)
+
+    with patch.object(npf662_fgmres, "_replay_graph", measured):
+        yield costs
+
+
+def run(inputs, out, profile, stop, independent, *, device="cpu", all_steps=False,
+        graph_timing=False):
+    if graph_timing and device != "cpu":
+        raise ValueError("Graph timing requires synchronous Warp CPU execution")
     if os.environ.get("DARCYWARP_CPU_BACKEND", "warp") != "warp":
         raise ValueError("Set DARCYWARP_CPU_BACKEND=warp for this timing")
     setup = PreparedSetup(path=(inputs / "model.dw").resolve())
@@ -64,6 +87,7 @@ def run(inputs, out, profile, stop, independent, *, device="cpu", all_steps=Fals
     cpu = time.process_time()
     with (
         iterative_only(),
+        time_replays(graph_timing) as costs,
         setup.for_run(routing_backend="device") as reader,
         WarpDarcySolver3D(
             nx=nx,
@@ -223,6 +247,26 @@ def run(inputs, out, profile, stop, independent, *, device="cpu", all_steps=Fals
                     "net_exchange": float(exchange.sum()),
                     "seconds": time.perf_counter() - t,
                 }
+                if costs is not None:
+                    linear = info["linear_history"]
+                    assert all(
+                        np.isfinite(r["true_residual"]) and r["true_residual"] <= r["target"]
+                        for r in linear
+                    )
+                    assert len(costs) == row["graph_solves"]
+                    row.update(
+                        graph_cpu_s=sum(costs) * 1.e-9,
+                        skipped_second_passes=sum(
+                            r.get("reorthogonalizations_skipped", 0) for r in linear
+                        ),
+                        max_linear_target_fraction=max(
+                            r["true_residual"] / r["target"] for r in linear
+                        ),
+                        coarse_gain=grid["coarse_gain"],
+                        horizontal_coarse_scale=grid.get("horizontal_coarse_scale", 1.),
+                        runqueue_wait_ns=int(Path("/proc/self/schedstat").read_text().split()[1]),
+                    )
+                    costs.clear()
                 if p == s == 0:
                     writer = csv.DictWriter(log, fieldnames=row, lineterminator="\n")
                     writer.writeheader()
@@ -272,6 +316,10 @@ if __name__ == "__main__":
         action="store_true",
         help="Also save every active head and reach exchange",
     )
+    parser.add_argument(
+        "--graph-timing", action="store_true",
+        help="Log CPU time in FGMRES graph replay and Linux scheduler wait per step",
+    )
     args = parser.parse_args()
     if args.device != "cpu" and args.profile != "packed":
         parser.error("Use --profile packed for the CUDA V-cycle benchmark")
@@ -283,4 +331,5 @@ if __name__ == "__main__":
         args.independent,
         device=args.device,
         all_steps=args.all_steps,
+        graph_timing=args.graph_timing,
     )

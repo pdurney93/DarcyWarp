@@ -96,6 +96,8 @@ def run(args):
     m = setup.model
     assert m.active.sum() == 32436
     source = WARP / "after.csv.gz" if engine == "warp" else RUST / "steps.csv.gz"
+    if args.reference_steps is not None:
+        source = args.reference_steps
     with gzip.open(source, "rt") as f:
         expected = list(csv.DictReader(f))
     profile = Profile(args.library)
@@ -259,6 +261,8 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("engine", choices=["rust", "warp"])
     cli.add_argument("--grouped", action="store_true")
+    cli.add_argument("--reference-steps", type=Path,
+                     help="Compare to this revision's own complete steps.csv.gz")
     cli.add_argument("--periods", type=int, default=20)
     for field in ("inputs", "out", "library"):
         cli.add_argument("--" + field, type=Path, required=True)
