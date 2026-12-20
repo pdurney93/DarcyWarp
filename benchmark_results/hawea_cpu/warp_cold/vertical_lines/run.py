@@ -32,7 +32,9 @@ def run(args):
             "rust",
         )
         return
-    source = work / ("after" if args.name == "checked" else args.name)
+    source = work / ("baseline" if args.name == "baseline" else "after")
+    if args.name == "planes":
+        measure.DRIVER = Path(__file__).resolve().with_name("planes.py")
     # Keep unexpected output available for investigation. Only dispose of
     # these temporary arrays once they match the existing complete archive.
     raw = Path(tempfile.mkdtemp(dir=work))
@@ -49,12 +51,16 @@ def run(args):
     )
     if not args.library:
         record(raw / args.name, out / args.name, compare_arrays=not args.hosted)
+    if args.name == "planes":
+        shutil.copyfile(
+            raw / "planes/submissions.json", out / "planes/submissions.json"
+        )
     shutil.rmtree(raw)
 
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("name", choices=["baseline", "after", "checked", "rust"])
+    cli.add_argument("name", choices=["baseline", "after", "checked", "planes", "rust"])
     cli.add_argument("--work", type=Path, required=True)
     cli.add_argument("--inputs", type=Path, required=True)
     cli.add_argument("--cpu", type=int, required=True)

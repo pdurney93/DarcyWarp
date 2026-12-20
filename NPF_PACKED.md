@@ -105,13 +105,24 @@ vectors retain their original kernels. CUDA retains tile reductions.
   the tridiagonal vertical segments within a column. The column is split at
   inactive or fixed cells. Each colour stores row IDs in vertical order
   with a start offset per segment. Each coefficient refresh computes the
-  forward inverse and backward multiplier once. With two or three layers
-  and enough memory, Warp CPU stores four horizontal links and seven
-  coefficients in sweep order (72 bytes per row per level). Short segments
-  retain their intermediate values through back substitution. Other Warp
-  CPU grids sweep all rows of one colour, using zero end coefficients to
-  separate segments. CUDA assigns a thread per segment. The steady
-  inverse uses summed faces and a gain of 1.5. For transient vertical
+  forward inverse and backward multiplier once. For two or three layers
+  with enough memory, Warp CPU caches short segments in sweep order
+  (at most 72 bytes per row per level). Other Warp CPU grids sweep all rows
+  of one colour, using zero end coefficients to separate segments.
+  CUDA assigns one thread to each segment.
+* When all three layers have identical free masks, a column has one
+  horizontal neighbour map and constant offsets between layers. Both
+  packed layouts use the same three-row Thomas solve. The CPU cache
+  groups the three corrections together through restriction, prolongation
+  and both sweeps. It stores five indices, twelve horizontal weights,
+  seven vertical factors and three corrections per column (196 bytes).
+  The initial inverse comes from the assembled diagonal. The other two
+  pivots are validated while packing the stencil. The direction-major
+  kernel reads the existing face tables, holds all intermediate values
+  locally and writes each row once. The external Krylov vectors retain
+  free-cell DIS order. A different free mask in even one layer retains
+  the general segment handling. See the [Hāwea column tests](benchmark_results/hawea_cpu/warp_cold/vertical_lines/).
+* The steady inverse uses summed faces and a gain of 1.5. For transient vertical
   lines the nominal horizontal cell spacing doubles at each coarsening.
   Each level halves the sums of crossing horizontal conductances and uses
   unit gain. Vertical faces, storage and boundary anchors retain their full

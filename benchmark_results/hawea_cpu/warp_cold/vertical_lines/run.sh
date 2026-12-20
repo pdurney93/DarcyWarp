@@ -58,5 +58,7 @@ else
     probe post
     run_version after --library sample.so
     run_version checked
+    run_version planes
+    PYTHONPATH="$work/after" taskset -c "$cpu" python "$here/micro.py" "$work" "$inputs"
 fi
 python "$here/verify_results.py" "$work/results" --save

@@ -7,7 +7,12 @@ from pathlib import Path
 
 import warp as wp
 
-from DARCY_WARP_PACKAGE.solvers import npf662_columns, npf662_fgmres, npf662_kernels, npf662_packed
+from DARCY_WARP_PACKAGE.solvers import (
+    npf662_columns,
+    npf662_fgmres,
+    npf662_kernels,
+    npf662_packed,
+)
 
 
 def check(out, arch):

@@ -1,0 +1,13 @@
+{
+  "_fine": 6842,
+  "_factor_lines": 82106,
+  "_aggregate": 34210,
+  "_finish_coefficients": 34210,
+  "_pack_jacobian": 5035,
+  "_unscale": 300,
+  "solve_planes": 11340,
+  "_restrict_lines": 1620,
+  "_prolong": 1620,
+  "_packed_action": 324,
+  "_normalize_rhs": 24
+}

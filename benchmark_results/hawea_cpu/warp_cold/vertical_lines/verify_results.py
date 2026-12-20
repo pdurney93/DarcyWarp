@@ -3,6 +3,7 @@
 
 import argparse
 import csv
+import hashlib
 import sys
 from pathlib import Path
 from statistics import median
@@ -63,17 +64,25 @@ def validate(root, name):
 def check(root):
     pre, post = read(root / "pre.json"), read(root / "post.json")
     result = {}
-    for name in ("baseline", "after", "checked"):
-        if name == "checked" and not (root / name).exists():
+    for name in ("baseline", "after", "checked", "planes"):
+        if name in {"checked", "planes"} and not (root / name).exists():
             continue
         proc = read(root / name / "process.json")
         for k in ("model", "vcpu"):
             require(proc[k] == pre[k] == post[k], "CPU changed during measurement")
-        require(
-            proc["driver_sha256"]
-            == read(ARCHIVE / "after/process.json")["driver_sha256"],
-            "Different driver",
-        )
+        driver = read(ARCHIVE / "after/process.json")["driver_sha256"]
+        if name == "planes":
+            driver = hashlib.sha256((HERE / "planes.py").read_bytes()).hexdigest()
+            submitted = read(root / name / "submissions.json")
+            require(submitted["solve_planes"] > 0, "Missing per-column launch")
+            for other in (
+                "sweep_columns",
+                "_solve_lines",
+                "_short_lines",
+                "_sweep_rows",
+            ):
+                require(not submitted.get(other), ("Unexpected kernel", other))
+        require(proc["driver_sha256"] == driver, "Different driver")
         data = result[name] = validate(root, name)
         baseline = read(ARCHIVE / "after/process.json")["source_sha256"]
         updated = "f3773170f2376970d9f58e94d3856d6e5ee673b48067f3db0e45afa749d13bcd"
@@ -99,6 +108,7 @@ def check(root):
     before, after = [
         steps(root / name / "steps.csv.gz")[1:] for name in ("baseline", "after")
     ]
+    result["blocks"] = pinned.compare_blocks(root, "baseline", "after")
     result["transients"] = {}
     for field in ("graph_cpu_s", "seconds"):
         ratios = [
@@ -109,8 +119,34 @@ def check(root):
             "improved": sum(x < 1 for x in ratios),
             "median_reduction_pct": 100 * (1 - median(ratios)),
         }
+    if (root / "micro.json").is_file():
+        micro = read(root / "micro.json")
+        require(
+            micro["cpu"] == pre["vcpu"] and micro["model"] == pre["model"],
+            "Microbenchmark machine",
+        )
+        for name in ("baseline", "after"):
+            require(
+                micro["source_sha256"][name] == result[name]["source_sha256"],
+                "Microbenchmark source",
+            )
+        for stage in ("sweep", "cycles", "refresh"):
+            samples = [r for r in micro["samples"] if r["stage"] == stage]
+            require(
+                [r["name"] for r in samples]
+                == ["baseline", "after", "after", "baseline"] * 4,
+                ("Incorrect order", stage),
+            )
+            for name in ("baseline", "after"):
+                rows = [r for r in samples if r["name"] == name]
+                value = median(r["wall_s"] * 1.0e6 / r["calls"] for r in rows)
+                require(micro["median_us"][stage][name] == value, (stage, name))
+        result["micro_median_us"] = micro["median_us"]
     if (root / "rust").is_dir():
         ref = read(root / "rust/run.json")
+        if (root / "build.txt").is_file():
+            binary = (root / "build.txt").read_text().splitlines()[-1].split()[0]
+            require(binary == ref["binary_sha256"], "Rust wheel digest mismatch")
         result["rust"] = pinned.check(root / "rust", ref["binary_sha256"])
         rust_proc = read(root / "rust/rust.time.json")
         require(

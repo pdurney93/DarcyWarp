@@ -1,0 +1,10 @@
+{
+  "exit_code": 0,
+  "vcpu": 3,
+  "ticks_per_s": 100,
+  "max_threads_verified": 1,
+  "model": "AMD EPYC 9V74 80-Core Processor",
+  "python": "3.12.14",
+  "source_sha256": "f3773170f2376970d9f58e94d3856d6e5ee673b48067f3db0e45afa749d13bcd",
+  "driver_sha256": "c47d450a53e927da75382bad7c9e76fdc79326c7de20986c8b481fc126606706"
+}
