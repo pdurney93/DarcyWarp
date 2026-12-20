@@ -3,6 +3,10 @@ name: Hāwea CPU comparison
 on:
   workflow_dispatch:
     inputs:
+      vertical:
+        description: Compare the three-layer column sweeps in reverse order and time native Rust
+        type: boolean
+        default: false
       arnoldi:
         description: Run the reversed Arnoldi comparison and one Rust reference
         type: boolean
@@ -28,6 +32,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
+      VERTICAL: ${{ inputs.vertical || contains(github.event.head_commit.message, '[vertical]') }}
       ARNOLDI: ${{ inputs.arnoldi || contains(github.event.head_commit.message, '[arnoldi]') }}
       PROFILES_ONLY: ${{ inputs.profiles_only || contains(github.event.head_commit.message, '[profiles-only]') }}
       REVERSE: ${{ inputs.reverse || contains(github.event.head_commit.message, '[reverse]') }}
@@ -55,6 +60,11 @@ jobs:
             /benchmark_results/hawea_cpu/warp_cold/column_sweeps/
             /benchmark_results/hawea_cpu/warp_cold/arnoldi/*.py
             /benchmark_results/hawea_cpu/warp_cold/arnoldi/run.sh
+            /benchmark_results/hawea_cpu/warp_cold/arnoldi/results/after/trajectory.json
+            /benchmark_results/hawea_cpu/warp_cold/arnoldi/results/after/process.json
+            /benchmark_results/hawea_cpu/warp_cold/arnoldi/results/after/steps.csv.gz
+            /benchmark_results/hawea_cpu/warp_cold/vertical_lines/*.py
+            /benchmark_results/hawea_cpu/warp_cold/vertical_lines/run.sh
             /benchmark_results/hawea_cpu/warp_cold/results/*.csv.gz
             /benchmark_results/hawea_cpu/warp_cold/results/result.json
             /benchmark_results/hawea_cpu/warp_cold/results/states/index.json
@@ -86,8 +96,16 @@ jobs:
           (cd "$GITHUB_WORKSPACE/rust/dw-python" && maturin build --release --locked --out "$RUNNER_TEMP/wheel")
           python -m zipfile -e wheel/*.whl wheel
           (uname -srmo; python -V; rustc -V; lscpu; python -m pip freeze; sha256sum wheel/darcywarp_rust/*.so) > evidence/environment.txt
+      - name: Compare the column sweeps and native Rust on one vCPU
+        if: env.VERTICAL == 'true'
+        run: |
+          set -euo pipefail
+          here="$GITHUB_WORKSPACE/$SUITE/../vertical_lines"
+          cd "$RUNNER_TEMP"
+          cpu=$(python -c 'import os; print(max(os.sched_getaffinity(0)))')
+          bash "$here/run.sh" model vertical "$cpu" wheel
       - name: Compare both Warp revisions and native Rust on one vCPU
-        if: env.ARNOLDI == 'true'
+        if: env.VERTICAL != 'true' && env.ARNOLDI == 'true'
         run: |
           set -euo pipefail
           here="$GITHUB_WORKSPACE/$SUITE/../arnoldi"
@@ -95,7 +113,7 @@ jobs:
           cpu=$(python -c 'import os; print(max(os.sched_getaffinity(0)))')
           bash "$here/run.sh" model arnoldi "$cpu" wheel
       - name: Check runner and prepare the selected cold comparison
-        if: env.ARNOLDI != 'true'
+        if: env.VERTICAL != 'true' && env.ARNOLDI != 'true'
         run: |
           set -euo pipefail
           here="$GITHUB_WORKSPACE/$SUITE"
@@ -113,7 +131,7 @@ jobs:
           bash "$here/pinned.sh" "$order" model wheel comparison "$cpu"
           taskset -c "$cpu" python "$here/probe.py" | tee evidence/after.json
       - name: Profile identical transient steps on the same vCPU
-        if: env.ARNOLDI != 'true'
+        if: env.VERTICAL != 'true' && env.ARNOLDI != 'true'
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
@@ -144,6 +162,11 @@ jobs:
           name: hawea-cpu
           path: |
             ${{ runner.temp }}/evidence/
+            ${{ runner.temp }}/vertical/results/*.json
+            ${{ runner.temp }}/vertical/results/*.txt
+            ${{ runner.temp }}/vertical/results/*/*.json
+            ${{ runner.temp }}/vertical/results/*/*.gz
+            ${{ runner.temp }}/vertical/results/*/vcpu.csv
             ${{ runner.temp }}/arnoldi/results/*.json
             ${{ runner.temp }}/arnoldi/results/*.txt
             ${{ runner.temp }}/arnoldi/results/*/*.json
