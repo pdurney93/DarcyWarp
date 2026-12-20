@@ -7,13 +7,13 @@ from pathlib import Path
 
 import warp as wp
 
-from DARCY_WARP_PACKAGE.solvers import npf662_fgmres, npf662_kernels, npf662_packed
+from DARCY_WARP_PACKAGE.solvers import npf662_columns, npf662_fgmres, npf662_kernels, npf662_packed
 
 
 def check(out, arch):
     wp.init()
     out.mkdir(exist_ok=False, parents=True)
-    for module in (npf662_packed, npf662_fgmres, npf662_kernels):
+    for module in (npf662_columns, npf662_packed, npf662_fgmres, npf662_kernels):
         files = wp.compile_aot_module(
             module, arch=arch, module_dir=str(out), use_ptx=True
         )

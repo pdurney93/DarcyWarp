@@ -409,6 +409,118 @@ def test_short_columns_match_segment_solves_after_refresh(nz):
     _check_galerkin_and_symmetric_inverse(nz, False, lines=True, short=True)
 
 
+def _column_workspace(mask):
+    """One free footprint in all layers, including any prescribed columns."""
+    shape = (3, *mask.shape)
+    active = np.broadcast_to(mask != 0, shape).copy()
+    fixed = np.broadcast_to(mask == 2, shape).copy()
+    grid = np.arange(active.size).reshape(shape)
+    left = np.full((grid.size, 3), -1, dtype=np.int32)
+    right = left.copy()
+    for axis in range(3):
+        faces = np.moveaxis(grid, 2-axis, 0)
+        a, b = faces[:-1], faces[1:]
+        valid = active.ravel()[a] & active.ravel()[b]
+        right[a[valid], axis] = b[valid]
+        left[b[valid], axis] = a[valid]
+    rng = np.random.default_rng(391)
+    return SimpleNamespace(shape=shape, device="cpu", active_snapshot=active, fixed_snapshot=fixed,
+                           left=wp.array(left, device="cpu"), right=wp.array(right, device="cpu"),
+                           c0=wp.array(rng.uniform(.001, 10., right.shape), device="cpu"),
+                           previous_operator_tangent=wp.array(rng.uniform(.5, 2., grid.size), device="cpu"))
+
+
+@pytest.mark.parametrize("kind", ["mixed", "red", "black"])
+def test_three_layer_columns_match_general_thomas(kind):
+    from DARCY_WARP_PACKAGE._rust.dispatch import using_warp_cpu
+
+    # Uneven aggregates at the edges, an interior CHD and a disconnected strip.
+    mask = np.ones((17, 23), dtype=np.int32)
+    mask[:, 11] = 0
+    mask[::3, ::4] = 2
+    if kind != "mixed":
+        mask = np.array([[1, 0, 1]] if kind == "red" else [[0, 1, 0]])
+    w = _column_workspace(mask)
+    controls = NPF662KCycleControls(levels=6, coefficient_state="current", cycle_kind="v")
+    cached = PackedHierarchy(w, controls, direction_major=False, short_lines=True)
+    parallel = PackedHierarchy(w, controls, direction_major=True)
+    general = PackedHierarchy(w, controls, direction_major=True)
+    # Force the original one-thread-per-segment path on the identical grid.
+    general.three_layers = False
+    assert parallel.three_layers and all(lev.column_x is None for lev in parallel.levels)
+    if using_warp_cpu():
+        for lev in cached.levels:
+            assert lev.column_x.size*3 == lev.n
+            assert lev.red_links.size*3 == lev.red.size
+            assert lev.black_links.size*3 == lev.black.size
+    rng = np.random.default_rng(851)
+    n = cached.rows.size
+    scale = wp.array(rng.uniform(.25, 10., w.active_snapshot.size), device="cpu")
+    src = wp.array(rng.normal(size=n), device="cpu")
+    vector = wp.empty_like(src)
+    out = wp.empty_like(src)
+    for transient in (False, True, False):
+        w.transient = transient
+        w.c0.assign(rng.uniform(.001, 100., w.c0.shape))
+        for mg in (general, parallel, cached):
+            mg.refresh(w)
+            mg.refresh(w)
+            assert not mg.invalid_count
+            for lev, ref in zip(mg.levels, general.levels, strict=True):
+                np.testing.assert_array_equal(lev.inv.numpy(), ref.inv.numpy())
+                np.testing.assert_array_equal(lev.below.numpy(), ref.below.numpy())
+        for length in (2.75, 0.):
+            norm = wp.array(np.array([length]), device="cpu")
+            for mg in (general, parallel, cached):
+                out.fill_(float("nan"))
+                vector.fill_(float("nan"))
+                mg.enqueue_normalized(src=src, norm=norm, index=0, vector=vector, out=out, diagonal=scale)
+                assert np.isfinite(out.numpy()).all()
+                result = (vector.numpy().tobytes(), out.numpy().tobytes())
+                if mg is general:
+                    expected = result
+                else:
+                    assert result == expected
+                out.fill_(float("nan"))
+                mg.enqueue_apply(vector=vector, out=out, diagonal=scale, free=None, rows=None, slots=None)
+                assert out.numpy().tobytes() == expected[1]
+    for mg in (general, parallel, cached):
+        mg.close()
+
+
+@pytest.mark.parametrize("anchors", [[-.25, -.8, 1.], [1., 0., -.5]])
+def test_three_layer_columns_reject_invalid_pivots_and_recover(anchors):
+    w = _column_workspace(np.ones((1, 1), dtype=np.int32))
+    w.c0.fill_(1.)
+    controls = NPF662KCycleControls(coefficient_state="current")
+    mg = PackedHierarchy(w, controls, short_lines=True)
+    for _ in range(2):
+        # Every cell diagonal is positive. Elimination alone exposes
+        # a nonpositive second or third pivot in this column.
+        w.previous_operator_tangent.assign(np.array(anchors))
+        mg.refresh(w)
+        assert mg.invalid_count and np.all(mg.levels[0].diag.numpy() > 0)
+        w.previous_operator_tangent.fill_(1.)
+        mg.refresh(w)
+        assert not mg.invalid_count
+        mg.levels[0].b.fill_(1.)
+        mg._cycle(0)
+        np.testing.assert_allclose(mg.levels[0].x.numpy(), 1., rtol=1.e-14)
+    mg.close()
+
+
+def test_three_layer_columns_require_matching_free_masks():
+    w = _column_workspace(np.ones((4, 5), dtype=np.int32))
+    # Same count of free cells per plane, different positions.
+    for i in range(3):
+        w.fixed_snapshot[i, 1, i] = True
+    controls = NPF662KCycleControls(coefficient_state="current")
+    for major in (False, True):
+        mg = PackedHierarchy(w, controls, direction_major=major, short_lines=True)
+        assert not mg.three_layers and all(lev.column_x is None for lev in mg.levels)
+        mg.close()
+
+
 @pytest.mark.parametrize("direction_major", [False, True])
 def test_cached_jacobian_matches_exact_faces(direction_major):
     from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662Workspace
