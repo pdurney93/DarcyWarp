@@ -14,7 +14,7 @@ import numpy as np
 import warp as wp
 
 from . import npf662_columns as columns
-from .npf662_fgmres import scatter_vector
+from .npf662_fgmres import scatter_vector, BLOCK_SIZE_3D, STRIPE, _Stripe, _Stripes
 from DARCY_WARP_PACKAGE._rust import prepare as _prepare
 
 
@@ -85,18 +85,37 @@ def _pack_jacobian(rows: I, slots: I, left: Links, right: Links, dl: Weights, dr
         wp.atomic_add(impossible, 0, wp.float64(1.))
 
 
-@wp.kernel(enable_backward=False)
-def _packed_action(x: F, out: F, adjacent: Links, slopes: Weights,
-                   mode: I, counter: wp.array(dtype=wp.int64)):
+@wp.func
+def _packed_value(x: F, row: int, adjacent: Links, slopes: Weights):
     # Direction-major storage coalesces reads across CUDA lanes.
-    row = wp.tid()
     centre = x[row]
     value = wp.float64(0.)
     # Match jacobian_action's FP64 face order, without forming a summed diagonal.
     for k in range(6):
         value += slopes[row, 2*k]*centre
         value += slopes[row, 2*k+1]*x[adjacent[row, k]]
-    out[row] = (value + slopes[row, 12]*centre)/slopes[row, 13]
+    return (value + slopes[row, 12]*centre)/slopes[row, 13]
+
+
+@wp.kernel(enable_backward=False)
+def _packed_action(x: F, out: F, adjacent: Links, slopes: Weights,
+                   mode: I, counter: wp.array(dtype=wp.int64)):
+    row = wp.tid()
+    out[row] = _packed_value(x, row, adjacent, slopes)
+    if row == 0 and mode[0] == 1:
+        wp.atomic_add(counter, 0, wp.int64(1))
+
+
+@wp.kernel(enable_backward=False)
+def _packed_product(x: F, out: F, adjacent: Links, slopes: Weights,
+                    mode: I, counter: wp.array(dtype=wp.int64), v: F, partials: F):
+    row = wp.tid()
+    product = wp.float64(0.)
+    if row < out.shape[0]:
+        value = _packed_value(x, row, adjacent, slopes)
+        out[row] = value
+        product = value*v[row]
+    wp.tile_store(partials, wp.tile_sum(wp.tile(product)), offset=row//BLOCK_SIZE_3D)
     if row == 0 and mode[0] == 1:
         wp.atomic_add(counter, 0, wp.int64(1))
 
@@ -277,7 +296,8 @@ def _unscale(vector: F, rows: I, diagonal: F, b: F, out: F, clear: bool):
 
 
 @wp.kernel(enable_backward=False)
-def _normalize_rhs(src: F, norm: F, index: int, vector: F, rows: I, diagonal: F, b: F, out: F, span: int, clear: bool):
+def _normalize_rhs(src: F, norm: F, index: int, vector: F, rows: I, diagonal: F, b: F, out: F,
+                   span: int, clear: bool, compact_scale: bool):
     # Materialize the Arnoldi vector and the fine-grid RHS together. Do
     # the reciprocal and both products in the same order as the two passes.
     positive = norm[index] > wp.float64(0.)
@@ -290,9 +310,51 @@ def _normalize_rhs(src: F, norm: F, index: int, vector: F, rows: I, diagonal: F,
         if positive:
             value = src[i] * inverse
         vector[i] = value
-        b[i] = value * diagonal[rows[i]]
+        if compact_scale:
+            b[i] = value * diagonal[i]
+        else:
+            b[i] = value * diagonal[rows[i]]
         if clear:
             out[i] = wp.float64(0.)
+
+
+@wp.kernel(enable_backward=False)
+def _normalize_stripes(work: _Stripes, norm: F, index: int, vector: _Stripes,
+                       diagonal: F, b: F, out: F, clear: bool):
+    # Only the Arnoldi basis and work vector are striped. The V-cycle and
+    # correction basis keep their original compact row order.
+    positive = norm[index] > wp.float64(0.)
+    inverse = wp.float64(0.)
+    if positive:
+        inverse = wp.float64(1.) / norm[index]
+    start = wp.tid()*BLOCK_SIZE_3D
+    first = start*STRIPE
+    if first + STRIPE*BLOCK_SIZE_3D <= b.shape[0]:
+        for i in range(start, start + BLOCK_SIZE_3D):
+            value = _Stripe()
+            if positive:
+                value = work[i]*inverse
+            vector[i] = value
+            for lane in range(STRIPE):
+                row = first + i - start + lane*BLOCK_SIZE_3D
+                b[row] = value[lane]*diagonal[row]
+                if clear:
+                    out[row] = wp.float64(0.)
+    else:
+        for i in range(start, work.shape[0]):
+            value = _Stripe()
+            if positive:
+                value = work[i]*inverse
+            for lane in range(STRIPE):
+                row = i*STRIPE + lane
+                if row < b.shape[0]:
+                    b[row] = value[lane]*diagonal[row]
+                    if clear:
+                        out[row] = wp.float64(0.)
+                else:
+                    # Do not carry nonfinite padding across a failed restart.
+                    value[lane] = wp.float64(0.)
+            vector[i] = value
 
 
 @wp.kernel(enable_backward=False)
@@ -642,6 +704,12 @@ class PackedHierarchy:
                        dim=1 if self.action_views else self.rows.size, device=self.device, record_tape=False,
                        inputs=[x, out, *tables, w.mode, w.jv_counter])
 
+    def arnoldi_product(self, w, x, out, v, partials):
+        """Fuse the cached CUDA action with the first Arnoldi product."""
+        _launch_kernel(_packed_product, dim=partials.size*BLOCK_SIZE_3D, block_dim=BLOCK_SIZE_3D,
+                       device=self.device, record_tape=False,
+                       inputs=[x, out, self.action_links, self.action_slopes, w.mode, w.jv_counter, v, partials])
+
     def _enqueue_factors(self):
         # Only hierarchy-owned buffers are bound here. Current faces and
         # boundary tangents can be replaced between solves without recapture.
@@ -803,11 +871,23 @@ class PackedHierarchy:
             _launch_kernel(columns.export_columns, dim=1, device=self.device, record_tape=False,
                            inputs=[x, level.x if out is None else out])
 
-    def enqueue_normalized(self, *, src, norm, index, vector, out, diagonal):
+    def enqueue_stripes(self, work, norm, index, vector, out, diagonal):
         level = self.levels[0]
+        width = BLOCK_SIZE_3D*STRIPE
+        _launch_kernel(_normalize_stripes, dim=(level.n+width-1)//width, device=self.device, record_tape=False,
+                       inputs=[work, norm, index, vector, diagonal, level.b, out,
+                               level.column_x is None])
+        self._cycle(0, out=out)
+
+    def enqueue_normalized(self, *, src, norm, index, vector, out, diagonal):
+        # On the cached CUDA path the last direction-major column is already
+        # the compact current scale. Uncached paths gather the full diagonal.
+        level = self.levels[0]
+        compact = diagonal is None
+        scale = self.action_slopes.transpose()[13] if compact else diagonal
         _launch_kernel(_normalize_rhs, dim=1 if self.serial_warp else level.n, device=self.device, record_tape=False,
-                       inputs=[src, norm, index, vector, self.rows, diagonal, level.b, out,
-                               level.n if self.serial_warp else 1, level.column_x is None])
+                       inputs=[src, norm, index, vector, self.rows, scale, level.b, out,
+                               level.n if self.serial_warp else 1, level.column_x is None, compact])
         self._cycle(0, out=out)
 
     def enqueue_apply(self, *, vector, out, diagonal, free, rows, slots):

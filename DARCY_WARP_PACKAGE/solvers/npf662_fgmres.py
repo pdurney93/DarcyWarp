@@ -291,6 +291,30 @@ def masked_axpy_device_scalar(y: wp.array(dtype=wp.float64), x: wp.array(dtype=w
 
 
 @wp.kernel(enable_backward=False)
+def _project_tiles(w: wp.array(dtype=wp.float64), basis: wp.array(dtype=wp.float64),
+                   following: wp.array(dtype=wp.float64), scalar: wp.array(dtype=wp.float64),
+                   column: wp.array(dtype=wp.float64), row: int, norm: bool, accumulate: bool,
+                   partials: wp.array(dtype=wp.float64)):
+    """One compact row per CUDA lane. Padding participates with a zero product."""
+    i = wp.tid()
+    coefficient = scalar[0]
+    product = wp.float64(0.)
+    if i < w.shape[0]:
+        value = w[i] - coefficient*basis[i]
+        w[i] = value
+        if norm:
+            product = value*value
+        else:
+            product = value*following[i]
+    wp.tile_store(partials, wp.tile_sum(wp.tile(product)), offset=i//BLOCK_SIZE_3D)
+    if i == 0:
+        if accumulate:
+            column[row] += coefficient
+        else:
+            column[row] = coefficient
+
+
+@wp.kernel(enable_backward=False)
 def project_and_dot(w: wp.array(dtype=wp.float64), basis: wp.array(dtype=wp.float64),
                     following: wp.array(dtype=wp.float64), free: wp.array(dtype=wp.int32),
                     scalar: wp.array(dtype=wp.float64), column: wp.array(dtype=wp.float64),
@@ -378,6 +402,111 @@ def _project_groups(w: _Groups, basis: _Groups, following: _Groups,
                 if norm:
                     other = value
                 total = _ordered_dot(total, value, other)
+                w[i] = value
+            partials[k] = total
+    if block == 0:
+        if accumulate:
+            column[row] += coefficient
+        else:
+            column[row] = coefficient
+
+
+# Each SIMD lane accumulates a whole original 256-row block. Transposing
+# complete groups of eight blocks makes these independent sums contiguous
+# without reassociating any FP64 operations. The tail stays in compact order.
+STRIPE = wp.constant(8)
+_Stripe = wp.types.vector(length=STRIPE, dtype=wp.float64)
+_Stripes = wp.array(dtype=_Stripe)
+
+
+@wp.kernel(enable_backward=False)
+def _start_stripes(r: wp.array(dtype=wp.float64), work: wp.array(dtype=wp.float64),
+                   rows: wp.array(dtype=wp.int32), scale: wp.array(dtype=wp.float64),
+                   compact: wp.array(dtype=wp.float64)):
+    """Stage the initial residual and compact scale once per restart."""
+    block = wp.tid()
+    start = block*BLOCK_SIZE_3D
+    group = (block // STRIPE)*STRIPE*BLOCK_SIZE_3D
+    for i in range(start, wp.min(start + BLOCK_SIZE_3D, rows.shape[0])):
+        j = i
+        if group + STRIPE*BLOCK_SIZE_3D <= rows.shape[0]:
+            j = group + (i-start)*STRIPE + block % STRIPE
+        work[j] = r[i]
+        compact[i] = scale[rows[i]]
+
+
+@wp.func
+def _products(x: _Stripe, y: _Stripe):
+    return _Stripe(x[0]*y[0], x[1]*y[1], x[2]*y[2], x[3]*y[3],
+                   x[4]*y[4], x[5]*y[5], x[6]*y[6], x[7]*y[7])
+
+
+@wp.kernel(enable_backward=False)
+def _dot_stripes(compact: wp.array(dtype=wp.float64), w: _Stripes, basis: _Stripes,
+                 partials: wp.array(dtype=wp.float64), pack: bool):
+    # The first dot consumes the compact Jacobian result and transposes it
+    # into w. A conditional second pass must use the already projected w.
+    block = wp.tid()*STRIPE
+    start = wp.tid()*BLOCK_SIZE_3D
+    first = block*BLOCK_SIZE_3D
+    if first + STRIPE*BLOCK_SIZE_3D <= compact.shape[0]:
+        sums = _Stripe()
+        for i in range(start, start + BLOCK_SIZE_3D):
+            value = w[i]
+            if pack:
+                for lane in range(STRIPE):
+                    value[lane] = compact[first + (i-start) + lane*BLOCK_SIZE_3D]
+                w[i] = value
+            sums += _products(value, basis[i])
+        for lane in range(STRIPE):
+            partials[block + lane] = sums[lane]
+    else:
+        width = BLOCK_SIZE_3D // STRIPE
+        for k in range(block, partials.shape[0]):
+            total = wp.float64(0.)
+            for i in range(k*width, wp.min((k+1)*width, w.shape[0])):
+                value = w[i]
+                if pack:
+                    value = _Stripe()
+                    for lane in range(STRIPE):
+                        if i*STRIPE + lane < compact.shape[0]:
+                            value[lane] = compact[i*STRIPE + lane]
+                    w[i] = value
+                other = basis[i]
+                for lane in range(STRIPE):
+                    total += value[lane]*other[lane]
+            partials[k] = total
+
+
+@wp.kernel(enable_backward=False)
+def _project_stripes(w: _Stripes, basis: _Stripes, following: _Stripes,
+                     scalar: wp.array(dtype=wp.float64), column: wp.array(dtype=wp.float64),
+                     row: int, norm: bool, accumulate: bool, partials: wp.array(dtype=wp.float64), size: int):
+    block = wp.tid()*STRIPE
+    start = wp.tid()*BLOCK_SIZE_3D
+    coefficient = scalar[0]
+    if (block + STRIPE)*BLOCK_SIZE_3D <= size:
+        sums = _Stripe()
+        for i in range(start, start + BLOCK_SIZE_3D):
+            value = w[i] - coefficient*basis[i]
+            other = following[i]
+            if norm:
+                other = value
+            sums += _products(value, other)
+            w[i] = value
+        for lane in range(STRIPE):
+            partials[block + lane] = sums[lane]
+    else:
+        width = BLOCK_SIZE_3D // STRIPE
+        for k in range(block, partials.shape[0]):
+            total = wp.float64(0.)
+            for i in range(k*width, wp.min((k+1)*width, w.shape[0])):
+                value = w[i] - coefficient*basis[i]
+                other = following[i]
+                if norm:
+                    other = value
+                for lane in range(STRIPE):
+                    total += value[lane]*other[lane]
                 w[i] = value
             partials[k] = total
     if block == 0:
@@ -513,13 +642,20 @@ class RestartedFGMRES3D:
         else:
             self.grid_rhs = self.grid_solution = None
         # Allocate the compact CPU vectors as aligned groups. The scalar
-        # views expose exactly the physical rows to the operator. Up to three
-        # padding entries start at zero and stay zero under projection and
-        # normalization. Neither the masked nor CUDA tile paths use padding.
+        # views expose exactly the physical rows to the operator. The same
+        # storage also supports eight-lane CPU projections in cached graphs.
+        # Up to seven padding entries start at zero and stay zero. Neither
+        # the masked nor CUDA tile paths use padding.
         self.grouped = self.cpu and compact and self.vector_size > 0 and using_warp_cpu()
         self.V4 = self.r4 = self.w4 = None
+        self.V8 = self.w8 = None
+        self.stripe_count = 0
         if self.grouped:
             groups = (self.vector_size + 3) // 4
+            if self.vector_size >= STRIPE * BLOCK_SIZE_3D:
+                groups = ((self.vector_size + STRIPE - 1) // STRIPE) * (STRIPE // 4)
+                width = STRIPE * BLOCK_SIZE_3D
+                self.stripe_count = (self.vector_size + width - 1) // width
             self.w4 = wp.zeros(groups, dtype=wp.vec4d, device=self.device)
             self.r4 = wp.zeros_like(self.w4)
             self.V4 = [wp.zeros_like(self.w4) for _ in range(self.restart + 1)]
@@ -529,6 +665,11 @@ class RestartedFGMRES3D:
 
             self.w, self.r = scalar(self.w4), scalar(self.r4)
             self.V = [scalar(v) for v in self.V4]
+            if self.stripe_count:
+                def stripes(v):
+                    return v.view(wp.float64).reshape((-1, STRIPE)).view(_Stripe)
+                self.V8 = [stripes(v) for v in self.V4]
+                self.w8 = stripes(self.w4)
         else:
             self.V = [wp.empty(shape=self.vector_size, dtype=wp.float64, device=self.device)
                       for _ in range(self.restart + 1)]
@@ -596,12 +737,25 @@ class RestartedFGMRES3D:
     def _enqueue_column(self, *, column, preconditioner):
         vector, out = self.V[column], self.Z[column]
         fused = self.compact and not self.mixed_corrections and hasattr(preconditioner, 'enqueue_normalized')
+        # Only cached forward graphs own these layouts. Eager solves, adjoints
+        # and true residuals always use the ordinary operator interface.
+        cached = fused and self.arnoldi_action is not None
+        striped = cached and self.w8 is not None
+        tiled = cached and not self.cpu
         if not fused:
             self._normalize(column)
         if fused:
             norm, index = (self.state.length, 0) if column else (self.state.report, 3)
-            preconditioner.enqueue_normalized(src=self.w if column else self.r, norm=norm, index=index,
-                                              vector=vector, out=out, diagonal=self.owner.scale)
+            if striped:
+                if column == 0:
+                    # Ax holds the compact scale until the true residual.
+                    # After staging r, its storage is free for the Jacobian result.
+                    _launch_kernel(_start_stripes, dim=self.partials.size, device=self.device,
+                                   inputs=[self.r, self.w, self.rows, self.owner.scale, self.Ax])
+                preconditioner.enqueue_stripes(self.w8, norm, index, self.V8[column], out, self.Ax)
+            else:
+                preconditioner.enqueue_normalized(src=self.w if column else self.r, norm=norm, index=index,
+                                                  vector=vector, out=out, diagonal=None if tiled else self.owner.scale)
         elif self.mixed_corrections:
             # Ax is otherwise unused between true residual checks.
             out = self.Ax
@@ -621,9 +775,14 @@ class RestartedFGMRES3D:
         else:
             preconditioner.enqueue_apply(vector=vector, out=out,
                                          diagonal=self.owner.scale, free=self.owner.free)
-        self._matvec(x=out, out=self.w, arnoldi=True)
+        if tiled:
+            preconditioner.arnoldi_product(self.owner, out, self.w, self.V[0], self.partials)
+            self._combine_partials(tiled=True)
+        else:
+            self._matvec(x=out, out=self.r if striped else self.w, arnoldi=True)
         selective = self.packed_forward and getattr(preconditioner, 'transient_lines', False)
-        self._enqueue_orthogonalize(column=column, record_norm=False, selective=selective)
+        self._enqueue_orthogonalize(column=column, record_norm=False, selective=selective,
+                                    product_ready=tiled, striped=striped)
         _launch_kernel(kernel=rotate_column, dim=1,
                   inputs=[self.state, self.column_state, self.scalar, column], device=self.device)
 
@@ -773,54 +932,68 @@ class RestartedFGMRES3D:
         self.readbacks += 1
         return value
 
-    def _first_product(self):
-        if self.grouped:
+    def _first_product(self, *, striped=False, pack=False):
+        if not self.grouped:
+            self._dot_device(x=self.w, y=self.V[0])
+            return
+        if striped:
+            _launch_kernel(_dot_stripes, dim=self.stripe_count, device=self.device,
+                           inputs=[self.r, self.w8, self.V8[0], self.partials, pack])
+        else:
             _launch_kernel(_dot_groups, dim=self.partials.size, device=self.device,
                            inputs=[self.w4, self.V4[0], self.partials])
-            self._combine_partials(tiled=False)
-        else:
-            self._dot_device(x=self.w, y=self.V[0])
+        self._combine_partials(tiled=False)
 
-    def _project(self, *, column, sweep, last):
+    def _project(self, *, column, sweep, last, striped=False):
         fused = self.cpu or self.compact or getattr(self.owner, 'device_tiled', False)
         lanes = 1 if self.cpu else BLOCK_SIZE_3D
         for row in range(column + 1):
             norm = last and row == column
             next_row = row + 1 if row < column else 0
-            if self.grouped:
+            if striped:
+                _launch_kernel(_project_stripes, dim=self.stripe_count, device=self.device,
+                               inputs=[self.w8, self.V8[row], self.V8[next_row], self.scalar, self.column_state,
+                                       row, norm, sweep != 0, self.partials, self.vector_size])
+            elif self.grouped:
                 _launch_kernel(_project_groups, dim=(self.partials.size + 1) // 2, device=self.device,
                                inputs=[self.w4, self.V4[row], self.V4[next_row], self.scalar,
                                        self.column_state, row, norm, sweep != 0, self.partials])
-                self._combine_partials(tiled=False)
+            elif self.compact and not self.cpu:
+                _launch_kernel(_project_tiles, dim=self.partials.size*BLOCK_SIZE_3D, block_dim=BLOCK_SIZE_3D,
+                               device=self.device, inputs=[self.w, self.V[row], self.V[next_row], self.scalar,
+                                                           self.column_state, row, norm, sweep != 0, self.partials])
             elif fused:
                 _launch_kernel(kernel=project_and_dot, dim=self.partials.size * lanes,
                           block_dim=BLOCK_SIZE_3D, device=self.device,
                           inputs=[self.w, self.V[row], self.V[next_row], self.mask, self.scalar,
                                   self.column_state, row, norm, sweep != 0, self.partials, BLOCK_SIZE_3D, lanes])
-                self._combine_partials(tiled=not self.cpu)
             else:
                 _launch_kernel(kernel=masked_axpy_device_scalar, dim=self.vector_size, device=self.device,
                           inputs=[self.w, self.V[row], self.mask, self.scalar, self.column_state, row])
                 self._dot_device(x=self.w, y=self.w if norm else self.V[next_row])
+                continue
+            self._combine_partials(tiled=not self.cpu)
 
-    def _second_pass(self, *, column):
-        self._first_product()
-        self._project(column=column, sweep=1, last=True)
+    def _second_pass(self, *, column, striped=False):
+        self._first_product(striped=striped)
+        self._project(column=column, sweep=1, last=True, striped=striped)
 
-    def _enqueue_orthogonalize(self, *, column, record_norm=True, selective=False):
-        self._first_product()
+    def _enqueue_orthogonalize(self, *, column, record_norm=True, selective=False,
+                               product_ready=False, striped=False):
+        if not product_ready:
+            self._first_product(striped=striped, pack=striped)
         if not (self.cpu or self.compact or getattr(self.owner, 'device_tiled', False)):
             self.column_state.zero_()
         # The first two columns are cheap to reorthogonalize. On the
         # unconditional path fuse the final projection with the next V[0] dot.
         check = selective and column >= 2
-        self._project(column=column, sweep=0, last=check)
+        self._project(column=column, sweep=0, last=check, striped=striped)
         if check:
             _launch_kernel(kernel=check_reorthogonalization, dim=1, device=self.device,
                            inputs=[self.state, self.column_state, self.scalar, column])
-            wp.capture_if(condition=self.state.reorth, on_true=self._second_pass, column=column)
+            wp.capture_if(condition=self.state.reorth, on_true=self._second_pass, column=column, striped=striped)
         else:
-            self._project(column=column, sweep=1, last=True)
+            self._project(column=column, sweep=1, last=True, striped=striped)
         if record_norm:
             _launch_kernel(kernel=record_column_norm, dim=1,
                            inputs=[self.scalar, self.column_state, column+1], device=self.device)
@@ -1077,7 +1250,8 @@ class RestartedFGMRES3D:
         if not self.closed:
             self.invalidate_graphs()
             self.V = self.Z = []
-            self.V4 = self.w4 = self.r4 = self.corrections4 = self.delta4 = None
+            self.V8 = self.w8 = self.V4 = self.w4 = self.r4 = None
+            self.corrections4 = self.delta4 = None
             self.correction_basis = self.state = self.host_settings = self.host_report = None
             self.rows = self.slots = self.grid_rhs = self.grid_solution = self.mask = self.delta = None
             self.r = self.w = self.Ax = self.partials = self.scalar = self.column_state = self.eager_columns = None

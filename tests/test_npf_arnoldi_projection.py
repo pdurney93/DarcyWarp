@@ -1,0 +1,150 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Exact compact Arnoldi projections, including partial blocks and restarts."""
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import warp as wp
+
+from DARCY_WARP_PACKAGE.solvers import npf662_fgmres as gm
+from DARCY_WARP_PACKAGE.solvers import npf662_packed as pk
+
+
+def _stripe(values):
+    """Reference permutation of complete groups of independent partials."""
+    result = values.copy()
+    width = gm.STRIPE * gm.BLOCK_SIZE_3D
+    count = values.size // width * width
+    result[:count] = values[:count].reshape(-1, gm.STRIPE, gm.BLOCK_SIZE_3D).transpose(0, 2, 1).ravel()
+    return result
+
+
+def _solver(n):
+    active = np.ones(n+2, dtype=bool)
+    active[2] = False
+    fixed = np.zeros_like(active)
+    fixed[-2] = True
+    owner = SimpleNamespace(
+        device="cpu", n=n+2, shape=(1, 1, n+2), active_snapshot=active, fixed_snapshot=fixed,
+        free=wp.array((active & ~fixed).astype(np.int32), device="cpu"),
+        delta=wp.zeros(n+2, dtype=wp.float64, device="cpu"),
+    )
+    solver = gm.RestartedFGMRES3D(workspace=owner, restart=4, packed_forward=True)
+    solver._set_layout(compact=True)
+    solver._prepare_state(max_iterations=8)
+    solver.state.report.zero_()
+    return solver
+
+
+@pytest.mark.parametrize("n", [2047, 2048, 2049, 2050, 2051, 2052, 2053, 2054, 2055, 2304, 4095, 4096, 8193, 32436])
+def test_striped_restart_matches_ordered_groups(n):
+    if not gm.using_warp_cpu():
+        pytest.skip("Warp CPU graphs only")
+    rng = np.random.default_rng(741 + n)
+    test, ref = _solver(n), _solver(n)
+    if n < gm.STRIPE*gm.BLOCK_SIZE_3D:
+        assert test.w8 is None and test.stripe_count == 0
+        return
+    # Replay the same graph with new residuals, coefficients and branch decisions.
+    scale = wp.zeros(n+2, dtype=wp.float64, device="cpu")
+    rhs, out = wp.empty_like(test.w), wp.empty_like(test.w)
+    expected, other = wp.empty_like(rhs), wp.empty_like(out)
+    with wp.ScopedCapture(device="cpu") as prepare:
+        gm._launch_kernel(gm._start_stripes, dim=test.partials.size, device="cpu",
+                          inputs=[test.r, test.w, test.rows, scale, test.Ax])
+        gm._launch_kernel(pk._normalize_stripes, dim=test.stripe_count, device="cpu",
+                          inputs=[test.w8, test.state.report, 3, test.V8[0], test.Ax, rhs, out, True])
+        gm._launch_kernel(pk._normalize_rhs, dim=1, device="cpu",
+                          inputs=[test.r, test.state.report, 3, ref.V[0], ref.rows, scale, expected, other, n, True, False])
+    for selective, restart in ((False, False), (True, False), (True, True)):
+        with wp.ScopedCapture(device="cpu") as project:
+            ref._enqueue_orthogonalize(column=3, selective=selective)
+            test._enqueue_orthogonalize(column=3, selective=selective, striped=True)
+        for dependent in (False, True):
+            basis = np.linalg.qr(rng.normal(size=(n, 4)))[0].T.copy()
+            for solver in (test, ref):
+                solver.state.report.zero_()
+                solver.state.report.numpy()[1] = float(restart)
+                solver.state.report.numpy()[3] = 2.25
+            scale.assign(rng.uniform(.1, 4., n+2))
+            test.r.assign(basis[0]*2.25)
+            out.fill_(float("nan"))
+            wp.capture_launch(prepare.graph)
+            assert out.numpy().tobytes() == other.numpy().tobytes()
+            assert rhs.numpy().tobytes() == expected.numpy().tobytes()
+            assert test.V[0].numpy().tobytes() == _stripe(ref.V[0].numpy()).tobytes()
+            for i in range(1, 4):
+                ref.V[i].assign(basis[i])
+                test.V[i].assign(_stripe(basis[i]))
+            work = rng.normal(size=n)
+            if dependent:
+                work += 10*np.sqrt(n)*basis[0]
+            test.r.assign(work)
+            ref.w.assign(work)
+            wp.capture_launch(project.graph)
+            assert test.state.report.numpy()[-1] == ref.state.report.numpy()[-1] == int(
+                selective and not restart and not dependent
+            )
+            assert test.column_state.numpy().tobytes() == ref.column_state.numpy().tobytes()
+            assert test.partials.numpy().tobytes() == ref.partials.numpy().tobytes()
+            assert test.w.numpy().tobytes() == _stripe(ref.w.numpy()).tobytes()
+            for v in (test.w8, *test.V8):
+                assert not v.numpy().ravel()[n:].any()
+
+
+@pytest.mark.parametrize("device", [
+    "cpu", pytest.param("cuda:0", marks=pytest.mark.skipif(not wp.is_cuda_available(), reason="CUDA unavailable")),
+])
+def test_direction_major_arnoldi(device):
+    """Check CUDA against the separate kernels, including the short last tile."""
+    if device == "cpu" and not gm.using_warp_cpu():
+        pytest.skip("Warp tiles only")
+    rng = np.random.default_rng(714)
+    block = gm.BLOCK_SIZE_3D
+    n = 2*block + 17
+    size = 3*block
+
+    def data(x):
+        return wp.array(np.ascontiguousarray(x), device=device)
+
+    def launch(kernel, *args, dim=size):
+        gm._launch_kernel(kernel, dim=dim, block_dim=block, inputs=list(args), device=device)
+
+    links = data(rng.integers(0, n, size=(6, n), dtype=np.int32)).transpose()
+    coeffs = rng.normal(size=(14, n))
+    coeffs[13] = rng.uniform(.1, 2., n)
+    slopes = data(coeffs).transpose()
+    mode, counter = data(np.ones(1, np.int32)), data(np.zeros(1, np.int64))
+    x, v, following = [data(rng.normal(size=n)) for _ in range(3)]
+    w, ref = wp.empty_like(x), wp.empty_like(x)
+    partials, old = data(np.zeros(3)), data(np.zeros(3))
+    mask = wp.empty(0, dtype=wp.int32, device=device)
+    launch(pk._packed_action, x, ref, links, slopes, mode, counter, dim=n)
+    launch(gm.masked_dot_tiles, ref, v, mask, old, block, dim=n)
+    launch(pk._packed_product, x, w, links, slopes, mode, counter, v, partials)
+    assert w.numpy().tobytes() == ref.numpy().tobytes()
+    assert counter.numpy()[0] == 2
+    if device != "cpu":
+        assert partials.numpy().tobytes() == old.numpy().tobytes()
+    # On CPU a Warp tile has one lane. Compare the per-row updates and
+    # Hessenberg coefficients there, and compare complete tile sums on CUDA.
+    value = data(np.array([.875]))
+    col, ref_col = data(np.array([-2.])), data(np.array([-2.]))
+    for norm in (False, True):
+        launch(gm.project_and_dot, ref, v, following, mask, value, ref_col, 0, norm, norm, old, block, block)
+        launch(gm._project_tiles, w, v, following, value, col, 0, norm, norm, partials)
+        assert w.numpy().tobytes() == ref.numpy().tobytes()
+        assert col.numpy().tobytes() == ref_col.numpy().tobytes()
+        if device != "cpu":
+            assert partials.numpy().tobytes() == old.numpy().tobytes()
+
+    # Exercise the actual cached diagonal selection.
+    rows = data(np.arange(n, dtype=np.int32)[::-1])
+    level = SimpleNamespace(n=n, b=wp.empty_like(w), column_x=None)
+    mg = SimpleNamespace(device=device, levels=[level], rows=rows, action_slopes=slopes,
+                         serial_warp=False, _cycle=lambda *args, **kwargs: None)
+    pk.PackedHierarchy.enqueue_normalized(mg, src=v, norm=value, index=0, vector=w, out=x, diagonal=None)
+    first = level.b.numpy().copy()
+    pk.PackedHierarchy.enqueue_normalized(mg, src=v, norm=value, index=0, vector=ref, out=x,
+                                          diagonal=data(coeffs[13, ::-1]))
+    assert first.tobytes() == level.b.numpy().tobytes()
