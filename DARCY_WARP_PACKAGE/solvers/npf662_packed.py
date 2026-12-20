@@ -34,55 +34,69 @@ _RowWeights = columns.RowWeights
 _RowSlopes = wp.types.vector(length=14, dtype=wp.float64)
 _LineFactors = wp.types.vector(length=7, dtype=wp.float64)
 
+# The sign bit marks a missing face. The other 31 bits are always
+# a valid compact index, even when the off-diagonal slope is zero.
+_ROW_MASK = wp.constant(0x7fffffff)
+_MISSING = wp.constant(-2147483648)
+
 
 @wp.kernel(enable_backward=False)
-def _pack_jacobian(rows: I, slots: I, left: Links, right: Links, dl: Weights, dr: Weights,
-                   c: Weights, c0: Weights, mode: I, tangent: F, scale: F,
-                   adjacent: Links, slopes: Weights, rhs: F, impossible: F):
-    """Gather the exact signed face slopes once per Newton linear solve."""
+def _jacobian_links(rows: I, slots: I, left: Links, right: Links, adjacent: Links):
+    """Map both ends of every physical face once per fixed grid and free mask."""
     row = wp.tid()
     i = rows[row]
-    # Keep the local derivative and divisor adjacent to the exact face data.
-    # Do not fold them into a diagonal or multiply by a rounded reciprocal.
-    slopes[row, 12] = tangent[i]
-    slopes[row, 13] = scale[i]
-    diagonal = wp.float64(0.)
-    off = wp.float64(0.)
     for a in range(3):
         for side in range(2):
-            j = right[i, a]
-            face = i
-            if side == 1:
-                j = left[i, a]
-                face = j
-            centre = wp.float64(0.)
-            other = wp.float64(0.)
-            neighbour = row
+            j = right[i, a] if side == 0 else left[i, a]
+            # Missing and fixed neighbours read the row itself. Only
+            # fixed heads retain the derivative with respect to this row.
+            neighbour = row ^ _MISSING
             if j >= 0:
+                neighbour = wp.where(slots[j] >= 0, slots[j], row)
+            adjacent[row, 2*a+side] = neighbour
+
+
+@wp.kernel(enable_backward=False)
+def _pack_jacobian(rows: I, left: Links, dl: Weights, dr: Weights,
+                   c: Weights, c0: Weights, mode: I, tangent: F, scale: F,
+                   adjacent: Links, slopes: Weights, rhs: F, impossible: F, span: int):
+    """Gather the exact signed face slopes once per Newton linear solve."""
+    start = wp.tid()*span
+    kind = mode[0]
+    zero = wp.float64(0.)
+    for p in range(start, start+span):
+        row = wp.max(p, 0)
+        i = wp.max(rows[row], 0)
+        diagonal = wp.float64(0.)
+        off = wp.float64(0.)
+        for a in range(3):
+            for side in range(2):
+                k = 2*a + side
+                link = adjacent[row, k]
+                # Give every lane a valid face address. Select zero for
+                # missing faces, and only the centre term at fixed heads.
+                face = i if side == 0 else wp.max(left[i, a], 0)
                 l = dl[face, a]
                 r = dr[face, a]
-                if mode[0] == 0:
+                if kind == 0:
                     l = c[face, a]
                     r = -l
-                elif mode[0] == 2:
+                elif kind == 2:
                     l = c0[face, a]
                     r = -l
-                centre = l if side == 0 else -r
-                # Fixed heads contribute to the centre only. Use the full
-                # grid links here, including edges across pass-through layers.
-                if slots[j] >= 0:
-                    neighbour = slots[j]
-                    other = r if side == 0 else -l
-            k = 2*a + side
-            adjacent[row, k] = neighbour
-            slopes[row, 2*k] = centre
-            slopes[row, 2*k+1] = other
-            diagonal += centre
-            off += wp.abs(other)
-    # Use the same signed face order and last diagonal term as
-    # impossible_linear_rows. Missing and prescribed neighbours have zero off.
-    if rhs[i] != wp.float64(0.) and wp.abs(diagonal + tangent[i]) + off == wp.float64(0.):
-        wp.atomic_add(impossible, 0, wp.float64(1.))
+                centre = wp.where(link >= 0, l if side == 0 else -r, zero)
+                other = wp.where((link & _ROW_MASK) != row, r if side == 0 else -l, zero)
+                slopes[row, 2*k] = centre
+                slopes[row, 2*k+1] = other
+                diagonal += centre
+                off += wp.abs(other)
+        # Keep the signed face order and final tangent of impossible_linear_rows.
+        # The action uses the same divisor without a rounded reciprocal.
+        local = tangent[i]
+        slopes[row, 12] = local
+        slopes[row, 13] = scale[i]
+        if rhs[i] != zero and wp.abs(diagonal + local) + off == zero:
+            wp.atomic_add(impossible, 0, wp.float64(1.))
 
 
 @wp.func
@@ -93,7 +107,7 @@ def _packed_value(x: F, row: int, adjacent: Links, slopes: Weights):
     # Match jacobian_action's FP64 face order, without forming a summed diagonal.
     for k in range(6):
         value += slopes[row, 2*k]*centre
-        value += slopes[row, 2*k+1]*x[adjacent[row, k]]
+        value += slopes[row, 2*k+1]*x[adjacent[row, k] & _ROW_MASK]
     return (value + slopes[row, 12]*centre)/slopes[row, 13]
 
 
@@ -125,14 +139,16 @@ def _row_action(x: F, out: F, adjacent: wp.array(dtype=_RowLinks),
                 slopes: wp.array(dtype=_RowSlopes), mode: I, counter: wp.array(dtype=wp.int64)):
     # In row-major memory the entire stencil is contiguous. Use one address
     # per vector instead of carrying two runtime strides for every face.
-    for row in range(out.shape[0]):
+    # Keep indices nonnegative to elide Warp negative-index handling.
+    for p in range(out.shape[0]):
+        row = wp.max(p, 0)
         links = adjacent[row]
         factors = slopes[row]
         centre = x[row]
         value = wp.float64(0.)
         for k in range(6):
             value += factors[2*k]*centre
-            value += factors[2*k+1]*x[links[k]]
+            value += factors[2*k+1]*x[links[k] & _ROW_MASK]
         out[row] = (value + factors[12]*centre)/factors[13]
     if mode[0] == 1:
         wp.atomic_add(counter, 0, wp.int64(1))
@@ -689,14 +705,19 @@ class PackedHierarchy:
                 return wp.empty((self.rows.size, width), dtype=dtype, device=self.device)
             self.action_links = table(6, wp.int32)
             self.action_slopes = table(14, wp.float64)
+            # Build from the full face map. The smoother deliberately drops
+            # some vertical pass-through connections from its adjacency.
+            _launch_kernel(_jacobian_links, dim=self.rows.size, device=self.device, record_tape=False,
+                           inputs=[self.rows, self.slots, w.left, w.right, self.action_links])
             if not self.direction_major and self.serial_warp:
                 self.action_views = (self.action_links.view(_RowLinks), self.action_slopes.view(_RowSlopes))
         if impossible is None:
             impossible = wp.zeros(1, dtype=wp.float64, device=self.device)
-        _launch_kernel(_pack_jacobian, dim=self.rows.size, device=self.device, record_tape=False,
-                       inputs=[self.rows, self.slots, w.left, w.right, w.dl, w.dr, w.c, w.c0,
+        _launch_kernel(_pack_jacobian, dim=1 if self.serial_warp else self.rows.size,
+                       device=self.device, record_tape=False,
+                       inputs=[self.rows, w.left, w.dl, w.dr, w.c, w.c0,
                                w.mode, w.linear_operator_tangent, w.scale, self.action_links, self.action_slopes,
-                               w.rhs, impossible])
+                               w.rhs, impossible, self.rows.size if self.serial_warp else 1])
 
     def arnoldi_action(self, w, x, out):
         tables = self.action_views or (self.action_links, self.action_slopes)
@@ -1119,7 +1140,9 @@ def prepare_hierarchy(w, controls, method):
         spare = _packed_saving(w, controls) - 136*w.free_count
         short_lines = w.cpu and spare > 72*w.free_count*controls.levels
         mg = w.multigrid = PackedHierarchy(w, controls, short_lines=short_lines)
-        mg.cache_arnoldi = mg.lines and spare > 0
+        # Forward FGMRES needs the same physical faces for every smoother.
+        # The cache is lazy, so PCG and adjoints still allocate nothing here.
+        mg.cache_arnoldi = spare > 0
     w.device_arnoldi = True
     # CPU graph recording has a fixed cost. Amortize it only when the
     # hierarchy survives a forcing update. CUDA retains its first-solve graph.

@@ -521,17 +521,29 @@ def test_three_layer_columns_require_matching_free_masks():
         mg.close()
 
 
-@pytest.mark.parametrize("direction_major", [False, True])
-def test_cached_jacobian_matches_exact_faces(direction_major):
+@pytest.mark.parametrize("shape", [
+    (1, 1, 1), (1, 3, 11), (2, 7, 1), (3, 5, 7), (4, 9, 8), (5, 1, 13), (11, 13, 17),
+])
+@pytest.mark.parametrize("device,direction_major", [
+    ("cpu", False), ("cpu", True),
+    pytest.param("cuda:0", True, marks=pytest.mark.skipif(
+        not wp.is_cuda_available(), reason="CUDA unavailable")),
+])
+def test_cached_jacobian_matches_exact_faces(monkeypatch, shape, device, direction_major):
+    from DARCY_WARP_PACKAGE.solvers import npf662_packed as packed
     from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662Workspace
 
     # An irregular free-row map with CHDs, gaps and long vertical links.
     rng = np.random.default_rng(691)
-    shape = (4, 9, 8)
     cells = np.arange(np.prod(shape)).reshape(shape)
     active = cells % 13 != 5
-    active[1, 0, 0] = False
+    if shape[0] >= 3:
+        active[1:-1, 0, 0] = False
+        active[-1, 0, 0] = True
+    if shape[2] > 8:
+        active[:, :, 6] = False
     fixed = active & (cells % 9 == 1)
+    fixed[:, 0, 0] = False
     left = np.full((cells.size, 3), -1, dtype=np.int32)
     right = left.copy()
     for a in range(3):
@@ -540,14 +552,15 @@ def test_cached_jacobian_matches_exact_faces(direction_major):
         both = active.ravel()[i] & active.ravel()[j]
         right[i[both], a] = j[both]
         left[j[both], a] = i[both]
-    right[0, 2] = cells[2, 0, 0]
-    left[cells[2, 0, 0], 2] = 0
+    if shape[0] >= 3:
+        right[0, 2] = cells[-1, 0, 0]
+        left[cells[-1, 0, 0], 2] = 0
 
     def data(values):
-        return wp.array(values, device="cpu")
+        return wp.array(values, device=device)
 
     w = SimpleNamespace(
-        shape=shape, device="cpu", active_snapshot=active, fixed_snapshot=fixed,
+        shape=shape, device=device, active_snapshot=active, fixed_snapshot=fixed,
         left=data(left), right=data(right), free=data((active & ~fixed).ravel().astype(np.int32)),
         dl=data(rng.normal(size=left.shape)), dr=data(rng.normal(size=left.shape)),
         c=data(rng.random(left.shape)), c0=data(rng.random(left.shape)),
@@ -559,15 +572,41 @@ def test_cached_jacobian_matches_exact_faces(direction_major):
     )
     mg = PackedHierarchy(w, NPF662KCycleControls(coefficient_state="current"),
                          direction_major=direction_major)
+    if direction_major:
+        # Exercise CUDA's one-row-per-lane schedule even on CPU-only builders.
+        mg.serial_warp = False
+    launches = []
+    launch = packed._launch_kernel
+
+    def track(kernel, **kwargs):
+        launches.append(kernel)
+        return launch(kernel, **kwargs)
+
+    monkeypatch.setattr(packed, "_launch_kernel", track)
+    graph = None
+    before = mg.allocated_bytes()
     x = data(rng.normal(size=mg.rows.size))
     actual, reference = wp.empty_like(x), wp.empty_like(x)
     for mode in (1, 0, 2, 1):
         w.mode.fill_(mode)
         w.dl.assign(rng.normal(size=left.shape))
+        w.dr.assign(rng.normal(size=left.shape))
+        w.c.assign(rng.random(left.shape))
+        w.c0.assign(rng.random(left.shape))
         w.scale.assign(rng.uniform(.1, 5., cells.size))
         w.linear_operator_tangent.assign(rng.random(cells.size))
         mg.prepare_arnoldi(w)
-        mg.arnoldi_action(w, x, actual)
+        assert mg.allocated_bytes() - before == mg.rows.size * (6*4 + 14*8)
+        x.assign(rng.normal(size=mg.rows.size))
+        actual.fill_(float("nan"))
+        if graph is None:
+            mg.arnoldi_action(w, x, actual)
+            if device != "cpu" or packed.using_warp_cpu():
+                with wp.ScopedCapture(device=device) as capture:
+                    mg.arnoldi_action(w, x, actual)
+                graph = capture.graph
+        else:
+            wp.capture_launch(graph)
         NPF662Workspace.compact_matvec(w, vector=x, out=reference, rows=mg.rows, slots=mg.slots)
         np.testing.assert_array_equal(actual.numpy(), reference.numpy())
     assert w.jv_counter.numpy()[0] == 4
@@ -577,8 +616,8 @@ def test_cached_jacobian_matches_exact_faces(direction_major):
     from DARCY_WARP_PACKAGE.solvers.npf662_kernels import impossible_linear_rows
     for field in (w.dl, w.dr, w.c, w.c0):
         field.zero_()
-    rhs = (cells.ravel() % 3 != 0).astype(float)
-    tangent = (cells.ravel() % 5 == 0).astype(float)
+    rhs = (cells.ravel() % 3 != 2).astype(float)
+    tangent = (cells.ravel() % 5 == 1).astype(float)
     w.rhs.assign(rhs)
     w.linear_operator_tangent.assign(tangent)
     expected = np.count_nonzero(w.free.numpy() & (rhs != 0.) & (tangent == 0.))
@@ -587,34 +626,67 @@ def test_cached_jacobian_matches_exact_faces(direction_major):
         w.mode.fill_(mode)
         direct = data(np.zeros(1))
         fused = data(np.zeros(1))
-        wp.launch(impossible_linear_rows, dim=cells.size, device="cpu",
+        wp.launch(impossible_linear_rows, dim=cells.size, device=device,
                   inputs=[w.rhs, w.free, w.left, w.right, w.dl, w.dr, w.c, w.c0,
                           mode, direct, w.linear_operator_tangent])
         mg.prepare_arnoldi(w, impossible=fused)
         assert direct.numpy()[0] == fused.numpy()[0] == expected
+    assert launches.count(packed._jacobian_links) == 1
+    assert launches.count(packed._pack_jacobian) == 7
     mg.close()
 
 
-@pytest.mark.parametrize("device,stage,masked", [
-    ("cpu", "prescribed", False), ("cpu", "routed", False), ("cpu", "none", False),
-    ("cpu", "prescribed", True), ("cpu", "prescribed", "sparse"),
-    pytest.param("cuda:0", "prescribed", True, marks=pytest.mark.skipif(
+@pytest.mark.parametrize("nz", [1, 4])
+def test_cached_jacobian_without_vertical_smoother(monkeypatch, nz):
+    """Check the public path with and without space for the cache."""
+    from DARCY_WARP_PACKAGE.solvers import npf662_packed as packed
+    from working_tests.validate_npf662_confined import make_gpu_model
+
+    case = _case("x", nz=nz, ny=53 if nz == 1 else 13, nx=67)
+    # Separate horizontal bands, each grounded on both sides.
+    case.active[:, 2::3] = 0
+    case.fixed[:, 2::3] = 0
+    results = []
+    for cached in (True, False):
+        if not cached:
+            monkeypatch.setattr(packed, "_packed_saving", lambda w, controls: 0)
+        with make_gpu_model(case=case, device="cpu") as model:
+            for dt in (.25, .5):
+                heads, info = model.solve(npf_layout="packed", npf_krylov_method="fgmres",
+                                          transient=True, dt=dt, ss=.0001, sy=0., head_prev=case.initial,
+                                          acceptance_mode="independent")
+                assert info["converged"] and info["independent_acceptance"]["independent_accepted"]
+                assert info["npf_layout"] == "packed" and info["krylov_method"] == "FGMRES"
+                mg = info["multigrid"]
+                assert mg["packed_jacobian"] == cached
+                assert mg["smoother"] != "vertical_line_red_black"
+                assert all(r["true_residual"] <= r["target"] for r in info["linear_history"])
+                results.append(heads.copy())
+    for actual, reference in zip(results[:2], results[2:], strict=True):
+        np.testing.assert_array_equal(actual, reference)
+
+
+@pytest.mark.parametrize("device,stage,masked,nz", [
+    ("cpu", "prescribed", False, 3), ("cpu", "routed", False, 3), ("cpu", "none", False, 3),
+    ("cpu", "prescribed", True, 3), ("cpu", "prescribed", "sparse", 3),
+    ("cpu", "prescribed", True, 2), ("cpu", "none", True, 5), ("cpu", "routed", True, 9),
+    pytest.param("cuda:0", "prescribed", True, 3, marks=pytest.mark.skipif(
         not wp.is_cuda_available(), reason="CUDA unavailable")),
 ])
-def test_packed_mixed_boundaries(device, stage, masked):
+def test_packed_mixed_boundaries(device, stage, masked, nz):
     from DARCY_WARP_PACKAGE._rust.dispatch import using_warp_cpu
     from DARCY_WARP_PACKAGE.physics.sfr import Reach, SFRNetwork, SFRPackage
     from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
 
-    nz, ny, nx = shape = (3, 17 if masked == "sparse" else 9, 12)
+    nz, ny, nx = shape = (nz, 17 if masked == "sparse" else 9, 15 if nz == 2 else 12)
     z, _, x = np.indices(shape)
     active = np.ones(shape, bool)
-    active[1, 4, 7] = False
+    active[1:-1, 4, 7] = False
     active[1, 4, 8] = False
     if masked:
         active[:, 5:, 1:-1] = False
     through = np.zeros_like(active)
-    through[1, 4, 7] = True
+    through[1:-1, 4, 7] = True
     head = 8.6 - 0.02*x
     reaches = [
         Reach(10., 2., 8., .5, .1, .001, .03, (0, 2, 2)),
@@ -628,7 +700,7 @@ def test_packed_mixed_boundaries(device, stage, masked):
     with WarpDarcySolver3D(nx=nx, ny=ny, nz=nz, dx=5., device=device,
                            formulation="mf6_6_6_2_npf", implementation="fast") as model:
         model.build_from_layers(
-            z_interfaces=np.broadcast_to(10.-5.*np.arange(4)[:, None, None], (4, ny, nx)),
+            z_interfaces=np.broadcast_to(10.-5.*np.arange(nz + 1)[:, None, None], (nz + 1, ny, nx)),
             kx_field=np.full(shape, 1.3), ky_field=np.full(shape, 1.1),
             kz_field=np.full(shape, 40.), active=active, pass_through=through,
             bc_mask=x == 0, bc_values=head, initial_head=head,

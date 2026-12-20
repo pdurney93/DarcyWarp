@@ -144,15 +144,19 @@ work vector. See the [projection comparison](benchmark_results/hawea_cpu/warp_co
   Each coarse row gathers up to two red child contributions. A red line
   solved with zero black neighbours needs only its new horizontal coupling.
   Prolongation skips black values because the reverse sweep overwrites them.
-* A layered forward solve can cache the six exact neighbour indices,
-  twelve signed face derivatives, local tangent and scale for each free
-  cell. Contiguous CPU views share the original storage. The kernel keeps
-  the face summation order and final division. This costs 136 bytes
-  per row. The cache is enabled only if it fits within the estimated memory
-  saving. Check `info["multigrid"]["packed_jacobian"]`. Every linear solve
-  refreshes the cache. The forward gather also checks for an impossible
-  equation with a nonzero right-hand side. The true residual, adjoint and
-  physical checks use the original operator.
+* Packed forward FGMRES can cache the exact Jacobian with any smoother
+  and any layer count when the estimated memory saving covers 136 bytes per
+  free cell. Check `info["multigrid"]["packed_jacobian"]`. The hierarchy
+  maps all six physical neighbours once, including vertical connections
+  through inactive layers. A missing face and a fixed neighbour both read
+  the cell's own correction with zero off-diagonal weight. The sign bit of
+  the stored index marks a missing face so a fixed head still contributes
+  its centre derivative. Each linear solve refreshes the twelve signed
+  slopes, local tangent and scale, even when it reuses the inverse. This
+  pass also checks for a zero row with a nonzero right-hand side. Warp CPU
+  loops over the rows in one launch. CUDA assigns one row to each lane.
+  Both preserve the face order and final FP64 division. True residuals,
+  adjoints and physical checks continue to use the original operator.
 * A layered wet-cell partition is invariant when positive vertical and
   confined horizontal faces alone connect both ends of every potential
   edge. The solver checks this when types or faces change. The independent
