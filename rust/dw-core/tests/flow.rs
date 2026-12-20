@@ -118,6 +118,32 @@ fn transient_rewetting_is_local_and_preserves_the_storage_datum() {
 }
 
 #[test]
+fn confined_column_uses_one_vertical_block_in_pcg_and_replay() {
+    let status = vec![2, 1, 1, 1, 1, 1, 1, 2];
+    let (_, mut step) = system(status.clone(), 1);
+    let grid = Grid {
+        shape: [8, 1, 1],
+        dx: vec![1.],
+        dy: vec![1.],
+        interfaces: (0..=8).rev().map(f64::from).collect(),
+        status,
+        barriers: vec![],
+    };
+    let mut model = Model::new(grid, vec![1.; 24], 1).unwrap();
+    step.fixed[0] = 7.;
+    let report = model.solve(step.clone(), Controls::default()).unwrap();
+    assert!(report.pcg && report.vertical_lines);
+    assert_eq!(report.iterations, 1);
+    for (k, h) in model.state().unwrap().head.iter().enumerate() {
+        assert!((h - (7. - k as f64)).abs() < 1e-12);
+    }
+    let mut replay = model.workspace().unwrap();
+    let report = replay.solve(step, Controls::default()).unwrap();
+    assert!(report.vertical_lines);
+    assert_eq!(model.state().unwrap().head, replay.state().unwrap().head);
+}
+
+#[test]
 fn dry_vertical_connection_preserves_an_equilibrated_warm_start() {
     let status = vec![1, -1, 2];
     let (_, mut s) = system(status.clone(), 1);

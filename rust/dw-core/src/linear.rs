@@ -450,16 +450,17 @@ pub(crate) struct Hierarchy {
     // Fully saturated free-free edges only depend on the grid and K.
     // Keep fixed and pass-through contributions in face order for rounding.
     boundary: Vec<(usize, f64)>,
-    ready: bool,
+    // Only saturated coefficients may be reused by the next preparation.
+    cached: bool,
 }
 impl Hierarchy {
     pub fn new(ids: Vec<usize>, shape: [usize; 3]) -> Self {
-        Self::build(ids, shape, false)
+        Self::build(ids, shape, shape[0] > 1)
     }
     pub fn lines(&self) -> bool {
         self.levels[0].lines.is_some()
     }
-    pub fn build(mut ids: Vec<usize>, [mut nz, mut ny, mut nx]: [usize; 3], lines: bool) -> Self {
+    fn build(mut ids: Vec<usize>, [mut nz, mut ny, mut nx]: [usize; 3], lines: bool) -> Self {
         debug_assert!(!lines || nz > 1);
         let mut levels = vec![];
         loop {
@@ -507,19 +508,21 @@ impl Hierarchy {
         Self {
             levels,
             boundary: vec![],
-            ready: false,
+            cached: false,
         }
     }
     pub fn invalidate(&mut self) {
-        self.ready = false;
+        self.cached = false;
     }
     pub fn prepare(
         &mut self,
         mut anchors: Vec<f64>,
         edges: impl Iterator<Item = (usize, usize, usize, f64, bool)>,
+        head_dependent: bool,
     ) -> Result<()> {
         let n = anchors.len();
-        if !self.ready {
+        let reuse = self.cached && !head_dependent;
+        if !reuse {
             self.boundary.clear();
             let fine = &mut self.levels[0];
             fine.clear_edges();
@@ -547,12 +550,12 @@ impl Hierarchy {
         for &(i, w) in &self.boundary {
             anchors[i] += w;
         }
-        if self.ready && self.levels[0].anchors == anchors {
+        if reuse && self.levels[0].anchors == anchors {
             return Ok(());
         }
         // On any diagonal failure even a rollback to the old anchors must
         // rebuild, since some levels may already have been refreshed.
-        self.ready = false;
+        self.cached = false;
         self.levels[0].anchors = anchors;
         for k in 0..self.levels.len() {
             let (f, rest) = self.levels[k..].split_first_mut().unwrap();
@@ -573,7 +576,7 @@ impl Hierarchy {
                 }
             }
         }
-        self.ready = true;
+        self.cached = !head_dependent;
         Ok(())
     }
     // The finest RHS belongs to the Krylov solver. Borrow it directly
@@ -895,7 +898,7 @@ mod tests {
                 edges.push((slot[p], slot[p + nx], 1, 0.7, false));
             }
         }
-        mg.prepare(vec![20.; n], edges.into_iter()).unwrap();
+        mg.prepare(vec![20.; n], edges.into_iter(), false).unwrap();
         let rhs: Vec<_> = (0..n).map(|i| (i % 37) as f64 - 17.3).collect();
         let mut solve = |threads| {
             crate::ThreadPoolBuilder::new()
@@ -948,7 +951,8 @@ mod tests {
                     }
                 }
             }
-            mg.prepare(anchors.clone(), edges.iter().copied()).unwrap();
+            mg.prepare(anchors.clone(), edges.iter().copied(), false)
+                .unwrap();
             let x: Vec<_> = (0..size).map(|i| (i as f64).cos()).collect();
             let y: Vec<_> = (0..size).map(|i| (i as f64 * 2.6).sin()).collect();
             let mut expected: Vec<_> = x.iter().zip(anchors).map(|(x, a)| x * a).collect();

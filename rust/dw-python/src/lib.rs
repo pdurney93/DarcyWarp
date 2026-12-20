@@ -104,6 +104,14 @@ fn diagnostics(
     dict.set_item("stalled_seeds", result.stalled_seeds)?;
     dict.set_item("true_linear_relative", result.relative)?;
     dict.set_item("krylov_method", if result.pcg { "PCG" } else { "FGMRES" })?;
+    dict.set_item(
+        "preconditioner",
+        if result.vertical_lines {
+            "packed vertical-line V-cycle"
+        } else {
+            "packed point V-cycle"
+        },
+    )?;
     dict.set_item("physical_rms", d.physical)?;
     dict.set_item("relative_cell_imbalance", d.relative)?;
     dict.set_item("head_rms", d.head_rms)?;

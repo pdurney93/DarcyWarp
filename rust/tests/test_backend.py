@@ -440,6 +440,32 @@ def test_history_gradient_and_replay(stored):
     np.testing.assert_array_equal(before, s.budget()["flux"])
 
 
+def test_packed_vertical_lines_without_streams_and_confined_reuse():
+    """Switching to Newton must not leave wet-face coefficients in PCG."""
+    shape = (3, 9, 17)
+    base = setup(shape)
+    base["kz_field"] *= 100.0
+    with model(shape) as s:
+        s.build_from_layers(**base)
+        confined, pcg = s.solve(acceptance_mode="independent")
+        assert pcg["krylov_method"] == "PCG"
+        assert pcg["preconditioner"] == "packed vertical-line V-cycle"
+        _, newton = s.solve(unconfined=True, acceptance_mode="independent")
+        assert newton["krylov_method"] == "FGMRES"
+        assert newton["preconditioner"] == pcg["preconditioner"]
+        assert newton["effective_solver_settings"]["npf_profile"] == "strict"
+        restored, info = s.solve(acceptance_mode="independent")
+        np.testing.assert_array_equal(confined, restored)
+        for step in (pcg, newton, info):
+            assert step["independent_acceptance"]["independent_accepted"]
+        _, trace = s.solve_transient_npf(
+            dt=[0.5, 1.0], head_prev=confined, ss=1e-4, source_factors=[0.5, 1.5]
+        )
+        for step in trace["periods"]:
+            assert step["krylov_method"] == "PCG"
+            assert step["preconditioner"] == pcg["preconditioner"]
+
+
 def test_clean_build_parallel_and_repeatability():
     shape = (1, 262, 257)
     base = setup(shape)
@@ -1085,6 +1111,7 @@ def test_layered_factory_normalizes_before_native_dispatch(name, options):
         m.build_from_layers(**setup(m.shape))
         h, info = m.solve()
         assert info["backend"] == "rust" and info["acceptance_mode"] == "native"
+        assert info["preconditioner"] == "packed point V-cycle"
         _, history = m.solve_transient_npf(dt=[0.1, 0.2], head_prev=h, ss=0.01)
         assert history["accepted_steps"] == 2
         assert all(step["backend"] == "rust" for step in history["periods"])

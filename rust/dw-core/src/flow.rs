@@ -243,7 +243,6 @@ pub struct State {
     pub storage: Field,
     pub flux: Field,
     pub route: Route,
-    fixed_stage: bool,
     pub stress: Field,
     pub physical: f64,
     pub relative: f64,
@@ -275,6 +274,8 @@ pub struct Report {
     pub iterations: usize,
     pub relative: f64,
     pub pcg: bool,
+    /// The packed V-cycle used vertical tridiagonal blocks for smoothing.
+    pub vertical_lines: bool,
     pub trials: usize,
     /// Initially dry or nearly dry free cells with a positive source.
     pub dry_source_cells: usize,
@@ -641,7 +642,6 @@ impl Model {
             storage: vec![0.; n],
             flux: vec![0.; self.faces.len()],
             route: Route::default(),
-            fixed_stage: s.streams.reaches.iter().any(|r| r.fixed_stage.is_some()),
             stress: vec![],
             physical: 0.,
             relative: 0.,
@@ -792,15 +792,11 @@ impl Model {
         self.prepare_hierarchy(a, anchors)
     }
     fn prepare_hierarchy(&mut self, a: &State, mut anchors: Field) -> Result<()> {
-        // Prescribed-stage layered flow can combine strong vertical
-        // coupling with nearly dry horizontal faces. Use line smoothing
-        // and refresh current coefficients only for this profile.
-        let lines = a.fixed_stage && self.grid.shape[0] > 1;
-        if self.mg.lines() != lines {
-            self.mg = Hierarchy::build((*self.ids).clone(), self.grid.shape, lines);
-        }
-        if lines {
-            self.mg.invalidate();
+        // Keep full columns on all multilayer grids. PCG uses saturated
+        // conductances. Newton needs the current slopes, even without streams.
+        // Inspect this state directly because restore can change Krylov method.
+        let head_dependent = self.mg.lines() && !a.linear_faces.is_empty();
+        if head_dependent {
             // Include the upstream Newton derivative on the donor diagonal.
             // Check grounding above before adding these numerical restraints.
             for face in &a.linear_faces {
@@ -820,7 +816,7 @@ impl Model {
             .enumerate()
             .map(|(e, (link, f))| {
                 let (i, j, d) = link.indices();
-                let c = if lines {
+                let c = if head_dependent {
                     // Upwind saturation changes only the donor slope.
                     let [l, r] = a.face_slope(e, f.c);
                     l.min(-r).max(0.)
@@ -829,7 +825,7 @@ impl Model {
                 };
                 (self.slots[i], self.slots[j], d, c, link.long)
             });
-        self.mg.prepare(anchors, edges)
+        self.mg.prepare(anchors, edges, head_dependent)
     }
     /// Use the current physical faces, including full vertical conductance
     /// through dry cells and pass-through layers. Return full grid indices.
@@ -1101,6 +1097,7 @@ impl Model {
             iterations: 0,
             relative: 0.,
             pcg: self.symmetric,
+            vertical_lines: self.mg.lines(),
             trials: 0,
             dry_source_cells: 0,
             seeded_cells: 0,

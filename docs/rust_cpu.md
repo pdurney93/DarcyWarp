@@ -608,6 +608,19 @@ for checks against MODFLOW and the original solver.
 
 ### Layered solver defaults
 
+The standalone Rust solver uses a **packed vertical-line V-cycle** on
+every multilayer grid. It coarsens horizontally and solves tridiagonal
+systems along each column. Confined PCG can reuse saturated face
+conductances. Multilayer Newton solves refresh the face conductances and
+donor diagonal at each iterate, including for rivers and drains without
+a stream network. Single-layer grids retain the packed point V-cycle.
+
+The choice of smoother depends on the grid. The convergence profile is
+selected separately. Read `info["preconditioner"]` and
+`info["krylov_method"]` on a solve or on each entry in
+`history["periods"]`. Rust callers can inspect `Report.vertical_lines`
+and `Report.pcg`. Rebuild the Python extension after updating the checkout.
+
 The standalone Rust solver resolves `npf_profile="auto"` before Newton
 starts. It selects `prescribed_stage` for multilayer models with a free
 convertible cell, exclusively prescribed-stage SIMPLE reaches and a
@@ -778,11 +791,7 @@ available inflow. Both modes exclude diversions and in-channel evaporation.
 Gradients are local to the selected physical branches. Stage is a prescribed
 input outside the seven differentiable stream controls.
 
-For layered models with prescribed stages the native FGMRES preconditioner
-uses a vertical line V-cycle. It coarsens the horizontal directions, refreshes
-the face conductances at each Newton iterate and includes the donor derivative
-on the diagonal. Other models retain the cached saturated hierarchy. For Rust
-struct literals use `Channels.fixed_stage` with one stage per reach in public
+For Rust struct literals use `Channels.fixed_stage` with one stage per reach in public
 order, or `None` for the active routing mode. The corresponding `Reach`
 field is an optional scalar. Rebuild the Python extension before using this
 input. See the [Hāwea runner](https://github.com/Lincoln-Environmental/DarcyWarp/blob/hawea-mf6-adjoint/benchmark_results/hawea/run_rust.py).
