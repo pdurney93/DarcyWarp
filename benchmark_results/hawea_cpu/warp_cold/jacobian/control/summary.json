@@ -1,0 +1,167 @@
+{
+  "baseline": {
+    "steps": 1807,
+    "wall_s": 253.535424975,
+    "process_cpu_s": 253.514304574,
+    "steady_fgmres": 300,
+    "transient_fgmres": 76952,
+    "graph_cpu_s": 85.86130623700001,
+    "graph_us_per_column": 1115.7774487602662,
+    "scheduler_wait_to_final_step_s": 0.017124166,
+    "newton": 5035,
+    "fgmres": 77252,
+    "mg_applications": 77252,
+    "restarts": 3,
+    "linear_solves": 5035,
+    "linear_misses": 0,
+    "sparse_solves": 0,
+    "graph_solves": 5021,
+    "skipped_second_passes": 47060,
+    "peak_relative_imbalance": 1.998985690557666e-06,
+    "peak_head_residual_m": 9.949293807815658e-07,
+    "peak_linear_target_fraction": 0.9999299136929776,
+    "process_wall_s": 254.82442245800002,
+    "guest_vcpu_busy_pct": 99.97864315457872,
+    "steal_s": 0.0,
+    "steal_pct": 0.0,
+    "median_interval_steal_pct": 0.0,
+    "max_interval_steal_pct": 0.0,
+    "matched_archived_steps": 1807,
+    "source_sha256": "51d33c174e3a890b7b159028005e67b9bf404b4ee4559ea5eadce9420176d192"
+  },
+  "after": {
+    "steps": 1807,
+    "wall_s": 246.619610963,
+    "process_cpu_s": 246.598067607,
+    "steady_fgmres": 300,
+    "transient_fgmres": 76952,
+    "graph_cpu_s": 81.08183662200001,
+    "graph_us_per_column": 1053.667697031916,
+    "scheduler_wait_to_final_step_s": 0.019989869,
+    "newton": 5035,
+    "fgmres": 77252,
+    "mg_applications": 77252,
+    "restarts": 3,
+    "linear_solves": 5035,
+    "linear_misses": 0,
+    "sparse_solves": 0,
+    "graph_solves": 5021,
+    "skipped_second_passes": 47060,
+    "peak_relative_imbalance": 1.998985690557666e-06,
+    "peak_head_residual_m": 9.949293807815658e-07,
+    "peak_linear_target_fraction": 0.9999299136929776,
+    "process_wall_s": 247.924194453,
+    "guest_vcpu_busy_pct": 99.99427468019758,
+    "steal_s": 0.0,
+    "steal_pct": 0.0,
+    "median_interval_steal_pct": 0.0,
+    "max_interval_steal_pct": 0.0,
+    "matched_archived_steps": 1807,
+    "source_sha256": "c65c25aa03d8292e1b1c29188c07dcf3bd429d22dfe5ab4ac2fd1ff9f02a7464"
+  },
+  "reduction_pct": {
+    "wall_s": 2.7277505747695607,
+    "graph_cpu_s": 5.566500003863661,
+    "process_cpu_s": 2.7281446617467564
+  },
+  "median_probe_s": {
+    "pre": 0.3345096999999839,
+    "post": 0.3399607779999769
+  },
+  "blocks": {
+    "before_s": [
+      41.93653127600004,
+      42.21825937099965,
+      40.47492479400023,
+      41.702930972000104,
+      43.54273673099942,
+      41.243062770001075
+    ],
+    "after_s": [
+      40.71626986800001,
+      41.2784743469999,
+      39.78699373799995,
+      40.13624461199987,
+      42.34571917900013,
+      39.919464363999566
+    ],
+    "fraction_saved": [
+      0.02909781450375637,
+      0.022260155629374445,
+      0.01699647521277803,
+      0.037567775777010204,
+      0.027490636599033502,
+      0.03209263127190087
+    ]
+  },
+  "transients": {
+    "graph_cpu_s": {
+      "improved": 1768,
+      "median_reduction_pct": 5.533971457863052
+    },
+    "seconds": {
+      "improved": 1628,
+      "median_reduction_pct": 2.6994785919948416
+    }
+  },
+  "rust": {
+    "cpu": 3,
+    "driver_s": 152.0642118820001,
+    "process_wall_s": 153.7781103709999,
+    "vcpu_steal_s": 0.0,
+    "vcpu_steal_fraction": 0.0,
+    "process_wall_less_steal_s": 153.7781103709999
+  },
+  "jacobian_median_us": {
+    "flat": {
+      "action": {
+        "baseline": 54.64571615281502,
+        "after": 36.778059651474535
+      },
+      "refresh": {
+        "baseline": 215.94390214477215,
+        "after": 130.34551474530832
+      }
+    },
+    "two": {
+      "action": {
+        "baseline": 270.39708223684215,
+        "after": 197.80939967105263
+      },
+      "refresh": {
+        "baseline": 987.6116118421053,
+        "after": 518.2817302631579
+      }
+    },
+    "gaps": {
+      "action": {
+        "baseline": 297.471990942029,
+        "after": 217.1950507246377
+      },
+      "refresh": {
+        "baseline": 1538.7913405797103,
+        "after": 570.6958043478262
+      }
+    },
+    "deep": {
+      "action": {
+        "baseline": 1015.27865625,
+        "after": 748.6005
+      },
+      "refresh": {
+        "baseline": 5252.0960749999995,
+        "after": 1811.6155750000003
+      }
+    },
+    "hawea": {
+      "action": {
+        "baseline": 279.952720890411,
+        "after": 203.4733818493151
+      },
+      "refresh": {
+        "baseline": 1091.8339794520548,
+        "after": 576.4889794520549
+      }
+    }
+  }
+}

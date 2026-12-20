@@ -1,0 +1,11 @@
+Warp CUDA warning: Could not find or load the NVIDIA CUDA driver. GPU execution will not be available.
+Warp 1.17.0 initialized:
+   CUDA Toolkit 12.9, CUDA driver not available (NVRTC compilation available)
+   Devices:
+     "cpu"      : "CPU"
+   Kernel cache:
+     /workspace/work/cache/warp/1.17.0
+DARCY_WARP_PACKAGE.solvers.npf662_columns wp_DARCY_WARP_PACKAGE.solvers.npf662_columns_7fdcc53.sm80.ptx 6 entries 7f0d56306951c73a8feccb10ede4d5ea04f16f08d845d387dc50b804c0431835
+DARCY_WARP_PACKAGE.solvers.npf662_packed wp_DARCY_WARP_PACKAGE.solvers.npf662_packed_1184702.sm80.ptx 26 entries 9315643519958ba07573ab2a11fae9c9934690ed020e14e0753634a252e45673
+DARCY_WARP_PACKAGE.solvers.npf662_fgmres wp_DARCY_WARP_PACKAGE.solvers.npf662_fgmres_efd9e5e.sm80.ptx 44 entries f66719ed2b37a23d3b1286e3f55feaa0bbbff73672d696215ef565ec2a0c3f0d
+DARCY_WARP_PACKAGE.solvers.npf662_kernels wp_DARCY_WARP_PACKAGE.solvers.npf662_kernels_e99c316.sm80.ptx 103 entries 111959c41b9ef00d8223ae99e35e4e4efc0d1c0338d589fed39e87597c42a15c

@@ -1,0 +1,18 @@
+...............uuuuuuu.uu.uuuu.ssuuu............................sssssss. [ 57%]
+.........s......uuuuuuu.suuuuuuuu.uuuuu.uuuuuuuuuuuuuuuuu.uuuu.uuu.uuuuu [ 82%]
+.uuuuu.uuuuu.uuuuu.uuuuu..............                                   [100%]
+=============================== warnings summary ===============================
+../../../opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/site-packages/anyio/pytest_plugin.py:14
+  /opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/site-packages/anyio/pytest_plugin.py:14: PytestRemovedIn10Warning: _pytest.python.CallSpec2 has been renamed to CallSpec.
+  The CallSpec2 alias will be removed in pytest 10.
+  Update imports to use CallSpec instead.
+  See https://docs.pytest.org/en/stable/deprecations.html#callspec2-renamed
+    from _pytest.python import CallSpec2
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+SKIPPED [2] tests/test_npf_packed.py:282: CUDA unavailable
+SKIPPED [7] tests/test_npf_packed.py:524: CUDA unavailable
+SKIPPED [1] tests/test_npf_packed.py:669: CUDA unavailable
+SKIPPED [1] tests/test_npf662_adjoint.py:37: CUDA unavailable
+86 passed, 11 skipped, 1 warning, 85 subtests passed in 33.34s

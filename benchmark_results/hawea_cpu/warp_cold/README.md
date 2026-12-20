@@ -1,13 +1,15 @@
 # Hāwea from the original heads on Warp CPU
 
-The [Arnoldi projection study](projection/README.md) compares the current
-Warp solver with its immediate predecessor on two CPUs in both run orders.
-It includes contention traces and an independent full acceptance check.
+The [cached Jacobian study](jacobian/README.md) compares the current
+Warp solver in both run orders on two CPUs. It records contention and
+independent acceptance, with separate checks on different grids.
 
-The [vertical line study](vertical_lines/README.md) measures the three-layer
-smoother. The [earlier FGMRES comparison](arnoldi/README.md) reduced Krylov
-iterations from 94,740 to 77,252. Both later changes preserve the same
-accepted heads, signed stream exchanges and iteration counts.
+The [Arnoldi projection study](projection/README.md) and the
+[vertical line study](vertical_lines/README.md) cover the preceding
+optimizations. The [earlier FGMRES comparison](arnoldi/README.md)
+reduced Krylov iterations from 94,740 to 77,252. All three subsequent
+changes preserve the accepted heads, signed stream exchanges and
+iteration counts.
 
 The [previous Warp and Rust comparison](column_sweeps/README.md) measures
 short vertical sweeps and the effect of CPU contention. Its saved checks

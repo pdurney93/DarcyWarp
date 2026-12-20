@@ -1,0 +1,10 @@
+{
+  "exit_code": 0,
+  "vcpu": 3,
+  "ticks_per_s": 100,
+  "max_threads_verified": 1,
+  "model": "INTEL(R) XEON(R) PLATINUM 8573C",
+  "python": "3.12.16",
+  "source_sha256": "c65c25aa03d8292e1b1c29188c07dcf3bd429d22dfe5ab4ac2fd1ff9f02a7464",
+  "driver_sha256": "c47d450a53e927da75382bad7c9e76fdc79326c7de20986c8b481fc126606706"
+}

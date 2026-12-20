@@ -1,15 +1,15 @@
 # Hāwea on the packed Warp CPU V-cycle
 
-The [Arnoldi projection comparison](warp_cold/projection/README.md) covers
-the current Warp solver. It includes both run orders on two CPUs, with
-per-second contention traces, a one-worker Rust reference and the complete
-1,807-step numerical checks.
+The [cached Jacobian study](warp_cold/jacobian/README.md) compares the
+current Warp solver with its predecessor. It includes both run orders
+on two CPUs, per-second contention traces, a one-worker Rust reference,
+the full 1,807-step independent check and tests on other grids.
 
-The preceding [vertical line comparison](warp_cold/vertical_lines/README.md)
-isolated the cost of the three-layer V-cycle. The earlier
+Earlier studies cover [Arnoldi projection](warp_cold/projection/README.md)
+and [vertical line relaxation](warp_cold/vertical_lines/README.md). The
 [packed FGMRES comparison](warp_cold/arnoldi/README.md) reduced the total
-Krylov iteration count from 94,740 to 77,252. The line and projection
-changes retained that count and the same FP64 trajectory.
+Krylov iteration count from 94,740 to 77,252. The line, projection and
+Jacobian changes retained that count and the same FP64 trajectory.
 [Check the saved results](warp_cold/arnoldi/README.md#reuse-the-saved-runs)
 for all active heads and signed reach exchanges.
 
