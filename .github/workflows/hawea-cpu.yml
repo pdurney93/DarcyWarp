@@ -3,6 +3,10 @@ name: Hāwea CPU comparison
 on:
   workflow_dispatch:
     inputs:
+      jacobian:
+        description: Compare cached Jacobians in both orders and time native Rust
+        type: boolean
+        default: false
       projection:
         description: Compare Arnoldi projections in both orders and time native Rust
         type: boolean
@@ -36,6 +40,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
+      JACOBIAN: ${{ inputs.jacobian || contains(github.event.head_commit.message, '[jacobian]') }}
       PROJECTION: ${{ inputs.projection || contains(github.event.head_commit.message, '[projection]') }}
       VERTICAL: ${{ inputs.vertical || contains(github.event.head_commit.message, '[vertical]') }}
       ARNOLDI: ${{ inputs.arnoldi || contains(github.event.head_commit.message, '[arnoldi]') }}
@@ -72,6 +77,8 @@ jobs:
             /benchmark_results/hawea_cpu/warp_cold/vertical_lines/run.sh
             /benchmark_results/hawea_cpu/warp_cold/projection/*.py
             /benchmark_results/hawea_cpu/warp_cold/projection/run.sh
+            /benchmark_results/hawea_cpu/warp_cold/jacobian/*.py
+            /benchmark_results/hawea_cpu/warp_cold/jacobian/run.sh
             /benchmark_results/hawea_cpu/warp_cold/results/*.csv.gz
             /benchmark_results/hawea_cpu/warp_cold/results/result.json
             /benchmark_results/hawea_cpu/warp_cold/results/states/index.json
@@ -104,19 +111,21 @@ jobs:
           python -m zipfile -e wheel/*.whl wheel
           (uname -srmo; python -V; rustc -V; lscpu; python -m pip freeze; sha256sum wheel/darcywarp_rust/*.so) > evidence/environment.txt
       - name: Compare the selected kernels and native Rust on one vCPU
-        if: env.PROJECTION == 'true' || env.VERTICAL == 'true'
+        if: env.JACOBIAN == 'true' || env.PROJECTION == 'true' || env.VERTICAL == 'true'
         run: |
           set -euo pipefail
           here="$GITHUB_WORKSPACE/$SUITE/.."
           cd "$RUNNER_TEMP"
           cpu=$(python -c 'import os; print(max(os.sched_getaffinity(0)))')
-          if [[ "$PROJECTION" == true ]]; then
+          if [[ "$JACOBIAN" == true ]]; then
+            bash "$here/jacobian/run.sh" model jacobian "$cpu" wheel
+          elif [[ "$PROJECTION" == true ]]; then
             bash "$here/projection/run.sh" model projection "$cpu" wheel
           else
             bash "$here/vertical_lines/run.sh" model vertical "$cpu" wheel
           fi
       - name: Compare both Warp revisions and native Rust on one vCPU
-        if: env.PROJECTION != 'true' && env.VERTICAL != 'true' && env.ARNOLDI == 'true'
+        if: env.JACOBIAN != 'true' && env.PROJECTION != 'true' && env.VERTICAL != 'true' && env.ARNOLDI == 'true'
         run: |
           set -euo pipefail
           here="$GITHUB_WORKSPACE/$SUITE/../arnoldi"
@@ -124,7 +133,7 @@ jobs:
           cpu=$(python -c 'import os; print(max(os.sched_getaffinity(0)))')
           bash "$here/run.sh" model arnoldi "$cpu" wheel
       - name: Check runner and prepare the selected cold comparison
-        if: env.PROJECTION != 'true' && env.VERTICAL != 'true' && env.ARNOLDI != 'true'
+        if: env.JACOBIAN != 'true' && env.PROJECTION != 'true' && env.VERTICAL != 'true' && env.ARNOLDI != 'true'
         run: |
           set -euo pipefail
           here="$GITHUB_WORKSPACE/$SUITE"
@@ -142,7 +151,7 @@ jobs:
           bash "$here/pinned.sh" "$order" model wheel comparison "$cpu"
           taskset -c "$cpu" python "$here/probe.py" | tee evidence/after.json
       - name: Profile identical transient steps on the same vCPU
-        if: env.PROJECTION != 'true' && env.VERTICAL != 'true' && env.ARNOLDI != 'true'
+        if: env.JACOBIAN != 'true' && env.PROJECTION != 'true' && env.VERTICAL != 'true' && env.ARNOLDI != 'true'
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
@@ -173,6 +182,13 @@ jobs:
           name: hawea-cpu
           path: |
             ${{ runner.temp }}/evidence/
+            ${{ runner.temp }}/jacobian/results/**/*.json
+            ${{ runner.temp }}/jacobian/results/**/*.txt
+            ${{ runner.temp }}/jacobian/results/**/*.gz
+            ${{ runner.temp }}/jacobian/results/**/vcpu.csv
+            ${{ runner.temp }}/jacobian/repeat/results/**/*.json
+            ${{ runner.temp }}/jacobian/repeat/results/**/*.gz
+            ${{ runner.temp }}/jacobian/repeat/results/**/vcpu.csv
             ${{ runner.temp }}/projection/results/**/*.json
             ${{ runner.temp }}/projection/results/**/*.txt
             ${{ runner.temp }}/projection/results/**/*.gz
