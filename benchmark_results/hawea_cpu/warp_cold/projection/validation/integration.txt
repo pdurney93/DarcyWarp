@@ -1,0 +1,17 @@
+..sssuuuuu.uuu.uuuuuu.uuuuu.uuuuu.uuuuu.uuu.ssuuuu.uuu.uuuu.uu.uuuu.uuuu [ 50%]
+uu.uuuuu.uuuu.uu.uu.uuu-u-.uuuuu.uu.uuuuuu.uuu.uuu.uuuuu.uuu.uuuuuu..uuu [ 87%]
+uuuuuuu..uuuuuuuu.uuuu.uuuuuuuuuu..                                      [100%]
+=============================== warnings summary ===============================
+../../../opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/site-packages/anyio/pytest_plugin.py:14
+  /opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/site-packages/anyio/pytest_plugin.py:14: PytestRemovedIn10Warning: _pytest.python.CallSpec2 has been renamed to CallSpec.
+  The CallSpec2 alias will be removed in pytest 10.
+  Update imports to use CallSpec instead.
+  See https://docs.pytest.org/en/stable/deprecations.html#callspec2-renamed
+    from _pytest.python import CallSpec2
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+SKIPPED [3] tests/test_3d_groundwater.py:113: CUDA sparse fallback requires a GPU
+SKIPPED [2] tests/test_3d_groundwater.py:719: Native transient activation deferral requires CUDA
+SKIPPED [2] tests/test_mf6_import.py:765: Resident head staging requires CUDA
+35 passed, 7 skipped, 1 warning, 137 subtests passed in 41.43s

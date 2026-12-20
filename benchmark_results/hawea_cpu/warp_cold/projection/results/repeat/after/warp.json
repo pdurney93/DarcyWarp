@@ -1,0 +1,14 @@
+{
+  "elapsed_s": 252.13538544400217,
+  "process_cpu_s": 251.92089917500002,
+  "backend": "warp",
+  "profile": "auto",
+  "initial_head": "model.initial",
+  "device": "cpu",
+  "relative_imbalance_limit": 2e-06,
+  "save_all_steps": true,
+  "acceptance_mode": "device",
+  "periods": 259,
+  "method": "FGMRES",
+  "cycle": "v"
+}

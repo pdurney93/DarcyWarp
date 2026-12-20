@@ -1,8 +1,13 @@
 # Hāwea from the original heads on Warp CPU
 
-The [latest FGMRES comparison](arnoldi/README.md) checks the complete
-step history, archived heads, MODFLOW differences and vCPU contention.
-The new solver uses 77,252 Krylov iterations, down from 94,740.
+The [Arnoldi projection study](projection/README.md) compares the current
+Warp solver with its immediate predecessor on two CPUs in both run orders.
+It includes contention traces and an independent full acceptance check.
+
+The [vertical line study](vertical_lines/README.md) measures the three-layer
+smoother. The [earlier FGMRES comparison](arnoldi/README.md) reduced Krylov
+iterations from 94,740 to 77,252. Both later changes preserve the same
+accepted heads, signed stream exchanges and iteration counts.
 
 The [previous Warp and Rust comparison](column_sweeps/README.md) measures
 short vertical sweeps and the effect of CPU contention. Its saved checks

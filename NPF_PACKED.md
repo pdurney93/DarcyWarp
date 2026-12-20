@@ -71,14 +71,27 @@ graph. Only hierarchy-owned buffers are captured. The fine gather always
 uses the current faces and tangents, including the Newton donor correction.
 Routed derivative actions retain their explicit stream orchestration.
 
-Compact Warp CPU FGMRES processes four adjacent FP64 values per group.
-Projection interleaves two independent 256-row blocks. Each dot product
-retains the original scalar order within its block. The packed and FGMRES
-modules enable Clang loop and straight-line vectorization when no custom
-CPU flags are set. The solver keeps strict FP64 arithmetic. The basis, residual and work vectors have up to three
-zero padding lanes, invisible to the physical operator. The correction
-basis uses grouped accumulation only for full groups in FP64. Masked
-vectors retain their original kernels. CUDA retains tile reductions.
+Compact Warp CPU FGMRES keeps the scalar order within each 256-row dot
+product and adds partial sums in their original order. In a cached forward
+graph with at least 2,048 free rows, each SIMD lane sums one whole block.
+The first dot product stores the Jacobian result in groups of eight blocks.
+Later projections stream those groups while forming the next dot or squared
+norm. An incomplete group stays in compact order. The same storage serves
+both layouts, with at most seven zero padding entries outside the operator.
+The correction basis and multigrid right-hand side stay in compact row order.
+
+At each such CPU restart, the solver gathers the current scale into the
+Jacobian scratch vector. The original residual buffer then holds each new
+Jacobian result. Both buffers resume their usual roles for true residual
+checks. Smaller and eager CPU projections still interleave two blocks of
+four-value groups. The packed and FGMRES modules enable Clang vectorization
+when no custom CPU flags are set. Neither changes FP64 evaluation order.
+
+Compact CUDA projections assign each row to one thread. The last tile uses
+zero contributions for unused lanes. Cached forward CUDA graphs read the
+current scale from the direction-major stencil and compute the first dot
+partials in the Jacobian kernel. A second pass always uses the updated
+work vector. See the [projection comparison](benchmark_results/hawea_cpu/warp_cold/projection/).
 
 ## Equations and safeguards
 

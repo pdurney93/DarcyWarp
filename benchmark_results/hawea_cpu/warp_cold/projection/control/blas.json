@@ -1,0 +1,16 @@
+[
+  {
+    "internal_api": "openblas",
+    "prefix": "libscipy_openblas",
+    "version": "0.3.30",
+    "num_threads": 1,
+    "architecture": "SkylakeX"
+  },
+  {
+    "internal_api": "openblas",
+    "prefix": "libscipy_openblas",
+    "version": "0.3.30",
+    "num_threads": 1,
+    "architecture": "SkylakeX"
+  }
+]

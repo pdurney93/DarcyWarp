@@ -1,0 +1,59 @@
+ptxas: NVIDIA (R) Ptx optimizing assembler
+Copyright (c) 2005-2025 NVIDIA Corporation
+Built on Tue_May_27_02:18:05_PDT_2025
+Cuda compilation tools, release 12.9, V12.9.86
+Build cuda_12.9.r12.9/compiler.36037853_0
+ptxas info    : Compiling entry function 'project_and_dot_bb0cc863_cuda_kernel_forward' for 'sm_80'
+ptxas info    : Function properties for project_and_dot_bb0cc863_cuda_kernel_forward
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 1092 bytes smem, 784 bytes cmem[0], 8 bytes cmem[2]
+--
+ptxas info    : Compiling entry function '_project_tiles_29f0cc65_cuda_kernel_forward' for 'sm_80'
+ptxas info    : Function properties for _project_tiles_29f0cc65_cuda_kernel_forward
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 1092 bytes smem, 720 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compiling entry function '_packed_product_fd251537_cuda_kernel_forward' for 'sm_80'
+ptxas info    : Function properties for _packed_product_fd251537_cuda_kernel_forward
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 1 barriers, 1092 bytes smem, 824 bytes cmem[0], 8 bytes cmem[2]
+--
+ptxas info    : Compiling entry function '_packed_action_3388657b_cuda_kernel_forward' for 'sm_80'
+ptxas info    : Function properties for _packed_action_3388657b_cuda_kernel_forward
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 32 registers, used 0 barriers, 1024 bytes smem, 712 bytes cmem[0]
+ptxas info    : Compiling entry function 'project_and_dot_bb0cc863_cuda_kernel_forward' for 'sm_90'
+ptxas info    : Function properties for project_and_dot_bb0cc863_cuda_kernel_forward
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 1 barriers, 1092 bytes smem
+--
+ptxas info    : Compiling entry function '_project_tiles_29f0cc65_cuda_kernel_forward' for 'sm_90'
+ptxas info    : Function properties for _project_tiles_29f0cc65_cuda_kernel_forward
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 1092 bytes smem
+ptxas info    : Compiling entry function '_packed_product_fd251537_cuda_kernel_forward' for 'sm_90'
+ptxas info    : Function properties for _packed_product_fd251537_cuda_kernel_forward
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 32 registers, used 1 barriers, 1092 bytes smem
+--
+ptxas info    : Compiling entry function '_packed_action_3388657b_cuda_kernel_forward' for 'sm_90'
+ptxas info    : Function properties for _packed_action_3388657b_cuda_kernel_forward
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 32 registers, used 0 barriers, 1024 bytes smem
+ptxas info    : Compiling entry function 'project_and_dot_bb0cc863_cuda_kernel_forward' for 'sm_100'
+ptxas info    : Function properties for project_and_dot_bb0cc863_cuda_kernel_forward
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 1 barriers, 1092 bytes smem
+--
+ptxas info    : Compiling entry function '_project_tiles_29f0cc65_cuda_kernel_forward' for 'sm_100'
+ptxas info    : Function properties for _project_tiles_29f0cc65_cuda_kernel_forward
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 1092 bytes smem
+ptxas info    : Compiling entry function '_packed_product_fd251537_cuda_kernel_forward' for 'sm_100'
+ptxas info    : Function properties for _packed_product_fd251537_cuda_kernel_forward
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 32 registers, used 1 barriers, 1092 bytes smem
+--
+ptxas info    : Compiling entry function '_packed_action_3388657b_cuda_kernel_forward' for 'sm_100'
+ptxas info    : Function properties for _packed_action_3388657b_cuda_kernel_forward
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 32 registers, used 0 barriers, 1024 bytes smem

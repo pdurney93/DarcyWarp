@@ -1,9 +1,15 @@
 # Hāwea on the packed Warp CPU V-cycle
 
-The [packed FGMRES comparison](warp_cold/arnoldi/README.md) covers the
-current solver. On one cloud vCPU, graph replay dropped from 221.29 to
-150.18 CPU seconds and the complete simulation from 425.36 to 344.55
-seconds. All 1,806 transient steps needed fewer Krylov iterations.
+The [Arnoldi projection comparison](warp_cold/projection/README.md) covers
+the current Warp solver. It includes both run orders on two CPUs, with
+per-second contention traces, a one-worker Rust reference and the complete
+1,807-step numerical checks.
+
+The preceding [vertical line comparison](warp_cold/vertical_lines/README.md)
+isolated the cost of the three-layer V-cycle. The earlier
+[packed FGMRES comparison](warp_cold/arnoldi/README.md) reduced the total
+Krylov iteration count from 94,740 to 77,252. The line and projection
+changes retained that count and the same FP64 trajectory.
 [Check the saved results](warp_cold/arnoldi/README.md#reuse-the-saved-runs)
 for all active heads and signed reach exchanges.
 

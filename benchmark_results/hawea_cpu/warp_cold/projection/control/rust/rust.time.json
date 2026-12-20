@@ -1,0 +1,8 @@
+{
+  "exit_code": 0,
+  "vcpu": 3,
+  "ticks_per_s": 100,
+  "max_threads_verified": 2,
+  "model": "Intel(R) Xeon(R) 6975P-C",
+  "revision": "e0e1bd104983b64e9ba52a61ecca1e5c3b9a67c1"
+}
