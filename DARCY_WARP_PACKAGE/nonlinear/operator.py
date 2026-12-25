@@ -392,7 +392,7 @@ class NonlinearOperator2D:
         if ghb_external_head is not None:
             self._stage_field_into(ghb_external_head, self._gh_head_wp, "ghb_external_head")
         if ghb_factor is not None:
-            self._stage_field_into(ghb_factor, self._gh_head_wp if False else self._ghb_factor_wp, "ghb_factor")
+            self._stage_field_into(ghb_factor, self._ghb_factor_wp, "ghb_factor")
 
     @property
     def head_device(self) -> Any:
