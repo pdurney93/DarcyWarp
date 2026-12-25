@@ -329,7 +329,6 @@ def fas_copy_kernel(
         target[j, i] = source[j, i]
 
 
-
 @wp.kernel
 def fas_defect_diagonal_kernel(
     physical_residual: wp.array(dtype=WP_FLOAT, ndim=2),

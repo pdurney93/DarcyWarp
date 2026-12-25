@@ -36,9 +36,7 @@ import warp as wp
 _BLOCK = 256
 
 
-# ---------------------------------------------------------------------------
 # Kernels (explicit FP64; FP32 variants remain in solvers/mixed_fast_kernels.py)
-# ---------------------------------------------------------------------------
 
 
 @wp.kernel
