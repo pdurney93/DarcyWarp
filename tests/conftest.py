@@ -44,9 +44,13 @@ def pytest_collection_modifyitems(items):
     """Keep large reference runs selectable without changing their original test code."""
     for item in items:
         filename = item.path.name
-        if filename in {"test_comparison_results.py", "test_unconfined_solvers_500x500.py"}:
+        if filename in {
+            "test_comparison_results.py",
+            "test_unconfined_solvers_500x500.py",
+        }:
             item.add_marker(pytest.mark.regional_parity)
         elif filename == "test_2d_unconfined.py":
             settings = getattr(item, "callspec", None)
-            if settings is not None and settings.params.get("nx", 0) >= 1000:
+            nx = settings.params.get("nx") if settings is not None else None
+            if isinstance(nx, int) and nx >= 1000:
                 item.add_marker(pytest.mark.regional_parity)
