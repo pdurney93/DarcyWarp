@@ -137,7 +137,6 @@ def _solver_rank(name: str) -> int:
     order = {
         "Warp": 0,
         "MODFLOW 6": 1,
-        # "SciPy FD": 2,
     }
     return order.get(name, 99)
 
@@ -174,7 +173,7 @@ def _write_all_csv(path: Path, rows: list[EnsembleRow]) -> None:
                 [
                     row.solver,
                     row.variant,
-                    row.n_workers if row.n_workers is not None else "",
+                    row.n_workers if row.n_workers is not None else "-",
                     row.n_cases,
                     row.total_wall_seconds,
                     row.throughput_cases_per_second,
@@ -210,7 +209,7 @@ def _write_worker_table_tex(
         handle.write("\\begin{tabular}{llrrrrr}\n")
         handle.write("\\hline\n")
         handle.write(
-            "Solver & Variant & Workers & Cases & Total wall (s) & Throughput (cases s$^{-1}$) & Mean case (s) \\\n"
+            "Solver & Variant & Workers & Cases & Total wall (s) & Throughput (cases s$^{-1}$) & Mean case (s) \\\\\\n"
         )
         handle.write("\\hline\n")
         for row in rows:
@@ -222,7 +221,7 @@ def _write_worker_table_tex(
                 f"{row.n_cases} & "
                 f"{_fmt(row.total_wall_seconds)} & "
                 f"{_fmt(row.throughput_cases_per_second)} & "
-                f"{_fmt(row.mean_case_seconds)} \\\n"
+                f"{_fmt(row.mean_case_seconds)} \\\\\\n"
             )
         handle.write("\\hline\n")
         handle.write("\\end{tabular}%\n")
@@ -275,7 +274,7 @@ def _write_best_csv(path: Path, rows: list[EnsembleRow], *, mf6_best_throughput:
                 [
                     row.solver,
                     row.variant,
-                    row.n_workers if row.n_workers is not None else "",
+                    row.n_workers if row.n_workers is not None else "-",
                     row.n_cases,
                     row.total_wall_seconds,
                     row.throughput_cases_per_second,
@@ -312,7 +311,7 @@ def _write_best_table_tex(
         handle.write("\\begin{tabular}{llrrrrr}\n")
         handle.write("\\hline\n")
         handle.write(
-            "Solver & Best variant & Workers & Cases & Total wall (s) & Throughput (cases s$^{-1}$) & Ratio vs best MF6 \\\n"
+            "Solver & Best variant & Workers & Cases & Total wall (s) & Throughput (cases s$^{-1}$) & Ratio vs best MF6 \\\\\\n"
         )
         handle.write("\\hline\n")
         for row in rows:
@@ -329,7 +328,7 @@ def _write_best_table_tex(
                 f"{row.n_cases} & "
                 f"{_fmt(row.total_wall_seconds)} & "
                 f"{_fmt(row.throughput_cases_per_second)} & "
-                f"{_fmt(ratio)} \\\n"
+                f"{_fmt(ratio)} \\\\\\n"
             )
         handle.write("\\hline\n")
         handle.write("\\end{tabular}%\n")
@@ -392,7 +391,7 @@ def main(argv: list[str] | None = None) -> int:
         "--recharge_warp_candidates",
         type=str,
         default=",".join(DEFAULT_RECHARGE_WARP_CANDIDATES),
-        help="Comma-separated candidate Warp summary JSON filenames for the recharge-change benchmark.",
+        help="Comma-separated candidate MF6 summary JSON filenames for the recharge-change benchmark.",
     )
     args = parser.parse_args(argv)
 
@@ -457,9 +456,6 @@ def main(argv: list[str] | None = None) -> int:
         rows: list[EnsembleRow] = []
         rows.extend(_load_rows(mf6_path, solver="MODFLOW 6", default_workers=None))
         rows.extend(_load_rows(warp_path, solver="Warp", default_workers=1))
-        # fd_path = _first_existing_or_none(input_dir, _split_candidates(args.fd_candidates))
-        # if fd_path is not None:
-        #     rows.extend(_load_rows(fd_path, solver="SciPy FD", default_workers=None))
         rows = _sort_rows(rows)
 
         run_prefix = f"{args.prefix}_{spec.key}"
@@ -496,8 +492,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[ok] benchmark: {spec.key}")
         print(f"[ok] MF6 summary:  {mf6_path}")
         print(f"[ok] Warp summary: {warp_path}")
-        # if fd_path is not None:
-        #     print(f"[ok] FD summary:   {fd_path}")
         print(f"[out] {all_csv_path}")
         print(f"[out] {worker_tex_path}")
         print(f"[out] {best_csv_path}")
