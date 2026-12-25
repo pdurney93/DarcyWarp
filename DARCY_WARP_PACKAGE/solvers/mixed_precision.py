@@ -59,9 +59,7 @@ _EXPERIMENTAL_WARNING = (
 )
 
 
-# ---------------------------------------------------------------------------
 # Kernels (explicit dtypes; compiled independently of WP_FLOAT)
-# ---------------------------------------------------------------------------
 
 
 @wp.kernel
@@ -204,9 +202,7 @@ def _mp_accumulate_kernel(
     wp.atomic_max(dh_max_buf, 0, wp.abs(dh))
 
 
-# ---------------------------------------------------------------------------
 # Host helpers
-# ---------------------------------------------------------------------------
 
 
 def _build_rhs_f64_host(
@@ -246,9 +242,7 @@ def _build_rhs_f64_host(
     return b
 
 
-# ---------------------------------------------------------------------------
 # Driver
-# ---------------------------------------------------------------------------
 
 _MIXED_DEFAULTS = {
     "max_outer": 40,
@@ -365,7 +359,7 @@ class MixedPrecisionDefectCorrectionSession:
         if self.n_free <= 0:
             raise RuntimeError("No free (active, non-Dirichlet) cells.")
 
-    # -- ensemble parameter updates -------------------------------------------
+    # ensemble parameter updates
 
     def update_rhs_f64(self, R_f64: np.ndarray | None = None) -> None:
         """Refresh the FP64 fine RHS in place for ensemble parameter updates.
@@ -393,7 +387,7 @@ class MixedPrecisionDefectCorrectionSession:
         )
         self.b64.assign(b64_host)
 
-    # -- internal steps ------------------------------------------------------
+    # internal steps
 
     def _true_residual(self) -> float:
         """Recompute r64 from h64; return the FP64 sum of squared residuals."""
@@ -490,7 +484,7 @@ class MixedPrecisionDefectCorrectionSession:
         dh_rms = float(np.sqrt(max(float(self.dh_sq_buf.numpy()[0]), 0.0) / float(self.n_free)))
         return dh_max, dh_rms
 
-    # -- public solve ---------------------------------------------------------
+    # public solve
 
     def solve(self, initial_head_f64: np.ndarray, **controls: Any):
         """One complete mixed-precision solver invocation from ``initial_head_f64``.
