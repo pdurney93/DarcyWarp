@@ -286,7 +286,6 @@ def _plot_head_map(
         lat_edges=lat_edges,
     )
     ax.legend(loc="upper right", fontsize=8, frameon=True)
-    # ax.set_title("Canterbury case study: calibrated heads")
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out_path, dpi=dpi, bbox_inches="tight")
@@ -353,7 +352,6 @@ def _plot_head_contours(
         lat_edges=lat_edges,
     )
     ax.legend(loc="upper right", fontsize=8, frameon=True)
-    # ax.set_title("Canterbury case study: head contours")
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out_path, dpi=dpi, bbox_inches="tight")

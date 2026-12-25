@@ -243,14 +243,11 @@ def plot_idealised_completion_curves(
     # log scale for better visibility of early completions
     plt.yscale("log")
 
-    # plt.title(title)
     plt.grid(True)
     plt.legend()
     plt.tight_layout()
     plt.savefig(out_dir.joinpath(filename), dpi=200)
     plt.close()
-
-
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -300,31 +297,22 @@ if __name__ == "__main__":
 # def main() -> None:
 #     base = Path(".")
 #     out_dir = Path('<repo_root>/paper/tables_figures/')
-#
 #     mf6_summary = '<repo_root>/data/mf6_ensemble_benchmark_results_1000000.json'
 #     warp_summary = '<repo_root>/data/warp_class_ensemble_benchmark_results_1000000.json'
-#
 #     plot_throughput_vs_workers(
 #         mf6_summary_json=mf6_summary,
 #         out_dir=out_dir,
 #         warp_summary_json=warp_summary,
 #         title="1000x1000, N=48: throughput vs MF6 worker processes",
-#     )
-#
 #     plot_walltime_vs_workers(
 #         mf6_summary_json=mf6_summary,
 #         out_dir=out_dir,
 #         warp_summary_json=warp_summary,
 #         title="1000x1000, N=48: total wall time vs MF6 worker processes",
-#     )
-#
 #     plot_idealised_completion_curves(
 #         mf6_summary_json=mf6_summary,
 #         out_dir=out_dir,
 #         warp_summary_json=warp_summary,
 #         title="1000x1000, N=48: idealised completion curves from total wall time",
-#     )
-#
-#
 # if __name__ == "__main__":
 #     main()

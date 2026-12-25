@@ -37,7 +37,6 @@ DEFAULT_RECHARGE_WARP_CANDIDATES = (
     "warp_class_ensemble_benchmark_results_recharge_1000000.json",
     "warp_class_ensemble_benchmark_results_1000000.json",
 )
-# DEFAULT_FD_CANDIDATES = ("fd_ensemble_benchmark_results_1000000.json",)
 
 
 @dataclass(frozen=True)
@@ -211,7 +210,7 @@ def _write_worker_table_tex(
         handle.write("\\begin{tabular}{llrrrrr}\n")
         handle.write("\\hline\n")
         handle.write(
-            "Solver & Variant & Workers & Cases & Total wall (s) & Throughput (cases s$^{-1}$) & Mean case (s) \\\\\n"
+            "Solver & Variant & Workers & Cases & Total wall (s) & Throughput (cases s$^{-1}$) & Mean case (s) \\\n"
         )
         handle.write("\\hline\n")
         for row in rows:
@@ -223,7 +222,7 @@ def _write_worker_table_tex(
                 f"{row.n_cases} & "
                 f"{_fmt(row.total_wall_seconds)} & "
                 f"{_fmt(row.throughput_cases_per_second)} & "
-                f"{_fmt(row.mean_case_seconds)} \\\\\n"
+                f"{_fmt(row.mean_case_seconds)} \\\n"
             )
         handle.write("\\hline\n")
         handle.write("\\end{tabular}%\n")
@@ -313,7 +312,7 @@ def _write_best_table_tex(
         handle.write("\\begin{tabular}{llrrrrr}\n")
         handle.write("\\hline\n")
         handle.write(
-            "Solver & Best variant & Workers & Cases & Total wall (s) & Throughput (cases s$^{-1}$) & Ratio vs best MF6 \\\\\n"
+            "Solver & Best variant & Workers & Cases & Total wall (s) & Throughput (cases s$^{-1}$) & Ratio vs best MF6 \\\n"
         )
         handle.write("\\hline\n")
         for row in rows:
@@ -330,7 +329,7 @@ def _write_best_table_tex(
                 f"{row.n_cases} & "
                 f"{_fmt(row.total_wall_seconds)} & "
                 f"{_fmt(row.throughput_cases_per_second)} & "
-                f"{_fmt(ratio)} \\\\\n"
+                f"{_fmt(ratio)} \\\n"
             )
         handle.write("\\hline\n")
         handle.write("\\end{tabular}%\n")
@@ -395,12 +394,6 @@ def main(argv: list[str] | None = None) -> int:
         default=",".join(DEFAULT_RECHARGE_WARP_CANDIDATES),
         help="Comma-separated candidate Warp summary JSON filenames for the recharge-change benchmark.",
     )
-    # parser.add_argument(
-    #     "--fd_candidates",
-    #     type=str,
-    #     default=",".join(DEFAULT_FD_CANDIDATES),
-    #     help="Comma-separated candidate FD summary JSON filenames.",
-    # )
     args = parser.parse_args(argv)
 
     input_dir = args.input_dir.expanduser().resolve()

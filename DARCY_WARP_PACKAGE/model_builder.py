@@ -157,7 +157,6 @@ def _create_chd_single_period(
     return {0: chd_records}
 
 
-
 def make_ugly_T_field(nx, ny, domain=None, seed=42):
     """
     :param nx: int number of columns
