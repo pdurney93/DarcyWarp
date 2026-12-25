@@ -29,3 +29,8 @@ include-package-data = false
 
 [tool.setuptools.package-data]
 "DARCY_WARP_PACKAGE.solver_profiles" = ["*.json"]
+
+[tool.pytest.ini_options]
+markers = [
+    "regional_parity: large regional/grid reference parity runs",
+]
