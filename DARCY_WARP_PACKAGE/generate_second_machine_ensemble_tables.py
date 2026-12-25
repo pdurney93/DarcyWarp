@@ -391,7 +391,7 @@ def main(argv: list[str] | None = None) -> int:
         "--recharge_warp_candidates",
         type=str,
         default=",".join(DEFAULT_RECHARGE_WARP_CANDIDATES),
-        help="Comma-separated candidate MF6 summary JSON filenames for the recharge-change benchmark.",
+        help="Comma-separated candidate Warp summary JSON filenames for the recharge-change benchmark.",
     )
     args = parser.parse_args(argv)
 
