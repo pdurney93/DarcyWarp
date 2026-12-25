@@ -173,7 +173,7 @@ def _write_all_csv(path: Path, rows: list[EnsembleRow]) -> None:
                 [
                     row.solver,
                     row.variant,
-                    row.n_workers if row.n_workers is not None else "-",
+                    row.n_workers if row.n_workers is not None else "",
                     row.n_cases,
                     row.total_wall_seconds,
                     row.throughput_cases_per_second,
@@ -209,7 +209,7 @@ def _write_worker_table_tex(
         handle.write("\\begin{tabular}{llrrrrr}\n")
         handle.write("\\hline\n")
         handle.write(
-            "Solver & Variant & Workers & Cases & Total wall (s) & Throughput (cases s$^{-1}$) & Mean case (s) \\\\\\n"
+            "Solver & Variant & Workers & Cases & Total wall (s) & Throughput (cases s$^{-1}$) & Mean case (s) \\\\\n"
         )
         handle.write("\\hline\n")
         for row in rows:
@@ -221,7 +221,7 @@ def _write_worker_table_tex(
                 f"{row.n_cases} & "
                 f"{_fmt(row.total_wall_seconds)} & "
                 f"{_fmt(row.throughput_cases_per_second)} & "
-                f"{_fmt(row.mean_case_seconds)} \\\\\\n"
+                f"{_fmt(row.mean_case_seconds)} \\\\\n"
             )
         handle.write("\\hline\n")
         handle.write("\\end{tabular}%\n")
@@ -274,7 +274,7 @@ def _write_best_csv(path: Path, rows: list[EnsembleRow], *, mf6_best_throughput:
                 [
                     row.solver,
                     row.variant,
-                    row.n_workers if row.n_workers is not None else "-",
+                    row.n_workers if row.n_workers is not None else "",
                     row.n_cases,
                     row.total_wall_seconds,
                     row.throughput_cases_per_second,
@@ -311,7 +311,7 @@ def _write_best_table_tex(
         handle.write("\\begin{tabular}{llrrrrr}\n")
         handle.write("\\hline\n")
         handle.write(
-            "Solver & Best variant & Workers & Cases & Total wall (s) & Throughput (cases s$^{-1}$) & Ratio vs best MF6 \\\\\\n"
+            "Solver & Best variant & Workers & Cases & Total wall (s) & Throughput (cases s$^{-1}$) & Ratio vs best MF6 \\\\\n"
         )
         handle.write("\\hline\n")
         for row in rows:
@@ -328,7 +328,7 @@ def _write_best_table_tex(
                 f"{row.n_cases} & "
                 f"{_fmt(row.total_wall_seconds)} & "
                 f"{_fmt(row.throughput_cases_per_second)} & "
-                f"{_fmt(ratio)} \\\\\\n"
+                f"{_fmt(ratio)} \\\\\n"
             )
         handle.write("\\hline\n")
         handle.write("\\end{tabular}%\n")
