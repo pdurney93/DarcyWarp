@@ -108,7 +108,7 @@ class NonlinearOperator2D:
         self._ss = float(sto.ss)
         self._n_free = int(context.n_free)
 
-        # ---- owned device mirrors of borrowed static fields (uploaded once) ----
+        # owned device mirrors of borrowed static fields (uploaded once)
         def _f64_field(name: str, arr: Any) -> Any:
             a = np.ascontiguousarray(np.asarray(arr, dtype=grid.np_dtype))
             if a.shape != shape:
@@ -147,7 +147,7 @@ class NonlinearOperator2D:
         free_mask_int = (context.free_mask.astype(np.int32))
         self._free_mask_wp = _i32_field("free_mask", free_mask_int)
 
-        # ---- owned persistent scratch (never re-allocated per evaluation) ----
+        # owned persistent scratch (never re-allocated per evaluation)
         self._head_wp = wp.zeros(shape, dtype=WP, device=device)
         self._F_wp = wp.zeros(shape, dtype=WP, device=device)
         self._sat_flow_wp = wp.zeros(shape, dtype=WP, device=device)
@@ -392,7 +392,7 @@ class NonlinearOperator2D:
         if ghb_external_head is not None:
             self._stage_field_into(ghb_external_head, self._gh_head_wp, "ghb_external_head")
         if ghb_factor is not None:
-            self._stage_field_into(ghb_factor, self._ghb_factor_wp, "ghb_factor")
+            self._stage_field_into(ghb_factor, self._gh_head_wp if False else self._ghb_factor_wp, "ghb_factor")
 
     @property
     def head_device(self) -> Any:
