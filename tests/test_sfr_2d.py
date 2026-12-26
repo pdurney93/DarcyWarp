@@ -40,11 +40,16 @@ def _check_steady_2d_streams_exchange_volumetric_rates(*, solver_device, routing
         model.build_from_fields(T_field=top, R_field=np.array([[0., .000125]]), active=np.ones(shape, dtype=bool),
                                 bc_mask=np.array([[True, False]]), bc_values=fixed_head,
                                 wel_entries=[((0, 1), -.05)])
+        diag = model._two_level_coarsening_diag
+        assert diag["coarsening_ratio"] == .5
+        assert diag["n_active_coarse"] == diag["n_bc_coarse"] == 1
+        assert diag["n_bc_off_active"] == 0
         model.update_sfr_packages(packages=[package])
         head, info = model.solve(formulation="unconfined", initial_head=fixed_head, K_field=np.ones(shape),
                                  zbot_field=np.zeros(shape), ztop_field=top, acceptance_mode=acceptance_mode,
                                  newton_residual_rms_tolerance=1e-9)
     assert info["converged"], info["newton_failure_reason"]
+    assert head[0, 0] == fixed_head[0, 0]
     bed_conductance = .6
     expected = (7. * 9. + bed_conductance * 8. + .05) / (7. + bed_conductance)
     assert head[0, 1] == pytest.approx(expected, abs=1e-9)

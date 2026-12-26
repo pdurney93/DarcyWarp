@@ -120,6 +120,10 @@ def _check_2d_build_filters_ineffective_ghb_and_rejects_sentinel_on_live_contact
         head, info = model.solve()
         assert info["converged"]
         assert head[1, 2] == pytest.approx(5., abs=1e-7)
+        diag = model._two_level_coarsening_diag
+        assert diag["n_active_coarse"] == 0 and np.isinf(diag["coarsening_ratio"])
+        assert model.mg_levels is None
+        assert head[1, 1] - head[1, 2] == pytest.approx(head[1, 2] - stages[1, 2], abs=1e-7)
         invalid_stages = stages.copy()
         invalid_stages[1, 2] = -1e30
         fields["gh_head"] = invalid_stages

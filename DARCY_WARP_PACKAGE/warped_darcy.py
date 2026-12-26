@@ -4621,6 +4621,11 @@ class WarpDarcySolver(NativeTransportMethods):
                 )
             )
 
+            # An empty or entirely prescribed grid has no correction unknowns.
+            # Run the terminal solve on the last level with a free cell.
+            if not np.any((active_c != 0) & (bc_mask_c == 0)):
+                break
+
             # Upload coarse fields
             T_c_wp = wp.array(T_c, dtype=WP_FLOAT, device=device)
             R_c_wp = wp.array(R_c, dtype=WP_FLOAT, device=device)
