@@ -319,9 +319,16 @@ def test_disconnected_strips_keep_independent_head_datums_and_well_rates(solver_
                      active=active) as model:
         head, info = model.solve(solver="confined_pcg", rel_tol=1e-12, abs_tol_min=1e-12)
         assert info["converged"]
+        diag = model._two_level_coarsening_diag
+        assert diag["coarsening_ratio"] == pytest.approx(2 / 3)
+        assert diag["n_active_coarse"] == 9 and diag["n_bc_off_active"] == 0
+        assert model.mg_levels is None
+        np.testing.assert_array_equal(model.active_host, active)
         for row, rate in ((0, 3.0), (1, 3.0), (3, -1.5), (4, -1.5)):
             np.testing.assert_allclose(head[row], datum[row] + rate / 10.0 * np.arange(shape[1]),
                                        rtol=0, atol=1e-8)
+            assert head[row, 0] == datum[row, 0]
+            assert 10. * (head[row, 1] - head[row, 0]) == pytest.approx(rate, abs=1e-8)
         assert info["source_budgets"]["wel"] == dict(inflow=6.0, outflow=3.0, net=3.0)
 
 
