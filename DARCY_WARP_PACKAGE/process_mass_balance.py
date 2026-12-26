@@ -8,8 +8,6 @@ import numpy as np
 import pandas as pd
 
 
-
-
 def _as_float(x: object) -> float:
     if x is None:
         return float("nan")
@@ -104,7 +102,6 @@ if __name__ == "__main__":
 
     # Edit these if needed
     JSON_REL = Path('data/mass_balance_results_ghb_True_t_isotropic_False.json')
-    # MF6_BASE_REL = Path("DARCY_WARP_PACKAGE/data")
     WRITE_CSV = True
     OUT_CSV_REL = Path("data/mass_balance_compare_vs_mf6.csv")
 
@@ -215,8 +212,5 @@ if __name__ == "__main__":
             out_csv.parent.mkdir(parents=True, exist_ok=True)
         df.to_csv(out_csv, index=False)
         print(f"\nWrote: {out_csv}")
-
-
-
 
 

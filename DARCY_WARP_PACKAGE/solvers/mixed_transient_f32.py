@@ -51,10 +51,8 @@ from .mixed_fast_kernels import (
 )
 from .mixed_precision import _mp_cast_r64_to_r32_kernel
 
-# ---------------------------------------------------------------------------
 # Kernels (explicit FP32 arithmetic; untyped array params so FP64 sources
 # can be read directly)
-# ---------------------------------------------------------------------------
 
 
 @wp.kernel
@@ -290,9 +288,7 @@ def axpy_active_scalar_2dmask_f32_kernel(
     y[iy, ix] = wp.float32(y[iy, ix]) + a * wp.float32(x[iy, ix])
 
 
-# ---------------------------------------------------------------------------
 # Session: FP32 face operator + fixed-work correction K-cycle
-# ---------------------------------------------------------------------------
 
 
 class _F32Level:
@@ -348,7 +344,7 @@ class MixedTransientInnerSession:
     def _bc_values(self, level_id: int):
         return self.zero_bc0 if level_id == 0 else self.levels[level_id].bc_values_wp
 
-    # -- per-outer operator refresh ------------------------------------------
+    # per-outer operator refresh
 
     def refresh_faces(self) -> None:
         """Rebuild FP32 faces from the current (FP64) level T/storage values.
@@ -367,7 +363,7 @@ class MixedTransientInnerSession:
                 device=self.device,
             )
 
-    # -- per-outer correction state ------------------------------------------
+    # per-outer correction state
 
     def begin_outer(self, residual_wp) -> None:
         """Cast the FP64 nonlinear residual to FP32 and reset the FP32
@@ -402,7 +398,7 @@ class MixedTransientInnerSession:
             device=self.device,
         )
 
-    # -- fixed-work FP32 K-cycle ----------------------------------------------
+    # fixed-work FP32 K-cycle
 
     def _launch_one_kcycle(self, solve_controls: dict) -> None:
         levels = self.levels

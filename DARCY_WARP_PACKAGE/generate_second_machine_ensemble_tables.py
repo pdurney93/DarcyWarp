@@ -37,7 +37,6 @@ DEFAULT_RECHARGE_WARP_CANDIDATES = (
     "warp_class_ensemble_benchmark_results_recharge_1000000.json",
     "warp_class_ensemble_benchmark_results_1000000.json",
 )
-# DEFAULT_FD_CANDIDATES = ("fd_ensemble_benchmark_results_1000000.json",)
 
 
 @dataclass(frozen=True)
@@ -138,7 +137,6 @@ def _solver_rank(name: str) -> int:
     order = {
         "Warp": 0,
         "MODFLOW 6": 1,
-        # "SciPy FD": 2,
     }
     return order.get(name, 99)
 
@@ -395,12 +393,6 @@ def main(argv: list[str] | None = None) -> int:
         default=",".join(DEFAULT_RECHARGE_WARP_CANDIDATES),
         help="Comma-separated candidate Warp summary JSON filenames for the recharge-change benchmark.",
     )
-    # parser.add_argument(
-    #     "--fd_candidates",
-    #     type=str,
-    #     default=",".join(DEFAULT_FD_CANDIDATES),
-    #     help="Comma-separated candidate FD summary JSON filenames.",
-    # )
     args = parser.parse_args(argv)
 
     input_dir = args.input_dir.expanduser().resolve()
@@ -464,9 +456,6 @@ def main(argv: list[str] | None = None) -> int:
         rows: list[EnsembleRow] = []
         rows.extend(_load_rows(mf6_path, solver="MODFLOW 6", default_workers=None))
         rows.extend(_load_rows(warp_path, solver="Warp", default_workers=1))
-        # fd_path = _first_existing_or_none(input_dir, _split_candidates(args.fd_candidates))
-        # if fd_path is not None:
-        #     rows.extend(_load_rows(fd_path, solver="SciPy FD", default_workers=None))
         rows = _sort_rows(rows)
 
         run_prefix = f"{args.prefix}_{spec.key}"
@@ -503,8 +492,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[ok] benchmark: {spec.key}")
         print(f"[ok] MF6 summary:  {mf6_path}")
         print(f"[ok] Warp summary: {warp_path}")
-        # if fd_path is not None:
-        #     print(f"[ok] FD summary:   {fd_path}")
         print(f"[out] {all_csv_path}")
         print(f"[out] {worker_tex_path}")
         print(f"[out] {best_csv_path}")

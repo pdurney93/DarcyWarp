@@ -149,7 +149,6 @@ def solve_darcy_fd_2d_matrix(
     return h
 
 
-
 def run_fd_truth_forward(
         nx: int,
         ny: int,

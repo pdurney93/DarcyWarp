@@ -41,7 +41,7 @@ from DARCY_WARP_PACKAGE.sanity_case_config import (
     DEFAULT_ISOTROPIC_T,
 )
 
-# Optional GHB helper: use if available
+# Optional GHB helper.
 try:
     from DARCY_WARP_PACKAGE.model_builder import _build_ghb_boundary_mask
 except ImportError:
@@ -175,7 +175,7 @@ if __name__ == "__main__":
     ghb = bool(DEFAULT_GHB)
     isotropic = bool(DEFAULT_ISOTROPIC)
 
-    # --- production solver implementation switches ---
+    # production solver implementation switches
     # Fast FP64 K-cycle: face arrays + block-reduced reductions + graphed
     # cycles (implementation="fast").  See MIXED_PRECISION_CAMPAIGN.md.
     use_fast_fp64 = True

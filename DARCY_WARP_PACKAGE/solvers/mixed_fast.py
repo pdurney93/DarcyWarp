@@ -587,7 +587,7 @@ class MixedPrecisionFastSession(MixedPrecisionDefectCorrectionSession):
             self.device,
         )
 
-    # -- graph-captured correction block (Phase 4) -----------------------------
+    # graph-captured correction block (Phase 4)
 
     @staticmethod
     def _correction_controls_key(solve_controls: dict) -> tuple:
@@ -690,7 +690,7 @@ class MixedPrecisionFastSession(MixedPrecisionDefectCorrectionSession):
         dh_rms = float(np.sqrt(max(float(self.dh_sq_buf.numpy()[0]), 0.0) / float(self.n_free)))
         return dh_max, dh_rms
 
-    # -- FP64 outer pieces (block-reduced) ------------------------------------
+    # FP64 outer pieces (block-reduced)
 
 
 __all__ = [

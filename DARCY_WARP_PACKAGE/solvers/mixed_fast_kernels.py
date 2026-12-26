@@ -52,9 +52,7 @@ from .face_kernels_f64 import (  # noqa: F401  (single source of truth, re-expor
 )
 
 
-# ---------------------------------------------------------------------------
 # Face-conductance construction (once per level; replaces per-call divisions)
-# ---------------------------------------------------------------------------
 
 
 @wp.kernel
@@ -136,9 +134,7 @@ def _mf3_build_faces_f32(
         diag[j, i] = sum_T
 
 
-# ---------------------------------------------------------------------------
 # Face-array smoother (FMA-only; no divisions, no atomics)
-# ---------------------------------------------------------------------------
 
 
 @wp.kernel
@@ -195,9 +191,7 @@ def _mf3_jacobi_f32(
     x_out[j, i] = hC + wp.float32(omega) * r / wp.float32(diag[j, i])
 
 
-# ---------------------------------------------------------------------------
 # Face-array residual (no atomic norm: fixed-work cycles never read it)
-# ---------------------------------------------------------------------------
 
 
 @wp.kernel
@@ -244,9 +238,7 @@ def _mf3_residual_f32(
     r[j, i] = wp.float32(b[j, i]) - ax
 
 
-# ---------------------------------------------------------------------------
 # Two-stage reductions (per-block partials, then single-block combine)
-# ---------------------------------------------------------------------------
 
 
 @wp.kernel
@@ -330,9 +322,7 @@ def _mf3_applyA_dot_partials_f32(
     wp.atomic_add(partials, block, acc)
 
 
-# ---------------------------------------------------------------------------
 # FP64 outer-loop kernels with block-reduced norms (authoritative state)
-# ---------------------------------------------------------------------------
 
 
 @wp.kernel
@@ -427,8 +417,6 @@ def _mf3_accumulate_f64(
         mx = wp.abs(dh)
     wp.atomic_add(partials_sq, block, sq)
     wp.atomic_max(partials_max, block, mx)
-
-
 
 
 __all__ = ["EXPERIMENTAL"]
