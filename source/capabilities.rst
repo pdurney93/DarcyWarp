@@ -40,8 +40,8 @@ Model representation
      - In-place updates of recharge, transmissivity and boundary heads, with
        reusable solver resources.
    * - Execution
-     - Warp CPU and NVIDIA CUDA devices. GPU-specific graph and mixed-precision
-       paths have additional requirements.
+     - Rust on CPU by default, or Warp on CPU or NVIDIA CUDA. See :doc:`api`
+       for explicit device selection.
 
 A general-head boundary can represent exchange with an external water body
 whose head is prescribed. A conducting GHB requires a finite stage with
@@ -112,7 +112,7 @@ Solver choices
 --------------
 
 The authoritative capability definitions are in
-`solver_capabilities.py <https://github.com/Lincoln-Environmental/DarcyWarp/blob/main/DARCY_WARP_PACKAGE/solver_capabilities.py>`_.
+`solver_capabilities.py <https://github.com/pdurney93/DarcyWarp/blob/dev/DARCY_WARP_PACKAGE/solver_capabilities.py>`_.
 The names below can be selected through the public factory and solve API.
 
 .. list-table::
@@ -235,7 +235,7 @@ The solver uses axis-aligned XT3D connections and handles confined and
 convertible cells, Ss/Sy storage, CHD, WEL, recharge, GHB, RIV, DRN and
 SFR. Its accepted result includes head, face flows and signed per-cell
 package rates. See the
-`refinement guide <https://github.com/Lincoln-Environmental/DarcyWarp/blob/dev/docs/grid_refinement.md>`_
+`refinement guide <https://github.com/pdurney93/DarcyWarp/blob/dev/docs/grid_refinement.md>`_
 for the input conventions and validation data.
 
 Structured 3D flow
@@ -298,7 +298,7 @@ preconditioner. The MF6 importer selects mixed-fast by default; pass
 ``precision="float64"`` for a full FP64 preconditioner. The fast NPF backend
 owns its numerical precision independently of the global configuration.
 
-The `3D guide <https://github.com/Lincoln-Environmental/DarcyWarp/blob/main/docs/3D_CARTESIAN_NPF.md>`_
+The `3D guide <https://github.com/pdurney93/DarcyWarp/blob/dev/docs/3D_CARTESIAN_NPF.md>`_
 describes the public API, the layered example and CPU FP64 validation.
 The :doc:`npf_gpu_native` page summarises the current accelerated
 multi-step NPF history, strict and confined performance control files,
@@ -318,9 +318,9 @@ timestep interval.
 The separate ``run_sfr2`` driver supports one convertible LPF or UPW
 layer and instantaneous legacy SFR2 routing, including delayed recharge
 beneath the bed. See the
-`legacy SFR2 documentation <https://github.com/Lincoln-Environmental/DarcyWarp/blob/dev/docs/SFR2.md>`_.
+`legacy SFR2 documentation <https://github.com/pdurney93/DarcyWarp/blob/dev/docs/SFR2.md>`_.
 UZF and transport remain outside this groundwater import contract.
-See the `SFR verification report <https://github.com/Lincoln-Environmental/DarcyWarp/blob/dev/docs/SFR_PORT.md>`_
+See the `SFR verification report <https://github.com/pdurney93/DarcyWarp/blob/dev/docs/SFR_PORT.md>`_
 for supported inputs and the results of native comparisons.
 Historical 2D regional comparisons
 did not all meet the preferred ``1e-6 m`` maximum head-error target, and

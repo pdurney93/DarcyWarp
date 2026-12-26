@@ -10,7 +10,8 @@ dependencies:
   - pandas
   - python
   - rust>=1.88
-  - sphinx
+  - sphinx>=8,<10
+  - furo>=2024.8.6
   - openpyxl
   - pytables
   - gdal

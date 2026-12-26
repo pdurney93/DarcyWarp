@@ -65,8 +65,8 @@ multigrid preconditioner.
 
 The complete profile table, input fingerprints, per-run timings, external
 construction, additional audits and qualifications are in the
-`final main qualification report <https://github.com/Lincoln-Environmental/DarcyWarp/blob/main/docs/NPF662_RUNTIME_POLISH_2026-11-12.rst>`_
-and its `machine-readable results <https://github.com/Lincoln-Environmental/DarcyWarp/blob/main/benchmark_results/gpu_native/polish_main_20261112.json>`_.
+`final main qualification report <https://github.com/pdurney93/DarcyWarp/blob/dev/docs/NPF662_RUNTIME_POLISH_2026-11-12.rst>`_
+and its `machine-readable results <https://github.com/pdurney93/DarcyWarp/blob/dev/benchmark_results/gpu_native/polish_main_20261112.json>`_.
 
 Using the accelerated history
 -----------------------------
@@ -84,7 +84,7 @@ history calls. Inspect ``info["converged"]`` and ``info["accepted_steps"]``
 before using heads: after a failed solve, the returned history can include
 the final rejected trial for diagnosis.
 
-The `structured 3D guide <https://github.com/Lincoln-Environmental/DarcyWarp/blob/main/docs/3D_CARTESIAN_NPF.md>`_
+The `structured 3D guide <https://github.com/pdurney93/DarcyWarp/blob/dev/docs/3D_CARTESIAN_NPF.md>`_
 contains a complete model-building example and a multi-step history call.
 
 For the measured profile, use the checked-in controls rather than
@@ -150,12 +150,12 @@ forcing, numerical controls, hardware and problem size.
 Older experiments are preserved as separate technical evidence, not
 combined into this current guide:
 
-* `Initial 3D GPU qualification <https://github.com/Lincoln-Environmental/DarcyWarp/blob/main/docs/3D_GPU_RELEASE_NOTES.md>`_
+* `Initial 3D GPU qualification <https://github.com/pdurney93/DarcyWarp/blob/dev/docs/3D_GPU_RELEASE_NOTES.md>`_
   (early 7 to 30-second solve-call comparisons).
-* `NPF GPU-native development <https://github.com/Lincoln-Environmental/DarcyWarp/blob/main/docs/NPF662_GPU_NATIVE.rst>`_
+* `NPF GPU-native development <https://github.com/pdurney93/DarcyWarp/blob/dev/docs/NPF662_GPU_NATIVE.rst>`_
   (subsequent 3 to 10-second histories).
-* `First main history qualification <https://github.com/Lincoln-Environmental/DarcyWarp/blob/main/docs/NPF662_MAIN_2026-11-12.rst>`_
+* `First main history qualification <https://github.com/pdurney93/DarcyWarp/blob/dev/docs/NPF662_MAIN_2026-11-12.rst>`_
   (earlier main revision).
-* `Runtime search and experimental tuning <https://github.com/Lincoln-Environmental/DarcyWarp/blob/main/docs/NPF662_RUNTIME_SEARCH.rst>`_.
+* `Runtime search and experimental tuning <https://github.com/pdurney93/DarcyWarp/blob/dev/docs/NPF662_RUNTIME_SEARCH.rst>`_.
 
 For related numerical tests, see :doc:`validation`.

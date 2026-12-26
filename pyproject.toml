@@ -1,21 +1,32 @@
 [build-system]
-requires = ["setuptools>=68", "setuptools-rust>=1.10,<2", "wheel"]
+requires = ["setuptools>=77", "setuptools-rust>=1.10,<2"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "DarcyWarp"
 dynamic = ["version"]
-description = "Native groundwater, solute transport, random walks and SFR particle tracking"
+description = "Groundwater flow, routing and transport with Rust and NVIDIA Warp"
 readme = "README.md"
 requires-python = ">=3.10"
-license = {text = "AGPL-3.0-or-later"}
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md", "third_party_licenses/*"]
 dependencies = ["numpy", "scipy", "pandas", "warp-lang==1.17.0", "nvtx"]
 
+[project.urls]
+Repository = "https://github.com/pdurney93/DarcyWarp/tree/dev"
+Documentation = "https://github.com/pdurney93/DarcyWarp/blob/dev/source/index.rst"
+Issues = "https://github.com/pdurney93/DarcyWarp/issues"
+
+[project.scripts]
+darcywarp = "darcywarp.__main__:main"
+
 [project.optional-dependencies]
+plot = ["matplotlib>=3.7"]
+docs = ["sphinx>=8,<10", "furo>=2024.8.6"]
 mf6 = ["flopy"]
 grid = ["shapely>=2"]
 validation = ["shapely>=2", "flopy", "matplotlib>=3.7", "reportlab>=4"]
-test = ["shapely>=2", "pytest>=9", "flopy", "filelock>=3"]
+test = ["shapely>=2", "pytest>=9,<10", "flopy", "filelock>=3", "matplotlib>=3.7"]
 
 [tool.setuptools.dynamic]
 version = {attr = "DARCY_WARP_PACKAGE.__version__"}
@@ -28,15 +39,15 @@ debug = false
 args = ["--locked"]
 
 [tool.setuptools.packages.find]
-include = ["DARCY_WARP_PACKAGE", "DARCY_WARP_PACKAGE.*"]
+include = ["darcywarp", "DARCY_WARP_PACKAGE", "DARCY_WARP_PACKAGE.*"]
 exclude = ["DARCY_WARP_PACKAGE.data*", "DARCY_WARP_PACKAGE.profiles*", "DARCY_WARP_PACKAGE.canterbury_case_study*"]
 namespaces = true
 
 [tool.setuptools]
 include-package-data = false
-license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md", "third_party_licenses/*"]
 
 [tool.setuptools.package-data]
+"DARCY_WARP_PACKAGE.solver_profiles" = ["*.json"]
 "DARCY_WARP_PACKAGE._rust" = ["*.rs"]
 "DARCY_WARP_PACKAGE._transport_core" = ["PROVENANCE.md", "licenses/*.txt"]
 "DARCY_WARP_PACKAGE.integrated._vendor.irrigation_demand" = ["LICENSE"]

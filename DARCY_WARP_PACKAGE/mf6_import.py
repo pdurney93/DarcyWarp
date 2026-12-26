@@ -18,6 +18,7 @@ from time import perf_counter
 
 import numpy as np
 from DARCY_WARP_PACKAGE.grid import spacing, areas_at
+from DARCY_WARP_PACKAGE.solver_profiles import load_controls
 
 
 class UnsupportedMF6Model(ValueError):
@@ -1676,8 +1677,7 @@ def _import_solver_options(*, model, device, precision, solver_options):
         profile = "npf_runtime_controls.json"
     else:
         profile = "npf_confined_runtime_controls.json"
-    path = Path(__file__).resolve().parents[1] / "working_tests" / profile
-    saved = json.loads(path.read_text())
+    saved = load_controls(name=profile)
     overrides = dict(solver_options or {})
     override_cudss_order = "sfr_cudss_first" in overrides
     sfr_cudss_first = overrides.pop("sfr_cudss_first", False)

@@ -1,63 +1,47 @@
-Build the documentation
-=======================
+Build the manual and distributions
+==================================
 
-The documentation uses Sphinx and the sources in ``source/``. Sphinx is
-included in ``environment.yml``. A documentation-only environment can instead
-install it with:
+Build searchable HTML
+---------------------
 
-.. code-block:: bash
-
-   python -m pip install sphinx
-
-Build HTML
-----------
-
-From the repository root:
+From the repository root, use a Python 3.12 virtual environment.
+The documentation build reads the factory signature and docstring directly
+from this checkout. It can run without the solver dependencies or a GPU.
 
 .. code-block:: bash
 
-   python -m sphinx -b html source build/html
+   python -m pip install -r docs/requirements.txt
+   python -m sphinx -n -W --keep-going -b html source build/html
 
-Open ``build/html/index.html`` in a browser. This direct command works without
-Make and uses the active Python environment.
+Open ``build/html/index.html``. The equivalent Make target is ``make docs``.
+For a development environment with the solver, install ``".[test,docs]"``
+with pip. The generated HTML stays in ``build/``.
 
-The root Makefile provides equivalent convenience targets:
+Verify a distribution
+---------------------
 
-.. code-block:: bash
-
-   make docs
-   make docs-clean docs
-
-``make docs`` aliases the HTML build, and ``make docs-clean`` removes generated
-Sphinx output. Use ``make help`` to list other targets, or
-``make docs PYTHON=python`` to choose the Python executable.
-
-Check a documentation change
-----------------------------
-
-Build with warnings treated as errors:
+In a clean checkout with the :doc:`quickstart` prerequisites, build the
+source archive and then the wheel from that archive. Run the checks from a
+fresh virtual environment outside the source tree. The following commands
+use a POSIX shell.
 
 .. code-block:: bash
 
-   python -m sphinx -b html -n -W --keep-going source build/html
+   python -m pip install build twine
+   python -m build
+   python -m twine check --strict dist/*
+   check_dir=$(mktemp -d)
+   python -m venv "$check_dir/venv"
+   "$check_dir/venv/bin/python" -m pip install dist/*.whl
+   cp tests/installed_wheel_smoke.py tests/fixtures/prepared/* "$check_dir/"
+   cp source/examples/first_model.py "$check_dir/"
+   cd "$check_dir"
+   . venv/bin/activate
+   python -m pip check
+   darcywarp check
+   python -I first_model.py
+   python -I installed_wheel_smoke.py
 
-Review the rendered page as well as the build log, especially tables, code
-blocks, images and navigation. Sphinx checks internal references during the
-build; external URLs need a separate check when they change.
-
-Generated files in ``build/`` are local outputs. Commit the documentation
-sources and intentional source assets, rather than a generated HTML tree.
-
-Troubleshooting
----------------
-
-If Python cannot import Sphinx, install it into the environment used for the
-build. For the project conda environment:
-
-.. code-block:: bash
-
-   conda activate darcywarp
-   conda env update -f environment.yml
-
-If a Make invocation selects the wrong Python interpreter, use the direct
-``python -m sphinx`` command above.
+The last check uses saved MODFLOW 6 heads and a prepared four-step model.
+It requires the base wheel alone. Run it before adding FloPy or the test
+extras. See :doc:`validation` for the larger numerical suite.

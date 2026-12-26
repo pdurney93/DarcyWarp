@@ -1,51 +1,88 @@
 Quickstart
 ==========
 
-Start with a small confined aquifer on the CPU. The example creates its own
-arrays, solves for hydraulic head, checks the result against an analytical
-solution and writes a figure. No external model data or MODFLOW executable
-is needed.
+Install from the fork
+---------------------
 
-Install the environment
------------------------
+Use CPython 3.10 or newer with a wheel available for ``warp-lang==1.17.0``.
+Python 3.12 is a good starting point. Install current stable Rust,
+Cargo and a system linker before pip. Cargo downloads the locked crate
+dependencies during the build. Keep ``rustc`` on PATH for the 2D CPU check
+and other kernels compiled on first use.
 
-From a ``dev`` checkout, activate the supplied conda environment and build the
-package, including the Rust CPU engine.
+The following commands use a POSIX shell. On Windows, activate the environment
+with ``.venv\Scripts\Activate.ps1`` in PowerShell. If you already have the
+checkout, start in its root and skip the first two lines.
 
 .. code-block:: bash
 
-   conda env create -f environment.yml
-   conda activate darcywarp
+   git clone --depth 1 --branch dev https://github.com/pdurney93/DarcyWarp.git
+   cd DarcyWarp
+   python -m venv .venv
+   . .venv/bin/activate
+   python -m pip install --upgrade pip
    python -m pip install .
+   darcywarp --version
+   darcywarp check
 
-Run commands from the repository root so Python can import
-``DARCY_WARP_PACKAGE``. If the environment already exists, refresh it with
-``conda env update -f environment.yml``. NVIDIA Warp is installed as
-``warp-lang`` and imported as ``warp``.
+The check runs on the CPU from any writable directory. The first run compiles
+and caches kernels. A Warp warning about an unavailable CUDA driver is normal
+on a CPU host. No external model data or MODFLOW executable is needed.
 
-The supplied environment also includes tools for the larger benchmark and
-geospatial workflows. A supported NVIDIA GPU and driver are needed for
-``device="cuda:0"``; the introductory example selects ``device="cpu"``.
-MODFLOW comparisons additionally require the ``mf6`` executable; it is
-separate from the FloPy Python package.
+Read the result
+---------------
 
-Run the first model
--------------------
+The maximum head should be **11.250000 m**. The check fails if the solver
+does not converge or if the head or water-balance error exceeds the tolerances
+below. Results are saved to ``outputs/steady_recharge/steady_recharge.npz``.
+Choose another destination with ``--output-dir`` to keep earlier runs.
+
+.. code-block:: python
+
+   import numpy as np
+
+   with np.load("outputs/steady_recharge/steady_recharge.npz") as result:
+       print(result["head_m"].shape)          # (17, 41)
+       print(result["max_error_m"].item())
+       print(result["relative_imbalance"].item())
+
+For a head map and centreline comparison, install the plotting extra
+from the checkout and request the figures.
 
 .. code-block:: bash
 
-   python -m examples.steady_recharge
+   python -m pip install ".[plot]"
+   darcywarp check --plot --output-dir outputs/figures
 
-The first run compiles Warp kernels. The script reports convergence, the
-maximum head, the maximum analytical head error and the relative water-balance
-error. For the default inputs, the expected maximum head is **11.25 m**.
+This writes the numerical archive and PNG and SVG figures. To run on an
+NVIDIA GPU with a supported driver, use ``darcywarp check --device cuda:0``.
 
-The outputs are:
+Optional dependencies
+---------------------
 
-* ``outputs/steady_recharge/steady_recharge.npz``: model inputs, computed and
-  analytical heads, coordinates and numerical checks.
-* ``outputs/steady_recharge/steady_recharge.png`` and ``steady_recharge.svg``:
-  head map and centreline comparison.
+* ``python -m pip install ".[mf6]"`` adds FloPy for reading original MODFLOW
+  workspaces. A prepared ``.dw`` file requires only the base package.
+  Live comparisons also need a separate MODFLOW 6 executable.
+* ``python -m pip install ".[grid]"`` adds Shapely for local grid geometry.
+  The ``validation`` extra also installs the tools for comparison reports.
+* ``python -m pip install ".[test,docs]"`` adds the numerical test suite's
+  dependencies and documentation tools. The larger benchmark and geospatial
+  workflows use ``environment.yml``.
+
+Troubleshooting
+---------------
+
+* If the shell cannot find ``darcywarp``, try ``python -m darcywarp check``
+  and ``python -m pip show DarcyWarp`` with the same interpreter.
+* Run ``python -m pip check`` to diagnose conflicting packages. Use a fresh
+  environment when switching branches, especially if another distribution
+  provides an import named ``warp``.
+* The check uses FP64. Clear an existing ``DARCY_FLOAT=float32`` setting and
+  restart Python before running it.
+* If the native module is missing or outdated, check ``cargo --version``
+  and ``rustc --version``. Remove a previous standalone ``darcywarp-rust``
+  installation, reinstall this checkout, and restart Python.
+
 
 Problem definition
 ------------------
@@ -74,12 +111,11 @@ of a homogeneous confined case, rather than a test of every formulation.
 Change explicit inputs
 ----------------------
 
-Edit the ``main(...)`` call in ``examples/steady_recharge.py``, or call the
-example from a fresh Python process:
+Call the installed example with different inputs in a fresh Python process.
 
 .. code-block:: python
 
-   from examples.steady_recharge import main
+   from darcywarp.steady_recharge import main
 
    summary = main(
        nx=41,
@@ -90,11 +126,11 @@ example from a fresh Python process:
        boundary_head_m=10.0,
        device="cpu",
        output_dir="outputs/my_first_model",
-       make_plot=True,
+       make_plot=False,
    )
 
-Set ``device="cuda:0"`` for a supported NVIDIA GPU, or ``make_plot=False``
-to save only numerical results. The example selects FP64 before importing
+Set ``device="cuda:0"`` for a supported NVIDIA GPU, or set ``make_plot=True``
+with the plotting extra to write figures. The example selects FP64 before importing
 the solver and requires ``DARCY_FLOAT=float64``. Precision is chosen at
 import time, so restart Python before changing it.
 
@@ -111,6 +147,7 @@ For uniform recharge of 1 mm/day in a metre/day model, pass
 Next steps
 ----------
 
+* :doc:`api` builds a solver from explicit arrays.
 * :doc:`benchmarking` describes recharge/transmissivity ensembles, MODFLOW
   comparisons and plotting existing results.
 * :doc:`docs_build` explains how to build the documentation locally.

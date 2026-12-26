@@ -318,7 +318,8 @@ def switching(pinned_mf6, solver_device, tmp_path_factory):
             solver.update_initial_head(initial_head=head)
         for h, info in zip(heads, infos, strict=True):
             entries.append(solver.accepted_boundary_entry_rates(package="RIV", head=h, info=info))
-    return np.array(heads)[:, *cell], infos, entries, ref[:, *cell], cbc
+    index = (slice(None), *cell)
+    return np.array(heads)[index], infos, entries, ref[index], cbc
 
 
 def test_switching_river_and_drain_exchange(subtests, switching):

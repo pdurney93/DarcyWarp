@@ -9,6 +9,15 @@ source, documentation, licences and validation evidence.
 
 ## Unreleased
 
+- Install with `python -m pip install .`, import `darcywarp` and run
+  `darcywarp check` from a writable directory. Existing
+  `DARCY_WARP_PACKAGE` imports remain available.
+- Build the searchable Sphinx manual from the checkout or source archive.
+  The plotting and documentation extras are optional.
+- Remove the redundant CUDA driver probe on import. Installed benchmarks
+  use `outputs/darcywarp` by default. Set `DARCYWARP_DATA_DIR` to override it.
+- Include MF6 numerical controls in the wheel so prepared models can run
+  without the checkout. Verify the native CPU engine against saved heads.
 - The Python package builds and includes the Rust extension. Groundwater
   factories, integrated sessions and compatible MF6 imports default to Rust
   on CPU. Multilayer native solves use a packed vertical-line V-cycle for

@@ -21,6 +21,6 @@ and SPDX notice. The complete upstream licence is stored in
 ``third_party_licenses/NVIDIA-Warp-Apache-2.0.txt``.
 
 The repository's
-`third-party attributions and licences <https://github.com/Lincoln-Environmental/DarcyWarp/blob/main/THIRD_PARTY_NOTICES.md>`_
+`third-party attributions and licences <https://github.com/pdurney93/DarcyWarp/blob/dev/THIRD_PARTY_NOTICES.md>`_
 document that adaptation and the independent USGS MODFLOW 6 NPF/STO
 formulation reference.

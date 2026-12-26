@@ -2,3 +2,13 @@ include rust/Cargo.toml rust/Cargo.lock
 recursive-include rust/dw-core *.rs Cargo.toml
 recursive-include rust/dw-python *.rs Cargo.toml
 recursive-include rust/dw-cli *.rs Cargo.toml
+include CITATION.cff CONTRIBUTING.md CHANGELOG.md Makefile make.bat
+recursive-include source *.py *.rst *.svg
+recursive-include docs *.rst
+include docs/requirements.txt
+recursive-include benchmark_results/gpu_2d_runtime *.rst
+include benchmark_results/ghb_3d/*.json benchmark_results/ghb_3d/main_summary.csv
+include benchmark_results/main_audit_20261125/*.json
+include benchmark_results/ugly_t_3d/*.json benchmark_results/ugly_t_3d/large_500_comparisons.csv
+prune tests
+include tests/installed_wheel_smoke.py tests/fixtures/prepared/*

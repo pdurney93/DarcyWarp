@@ -1,52 +1,27 @@
-# Configuration file for the Sphinx documentation builder.
-#
-# For the full list of built-in configuration values, see the documentation:
-# https://www.sphinx-doc.org/en/master/usage/configuration.html
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Build the reference from the lazy API in this source tree."""
 
-# -- Project information -----------------------------------------------------
-# https://www.sphinx-doc.org/en/master/usage/configuration.html#project-information
+from pathlib import Path
+import sys
 
-project = 'DarcyWarp'
-copyright = '2026, Patrick Durney and Jaco Fourie'
-author = 'Patrick Durney and Jaco Fourie'
-version = '0.4'
-release = '0.4.0'
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from darcywarp import __version__
 
-# -- General configuration ---------------------------------------------------
-# https://www.sphinx-doc.org/en/master/usage/configuration.html#general-configuration
+project = "DarcyWarp"
+author = "Patrick Durney and Jaco Fourie"
+copyright = f"2026, {author}"
+release = __version__
+version = ".".join(release.split(".")[:2])
 
-extensions = []
-
-templates_path = []
-exclude_patterns = ['_build', 'Thumbs.db', '.DS_Store']
-
-
-
-# -- Options for HTML output -------------------------------------------------
-# https://www.sphinx-doc.org/en/master/usage/configuration.html#options-for-html-output
-
-html_theme = 'alabaster'
-html_static_path = ['_static']
-html_title = 'DarcyWarp | Groundwater modelling'
+extensions = ["sphinx.ext.autodoc", "sphinx.ext.napoleon", "sphinx.ext.mathjax"]
+autodoc_typehints = "none"
+nitpicky = True
+exclude_patterns = ["_build"]
+html_theme = "furo"
+html_title = f"{project} {release} · dev"
+html_static_path = ["_static"]
+html_show_sourcelink = False
 html_theme_options = {
-    'description': 'Structured 2D and 3D groundwater flow on CPUs and NVIDIA GPUs.',
-    'github_user': 'Lincoln-Environmental',
-    'github_repo': 'DarcyWarp',
-    'github_button': False,
-    'extra_nav_links': {
-        'Source code': 'https://github.com/Lincoln-Environmental/DarcyWarp',
-        'Report an issue': 'https://github.com/Lincoln-Environmental/DarcyWarp/issues',
-    },
-    'font_family': 'Arial, Helvetica, sans-serif',
-    'head_font_family': 'Arial, Helvetica, sans-serif',
-    'body_text': '#263c46',
-    'sidebar_header': '#123a4a',
-    'sidebar_link': '#176a76',
-    'link': '#176a76',
-    'link_hover': '#123a4a',
-    'code_bg': '#eef5f6',
-    'note_bg': '#eef5f6',
-    'note_border': '#86b6be',
-    'page_width': '1120px',
-    'sidebar_width': '240px',
+    "light_css_variables": {"color-brand-primary": "#075960", "color-brand-content": "#00656a"},
+    "dark_css_variables": {"color-brand-primary": "#87d7d4", "color-brand-content": "#87d7d4"},
 }

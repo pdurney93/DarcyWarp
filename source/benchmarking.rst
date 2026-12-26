@@ -18,7 +18,11 @@ and reject histories that fail convergence, head, budget or timestep parity.
 Environment
 -----------
 
-Run commands from the repository root in the ``darcywarp`` conda environment.
+Run benchmark scripts from a checkout with ``python -m pip install ".[mf6,plot]"``
+or use the ``darcywarp`` conda environment. Set ``DARCYWARP_DATA_DIR`` before
+starting Python to select a writable location for benchmark data. The default
+is ``DARCY_WARP_PACKAGE/data`` in a checkout and ``outputs/darcywarp`` in an
+installed wheel.
 The full environment includes Warp, NumPy, SciPy, FloPy and Matplotlib.
 MODFLOW runs additionally require the ``mf6`` executable; the project searches
 ``/bin/modflow/mf6`` and then ``PATH``. Installing FloPy alone does not install
