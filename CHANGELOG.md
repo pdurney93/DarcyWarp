@@ -7,7 +7,15 @@ release milestones selected from the recorded main history, not releases
 published on those original dates. Historical snapshots retain their original
 source, documentation, licences and validation evidence.
 
-## Unreleased
+## Unreleased (0.5.1.dev0)
+
+- Keep kernel bindings and Picard controls local to each solve.
+- Stop coarsening before a grid with no free correction cells. Preserve the
+  geometry warnings and solve on the last usable level.
+- Accept an explicit history path and output directory for 3D replay.
+- Check critical Python errors in CI and record the tested revision for
+  regional comparisons. See the qualification guide before using CUDA.
+
 
 - Install with `python -m pip install .`, import `darcywarp` and run
   `darcywarp check` from a writable directory. Existing

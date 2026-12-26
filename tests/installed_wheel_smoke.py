@@ -59,7 +59,12 @@ if __name__ == "__main__":
     import DARCY_WARP_PACKAGE as original
     import darcywarp
 
-    assert darcywarp.__version__ == version("DarcyWarp")
+    import sys
+
+    assert darcywarp.__version__ == original.__version__ == version("DarcyWarp") == "0.5.1.dev0"
+    for module in (darcywarp, original):
+        assert Path(module.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
+        assert "site-packages" in Path(module.__file__).parts
     for name in original.__all__:
         assert getattr(darcywarp, name) is getattr(original, name)
 
