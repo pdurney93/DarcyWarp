@@ -71,15 +71,12 @@ def export_case_active_mask_to_asc(
 ) -> Path:
     """Export `case.active` mask to ESRI ASCII with extent = model domain bounds.
 
-    This is intended to be "quick" and work with your existing case objects.
-
     Required attrs on `case`:
     - case.active : array-like (ny, nx) where True/1 means active
     - case.dx     : cell size in model units
 
     Parameters
     - origin: (x_min, y_min) lower-left corner of the model domain.
-      If you have real-world coordinates, pass them here.
 
     Output grid values
     - inactive -> `inactive_value`

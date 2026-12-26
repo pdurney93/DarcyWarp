@@ -1,9 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Public 2D Darcy model facade.
-
-The compatibility implementation remains in :mod:`warped_darcy` during the
-migration, while new callers can depend on this stable model-facing module.
-"""
+"""Public 2D model interface."""
 
 from __future__ import annotations
 

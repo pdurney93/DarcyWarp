@@ -1,20 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Production fast correction kernels for the mixed-precision solver.
+"""Kernels for confined and transient mixed-precision corrections.
 
-Originated in Phase 3 of ``MIXED_PRECISION_CAMPAIGN.md`` and now support the
-production confined ``mixed_fast`` path and transient FP32 corrections.
-
-Why these kernels exist (Phase 1 profile evidence, 2000x1000):
-
-1. Production row kernels accumulate every stencil row in FP64 — including
-   four FP64 harmonic-mean *divisions* per cell per call — even when the
-   hierarchy storage is FP32.  On a consumer GPU (FP64 throughput ≈ 1/64 of
-   FP32) this makes the smoother/residual compute-bound, which is why FP32
-   storage alone saved only 3–5 % per K-cycle.
-2. Every reduction uses per-thread FP64 atomics into a single address
-   (level-0 residual: 2.78 ms vs 0.47 ms for the same-traffic smoother).
-
-This module provides, with explicitly auditable arithmetic precision:
+The classic stencil evaluates harmonic means in FP64 even with FP32
+storage. These kernels precompute conductances and combine per-block
+partial sums to avoid contention on a single atomic accumulator.
 
 * ``_mf3_build_faces_f32/f64`` — one-shot face-conductance arrays
   (Te/Tw/Tn/Ts + diagonal incl. GHB), removing all per-call divisions;
@@ -27,9 +16,7 @@ This module provides, with explicitly auditable arithmetic precision:
 * block-reduced FP64 outer kernels (true residual, correction accumulate)
   for the authoritative mixed-precision outer loop.
 
-Precision contract per kernel is stated in its docstring.  The K-combination
-dot products accumulate per-thread partials in FP64 (justified: consumed
-on-device by the Krylov alpha; cost measured in the campaign doc).
+Krylov dot products accumulate per-thread partial sums in FP64.
 """
 
 from __future__ import annotations

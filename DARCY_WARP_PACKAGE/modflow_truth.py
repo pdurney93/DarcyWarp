@@ -1077,7 +1077,7 @@ def run_mf6_persistent_worker_batch_shm(
         if int(case_end) <= int(case_start):
             raise ValueError(f"Empty case range: case_start={case_start}, case_end={case_end}")
 
-        # ---- Build template once (write full input set once) ----
+        # Build template once (write full input set once)
         t_template0 = time.perf_counter()
 
         r0 = np.asarray(recharge_all[int(case_start), :, :], dtype=float)
@@ -1094,7 +1094,6 @@ def run_mf6_persistent_worker_batch_shm(
             use_ghb=bool(ghb),
         )
 
-        # Load the written simulation (same as your disk worker)
         mf6_exe = str(require_mf6())
         try:
             sim = flopy.mf6.MFSimulation.load(
@@ -1121,7 +1120,7 @@ def run_mf6_persistent_worker_batch_shm(
 
         template_build_time = float(time.perf_counter() - t_template0)
 
-        # ---- Per-case timing arrays ----
+        # Per-case timing arrays
         update_times: list[float] = []
         write_times: list[float] = []
         run_times: list[float] = []
@@ -1240,5 +1239,5 @@ if __name__ == "__main__":
         nper=1,
         workspace=ws,
         run=True,
-        use_ghb=True,  # set True if you want GHB boundaries as well
+        use_ghb=True,
     )

@@ -1,13 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""EXPERIMENTAL mixed-precision defect-correction solver (steady, confined, 2D).
+"""Experimental defect correction for steady confined 2D models.
 
-Status: **experimental, opt-in, non-production.**  This module is not part of
-the solver registry, has no production alias, and is never selected by
-default.  Numerically validated on the tested steady confined benchmark cases
-(heterogeneous T, GHB, and isotropic no-GHB), but it provides no performance
-advantage in the current K-cycle implementation — see
-``MIXED_PRECISION_PLAN.md`` §3–4.  Retained as a reference for possible future
-optimisation once FP32 K-cycles become materially cheaper than FP64 cycles.
+This reference implementation is available outside the solver registry.
+Use mixed_fast for the accelerated K-cycle correction.
 
 Algorithm
 ---------
@@ -54,8 +49,7 @@ EXPERIMENTAL = True
 _EXPERIMENTAL_WARNING = (
     "MixedPrecisionDefectCorrectionSession is an EXPERIMENTAL, opt-in, "
     "non-production solver (steady confined 2D only). It is not part of the "
-    "solver registry and must not be used as a production default; see "
-    "MIXED_PRECISION_PLAN.md."
+    "solver registry and must not be used as a production default."
 )
 
 

@@ -1,25 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Production mixed-precision fast K-cycle correction driver.
+"""Mixed-precision K-cycle correction for confined steady flow.
 
-This is the production mixed-precision path used by the confined steady
-benchmark runner. It remains an explicit precision choice because the model
-must be created under ``DARCY_FLOAT=float32``; it is therefore not represented
-as a separate numerical backend in the solver registry.
-
-Structure is deliberately identical to the production fixed-work K-cycle
-(two descents + per-level 2-term Krylov; Phase 2 showed that structure is
-load-bearing on this approximate hierarchy).  What changes is kernel-level
-cost:
-
-* face-conductance arrays built once per level (no per-call FP64 divisions);
-* true-FP32 (or true-FP64, for the like-for-like baseline) stencil
-  arithmetic via ``mixed_fast_kernels``;
-* no per-thread-atomic residual norms (unused in fixed-work cycles);
-* two-stage (per-block partial + combine) reductions for the two scalars
-  the Krylov combination consumes on device;
-* coarsest level handled with a fixed Jacobi block instead of PCG (the
-  production PCG coarse solve is ~10 % of cycle GPU time on a 125-cell
-  grid).
+Create the model with ``DARCY_FLOAT=float32`` to enable FP32 corrections.
+Each level uses two descents and a two-term Krylov combination.
+Precomputed face conductances remove per-call FP64 divisions. Block
+reductions combine the two Krylov scalars on device. Fixed work avoids
+per-cycle residual checks and uses Jacobi on the coarsest level.
 """
 
 from __future__ import annotations
@@ -44,10 +30,8 @@ EXPERIMENTAL = False
 class MixedFastConfig:
     """Validated production settings for the fast mixed-precision solver.
 
-    Defaults are the campaign-validated configuration
-    (``MIXED_PRECISION_CAMPAIGN.md``): 5 fast K-cycles per outer refinement,
-    Chebyshev smoothing 2/2, 10 Jacobi sweeps at the coarsest level,
-    FP64-outer tolerances matching the production gates.
+    Defaults use five cycles per refinement, two Chebyshev sweeps before
+    and after each correction, and ten Jacobi sweeps on the coarsest grid.
     """
 
     inner_kcycles: int = 5
@@ -443,7 +427,7 @@ class MixedPrecisionFastSession(MixedPrecisionDefectCorrectionSession):
         self.partials0_max = wp.zeros(self.n_partials0, dtype=wp.float64, device=device)
         self.out0 = wp.zeros(1, dtype=wp.float64, device=device)
 
-        # CUDA-graph cache for the fixed correction block (Phase 4): keyed
+        # CUDA graph cache for the fixed correction block, keyed
         # by the solve-control values that affect the launch sequence.
         self._correction_graph = None
         self._correction_graph_key = None
@@ -587,7 +571,6 @@ class MixedPrecisionFastSession(MixedPrecisionDefectCorrectionSession):
             self.device,
         )
 
-    # graph-captured correction block (Phase 4)
 
     @staticmethod
     def _correction_controls_key(solve_controls: dict) -> tuple:

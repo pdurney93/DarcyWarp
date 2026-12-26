@@ -1,36 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Production FP32 inner correction K-cycle for the 2D transient unconfined
-device fast path (originating in Phase C of ``UNCONFINED_FAST_PLAN.md``,
-Option 1: FP32 inner linear solve per Picard outer iteration).
+"""FP32 correction cycles for transient unconfined flow on the device.
 
-Selected by the production replay through the
-``transient_mixed_precision_enabled`` control. It requires the face operator
-and may also be selected with ``DARCY_TRANSIENT_MIXED=1``.
+Enable ``transient_mixed_precision_enabled`` with the face operator. Each
+Picard iteration evaluates the nonlinear residual in FP64, solves for an
+FP32 correction and adds it back to the FP64 head. Rounding error scales
+with the correction magnitude. The outer acceptance checks remain in FP64.
 
-Structure: the strict Picard gate already evaluates the TRUE FP64 dual
-residual every outer iteration, so the inner linear solve may be
-approximate as long as the outer loop keeps contracting — the same reason
-the confined mixed-precision structure works
-(``MIXED_PRECISION_CAMPAIGN.md``).  Per outer iteration the driver (in
-correction form, identical to ``use_incremental_picard``) materialises the
-FP64 nonlinear residual ``r = b - A*h^k``; this session casts it to FP32,
-runs fixed-work FP32 K-cycles for the correction ``A32*delta32 = r32``
-(Jacobi-block coarsest, block-reduced FP64 Krylov partials — the
-``solvers/mixed_fast_kernels.py`` pattern), and casts the accumulated
-correction back to FP64.  FP32 representation error then scales with the
-CORRECTION magnitude (``~6e-8 * |delta|``), not with the head magnitude —
-a plain FP32 solve for the head itself would floor the FP64 head residual
-at ``~6e-8 * |h|`` (~5e-6 m at h~80 m) and starve the strict inner
-targets.
-
-The FP32 face operator is rebuilt every outer from the (FP64) level
-transmissivity/storage values with the identical harmonic formula
-(``face_build_storage_f32_kernel``), so the FP32 operator is the FP32
-rounding of the FP64 linearisation.  All session buffers are allocated
-once per solve call and refreshed in place (pointer-stable for CUDA-graph
-capture; the per-outer FP32 face build rides inside the driver's captured
-refresh graph, and the FP32 K-cycle itself is captured once and replayed
-per fixed-work block cycle, mirroring the FP64 face path).
+Each outer iteration rebuilds the FP32 faces from the current FP64
+transmissivity and storage values. Reusing the session buffers keeps
+pointers stable for CUDA graph capture and replay.
 """
 
 from __future__ import annotations

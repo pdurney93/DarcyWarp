@@ -6,16 +6,7 @@ import unittest
 
 import numpy as np
 
-# When running under PyCharm's test runner (or imported by unittest discovery),
-# the module-level __main__ is not executed. Set default environment guards so
-# the Play/Run action in PyCharm (which uses unittest discovery/import) will
-# still run the expensive Warp truth comparisons unless the user overrides them.
-# Force the test guard to true when this module is imported by a test runner
-# (PyCharm's Play button runs tests via import/unittest discovery). If you
-# truly want to skip tests, unset RUN_WARP_TRUTH_TESTS in your run config.
-os.environ["RUN_WARP_TRUTH_TESTS"] = "1"
-# Respect an existing DARCY_FLOAT if set, otherwise default to double
-os.environ.setdefault("DARCY_FLOAT", os.environ.get("DARCY_FLOAT", "float64"))
+os.environ.setdefault("DARCY_FLOAT", "float64")
 
 try:
     from DARCY_WARP_PACKAGE.model_builder import _build_domain, _build_dem, make_ugly_T_field
@@ -61,8 +52,6 @@ class TestWarpVsMf6Truth(unittest.TestCase):
         n_solves: int = 2,
         case_prefix: str = "",
     ) -> None:
-        # Run by default when imported (PyCharm Play/Run); allow opt-out via
-        # SKIP_WARP_TRUTH_TESTS=1 if you explicitly want to skip the expensive checks.
         if os.environ.get("SKIP_WARP_TRUTH_TESTS") == "1":
             self.skipTest("Skip Warp truth comparisons (SKIP_WARP_TRUTH_TESTS=1)")
 
@@ -276,10 +265,4 @@ class TestWarpVsMf6Truth(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    # When running this test file directly (e.g. from PyCharm Run), set
-    # the environment guard so the expensive GPU truth comparisons run.
-    # Use setdefault so an external environment can still override these.
-    os.environ.setdefault("RUN_WARP_TRUTH_TESTS", "1")
-    os.environ.setdefault("DARCY_FLOAT", "float64")
-    # Call unittest main without trying to pass env vars via its args
     unittest.main()

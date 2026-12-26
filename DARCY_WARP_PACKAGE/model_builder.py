@@ -171,7 +171,6 @@ def make_ugly_T_field(nx, ny, domain=None, seed=42):
     x = np.linspace(0.0, 1.0, nx, dtype=np.float32)
     X, Y = np.meshgrid(x, y)
 
-    # Base around your old uniform value 3000 m2/d
     base_logT = np.log10(3000.0)
 
     # Large scale gradient: higher T in west and mid domain, lower in east and corners
@@ -240,7 +239,7 @@ def build_truth_inputs(
         width: float = 100.0,
 ) -> tuple:
     """
-    Build a synthetic forward problem matching your MF6 truth setup.
+    Build a synthetic forward problem matching the MF6 reference model.
 
     :param nx: number of columns
     :param ny: number of rows

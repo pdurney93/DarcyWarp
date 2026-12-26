@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
-from DARCY_WARP_PACKAGE.project_base import proj_root
+from DARCY_WARP_PACKAGE.project_base import data_store
 
 import numpy as np
 
@@ -96,5 +96,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    in_dir = proj_root.joinpath('data/mf6_truth_npz/')
+    in_dir = data_store / 'mf6_truth_npz'
     raise SystemExit(main(["--in_dir", str(in_dir)]))

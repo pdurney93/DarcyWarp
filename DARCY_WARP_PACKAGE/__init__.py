@@ -1,15 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""
-DarcyWarp groundwater flow solvers and benchmarks.
-"""
+"""Groundwater flow solvers and model inputs."""
 
 from __future__ import annotations
 
 __version__ = "0.5.0"
 
-# Lazy exports: importing the package must not require optional dependencies
-# such as warp or MODFLOW 6 to be installed until a solver is actually created.
-
+# Import solver runtimes only when a caller requests them.
 __all__ = [
     "GroundwaterConvergenceError",
     "create_solver",

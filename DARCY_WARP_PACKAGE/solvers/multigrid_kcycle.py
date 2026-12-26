@@ -723,7 +723,7 @@ def solve_multigrid_kcycle_backend(
     globals().update(kernel_module.__dict__)
     self = model
     """
-    K-cycle multigrid using your existing hierarchy (self.mg_levels).
+    Run a K-cycle on the hierarchy in ``self.mg_levels``.
 
     Uses correction scheme (coarse RHS is restricted residual) and 2-term Krylov accel:
         z1 = B(b)
@@ -887,7 +887,7 @@ def solve_multigrid_kcycle_backend(
 
 
     if bool(transient):
-        # --- TRANSIENT STORAGE PREP ---
+        # TRANSIENT STORAGE PREP
         dummy_rhs = np.zeros_like(self.T_field_host)
         _, new_sdiag, _, _, _ = _prepare_5point_transient_terms(
             rhs=dummy_rhs,
@@ -918,7 +918,6 @@ def solve_multigrid_kcycle_backend(
             if refresh_diag_with_transient_storage or not storage_was_active or hierarchy_missing_storage:
                 self._operator_dirty = True
                 self._kcycle_graph = None
-        # ------------------------------
     else:
         cleared_stale_storage = self._clear_transient_storage_state()
         if cleared_stale_storage or storage_was_active:
@@ -1008,7 +1007,7 @@ def solve_multigrid_kcycle_backend(
     self._build_rhs_fine(lvl0.b_wp)
 
     if bool(transient):
-        # --- TRANSIENT RHS PREP ---
+        # TRANSIENT RHS PREP
         b_eff, _, _, _, _ = _prepare_5point_transient_terms(
             rhs=lvl0.b_wp.numpy(),
             storage_diag=None,
@@ -1028,7 +1027,6 @@ def solve_multigrid_kcycle_backend(
         wp.copy(lvl0.b_wp, self._kcycle_stage_b)
         lvl0.storage_diag_host = self.storage_diag_host
         lvl0.storage_diag_wp = self.storage_diag_wp
-        # --------------------------
     else:
         lvl0.storage_diag_host = None
 

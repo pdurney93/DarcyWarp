@@ -3,9 +3,7 @@
 
 Opt-in via ``implementation="fast"`` on ``solve_multigrid_kcycle`` /
 ``solver.solve(solver="confined_kcycle", ...)``.  See
-``face_kernels_f64.py`` for the kernel-level contract and
-``MIXED_PRECISION_CAMPAIGN.md`` for the validation campaign behind the
-kernel changes.
+``face_kernels_f64.py`` for the kernel requirements.
 """
 
 from __future__ import annotations

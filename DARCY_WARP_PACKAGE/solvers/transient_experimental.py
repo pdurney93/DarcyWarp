@@ -392,7 +392,7 @@ def solve_transient_unconfined_experimental(
     last_info: dict = {}
 
     for period_index in range(n_periods):
-        # ---------------- stress-period transition ----------------
+        # stress-period transition
         if sfr_packages_per_period is not None:
             model.update_sfr_packages(packages=sfr_packages_per_period[period_index])
         if well_schedule is not None:
@@ -581,7 +581,7 @@ def solve_transient_unconfined_experimental(
                     growth_steps += 1
                 continue
 
-            # -------- rejected attempt: never overwrite the accepted head --------
+            # rejected attempt: never overwrite the accepted head
             timestep_records.append(record)
             retries_for_timestep += 1
             retries_this_period += 1
@@ -619,7 +619,7 @@ def solve_transient_unconfined_experimental(
                 "The last accepted head was preserved; the failed trial head was discarded."
             )
 
-        # ---------------- period acceptance and outputs ----------------
+        # period acceptance and outputs
         period_records = timestep_records[period_record_start:]
         accepted_records = [rec for rec in period_records if rec.get("accepted")]
         period_budget = _merge_timestep_budgets(period_records)

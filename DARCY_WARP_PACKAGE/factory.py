@@ -1,10 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""
-Factory for creating structured 2D or 3D Warp Darcy solvers.
-
-This module provides a single switch point so callers do not need to know
-which concrete solver class to instantiate.
-"""
+"""Construct structured 2D and 3D groundwater solvers."""
 
 from __future__ import annotations
 

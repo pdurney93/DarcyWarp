@@ -41,12 +41,6 @@ from DARCY_WARP_PACKAGE.sanity_case_config import (
     DEFAULT_ISOTROPIC_T,
 )
 
-# Optional GHB helper.
-try:
-    from DARCY_WARP_PACKAGE.model_builder import _build_ghb_boundary_mask
-except ImportError:
-    _build_ghb_boundary_mask = None
-
 
 def run_solve(solver, check_every_no: int = 5):
     print(
@@ -177,7 +171,7 @@ if __name__ == "__main__":
 
     # production solver implementation switches
     # Fast FP64 K-cycle: face arrays + block-reduced reductions + graphed
-    # cycles (implementation="fast").  See MIXED_PRECISION_CAMPAIGN.md.
+    # cycles (implementation="fast").
     use_fast_fp64 = True
     # Production mixed precision: FP64 master head + FP32 fast correction
     # (solvers/mixed_fast.py).  Overrides use_fast_fp64.  Needs a float32
@@ -209,6 +203,7 @@ if __name__ == "__main__":
     thickness = float(DEFAULT_THICKNESS)
     width = dx_truth
     t_isotropic_value = float(DEFAULT_ISOTROPIC_T)
+    data_store.mkdir(parents=True, exist_ok=True)
     truth_dir = data_store.joinpath("mf6_truth_npz")
     truth_output_dtype = np.dtype(np.float32)
     convergence_check_interval = 5
@@ -262,8 +257,6 @@ if __name__ == "__main__":
             for k in sorted(info_k.keys()):
                 print(f"  {k}: {info_k[k]}")
 
-            # If your kcycle returns lvl0.x_wp.numpy(), head_k_warp is already a numpy array.
-            # If it is a Warp array, convert to numpy and drop the Warp reference.
             if hasattr(head_k_warp, "numpy"):
                 head_cpu_warp = head_k_warp.numpy()
             else:
@@ -272,8 +265,7 @@ if __name__ == "__main__":
             wp.synchronize_device("cuda:0")
             log_pool("after solve")
 
-        # Exiting the with-block calls single_solver.close() via __exit__()
-        # Now do a final sync and GC to ensure Python releases references promptly.
+        # Flush pending work before measuring the pool after teardown.
         wp.synchronize_device("cuda:0")
         gc.collect()
         wp.synchronize_device("cuda:0")
