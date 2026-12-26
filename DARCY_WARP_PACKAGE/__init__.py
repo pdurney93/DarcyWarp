@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-__version__ = "0.4.0"
+__version__ = "0.6.0.dev0"
 
 # Import solver runtimes only when a caller requests them.
 __all__ = [

@@ -4,7 +4,8 @@ Solve confined and unconfined groundwater flow on structured 2D and 3D grids.
 Run steady or transient models, change recharge and aquifer properties between
 solves, or couple groundwater to streamflow routing.
 
-This is the **dev** branch. It uses Rust by default for CPU groundwater
+**0.6.0.dev0** is an unreleased build on the experimental **dev** branch.
+It uses Rust by default for CPU groundwater
 solves and NVIDIA Warp for CUDA. It also includes local refinement, transport,
 particle tracking and integrated hydrology. For the Warp release line see
 [main](https://github.com/pdurney93/DarcyWarp/tree/main).

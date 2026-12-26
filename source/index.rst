@@ -1,6 +1,8 @@
 DarcyWarp
 =========
 
+This is the experimental, unreleased development build |release|.
+
 Model groundwater flow in structured 2D and 3D aquifers. DarcyWarp solves
 steady and transient problems with prescribed heads, recharge, wells and
 head-dependent boundaries. It also supports coupled streamflow routing and
