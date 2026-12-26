@@ -39,6 +39,7 @@ without installing a GPU driver.
    :caption: Verification and performance
 
    validation
+   qualification
    benchmarking
    main_audit
    release_2d

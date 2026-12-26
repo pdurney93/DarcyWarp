@@ -2,14 +2,21 @@ name: Regional MODFLOW parity
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main, dev, 'release/**']
+    paths: &regional_paths
+      - '.github/workflows/steady-2d-qualification.yml'
+      - 'DARCY_WARP_PACKAGE/**'
+      - 'darcywarp/**'
+      - 'working_tests/**'
+      - 'tests/**'
+      - 'rust/**'
+      - 'pyproject.toml'
+      - 'pytest.ini'
+      - 'MANIFEST.in'
   pull_request:
     branches: [main, dev, 'release/**']
-    paths:
-      - '.github/workflows/steady-2d-qualification.yml'
-      - 'tests/test_2d_unconfined.py'
-      - 'tests/test_unconfined_solvers_500x500.py'
-      - 'tests/test_comparison_results.py'
-      - 'tests/fixtures/unconfined_2d/truth_*.npz.lzma'
+    paths: *regional_paths
 
 permissions:
   contents: read
@@ -19,6 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     env:
+      QUALIFICATION_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       DARCY_FLOAT: float64
       DARCYWARP_TEST_CPU_ONLY: '1'
       WARP_DEVICE: cpu
@@ -26,10 +34,17 @@ jobs:
       OPENBLAS_NUM_THREADS: '1'
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.QUALIFICATION_SHA }}
+          persist-credentials: false
+      - name: Verify the exact candidate
+        run: |
+          git rev-parse HEAD | tee "$RUNNER_TEMP/revision.txt"
+          test "$(git rev-parse HEAD)" = "$QUALIFICATION_SHA"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install warp-lang==1.17.0 numpy scipy pandas matplotlib flopy pytest filelock
+      - run: python -m pip install ".[test]"
       - name: Install MODFLOW 6.6.2 for the transient reference
         run: |
           mf6_dir="$RUNNER_TEMP/darcywarp-mf6"
@@ -40,4 +55,27 @@ jobs:
           chmod +x "$mf6_dir/mf6"
           printf '%s\n' "$mf6_dir" >> "$GITHUB_PATH"
       - name: Run retained field comparisons
-        run: python -m pytest -q -ra -m regional_parity
+        shell: bash
+        run: |
+          python -m pip freeze > "$RUNNER_TEMP/dependencies.txt"
+          mf6 -v | tee "$RUNNER_TEMP/mf6.txt"
+          python -m pytest -q -ra -s -m regional_parity --junitxml="$RUNNER_TEMP/regional.xml" 2>&1 | tee "$RUNNER_TEMP/regional.log"
+          python - <<'PYTHON'
+          from pathlib import Path
+          import os
+          import xml.etree.ElementTree as ET
+
+          report = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "regional.xml")
+          if report.find(".//skipped") is not None:
+              raise SystemExit("Regional qualification requires all selected tests")
+          PYTHON
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: regional-${{ env.QUALIFICATION_SHA }}
+          path: |
+            ${{ runner.temp }}/revision.txt
+            ${{ runner.temp }}/dependencies.txt
+            ${{ runner.temp }}/mf6.txt
+            ${{ runner.temp }}/regional.xml
+            ${{ runner.temp }}/regional.log
