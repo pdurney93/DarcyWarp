@@ -417,6 +417,9 @@ def solve_kcycle_device_buffers(
         if getattr(coarse, "storage_diag_wp", None) is not None:
             _caap_k = apply_A_and_pAp_kernel
             _caap_in.append(coarse.storage_diag_wp)
+        elif getattr(coarse, "storage_diag_wp", None) is not None:
+            _caap_k = apply_A_and_pAp_kernel
+            _caap_in.append(coarse.storage_diag_wp)
         else:
             _caap_k = apply_A_and_pAp_no_storage_kernel
         _caap_in += [coarse.x_wp, coarse.Ax_wp, coarse.pAp_buf, nxC, nyC]
@@ -497,7 +500,7 @@ def solve_kcycle_device_buffers(
     if rTr0 <= float(thr_rTr):
         converged = True
         n_cycles_used = 0
-        # Also populate buffers so check is okay
+        # Populate buffers for residual checks.
         wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[lvl0.dh_max_buf], device=device)
         wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[lvl0.rho_buf], device=device)
         return {
@@ -1353,7 +1356,7 @@ def solve_multigrid_kcycle_backend(
             z1_wp, coarse.b_wp, coarse.T_wp, coarse.active_wp, coarse.bc_mask_wp,
             coarse.gh_mask_wp, coarse.ghb_factor_wp,
         ]
-        if self._storage_active:
+        if getattr(coarse, "storage_diag_wp", None) is not None:
             _ccr_in.append(coarse.storage_diag_wp)
         _ccr_in += [coarse.r_wp, coarse.rTr_buf, nxC, nyC]
         wp.launch(kernel=_ccr_k, dim=dimC, inputs=_ccr_in, device=device)
@@ -1373,7 +1376,6 @@ def solve_multigrid_kcycle_backend(
         )
 
         wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[coarse.pAp_buf], device=device)
-        _caap_k = apply_A_and_pAp_kernel if self._storage_active else apply_A_and_pAp_no_storage_kernel
         _caap_in = [
             coarse.T_wp, coarse.active_wp, coarse.bc_mask_wp, coarse.gh_mask_wp,
             coarse.ghb_factor_wp,
