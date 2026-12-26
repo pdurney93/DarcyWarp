@@ -109,7 +109,7 @@ class NonlinearOperator2D:
         self._ss = float(sto.ss)
         self._n_free = int(context.n_free)
 
-        # ---- owned device mirrors of borrowed static fields (uploaded once) ----
+        # owned device mirrors of borrowed static fields (uploaded once)
         def _f64_field(name: str, arr: Any) -> Any:
             a = np.ascontiguousarray(np.asarray(arr, dtype=grid.np_dtype))
             if a.shape != shape:
@@ -148,7 +148,7 @@ class NonlinearOperator2D:
         free_mask_int = (context.free_mask.astype(np.int32))
         self._free_mask_wp = _i32_field("free_mask", free_mask_int)
 
-        # ---- owned persistent scratch (never re-allocated per evaluation) ----
+        # owned persistent scratch (never re-allocated per evaluation)
         self._head_wp = wp.zeros(shape, dtype=WP, device=device)
         self._F_wp = wp.zeros(shape, dtype=WP, device=device)
         self._sat_flow_wp = wp.zeros(shape, dtype=WP, device=device)

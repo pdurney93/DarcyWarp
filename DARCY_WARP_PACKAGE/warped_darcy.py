@@ -67,49 +67,6 @@ from DARCY_WARP_PACKAGE.solvers.hierarchy import (
     MGLevel as SharedMGLevel,
 )
 
-import ctypes.util
-
-cuda_device_found = False
-
-lib_path = ctypes.util.find_library("cuda")
-if lib_path is None:
-    lib_path = "libcuda.so.1"  # common on Linux
-
-try:
-    libcuda = ctypes.CDLL(lib_path)
-
-    libcuda.cuInit.argtypes = [ctypes.c_uint]
-    libcuda.cuInit.restype = ctypes.c_int
-
-    libcuda.cuDeviceGetCount.argtypes = [ctypes.POINTER(ctypes.c_int)]
-    libcuda.cuDeviceGetCount.restype = ctypes.c_int
-
-    res = libcuda.cuInit(0)
-    if res == 0:
-        count = ctypes.c_int(0)
-        res2 = libcuda.cuDeviceGetCount(ctypes.byref(count))
-        if res2 == 0 and count.value > 0:
-            cuda_device_found = True
-            print(f"✅ CUDA driver reports {count.value} device(s).")
-        else:
-            print(f"❌ CUDA driver present, but no devices (res2={res2}, count={count.value}).")
-    else:
-        print(f"❌ cuInit failed (res={res}).")
-
-except OSError as e:
-    print(f"CUDA driver unavailable ({lib_path}): {e}. CPU solvers remain available with device='cpu'.")
-
-print(f"cuda_device_found = {cuda_device_found}")
-
-# Optional GHB helper: use if available
-try:
-    from legacy_code.model_builder import _build_ghb_boundary_mask
-except ImportError:
-    _build_ghb_boundary_mask = None
-
-
-
-
 _float_env = os.environ.get("DARCY_FLOAT", "float64")
 
 if _float_env == "float64":
@@ -120,8 +77,6 @@ elif _float_env == "float32":
     NP_FLOAT = np.float32
 else:
     raise ValueError("DARCY_FLOAT must be 'float32' or 'float64'")
-
-import numpy as np
 
 
 _normalize_scalar_or_grid_to_shape = _physics_normalize_scalar_or_grid_to_shape
@@ -1732,7 +1687,6 @@ def compute_head_residual_kernel(
 
     diagA = T_e + T_w + T_n + T_s + C_gh + wp.float64(storage_diag[j, i])
 
-    # Apply A in the same flux-integrated form as your operator
     Ax64 = wp.float64(0.0)
     if diagA <= 0.0:
         # Identity-row semantics: Ax = hC
@@ -2187,11 +2141,12 @@ def build_rhs_fd_like(
     :param gh_head: optional GHB heads [L]
     :param gh_width: optional GHB width (assumes gh_width is a river width m)
     :param gh_alpha: GHB scaling factor
-    :param head_scale: characteristic head scale, h_scaled = h / head_scale -SHOULD NOT BE USED _LEGACY_
+    :param head_scale: legacy parameter, must be 1.0.
     :param aq_thickness: aquifer thickness [L] used in C_gh
     :return: np.ndarray RHS b_scaled such that A h_scaled = b_scaled
     """
-    if head_scale != 1.0:    raise ValueError('legacy head_scale != 1.0 not supported anymore only pass if you are rewriting code to account for it properly')
+    if head_scale != 1.0:
+        raise ValueError("Only head_scale=1.0 is supported.")
     T_field = np.asarray(T_field, dtype=NP_FLOAT)
     R_field = np.asarray(R_field, dtype=NP_FLOAT)
     active = np.asarray(active, dtype=np.int32)
@@ -2242,7 +2197,7 @@ def build_rhs_fd_like(
     # Inactive: identity with b = 0 (no need to scale)
     b[active == 0] = 0.0
 
-    # Dirichlet: A row is identity, so we need h_scaled = bc / head_scale
+    # Dirichlet rows are identity rows.
     bc_idx = bc_mask != 0
     b[bc_idx] = bc_values[bc_idx] / head_scale
 
@@ -2829,20 +2784,7 @@ def init_pcg_with_A_kernel(
     wp.atomic_add(rTr_buf, 0, r64 * r64)
 
 
-# =============================================================================
-# No-storage (steady) kernel variants.
-#
-# These are byte-for-byte copies of the storage-aware kernels above, minus the
-# ``storage_diag`` parameter and the ``+ storage_diag[j, i]`` diagonal term. They
-# are used on every hot path when ``transient=False`` so steady solves never
-# allocate, stage, or read a storage diagonal. For steady solves the storage
-# term is identically zero, so these reproduce the storage-aware operator
-# exactly when storage_diag == 0. Transient solves keep using the kernels above.
-#
-# The transient ``apply_A_and_pAp_kernel`` / ``init_pcg_with_A_kernel`` include
-# ``storage_diag`` in the diagonal. Their no-storage twins below drop that
-# argument only on steady paths where storage is identically zero.
-# =============================================================================
+# Steady kernels omit the zero storage diagonal to avoid a read per cell.
 @wp.kernel
 def jacobi_applyA_fused_no_storage_kernel(
     T_field: wp.array(dtype=WP_FLOAT, ndim=2),
@@ -4326,7 +4268,7 @@ class WarpDarcySolver(NativeTransportMethods):
         # Active cell count
         self.n_active = 0
 
-        # ---------------- Multigrid cache (2-level path) ----------------
+        # Multigrid cache (2-level path)
         self.mg_cache_built = False
 
         self.nx_c = None
@@ -4409,7 +4351,7 @@ class WarpDarcySolver(NativeTransportMethods):
         self._last_update_T_profile = None
         self._update_T_profile_totals = None
         self._transient_replay_counters = {}
-        # ---------------- CUDA graph cache (K-cycle path) ----------------
+        # CUDA graph cache (K-cycle path)
         self._kcycle_graph = None
         self._kcycle_graph_shape = None
 
@@ -4557,9 +4499,7 @@ class WarpDarcySolver(NativeTransportMethods):
 
         return diag
 
-    # -------------------------------------------------------------------------
     # Hierarchy (ready for K cycle, not used by 2-level solve yet)
-    # -------------------------------------------------------------------------
     def build_hierarchy(
         self,
         max_levels: int,
@@ -4579,8 +4519,7 @@ class WarpDarcySolver(NativeTransportMethods):
           - bc_values_host is set to 0.0 (homogeneous Dirichlet for error equation)
           - gh_head_host is set to 0.0 (homogeneous GHB head for error equation)
 
-        If you later implement FAS, keep physical bc_values and gh_head on coarse levels
-        instead of zeroing them here.
+        FAS requires physical boundary values on coarse levels.
 
         :param max_levels: maximum number of levels including the finest
         :param min_coarse_n: stop if nx or ny would drop below this
@@ -5256,9 +5195,7 @@ class WarpDarcySolver(NativeTransportMethods):
             raise ValueError("Ungrounded steady active component: prescribe a CHD or GHB head.")
         self._steady_grounding = positive, anchored
 
-    # -------------------------------------------------------------------------
     # Build and upload
-    # -------------------------------------------------------------------------
     def _build_fine_diagonal(self, *, device, level_name):
         """Construct the fine inverse diagonal once on the selected backend."""
         self._stage_M0_host = self._stage_M0 = None
@@ -5650,9 +5587,7 @@ class WarpDarcySolver(NativeTransportMethods):
             self.beta_buf = wp.zeros(1, dtype=wp.float64, device=device)
             self.converged_flag = wp.zeros(1, dtype=wp.int32, device=device)
 
-    # -------------------------------------------------------------------------
     # Coarse cache build (2-level)
-    # -------------------------------------------------------------------------
     def _build_two_level_cache(self):
         """
         Build and cache a 2:1 coarse grid for 2-level multigrid.
@@ -5777,9 +5712,7 @@ class WarpDarcySolver(NativeTransportMethods):
 
 
 
-    # -------------------------------------------------------------------------
     # PCG internals
-    # -------------------------------------------------------------------------
     def _select_rhs_backend(self) -> str:
         """
         Select RHS assembly backend.
@@ -6143,9 +6076,7 @@ class WarpDarcySolver(NativeTransportMethods):
             history_every=history_every,
         )
 
-    # -------------------------------------------------------------------------
     # Multigrid helpers (2-level path)
-    # -------------------------------------------------------------------------
     def _ensure_two_level_ready(self) -> None:
         """
         Ensure coarse cache and level objects exist.
@@ -6439,7 +6370,7 @@ class WarpDarcySolver(NativeTransportMethods):
             if profile_enabled and str(device).startswith("cuda"):
                 wp.synchronize_device(device)
 
-        # -------- fine host update + upload --------
+        # fine host update + upload
         t_phase = time.perf_counter() if profile_enabled else None
         self._update_fine_T_and_upload(T_truth)
         self._fast_faces_stale = True  # invalidate derived face-conductance arrays
@@ -6448,14 +6379,14 @@ class WarpDarcySolver(NativeTransportMethods):
             _profile_sync()
             fine_t_upload_s = time.perf_counter() - t_phase
 
-        # -------- rebuild fine diagonal preconditioner --------
+        # rebuild fine diagonal preconditioner
         t_phase = time.perf_counter() if profile_enabled else None
         self._update_fine_diag_preconditioner()
         if profile_enabled:
             _profile_sync()
             fine_m_inv_build_s = time.perf_counter() - t_phase
 
-        # -------- update 2-level cache (if built) --------
+        # update 2-level cache (if built)
         if self.mg_cache_built and (self.T_c_host is not None) and (self.T_c_wp is not None):
             t_phase = time.perf_counter() if profile_enabled else None
             storage_diag_fine = self._active_storage_diag_host()
@@ -6584,7 +6515,7 @@ class WarpDarcySolver(NativeTransportMethods):
                 self._coarse_level.ghb_factor_wp = self.ghb_factor_c_wp
                 self._coarse_level.M_inv_wp = self.M_inv_c_wp
 
-        # -------- update full MG hierarchy (K-cycle) if it exists --------
+        # update full MG hierarchy (K-cycle) if it exists
         if self.mg_levels is not None:
             levels = self.mg_levels
             nL = int(len(levels))
@@ -6800,8 +6731,6 @@ class WarpDarcySolver(NativeTransportMethods):
 
             self._mg_coarsening_diagnostics = updated_diags
 
-        # Operator was updated in place, hierarchy shape and structure remains unchanged.
-        # Do not mark dirty unless we explicitly know a rebuild is needed.
         if profile_enabled:
             profile = {
                 "fine_t_upload_s": float(fine_t_upload_s),
@@ -7828,7 +7757,7 @@ class WarpDarcySolver(NativeTransportMethods):
             self._accepted_water_receipts.clear()
         if hasattr(self, '_accepted_well_states'):
             self._accepted_well_states.clear()
-        # 1) Break graph references first, because graphs can keep arrays alive.
+        # Release captured graphs first because they hold references to device arrays.
         self._invalidate_kcycle_graph()
         # Drop the fast backend's face-conductance cache (holds strong refs to
         # level-0 and per-level face arrays) before releasing the hierarchy.
@@ -7840,7 +7769,6 @@ class WarpDarcySolver(NativeTransportMethods):
         if getattr(self, "_mixed_fast_sessions", None) is not None:
             self._mixed_fast_sessions.clear()
 
-        # 2) Drop CPU staging buffers you created for kcycle (they are Warp arrays on CPU).
         if hasattr(self, "_kcycle_stage_b"):
             self._kcycle_stage_b = None
         if hasattr(self, "_kcycle_stage_x"):
@@ -7881,7 +7809,6 @@ class WarpDarcySolver(NativeTransportMethods):
         if hasattr(self, "_stage_M_levels"):
             self._stage_M_levels = None
 
-        # 3) Drop multigrid hierarchy objects (these contain many Warp arrays).
         if self.mg_levels is not None:
             for lvl in self.mg_levels:
                 try:
@@ -7891,11 +7818,9 @@ class WarpDarcySolver(NativeTransportMethods):
                     pass
             self.mg_levels = None
 
-        # 4) Drop 2-level cache and level containers
         self._fine_level = None
         self._coarse_level = None
 
-        # 5) Drop MG work dict buffers
         if self._mg_work is not None:
             try:
                 self._mg_work.clear()
@@ -7906,7 +7831,6 @@ class WarpDarcySolver(NativeTransportMethods):
         self._mg_coarsening_diagnostics = []
         self._two_level_coarsening_diag = None
 
-        # 6) Drop all device arrays on the solver itself
         self.T_wp = None
         self.R_wp = None
         self.wel_depth_wp = None
@@ -7958,20 +7882,8 @@ class WarpDarcySolver(NativeTransportMethods):
         if getattr(self, "_resource_owner", None) is not None:
             self._resource_owner.release()
 
-        # 7) Optionally keep host arrays for reuse, but if you want to drop everything:
-        # self.T_field_host = None
-        # self.R_field_host = None
-        # self.active_host = None
-        # self.bc_mask_host = None
-        # self.bc_values_host = None
-        # self.gh_mask_host = None
-        # self.gh_head_host = None
-        # self.gh_width_host = None
-
-        # 8) Force Python GC so __del__ for Warp arrays runs promptly
         gc.collect()
 
-        # 9) Ensure all pending work is completed on the device
         try:
             wp.synchronize_device(self.device_str)
         except Exception:

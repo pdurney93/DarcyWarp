@@ -239,7 +239,6 @@ def benchmark_mf6_ensemble_persistent(
             t_wall1 = time.perf_counter()
             total_wall = float(t_wall1 - t_wall0)
 
-            # aggregate the same way you already do
             template_build_times = []
             update_times = []
             write_times = []
@@ -833,7 +832,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if run_warp:
         warp_class_ws = data_store.joinpath(f"warp_class_ensemble_benchmark_{cells}")
-        warp_class_ws.mkdir(exist_ok=True)
+        warp_class_ws.mkdir(parents=True, exist_ok=True)
 
         warp_class_results = benchmark_warp_multigrid_class_solvers(
             nx=nx_truth,
@@ -869,7 +868,7 @@ def main(argv: list[str] | None = None) -> int:
         mp.set_start_method("spawn", force=True)
 
         mf6_bench_ws = data_store.joinpath("mf6_ensemble_benchmark")
-        mf6_bench_ws.mkdir(exist_ok=True)
+        mf6_bench_ws.mkdir(parents=True, exist_ok=True)
 
         mf6_results = benchmark_mf6_ensemble_persistent(
             nx=nx_truth,
@@ -894,7 +893,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if run_fd:
         fd_bench_ws = data_store.joinpath("fd_ensemble_benchmark")
-        fd_bench_ws.mkdir(exist_ok=True)
+        fd_bench_ws.mkdir(parents=True, exist_ok=True)
 
         fd_results = benchmark_fd_ensemble(
             nx=nx_truth,

@@ -1,54 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Fast face-array operator for the 2D transient unconfined device fast path.
+"""Face-array operator for transient unconfined 2D flow.
 
-Phase A of ``UNCONFINED_FAST_PLAN.md``: port the steady-confined fast-path
-kernel engineering (``solvers/face_kernels_f64.py`` +
-``solvers/fast_confined_kcycle.py``) into the production transient unconfined
-Picard/K-cycle device driver (``solvers/transient_unconfined.py``).
+Refresh conductances and the storage diagonal in place at each Picard
+iteration to preserve pointers during graph replay. Free cells contribute
+both flow residuals and head-equivalent residuals to block reductions.
+General-head boundaries add C_gh to the diagonal and C_gh * gh_head to
+the right-hand side.
 
-What this module provides:
-
-* ``face_build_storage_f64_kernel`` — ``face_build_f64_kernel`` plus the
-  transient storage diagonal folded into ``diag`` (identical harmonic-mean
-  formula and addition order as the classic transient kernels, so the face
-  operator is bit-identical to the classic stencil on the same inputs).  The
-  face build replaces the fine and per-level ``M_inv`` rebuilds on this
-  path (only the coarsest level keeps a classic ``M_inv`` rebuild for its
-  PCG sweep).
-* ``face_dual_residual_f64_kernel`` — face form of
-  ``compute_dual_residual_kernel`` (warped_darcy.py) with per-block partial
-  reductions instead of per-thread FP64 atomics.  Same formula: flow
-  residual ``b - A h`` and head-equivalent residual ``r / diag`` with storage
-  in ``diag``, both summed as rTr over free cells.
-* ``face_check_dh_dual_residual_f64_kernel`` — face form of
-  ``kcycle_check_dh_and_dual_residual_kernel`` with block-reduced partials
-  (x_prev snapshot updated for ALL cells; dh stats + dual rTr on free cells
-  only — exact classic semantics).
-* ``TransientFaceLevel`` / ``ensure_transient_face_levels`` /
-  ``refresh_transient_face_levels`` — per-MG-level face arrays + partial
-  buffers, allocated once per (levels identity, shapes) and refreshed IN
-  PLACE per Picard outer iteration (pointer-stable for future CUDA-graph
-  capture).  Coarse ``T``/``storage_diag`` values still come from the
-  existing ``coarsen_transient_operator_level_kernel``.
-* ``solve_kcycle_face_transient_device_buffers`` — fixed-work (and optional
-  scalar-info) K-cycle on caller-supplied buffers using the face kernels:
-  same two-descent + per-level 2-term Krylov structure and smoother
-  controls as classic ``solve_kcycle_device_buffers``.  The coarsest level
-  keeps the classic PCG sweep (with a per-outer coarsest-only ``M_inv``
-  rebuild): at ``nu_coarse=1`` that PCG step is one safe-alpha
-  preconditioned Richardson update on the smallest grid, so it costs no
-  measurable time but keeps the inner trajectory algorithmically identical
-  to the classic path.  (A Jacobi-block coarsest, as used by the confined
-  fast path, was tried first: it shifted accepted heads by ~6e-6 m —
-  inside the strict acceptance basin, but above the 1e-6 m parity target
-  for this port.)  Acceptance gates are unchanged and always evaluated
-  with the face dual residual, which matches the classic check formulas
-  to round-off.
-
-GHB inputs are part of the face build: ``C_gh`` is included in the diagonal
-and the matching ``C_gh * gh_head`` term is included in the transient RHS.
-The classic transient device path remains the reference path and does not
-support GHB; production GHB runs therefore select the face operator.
+The coarsest level retains PCG. Replacing it with Jacobi shifted accepted
+heads by about 6e-6 m in validation, above the 1e-6 m parity target.
 """
 
 from __future__ import annotations
@@ -70,9 +30,7 @@ from .face_kernels_f64 import (
     face_residual_f64_kernel,
 )
 
-# ---------------------------------------------------------------------------
 # Kernels (explicit FP64, mirroring solvers/face_kernels_f64.py style)
-# ---------------------------------------------------------------------------
 
 
 @wp.kernel
@@ -337,9 +295,7 @@ def build_transient_rhs_ghb_f64_kernel(
     rhs_out[j, i] = rhs
 
 
-# ---------------------------------------------------------------------------
 # Face-level storage and refresh
-# ---------------------------------------------------------------------------
 
 
 class TransientFaceLevel:
@@ -484,9 +440,7 @@ def refresh_transient_face_levels(
         )
 
 
-# ---------------------------------------------------------------------------
 # Fast K-cycle on caller-supplied device buffers (face operator)
-# ---------------------------------------------------------------------------
 
 
 def solve_kcycle_face_transient_device_buffers(
@@ -522,7 +476,7 @@ def solve_kcycle_face_transient_device_buffers(
     the classic initial-residual-relative convergence test, check cadence,
     and dh safeguards, and returns the classic info-dict keys.
 
-    Phase B (``UNCONFINED_FAST_PLAN.md``): when ``graph_cache`` is a dict
+    When ``graph_cache`` is a dict
     (and the device is CUDA), the fixed-work path captures exactly ONE
     K-cycle per key — (level-0 buffer wiring identity, level shapes, nu/
     smoother/omega structure) — and replays it ``max_cycles`` times.  The

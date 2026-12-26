@@ -1,12 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Fast steady-confined K-cycle implementation (production, FP64 only).
+"""Face kernels for the FP64 steady confined K-cycle.
 
-This is the production adoption of the kernel-level improvements validated in
-the mixed-precision campaign (``MIXED_PRECISION_CAMPAIGN.md``): face-conductance
-precompute (no per-call FP64 divisions), block-reduced reductions (no
-per-thread atomic serialization), Jacobi-block coarsest level, and CUDA-graph
-capture of the fixed cycle — applied to the unchanged two-descent + per-level
-Krylov K-cycle structure.
+Precomputed conductances, block reductions and a Jacobi coarse solve
+support CUDA graph capture of the two-descent K-cycle.
 
 Scope and guards:
 
@@ -37,9 +33,7 @@ import warp as wp
 _BLOCK = 256
 
 
-# ---------------------------------------------------------------------------
 # Kernels (explicit FP64; FP32 variants remain in solvers/mixed_fast_kernels.py)
-# ---------------------------------------------------------------------------
 
 
 @wp.kernel

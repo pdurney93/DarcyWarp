@@ -1,13 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""EXPERIMENTAL mixed-precision defect-correction solver (steady, confined, 2D).
+"""Experimental defect correction for steady confined 2D models.
 
-Status: **experimental, opt-in, non-production.**  This module is not part of
-the solver registry, has no production alias, and is never selected by
-default.  Numerically validated on the tested steady confined benchmark cases
-(heterogeneous T, GHB, and isotropic no-GHB), but it provides no performance
-advantage in the current K-cycle implementation — see
-``MIXED_PRECISION_PLAN.md`` §3–4.  Retained as a reference for possible future
-optimisation once FP32 K-cycles become materially cheaper than FP64 cycles.
+This reference implementation is available outside the solver registry.
+Use mixed_fast for the accelerated K-cycle correction.
 
 Algorithm
 ---------
@@ -55,14 +50,11 @@ EXPERIMENTAL = True
 _EXPERIMENTAL_WARNING = (
     "MixedPrecisionDefectCorrectionSession is an EXPERIMENTAL, opt-in, "
     "non-production solver (steady confined 2D only). It is not part of the "
-    "solver registry and must not be used as a production default; see "
-    "MIXED_PRECISION_PLAN.md."
+    "solver registry and must not be used as a production default."
 )
 
 
-# ---------------------------------------------------------------------------
 # Kernels (explicit dtypes; compiled independently of WP_FLOAT)
-# ---------------------------------------------------------------------------
 
 
 @wp.kernel
@@ -205,9 +197,7 @@ def _mp_accumulate_kernel(
     wp.atomic_max(dh_max_buf, 0, wp.abs(dh))
 
 
-# ---------------------------------------------------------------------------
 # Host helpers
-# ---------------------------------------------------------------------------
 
 
 def _build_rhs_f64_host(
@@ -247,9 +237,7 @@ def _build_rhs_f64_host(
     return b
 
 
-# ---------------------------------------------------------------------------
 # Driver
-# ---------------------------------------------------------------------------
 
 _MIXED_DEFAULTS = {
     "max_outer": 40,
@@ -366,7 +354,7 @@ class MixedPrecisionDefectCorrectionSession:
         if self.n_free <= 0:
             raise RuntimeError("No free (active, non-Dirichlet) cells.")
 
-    # -- ensemble parameter updates -------------------------------------------
+    # ensemble parameter updates
 
     def update_rhs_f64(self, R_f64: np.ndarray | None = None) -> None:
         """Refresh the FP64 fine RHS in place for ensemble parameter updates.
@@ -394,7 +382,7 @@ class MixedPrecisionDefectCorrectionSession:
         )
         self.b64.assign(b64_host)
 
-    # -- internal steps ------------------------------------------------------
+    # internal steps
 
     def _true_residual(self) -> float:
         """Recompute r64 from h64; return the FP64 sum of squared residuals."""
@@ -491,7 +479,7 @@ class MixedPrecisionDefectCorrectionSession:
         dh_rms = float(np.sqrt(max(float(self.dh_sq_buf.numpy()[0]), 0.0) / float(self.n_free)))
         return dh_max, dh_rms
 
-    # -- public solve ---------------------------------------------------------
+    # public solve
 
     def solve(self, initial_head_f64: np.ndarray, **controls: Any):
         """One complete mixed-precision solver invocation from ``initial_head_f64``.

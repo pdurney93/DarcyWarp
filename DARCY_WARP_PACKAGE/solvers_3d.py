@@ -1531,7 +1531,7 @@ def _picard_unconfined_7point_3d(
     if startup_mode not in {"initial_head", "confined_pre_solve"}:
         raise ValueError("unconfined_startup_mode must be 'initial_head' or 'confined_pre_solve'.")
 
-    # --- Transient unconfined storage configuration -----------------------
+    # Transient unconfined storage configuration
     # Three explicit storage modes for transient unconfined 3D:
     #   * "secant_sy" (default, production) - volume-conservative backward
     #     Euler on the per-cell stored-water potential (per unit plan area)
@@ -2073,7 +2073,7 @@ def _picard_unconfined_7point_3d(
             converged_nonlinear = True
             break
 
-    # --- Final physical acceptance ----------------------------------------
+    # Final physical acceptance
     # Recompute the actual physical operator from the FINAL accepted head
     # state and evaluate the true discrete balance residual and water budget.
     # Convergence is never declared from small head updates alone: the

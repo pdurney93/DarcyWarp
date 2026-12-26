@@ -174,10 +174,8 @@ def solve_transient_unconfined_backend(
     initial_T[active_i == 0] = 0.0
     recharge_field = np.zeros(h0.shape, dtype=NP_FLOAT)
     if bool(self.use_ghb):
-        # Phase D (UNCONFINED_FAST_PLAN.md): GHB state is forwarded to the
-        # model build; ghb_factor is derived from gh_width/gh_alpha/
-        # aq_thickness inside build_from_fields.  The device fast path
-        # supports GHB only with the face operator (see the gate below).
+        # build_from_fields derives the conductance factor from boundary
+        # width, alpha and aquifer thickness. The fast GHB path needs faces.
         for _name, _arr in (("gh_mask", gh_mask), ("gh_head", gh_head), ("gh_width", gh_width)):
             if _arr is None:
                 raise ValueError(f"{_name} is required when the model has use_ghb=True.")
@@ -261,10 +259,8 @@ def solve_transient_unconfined_backend(
 
     use_device_fast_path = bool(fast_path_controls.get("use_device_transient_fast_path", False))
     use_incremental_picard = bool(fast_path_controls.get("use_incremental_picard", False))
-    # Face-array operator (Phase A of UNCONFINED_FAST_PLAN.md): precomputed
-    # face conductances + block-reduced reductions replace the per-outer
-    # harmonic-mean M_inv rebuilds and per-thread-atomic check kernels on the
-    # device fast path. FP64 uses faces by default; FP32 uses classic kernels.
+    # FP64 defaults to precomputed face conductances and block reductions.
+    # FP32 defaults to the classic stencil.
     _face_operator_env = str(os.environ.get("DARCY_TRANSIENT_FACE_OPERATOR", "")).strip().lower()
     fp64_fields = WP_FLOAT == wp.float64
     _face_operator_env_default = (
@@ -273,23 +269,16 @@ def solve_transient_unconfined_backend(
     transient_face_operator_enabled_b = bool(
         fast_path_controls.get("transient_face_operator_enabled", _face_operator_env_default)
     )
-    # CUDA-graph capture for the face-operator path (Phase B of
-    # UNCONFINED_FAST_PLAN.md): one graph per inner K-cycle (replayed per
-    # fixed-work cycle) plus one graph for the per-outer refresh segment.
-    # Default on; an explicit control wins over the env var; requires the
-    # face operator and is disabled while profiling (per-phase syncs).
+    # Capture the K-cycle and coefficient refresh separately. Profiling
+    # requires synchronisation between phases, so it disables graph replay.
     _face_graphs_env = str(os.environ.get("DARCY_TRANSIENT_FACE_GRAPHS", "")).strip().lower()
     _face_graphs_env_default = _face_graphs_env not in {"0", "false", "off", "no"}
     transient_face_graphs_enabled_b = bool(
         transient_face_operator_enabled_b
         and fast_path_controls.get("transient_face_graphs_enabled", _face_graphs_env_default)
     )
-    # EXPERIMENTAL FP32 inner correction solve (Phase C of
-    # UNCONFINED_FAST_PLAN.md, Option 1): per Picard outer, the nonlinear
-    # residual is cast to FP32 and the inner correction A32*delta32 = r32 is
-    # solved with fixed-work FP32 K-cycles; the FP64 outer loop, Picard
-    # update, and acceptance checks are unchanged.  Opt-in only; requires
-    # the face operator.
+    # The optional FP32 solve corrects the residual on the face operator.
+    # Picard updates and acceptance checks stay in FP64.
     _mixed_env = str(os.environ.get("DARCY_TRANSIENT_MIXED", "")).strip().lower()
     _mixed_env_on = _mixed_env in {"1", "true", "on", "yes"}
     transient_mixed_precision_enabled_b = bool(
@@ -325,7 +314,7 @@ def solve_transient_unconfined_backend(
         controls = fast_path_controls
         if self.use_ghb and not transient_face_operator_enabled_b:
             # GHB on the device fast path is implemented via the face
-            # operator (Phase D): C_gh = T_c*ghb_factor lives in the face
+            # operator: C_gh = T_c*ghb_factor lives in the face
             # build's diag and in the GHB-aware RHS kernel.  The classic
             # device path keeps its coarse-refresh GHB limitation
             # (_refresh_transient_device_hierarchy_values), so GHB requires
@@ -577,7 +566,6 @@ def solve_transient_unconfined_backend(
                 wp.synchronize_device(device)
             return float(time.perf_counter() - t_start)
 
-        # --- Phase B (UNCONFINED_FAST_PLAN.md): CUDA-graph capture ---------
         # Graph caches are per-solve-call locals: every pointer baked into a
         # captured graph (h_iter/h_prev/storage/rhs buffers, T_wp, R_wp,
         # mg-level arrays, face-level arrays) is allocated once above and
@@ -599,7 +587,7 @@ def solve_transient_unconfined_backend(
         def _launch_rhs_build_face() -> None:
             """Transient RHS assembly for the current outer iteration.
 
-            GHB mode (Phase D): ``build_transient_rhs_ghb_f64_kernel`` adds
+            GHB mode: ``build_transient_rhs_ghb_f64_kernel`` adds
             the injection term ``C_gh*gh_head`` with ``C_gh = T_c*ghb_factor``
             from the CURRENT outer T(h) — the identical discretization the
             host path assembles via ``build_rhs_kernel`` /
@@ -723,7 +711,7 @@ def solve_transient_unconfined_backend(
         ) -> dict:
             """Inner K-cycle dispatch: face operator (default) or classic kernels."""
             if mixed_session is not None and not return_scalar_info:
-                # Phase C: FP32 fixed-work correction K-cycle (delta32
+                # FP32 fixed-work correction K-cycle (delta32
                 # continues in place across blocks), then cast the
                 # accumulated correction back to the FP64 delta buffer.
                 mixed_session.solve_block(
@@ -2596,12 +2584,7 @@ def solve_transient_unconfined(
     solver: str | None = "unconfined_picard_kcycle",
     **kwargs: Any,
 ):
-    """Run the model-owned transient driver through its compatibility bridge.
-
-    The bridge is deliberately narrow: all period, adaptive-dt, and diagnostic
-    behaviour remains byte-for-byte in the existing implementation until the
-    single-step Picard and K-cycle bodies have been extracted.
-    """
+    """Dispatch the transient period driver for the selected nonlinear solver."""
     if context.formulation != "unconfined":
         raise ValueError("transient unconfined backend requires formulation='unconfined'.")
     backend = select_backend(

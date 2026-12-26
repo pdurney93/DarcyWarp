@@ -1,20 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""EXPERIMENTAL fixed V-cycle correction for mixed-precision defect correction.
+"""Experimental single-descent V-cycle for FP64 iterative refinement.
 
-Status: **experimental, opt-in, non-production** (campaign Phase 2; see
-``MIXED_PRECISION_CAMPAIGN.md``).  Not part of the solver registry; reachable
-by no alias.
-
-Hypothesis under test (H1): a K-cycle is too expensive for use as an
-*approximate* correction inside FP64 iterative refinement — its second
-recursive descent and Krylov combination double the work of a plain V-cycle.
-A fixed FP32 V-cycle (single descent, no inner convergence testing, no scalar
-reads) should give better FP64-residual reduction per millisecond.
-
-The driver deliberately reuses the production WP_FLOAT kernels
-(smoother/residual/restriction/prolongation) so that Phase 2 isolates the
-*cycle structure* question; kernel-level arithmetic precision and
-reduction-cost changes belong to Phase 3.
+This opt-in correction uses the same WP_FLOAT smoothing, residual and transfer
+kernels as the K-cycle. It omits the second descent and Krylov combination
+and performs fixed work without inner convergence checks or scalar reads.
+The solver registry does not select this driver.
 """
 
 from __future__ import annotations

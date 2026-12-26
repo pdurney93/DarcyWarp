@@ -47,7 +47,6 @@ def _effective_worker_count(requested_workers: int, n_cases: int) -> int:
 
 
 # Reuse the single-case runners from the recharge benchmarking module if present.
-# Note: this import may fail in some environments; we still want this module to run.
 _have_recharge_module = False
 run_single_fd_case = None
 try:
@@ -1275,7 +1274,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if run_warp:
         warp_class_ws = data_store.joinpath(f"warp_class_T_ensemble_benchmark_{cells}")
-        warp_class_ws.mkdir(exist_ok=True)
+        warp_class_ws.mkdir(parents=True, exist_ok=True)
 
         warp_class_results = benchmark_warp_multigrid_class_solvers_T(
             nx=nx_truth,
@@ -1313,7 +1312,7 @@ def main(argv: list[str] | None = None) -> int:
         mp.set_start_method("spawn", force=True)
 
         mf6_bench_ws = data_store.joinpath("mf6_T_ensemble_benchmark")
-        mf6_bench_ws.mkdir(exist_ok=True)
+        mf6_bench_ws.mkdir(parents=True, exist_ok=True)
 
         mf6_results = benchmark_mf6_ensemble_persistent_T(
             nx=nx_truth,
@@ -1337,7 +1336,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if run_fd:
         fd_bench_ws = data_store.joinpath("fd_T_ensemble_benchmark")
-        fd_bench_ws.mkdir(exist_ok=True)
+        fd_bench_ws.mkdir(parents=True, exist_ok=True)
 
         fd_results = benchmark_fd_ensemble_persistent(
             nx=nx_truth,
