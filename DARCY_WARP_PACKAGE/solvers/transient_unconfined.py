@@ -5,7 +5,11 @@ from __future__ import annotations
 
 from DARCY_WARP_PACKAGE._rust.dispatch import capture_launch as _replay_graph
 from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
+import os
+import time
 from typing import Any
+
+import numpy as np
 
 from DARCY_WARP_PACKAGE.physics.budgets_2d import evaluate_picard_transient_balance
 
@@ -42,8 +46,40 @@ def solve_transient_unconfined_backend(
         save_diagnostics: bool = False,
         return_info: bool = True,
 ):
-    from DARCY_WARP_PACKAGE import warped_darcy as kernel_module
-    globals().update(kernel_module.__dict__)
+    from DARCY_WARP_PACKAGE.warped_darcy import (
+        AdaptiveInnerSolveState,
+        NP_FLOAT,
+        WP_FLOAT,
+        _adaptive_dt_should_early_shrink,
+        _adaptive_dt_should_extend_budget,
+        _adaptive_practical_acceptance_allowed,
+        _build_adaptive_inner_solve_config_from_controls,
+        _compute_inner_forcing_eta,
+        _compute_inner_target_residual,
+        _format_unaccepted_transient_period_error,
+        _remaining_legacy_fallback_cycles,
+        _run_adaptive_inner_kcycle_blocks,
+        _select_legacy_unconfined_inner_max_cycles_from_dh,
+        apply_relaxed_clipped_picard_update_kernel,
+        apply_relaxed_correction_kernel,
+        build_transient_rhs_from_storage_kernel,
+        clamp_unconfined_head_kernel,
+        compute_active_rhs_l2_kernel,
+        compute_dual_residual_kernel,
+        compute_residual_kernel,
+        copy_field_kernel,
+        detect_nonfinite_field_kernel,
+        exact_unconfined_storage_terms,
+        invalid_head_values,
+        kcycle_check_dh_and_dual_residual_kernel,
+        update_secant_sy_storage_block_kernel,
+        update_secant_sy_storage_kernel,
+        update_unconfined_transmissivity_from_head_kernel,
+        wp,
+        zero_field_kernel,
+        zero_int_scalar_kernel,
+        zero_scalar_kernel,
+    )
     self = model
     """
     Step a 2D unconfined transient solve through multiple stress periods.

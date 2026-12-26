@@ -11,14 +11,100 @@ from DARCY_WARP_PACKAGE.validation.head_checks import invalid_head_values
 
 from typing import Any
 
+import numpy as np
+
 from .base import SolverContext
 
 
 def solve_unconfined_picard(*, model: Any, state: dict[str, Any]):
     """Trusted unconfined Picard branch using the extracted K-cycle backend."""
-    from DARCY_WARP_PACKAGE import warped_darcy as kernel_module
-    globals().update(kernel_module.__dict__)
-    globals().update(state)
+    from DARCY_WARP_PACKAGE.warped_darcy import NP_FLOAT, _chebyshev_update_weights
+
+    max_cycles = state["max_cycles"]
+    nu_pre = state["nu_pre"]
+    nu_post = state["nu_post"]
+    nu_coarse = state["nu_coarse"]
+    omega = state["omega"]
+    rel_tol = state["rel_tol"]
+    abs_tol_min = state["abs_tol_min"]
+    initial_head = state["initial_head"]
+    aq_thickness = state["aq_thickness"]
+    gh_alpha = state["gh_alpha"]
+    max_levels = state["max_levels"]
+    return_info = state["return_info"]
+    check_every_no = state["check_every_no"]
+    dh_rms_tol = state["dh_rms_tol"]
+    dh_max_tol = state["dh_max_tol"]
+    dh_max_factor = state["dh_max_factor"]
+    min_coarse_cells = state["min_coarse_cells"]
+    inner_implementation = state["inner_implementation"]
+    fallback_to_pcg = state["fallback_to_pcg"]
+    divergence_cycle_start = state["divergence_cycle_start"]
+    divergence_residual_factor = state["divergence_residual_factor"]
+    fallback_pcg_max_iter = state["fallback_pcg_max_iter"]
+    fallback_pcg_history_every = state["fallback_pcg_history_every"]
+    cheby_lambda_min = state["cheby_lambda_min"]
+    cheby_lambda_max = state["cheby_lambda_max"]
+    K_field = state["K_field"]
+    zbot_field = state["zbot_field"]
+    ztop_field = state["ztop_field"]
+    max_outer_iterations = state["max_outer_iterations"]
+    omega_min = state["omega_min"]
+    omega_max = state["omega_max"]
+    chebyshev_enabled = state["chebyshev_enabled"]
+    chebyshev_order = state["chebyshev_order"]
+    chebyshev_lambda_min_fraction = state["chebyshev_lambda_min_fraction"]
+    chebyshev_reset_on_residual_increase = state["chebyshev_reset_on_residual_increase"]
+    chebyshev_rejection_factor = state["chebyshev_rejection_factor"]
+    min_saturated_thickness = state["min_saturated_thickness"]
+    initial_saturated_thickness = state["initial_saturated_thickness"]
+    max_head_change_per_outer_iteration = state["max_head_change_per_outer_iteration"]
+    hclose = state["hclose"]
+    dry_cell_flag_threshold = state["dry_cell_flag_threshold"]
+    unconfined_min_sat = state["unconfined_min_sat"]
+    unconfined_max_picard_iter = state["unconfined_max_picard_iter"]
+    unconfined_relax = state["unconfined_relax"]
+    unconfined_head_tol = state["unconfined_head_tol"]
+    residual_floor_tol = state["residual_floor_tol"]
+    inner_head_residual_tol = state["inner_head_residual_tol"]
+    unconfined_inner_max_cycles_early = state["unconfined_inner_max_cycles_early"]
+    unconfined_inner_max_cycles_middle = state["unconfined_inner_max_cycles_middle"]
+    unconfined_inner_max_cycles_late = state["unconfined_inner_max_cycles_late"]
+    unconfined_inner_late_dh = state["unconfined_inner_late_dh"]
+    unconfined_inner_middle_dh = state["unconfined_inner_middle_dh"]
+    inner_forcing_eta = state["inner_forcing_eta"]
+    inner_head_residual_tol_min = state["inner_head_residual_tol_min"]
+    inner_head_residual_tol_max = state["inner_head_residual_tol_max"]
+    inner_picard_scale_max_fraction = state["inner_picard_scale_max_fraction"]
+    chebyshev_reset_factor = state["chebyshev_reset_factor"]
+    chebyshev_minor_increase_patience = state["chebyshev_minor_increase_patience"]
+    transmissivity_relaxation_enabled = state["transmissivity_relaxation_enabled"]
+    transmissivity_relaxation_early = state["transmissivity_relaxation_early"]
+    transmissivity_relaxation_middle = state["transmissivity_relaxation_middle"]
+    transmissivity_relaxation_late = state["transmissivity_relaxation_late"]
+    transmissivity_relaxation_middle_iteration = state["transmissivity_relaxation_middle_iteration"]
+    transmissivity_relaxation_late_iteration = state["transmissivity_relaxation_late_iteration"]
+    unconfined_startup_mode = state["unconfined_startup_mode"]
+    unconfined_pre_solve_iterations = state["unconfined_pre_solve_iterations"]
+    transient = state["transient"]
+    dt = state["dt"]
+    head_prev = state["head_prev"]
+    storage_reference = state["storage_reference"]
+    unconfined_storage_mode_2d = state["unconfined_storage_mode_2d"]
+    sy = state["sy"]
+    ss = state["ss"]
+    accept_on_head_change_only = state["accept_on_head_change_only"]
+    practical_picard_acceptance_enabled = state["practical_picard_acceptance_enabled"]
+    min_practical_outer_iterations = state["min_practical_outer_iterations"]
+    practical_residual_tol = state["practical_residual_tol"]
+    practical_dh_rms_tol = state["practical_dh_rms_tol"]
+    practical_storage_diag_change_rms_tol = state["practical_storage_diag_change_rms_tol"]
+    save_transient_diagnostics = state["save_transient_diagnostics"]
+    dh_rms_tol_f = state["dh_rms_tol_f"]
+    post_omegas = state["post_omegas"]
+    pre_omegas = state["pre_omegas"]
+    smoother_mode = state["smoother_mode"]
+
     self = model
     if K_field is None or zbot_field is None:
         raise ValueError("unconfined=True requires K_field and zbot_field.")
