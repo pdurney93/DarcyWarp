@@ -112,7 +112,7 @@ Solver choices
 --------------
 
 The authoritative capability definitions are in
-`solver_capabilities.py <https://github.com/Lincoln-Environmental/DarcyWarp/blob/main/DARCY_WARP_PACKAGE/solver_capabilities.py>`_.
+`solver_capabilities.py <https://github.com/pdurney93/DarcyWarp/blob/main/DARCY_WARP_PACKAGE/solver_capabilities.py>`_.
 The names below can be selected through the public factory and solve API.
 
 .. list-table::
@@ -271,7 +271,7 @@ confined cases retain direct fast Cartesian dispatch. The qualified mixed path
 uses FP64 heads, residuals and outer FGMRES with an FP32 K-cycle
 preconditioner.
 
-The `3D guide <https://github.com/Lincoln-Environmental/DarcyWarp/blob/main/docs/3D_CARTESIAN_NPF.md>`_
+The `3D guide <https://github.com/pdurney93/DarcyWarp/blob/main/docs/3D_CARTESIAN_NPF.md>`_
 describes the public API, the layered example and CPU FP64 validation.
 The :doc:`npf_gpu_native` page summarises the current accelerated
 multi-step NPF history, strict and confined performance control files,

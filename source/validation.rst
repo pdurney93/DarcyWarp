@@ -21,9 +21,9 @@ flow problem and demonstrates the API, outputs and units.
 Numerical test coverage
 -----------------------
 
-The maintained suite is a consolidated 100-case selection. It replaces the
-previous generated regression matrix and retains the original parity tests and
-their reference data.
+The table records the 100-case qualification selection. The current regression
+suite also includes later MF6, streamflow and packaging checks. Use
+``python -m pytest --collect-only -q`` for the current test list.
 
 .. list-table::
    :header-rows: 1
@@ -97,8 +97,9 @@ select individual test modules.
 
 .. code-block:: bash
 
-   PYTHONPATH=.:working_tests python -m pytest -q -ra
-   PYTHONPATH=.:working_tests python -m pytest -q -ra tests/test_native_parity.py
+   python -m pip install ".[test]"
+   DARCYWARP_TEST_CPU_ONLY=1 python -m pytest -q -ra -m "not regional_parity"
+   python -m pytest -q -ra tests/test_native_parity.py
 
 Default collection includes the retained regional parity cases. To run the
 regular CI selection, use ``python -m pytest -m "not regional_parity"``.
@@ -127,10 +128,10 @@ MODFLOW 6 comparisons
 ---------------------
 
 The
-`unconfined reference fixtures <https://github.com/Lincoln-Environmental/DarcyWarp/tree/main/tests/fixtures/unconfined_2d>`_
+`unconfined reference fixtures <https://github.com/pdurney93/DarcyWarp/tree/main/tests/fixtures/unconfined_2d>`_
 support repeatable head comparisons without regenerating every reference run.
 The larger workflows are kept under
-`working_tests/ <https://github.com/Lincoln-Environmental/DarcyWarp/tree/main/working_tests>`_:
+`working_tests/ <https://github.com/pdurney93/DarcyWarp/tree/main/working_tests>`_:
 
 * ``regenerate_unconfined_2d_truth.py`` regenerates the unconfined reference data.
 * ``run_2d_unconfined_warp_vs_mf6.py`` runs unconfined comparisons.
@@ -139,9 +140,9 @@ The larger workflows are kept under
 * ``run_2d_transient_sanity_matrix.py`` organises transient sanity cases.
 
 Retained
-`comparison results <https://github.com/Lincoln-Environmental/DarcyWarp/tree/main/data>`_
+`comparison results <https://github.com/pdurney93/DarcyWarp/tree/main/data>`_
 and
-`benchmark data <https://github.com/Lincoln-Environmental/DarcyWarp/tree/main/DARCY_WARP_PACKAGE/data>`_
+`benchmark data <https://github.com/pdurney93/DarcyWarp/tree/main/DARCY_WARP_PACKAGE/data>`_
 provide historical evidence. Check the recorded configuration, solver version,
 hardware and precision before using those files to describe current behaviour
 or performance.

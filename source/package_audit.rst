@@ -142,7 +142,7 @@ Remaining limitations
   heterogeneous regional models.
 
 The historical
-`WEL/DRN/RIV audit-repair report <https://github.com/Lincoln-Environmental/DarcyWarp/blob/main/docs/WEL_DRN_RIV_AUDIT_REPAIR_2026-11-26.rst>`_
+`WEL/DRN/RIV audit-repair report <https://github.com/pdurney93/DarcyWarp/blob/main/docs/WEL_DRN_RIV_AUDIT_REPAIR_2026-11-26.rst>`_
 and related dated reports are retained for traceability. They are not current
 release notes and their internal development defect inventory is not reproduced
 here.

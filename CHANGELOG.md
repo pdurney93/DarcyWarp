@@ -7,6 +7,16 @@ release milestones selected from the recorded main history, not releases
 published on those original dates. Historical snapshots retain their original
 source, documentation, licences and validation evidence.
 
+## Unreleased
+
+- Install with `python -m pip install .`, import `darcywarp` and run
+  `darcywarp check` from a writable directory. Existing
+  `DARCY_WARP_PACKAGE` imports remain available.
+- Build the searchable Sphinx manual from the checkout or source archive.
+  The plotting and documentation extras are optional.
+- Remove the redundant CUDA driver probe on import. Installed benchmarks
+  use `outputs/darcywarp` by default. Set `DARCYWARP_DATA_DIR` to override it.
+
 ## v0.5.0
 
 - Import structured, single-GWF MF6 workspaces. Compile forcing, immutable topology and original model fields into portable version-1 `.dw` files. Support bounded head output, checkpoints and restart.

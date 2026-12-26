@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=77", "wheel"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -12,15 +12,25 @@ license = "AGPL-3.0-or-later"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md", "third_party_licenses/*"]
 dependencies = ["numpy", "scipy", "pandas", "warp-lang==1.17.0", "nvtx"]
 
+[project.urls]
+Repository = "https://github.com/pdurney93/DarcyWarp/tree/main"
+Documentation = "https://github.com/pdurney93/DarcyWarp/blob/main/source/index.rst"
+Issues = "https://github.com/pdurney93/DarcyWarp/issues"
+
+[project.scripts]
+darcywarp = "darcywarp.__main__:main"
+
 [project.optional-dependencies]
+plot = ["matplotlib>=3.7"]
+docs = ["sphinx>=8,<10", "furo>=2024.8.6"]
 mf6 = ["flopy"]
-test = ["pytest>=8.4,<10", "flopy", "filelock>=3"]
+test = ["pytest>=8.4,<10", "flopy", "filelock>=3", "matplotlib>=3.7"]
 
 [tool.setuptools.dynamic]
 version = {attr = "DARCY_WARP_PACKAGE.__version__"}
 
 [tool.setuptools.packages.find]
-include = ["DARCY_WARP_PACKAGE", "DARCY_WARP_PACKAGE.*"]
+include = ["darcywarp", "DARCY_WARP_PACKAGE", "DARCY_WARP_PACKAGE.*"]
 exclude = ["DARCY_WARP_PACKAGE.data*", "DARCY_WARP_PACKAGE.profiles*"]
 namespaces = true
 
@@ -31,6 +41,8 @@ include-package-data = false
 "DARCY_WARP_PACKAGE.solver_profiles" = ["*.json"]
 
 [tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".", "working_tests"]
 markers = [
     "regional_parity: large regional/grid reference parity runs",
 ]

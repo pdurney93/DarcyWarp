@@ -21,3 +21,6 @@ build/
 
 # Generated example and benchmark outputs
 outputs/
+
+# Python distributions
+/dist/

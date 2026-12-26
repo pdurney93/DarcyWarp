@@ -2,6 +2,7 @@
 """Exercise the installed wheel using only a prepared setup and saved native heads."""
 
 import csv
+from importlib.metadata import version
 from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -22,8 +23,9 @@ def verify_installation(*, setup, reference, output, expected_steps, maximum_err
     :param maximum_error_m: Maximum permitted head error in metres.
     :return: Worst head discrepancy in metres.
     """
-    from DARCY_WARP_PACKAGE.validation.ghb_mf6_parity import file_digest
     import hashlib
+
+    from DARCY_WARP_PACKAGE.validation.ghb_mf6_parity import file_digest
 
     assert file_digest(path=reference) == hashlib.sha256(reference.read_bytes()).hexdigest()
     assert callable(create_solver)
@@ -54,6 +56,13 @@ def verify_installation(*, setup, reference, output, expected_steps, maximum_err
 
 
 if __name__ == "__main__":
+    import DARCY_WARP_PACKAGE as original
+    import darcywarp
+
+    assert darcywarp.__version__ == version("DarcyWarp")
+    for name in original.__all__:
+        assert getattr(darcywarp, name) is getattr(original, name)
+
     fixture_directory = Path(__file__).resolve().parent
     setup = fixture_directory / "confined-four-steps.dw"
     reference = fixture_directory / "confined-four-steps.mf6-heads"

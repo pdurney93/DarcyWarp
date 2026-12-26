@@ -6,16 +6,18 @@ behaviour in an issue before investing in a broad rewrite.
 
 ## Set up
 
-From a checkout of the repository:
+Use CPython 3.12 in a virtual environment. The CPU suite runs without a GPU.
 
 ```bash
-conda env create -f environment.yml
-conda activate darcywarp
+python -m venv .venv
+. .venv/bin/activate
+python -m pip install -e ".[test,docs]"
+darcywarp check
 ```
 
-Run Python modules from the repository root so that
-`DARCY_WARP_PACKAGE` is importable. The dependency file pins NVIDIA
-Warp as `warp-lang==1.17.0`; its Python import name is `warp`.
+The [release checks](source/docs_build.rst) build the wheel from its source
+archive and exercise it in a separate environment. Use the
+[quickstart](source/quickstart.rst) for optional dependencies.
 
 ## Make a focused change
 
@@ -37,8 +39,8 @@ Preserve attribution and licence notices.
 Run these checks from the repository root with the project environment active.
 
 ```bash
-python -m compileall -q DARCY_WARP_PACKAGE tests working_tests
-PYTHONPATH=.:working_tests python -m pytest -q -ra
+python -m compileall -q darcywarp DARCY_WARP_PACKAGE examples tests working_tests
+DARCYWARP_TEST_CPU_ONLY=1 python -m pytest -q -ra -m "not regional_parity"
 ```
 
 For a focused run, give pytest the module that covers the changed equation or
@@ -47,7 +49,7 @@ physical checks. The [capability guide](source/capabilities.rst) lists supported
 solver combinations. Record the device alongside pass, failure and skip counts.
 The native parity suite uses FloPy and the pinned MODFLOW 6.6.2 executable.
 
-The maintained numerical suite is the consolidated 100-case selection: 23 2D
+The original 100-case qualification selection includes 23 2D
 groundwater cases, 24 3D groundwater cases, 8 model-input cases, 14 live MF6
 parity cases, 10 independent-reference cases, 6 qualification-evidence cases
 and 15 retained original/regional comparisons. Preserve the original parity
