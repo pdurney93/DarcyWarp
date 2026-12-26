@@ -26,14 +26,12 @@ import numpy as np
 from DARCY_WARP_PACKAGE.project_base import data_store  # noqa: E402
 from working_tests.transient_artifacts import (  # noqa: E402
     FORMULATION_UNCONFINED,
-    UNCONFINED_STORAGE_MF6_CONVERTIBLE_SECANT_SY,
     WARM_START_UNCONFINED_STEADY_MF6,
     default_artifact_path,
     load_transient_artifact,
     verify_transient_sidecars,
 )
 from working_tests.transient_replay_settings import (  # noqa: E402
-    STORAGE_REFERENCE_CURRENT_PICARD,
     default_run_config,
     default_solve_controls,
     production_secant_sy_settings,

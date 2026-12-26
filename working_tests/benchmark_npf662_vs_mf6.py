@@ -173,7 +173,6 @@ def main():
     from DARCY_WARP_PACKAGE.validation.npf662_matrix_free import NPF662MatrixFreeReference
     from DARCY_WARP_PACKAGE.validation.npf662_mf6 import run_reference_mf6
     from DARCY_WARP_PACKAGE.validation.json_output import atomic_json
-    from DARCY_WARP_PACKAGE.validation.head_checks import finite_diagnostics
     from DARCY_WARP_PACKAGE.solvers.npf662_kcycle import NPF662KCycleControls
     from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
     wp.init()

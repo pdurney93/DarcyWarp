@@ -489,7 +489,6 @@ def run_mf6_persistent_worker_batch_shm_T(
         extract_times: list[float] = []
         total_times: list[float] = []
 
-        name = gwf.name
 
         for case_id in range(int(case_start), int(case_end)):
             T_arr = np.asarray(T_stack[int(case_id), :, :], dtype=float)

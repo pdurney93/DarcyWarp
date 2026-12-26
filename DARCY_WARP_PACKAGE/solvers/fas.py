@@ -9,7 +9,6 @@ from typing import Any
 import numpy as np
 import warp as wp
 
-from DARCY_WARP_PACKAGE.nonlinear.kernels import WP_FLOAT
 from .base import SolverContext
 from .fas_hierarchy import build_fas_physical_hierarchy, make_fine_physical_level
 from .fas_state import FASLevelState, FASWorkspace

@@ -102,7 +102,7 @@ def residual_3d_kernel(
     i = t % nx
     j = (t // nx) % ny
     k = t // (nx * ny)
-    block = t // block_span
+    block = t // block_span  # noqa: F841 - preserve Warp kernel arithmetic.
     residual[k, j, i] = type(x[0,0,0])(0.0)
     if active[k, j, i] == 0 or bc_mask[k, j, i] != 0:
         return

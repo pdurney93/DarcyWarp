@@ -220,8 +220,6 @@ def solve_vcycle_device_buffers(
         smooth(level, post_omegas)
 
     lvl0 = levels[0]
-    nx0 = int(lvl0.nx)
-    ny0 = int(lvl0.ny)
 
     # Wire level-0 buffers to the caller's correction arrays.
     lvl0.x_wp = x_wp

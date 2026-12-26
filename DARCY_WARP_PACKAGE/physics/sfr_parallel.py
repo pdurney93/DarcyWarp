@@ -6,7 +6,7 @@ import numpy as np
 import warp as wp
 
 from .sfr_kernels import (ChannelData, PackedSections, ReachConnections, ReachModes, SurfaceWater,
-                          _rectangular_surface_solution, _route_reach, diversion_flow)
+                          _rectangular_surface_solution, _route_reach)
 
 
 @wp.kernel(enable_backward=False)

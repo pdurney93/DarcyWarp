@@ -6,8 +6,7 @@ import numpy as np
 import warp as wp
 
 from DARCY_WARP_PACKAGE.kernels_3d import (
-    vertical_line_relaxation_7point_kernel, copy_field_3d_kernel,
-    restrict_blockavg_axes_3d_kernel, prolong_bilinear_axes_3d_kernel,
+    vertical_line_relaxation_7point_kernel, restrict_blockavg_axes_3d_kernel, prolong_bilinear_axes_3d_kernel,
     add_correction_3d_kernel,
 )
 from .fast_3d import _build_levels, _upload_levels

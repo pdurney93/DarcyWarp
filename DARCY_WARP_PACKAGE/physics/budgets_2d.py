@@ -682,7 +682,6 @@ def add_exact_storage_to_budget(
     total_in = float(result.iloc[0]["total_in"]) + storage_in
     total_out = float(result.iloc[0]["total_out"]) + storage_out
     imbalance = total_in - total_out
-    denominator = 0.5 * (total_in + total_out)
     for key, storage_rate in (("free_total_in", storage_in), ("free_total_out", storage_out)):
         if key in result:
             result.loc[result.index[0], key] += storage_rate

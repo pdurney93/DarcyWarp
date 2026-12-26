@@ -132,7 +132,6 @@ def solve_confined_kcycle_fast_backend(
     from DARCY_WARP_PACKAGE import warped_darcy as kernel_module
 
     self = model
-    np_ = kernel_module.np
     WP_FLOAT = kernel_module.WP_FLOAT
     _chebyshev_relaxation_sequence = kernel_module._chebyshev_relaxation_sequence
     add_correction_kernel = kernel_module.add_correction_kernel

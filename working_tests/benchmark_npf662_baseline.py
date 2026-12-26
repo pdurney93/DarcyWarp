@@ -20,10 +20,9 @@ import threading
 import numpy as np
 import warp as wp
 
-from DARCY_WARP_PACKAGE.validation.head_checks import finite_diagnostics
 from DARCY_WARP_PACKAGE.validation.npf662_benchmark_cases import generate_case
 from DARCY_WARP_PACKAGE.validation.npf662_reference import (
-    NPF662LayeredCase, NPF662Reference, load_npf662_case, save_npf662_case,
+    NPF662Reference, load_npf662_case, save_npf662_case,
 )
 from DARCY_WARP_PACKAGE.validation.npf662_mf6 import run_reference_mf6
 from DARCY_WARP_PACKAGE.validation.npf662_matrix_free import NPF662MatrixFreeReference

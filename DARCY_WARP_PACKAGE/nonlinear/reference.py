@@ -16,7 +16,6 @@ Nothing here is on the hot solver path and no solver backend depends on it.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -206,7 +205,6 @@ def nonlinear_residual_host(head: np.ndarray, ctx: Any) -> np.ndarray:
     """
     h = np.asarray(head, dtype=np.float64)
     free = ctx.free_mask
-    active = np.asarray(ctx.boundaries.active, dtype=np.int32)
 
     flow_Ah = flow_operator_applied(h, ctx)
     total_store, _sy, _ss = exact_storage_terms_host(h, ctx)

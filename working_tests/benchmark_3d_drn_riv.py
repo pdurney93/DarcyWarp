@@ -91,7 +91,6 @@ def benchmark_one(*, shape: tuple[int, int, int], boundary_case: str,
     reference_setup_rows = []
     update_rows = []
     workspace_setup_rows = []
-    reference_head = accepted_head.copy()
     package_fields = any(name in fields for name in ("drn_conductance", "riv_conductance"))
     for repeat in range(repeats):
         if repeat > 0 and "riv_conductance" in fields:

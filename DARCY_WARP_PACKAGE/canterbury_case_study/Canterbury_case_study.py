@@ -275,7 +275,6 @@ def precompute_rbf_cache(
     pilot_ys = max_fine_y / float(ny_p - 1) * pilot_y_coarse
 
     pilot_points = np.vstack((pilot_xs.ravel(), pilot_ys.ravel())).T
-    n_p = pilot_points.shape[0]
 
     fine_x, fine_y = np.meshgrid(
         np.arange(nx, dtype=np.float32),

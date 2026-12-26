@@ -10,7 +10,7 @@ per-cycle residual checks and uses Jacobi on the coarsest level.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 from weakref import WeakValueDictionary
 

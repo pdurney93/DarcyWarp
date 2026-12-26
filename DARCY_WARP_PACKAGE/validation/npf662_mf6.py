@@ -1,6 +1,5 @@
 """Pinned DIS/NPF writer and physical-flow decoder for Cartesian contract v1."""
 from pathlib import Path
-import hashlib
 from DARCY_WARP_PACKAGE.file_identity import stream_sha256
 import shutil
 import subprocess

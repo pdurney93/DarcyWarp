@@ -24,7 +24,6 @@ if str(REPO_ROOT) not in sys.path:
 
 os.environ.setdefault("DARCY_FLOAT", "float64")
 
-from DARCY_WARP_PACKAGE.project_base import data_store  # noqa: E402
 from working_tests.transient_artifacts import (
     FORMULATION_CONFINED,
     FORMULATION_UNCONFINED,
@@ -44,7 +43,6 @@ from working_tests.transient_artifacts import (
 )
 from working_tests.transient_replay_mass_balance import (
     annotate_mass_balance_classification,
-    classify_replay_mass_balance,
     compute_replay_mass_balance,
     save_warp_storage_budget_terms,
     storage_budget_arrays_from_warp_result,

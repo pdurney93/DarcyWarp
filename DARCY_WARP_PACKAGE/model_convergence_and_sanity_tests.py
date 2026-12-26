@@ -15,7 +15,7 @@ from DARCY_WARP_PACKAGE.model_builder import (
 
 from DARCY_WARP_PACKAGE.modflow_truth import make_mf_model
 from DARCY_WARP_PACKAGE.validation.steady_truth_2d import (
-    load_cached_mf6_truth, load_or_run_mf6_truth, save_mf6_truth, steady_transmissivity,
+    load_or_run_mf6_truth, steady_transmissivity,
 )
 
 from DARCY_WARP_PACKAGE.CPU_FD import run_fd_truth_forward
