@@ -1,1491 +1,2606 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""
-DarcyWarp
-========
-GPU-accelerated groundwater flow solver using NVIDIA Warp.
-
-Backend compatibility layer
----------------------------
-Supported execution backends:
-  - CUDA GPU (NVIDIA)
-  - CPU (multi-threaded via Warp)
-
-================================================================================
-Transient unconfined solver (explicit VCD + Picard, MF6-parity default)
-================================================================================
-
-Author
-------
-Patrick Durney (ECOWorks / Earth Sciences New Zealand)
-
-Licence
--------
-AGPL-3.0-or-later. See LICENSE and THIRD_PARTY_NOTICES.md in the repository root.
-"""
+"""Production multi-period unconfined Picard/K-cycle driver boundary."""
 
 from __future__ import annotations
 
-import math
-from typing import Callable, Optional, Sequence
+from typing import Any
 
-import numpy as np
-import warp as wp
+from DARCY_WARP_PACKAGE.physics.budgets_2d import evaluate_picard_transient_balance
 
-from .boundary_fluxes import boundary_flux_by_period_kind
-from .confined import (
-    _host_get_synced_state,
-    apply_ghb_at_head_kernel,
-    compute_rch_net_flow_kernel,
-    find_first_nan_inf_with_mask_kernel,
-    validate_icelltype_and_build_active,
-    validate_icelltype_and_build_all,
-)
-from .expl_period_math import transient_expl_period_error_from_mf6_error_norm
-from .kcycle import build_kcycle_smg_preconditioner, set_kcycle_smg_preconditioner
-from .saturation import build_saturation_runtime
-from .storage_release import (
-    compute_storage_release_from_ss_and_sy_kernel,
-    compute_storage_release_from_ss_only_kernel,
-)
-from .structured_mg import build_structured_multigrid_solver, set_structured_multigrid_levels
-from .transient_explicit_vcd import (
-    build_explicit_vcd_coefficients_kernel,
-    compute_crr_from_sat_kernel,
-    compute_k_from_sat_kernel,
-    compute_sat_from_head_kernel,
-    scale_chd_flux_by_sat_kernel,
-)
-from .variables import (
-    get_bc_vars,
-    get_explicit_vcd_vars,
-    get_grid_vars,
-    get_ghb_vars,
-    get_npf_vars,
-    get_rch_vars,
-    get_storage_vars,
-    get_transient_control_vars,
-    get_wel_vars,
-)
-from .velocity_budget import compute_velocity_and_budget_terms_kernel
+from .context import SolverContext
+from .registry import select_backend
+from .capabilities import CAPABILITIES
+from .transient_experimental import solve_transient_unconfined_experimental
 
-
-# ==============================================================================
-# Host-side helpers: structured grid geometry and coefficient precompute
-# ==============================================================================
-
-
-def compute_structured_spacing(
-    delr: Sequence[float],
-    delc: Sequence[float],
-    top: Sequence[float] | np.ndarray,
-    botm: Sequence[Sequence[float]] | np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """
-    Compute 2D horizontal spacing arrays and vertical thickness arrays.
-
-    Parameters
-    ----------
-    delr : sequence of float, length ncol
-        Column widths (m), ordered left to right.
-    delc : sequence of float, length nrow
-        Row widths (m), ordered top to bottom in model coordinates.
-    top : array-like, shape (nrow, ncol)
-        Top elevation of layer 1 (m).
-    botm : array-like, shape (nlay, nrow, ncol)
-        Bottom elevation of each layer (m).
-
-    Returns
-    -------
-    delr_wp, delc_wp : wp.array, dtype=wp.float64, shape (ncol,), (nrow,)
-        Horizontal spacing on device.
-    area_wp : wp.array, dtype=wp.float64, shape (nrow, ncol)
-        Cell plan area (m^2).
-    thickness_wp : wp.array, dtype=wp.float64, shape (nlay, nrow, ncol)
-        Saturated thickness used for transmissivity when icelltype != 0 (m).
-        Computed as max(top - botm, 0) for layer 0 and max(botm[k-1] - botm[k], 0)
-        for deeper layers; non-positive thickness yields zero conductance.
-    top_wp, botm_wp : wp.array, dtype=wp.float64
-        Top and bottom elevations copied to device.
-    """
-    nlay = len(botm)
-    nrow = len(delc)
-    ncol = len(delr)
-
-    delr_np = np.asarray(delr, dtype=np.float64)
-    delc_np = np.asarray(delc, dtype=np.float64)
-    top_np = np.asarray(top, dtype=np.float64).reshape(nrow, ncol)
-    botm_np = np.asarray(botm, dtype=np.float64).reshape(nlay, nrow, ncol)
-
-    area_np = delr_np[None, :] * delc_np[:, None]
-    thickness_np = np.empty_like(botm_np)
-    thickness_np[0] = np.maximum(top_np - botm_np[0], 0.0)
-    for k in range(1, nlay):
-        thickness_np[k] = np.maximum(botm_np[k - 1] - botm_np[k], 0.0)
-
-    return (
-        wp.array(delr_np, dtype=wp.float64),
-        wp.array(delc_np, dtype=wp.float64),
-        wp.array(area_np, dtype=wp.float64),
-        wp.array(thickness_np, dtype=wp.float64),
-        wp.array(top_np, dtype=wp.float64),
-        wp.array(botm_np, dtype=wp.float64),
-    )
-
-
-def compute_structured_spacing_host(
-    delr: Sequence[float],
-    delc: Sequence[float],
-    top: Sequence[float] | np.ndarray,
-    botm: Sequence[Sequence[float]] | np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """
-    NumPy counterpart of :func:`compute_structured_spacing` for host precomputation.
-
-    Kept free of Warp arrays so unit tests can validate geometry without a device.
-    """
-    nlay = len(botm)
-    nrow = len(delc)
-    ncol = len(delr)
-
-    delr_np = np.asarray(delr, dtype=np.float64)
-    delc_np = np.asarray(delc, dtype=np.float64)
-    top_np = np.asarray(top, dtype=np.float64).reshape(nrow, ncol)
-    botm_np = np.asarray(botm, dtype=np.float64).reshape(nlay, nrow, ncol)
-
-    area_np = delr_np[None, :] * delc_np[:, None]
-    thickness_np = np.empty_like(botm_np)
-    thickness_np[0] = np.maximum(top_np - botm_np[0], 0.0)
-    for k in range(1, nlay):
-        thickness_np[k] = np.maximum(botm_np[k - 1] - botm_np[k], 0.0)
-
-    return delr_np, delc_np, area_np, thickness_np, top_np, botm_np
-
-
-@wp.kernel
-def precompute_hk_and_ss_work_arrays_kernel(
-    nlay: wp.int32,
-    nrow: wp.int32,
-    ncol: wp.int32,
-    k11: wp.array3d(dtype=wp.float64),
-    k22: wp.array3d(dtype=wp.float64),
-    k33: wp.array3d(dtype=wp.float64),
-    hk_work: wp.array3d(dtype=wp.float64),
-    ss: wp.array3d(dtype=wp.float64),
-    ss_work: wp.array3d(dtype=wp.float64),
+def solve_transient_unconfined_backend(
+        *,
+        model: Any,
+        initial_head: np.ndarray,
+        recharge_rates: np.ndarray,
+        wel_rates=None,
+        k_field: np.ndarray,
+        zbot_field: np.ndarray,
+        ztop_field: np.ndarray,
+        sy: float,
+        ss: float,
+        dt: float,
+        active: np.ndarray | None = None,
+        bc_mask: np.ndarray | None = None,
+        bc_values: np.ndarray | None = None,
+        gh_mask: np.ndarray | None = None,
+        gh_head: np.ndarray | None = None,
+        gh_width: np.ndarray | None = None,
+        gh_alpha: float | np.ndarray = 1.0,
+        aq_thickness: float | np.ndarray | None = None,
+        storage_mode: str = "mf6_convertible_secant_sy",
+        storage_reference: str = "current_picard",
+        solve_controls: dict | None = None,
+        min_saturated_thickness: float = 0.1,
+        save_diagnostics: bool = False,
+        return_info: bool = True,
 ):
-    k, i, j = wp.tid()
-    if k < nlay and i < nrow and j < ncol:
-        hk_work[k, i, j] = k11[k, i, j]
-        ss_work[k, i, j] = ss[k, i, j]
-
-
-def prepare_transient_coefficients(
-    solver,
-    k11: np.ndarray | wp.array,
-    ss: np.ndarray | wp.array,
-    icelltype: np.ndarray | wp.array,
-    *,
-    recompute_workspace: bool = True,
-) -> None:
+    from DARCY_WARP_PACKAGE import warped_darcy as kernel_module
+    globals().update(kernel_module.__dict__)
+    self = model
     """
-    Upload hydraulic conductivity and specific storage into solver arrays.
+    Step a 2D unconfined transient solve through multiple stress periods.
 
-    Parameters
-    ----------
-    solver : DarcyWarp
-        Solver instance exposing ``nlay``, ``nrow``, ``ncol`` and ``device``.
-    k11 : array-like, shape (nlay, nrow, ncol)
-        Horizontal hydraulic conductivity along row axis (m/s or model units).
-    ss : array-like, shape (nlay, nrow, ncol)
-        Specific storage (1/m or inverse model length).
-    icelltype : array-like, shape (nlay, nrow, ncol), integer
-        MODFLOW-style cell type flag: 0 confined, >0 convertible/unconfined,
-        <0 convertible with saturation-only storage semantics.
-    recompute_workspace : bool, default True
-        When True, rebuild derived coefficient workspaces (Crr, K, etc.).
+    This is solver infrastructure only: callers remain responsible for MF6
+    artifact loading, comparisons, reporting, mass balance, and persistence.
+
+    :param initial_head: Initial/previous head for period 1.
+    :param recharge_rates: One recharge value per stress period.
+    :param wel_rates: Optional independent sparse WEL entry list per period; None retains built wells.
+    :param k_field: Hydraulic conductivity field.
+    :param zbot_field: Cell bottom field.
+    :param ztop_field: Cell top field.
+    :param sy: Specific yield.
+    :param ss: Specific storage.
+    :param dt: Transient time step.
+    :param active: Optional active mask; defaults to all active.
+    :param bc_mask: Optional Dirichlet mask; defaults to no Dirichlet cells.
+    :param bc_values: Optional Dirichlet values; defaults to initial heads.
+    :param storage_mode: 2D unconfined storage mode passed to the Picard solver.
+    :param storage_reference: ``current_picard`` or ``previous_period``.
+    :param solve_controls: Extra controls forwarded to :meth:`solve`.
+    :param min_saturated_thickness: Minimum saturated thickness.
+    :param save_diagnostics: Save full-grid storage/reference arrays.
+    :param return_info: Return ``(heads_per_period, info)`` when true.
+    :return: Heads per period, plus diagnostics when ``return_info`` is true.
     """
-    nlay, nrow, ncol = solver.nlay, solver.nrow, solver.ncol
-    k11_np = np.asarray(k11, dtype=np.float64).reshape(nlay, nrow, ncol)
-    ss_np = np.asarray(ss, dtype=np.float64).reshape(nlay, nrow, ncol)
-    ict_np = np.asarray(icelltype).reshape(nlay, nrow, ncol)
+    h0 = np.asarray(initial_head, dtype=NP_FLOAT)
+    if h0.shape != (self.ny, self.nx):
+        raise ValueError(f"initial_head shape {h0.shape} expected {(self.ny, self.nx)}")
+    k = np.asarray(k_field, dtype=NP_FLOAT)
+    bottom = np.asarray(zbot_field, dtype=NP_FLOAT)
+    top = np.asarray(ztop_field, dtype=NP_FLOAT)
+    for name, arr in (("k_field", k), ("zbot_field", bottom), ("ztop_field", top)):
+        if arr.shape != h0.shape:
+            raise ValueError(f"{name} shape {arr.shape} expected {h0.shape}")
 
-    solver.k11_wp = wp.array(k11_np, dtype=wp.float64, device=solver.device)
-    solver.ss_wp = wp.array(ss_np, dtype=wp.float64, device=solver.device)
-    solver.icelltype_wp = wp.array(ict_np.astype(np.int32), dtype=wp.int32, device=solver.device)
-
-    if recompute_workspace:
-        rebuild_transient_workspaces(solver)
-
-
-def rebuild_transient_workspaces(solver) -> None:
-    """
-    Rebuild active-cell mask, saturation, and coefficient workspaces in place.
-
-    Called after changing conductivity, storage, icelltype, or boundary arrays.
-    Preserves head arrays; only derived coefficient buffers are refreshed.
-    """
-    nlay, nrow, ncol = solver.nlay, solver.nrow, solver.ncol
-    dev = solver.device
-
-    validate_icelltype_and_build_active(
-        nlay, nrow, ncol, solver.icelltype_wp, solver.active_wp, device=dev
-    )
-    validate_icelltype_and_build_all(
-        nlay, nrow, ncol, solver.icelltype_wp, solver.active_all_wp, device=dev
-    )
-
-    # Initial saturation from current head array (clamped inside [0, 1]).
-    head_init = solver.h if hasattr(solver, "h") else solver.head_wp
-    compute_sat_from_head_kernel_launch(
-        solver, head_init, solver.sat_wp, solver.icelltype_wp, solver.top_wp, solver.botm_wp
-    )
-    compute_k_from_sat_kernel_launch(solver)
-    compute_crr_from_sat_kernel_launch(solver)
-    solver._coefficients_dirty = False
-
-
-def compute_sat_from_head_kernel_launch(
-    solver, head_arr: wp.array, sat_arr: wp.array, ict_arr: wp.array, top_arr: wp.array, botm_arr: wp.array
-) -> None:
-    nlay, nrow, ncol = solver.nlay, solver.nrow, solver.ncol
-    wp.launch(
-        kernel=compute_sat_from_head_kernel,
-        dim=(nlay, nrow, ncol),
-        inputs=[head_arr, ict_arr, top_arr, botm_arr],
-        outputs=[sat_arr],
-        device=solver.device,
-    )
-
-
-def compute_k_from_sat_kernel_launch(solver) -> None:
-    nlay, nrow, ncol = solver.nlay, solver.nrow, solver.ncol
-    sat_arr = solver.sat_wp
-    wp.launch(
-        kernel=compute_k_from_sat_kernel,
-        dim=(nlay, nrow, ncol),
-        inputs=[solver.k11_wp, solver.k22_wp, solver.k33_wp, sat_arr, solver.icelltype_wp],
-        outputs=[solver.kx_eff_wp, solver.ky_eff_wp, solver.kz_eff_wp],
-        device=solver.device,
-    )
-
-
-def compute_crr_from_sat_kernel_launch(solver) -> None:
-    nlay, nrow, ncol = solver.nlay, solver.nrow, solver.ncol
-    wp.launch(
-        kernel=compute_crr_from_sat_kernel,
-        dim=(nlay, nrow, ncol),
-        inputs=[solver.sat_wp, solver.icelltype_wp],
-        outputs=[solver.crr_wp],
-        device=solver.device,
-    )
-
-
-# ==============================================================================
-# Explicit VCD Picard inner step
-# ==============================================================================
-
-
-def _validate_period_transient_controls(solver, period: int) -> tuple[float, int, float, float, float, int]:
-    ctrl = get_transient_control_vars(solver)
-    tsmult = float(ctrl.tsmult[period]) if period < len(ctrl.tsmult) else 1.0
-    nstp = int(ctrl.nstp[period]) if period < len(ctrl.nstp) else 1
-    dt0 = float(ctrl.dt0[period]) if period < len(ctrl.dt0) else 1.0
-    tsmult_arr = ctrl.tsmult
-    # Period length is supplied by PERLEN on the control object; fall back to dt0 * nstp.
-    perlen = float(ctrl.perlen[period]) if hasattr(ctrl, "perlen") and period < len(ctrl.perlen) else dt0 * float(nstp)
-    if nstp < 1:
-        nstp = 1
-    if perlen <= 0.0:
-        perlen = dt0 * float(nstp)
-    dt_init = perlen / float(nstp)
-    return perlen, nstp, tsmult, dt_init, dt_init, tsmult_arr
-
-
-def _update_picard_saturation_and_coeffs(solver, head_arr: wp.array, *, update_crr: bool = True) -> None:
-    compute_sat_from_head_kernel_launch(
-        solver, head_arr, solver.sat_wp, solver.icelltype_wp, solver.top_wp, solver.botm_wp
-    )
-    compute_k_from_sat_kernel_launch(solver)
-    if update_crr:
-        compute_crr_from_sat_kernel_launch(solver)
-
-
-def _apply_chd_saturation_scaling(solver) -> None:
-    bc = get_bc_vars(solver)
-    n_chd = int(bc.n_chd)
-    if n_chd <= 0:
-        return
-    nlay, nrow, ncol = solver.nlay, solver.nrow, solver.ncol
-    wp.launch(
-        kernel=scale_chd_flux_by_sat_kernel,
-        dim=n_chd,
-        inputs=[
-            nlay,
-            nrow,
-            ncol,
-            bc.chd_cells_wp,
-            solver.sat_wp,
-            solver.icelltype_wp,
-            solver.chd_flux_wp,
-        ],
-        device=solver.device,
-    )
-
-
-def _storage_release_work_launch(
-    solver,
-    head_old: wp.array,
-    head_new: wp.array,
-    sat_old: wp.array,
-    sat_new: wp.array,
-    dt: float,
-    storage_out: wp.array,
-) -> None:
-    nlay, nrow, ncol = solver.nlay, solver.nrow, solver.ncol
-    st = get_storage_vars(solver)
-    if st.sy_enabled:
-        wp.launch(
-            kernel=compute_storage_release_from_ss_and_sy_kernel,
-            dim=(nlay, nrow, ncol),
-            inputs=[
-                nlay,
-                nrow,
-                ncol,
-                st.ss_wp,
-                st.sy_wp,
-                solver.icelltype_wp,
-                solver.area_wp,
-                solver.thickness_wp,
-                head_old,
-                head_new,
-                sat_old,
-                sat_new,
-                wp.float64(dt),
-            ],
-            outputs=[storage_out],
-            device=solver.device,
-        )
+    if active is None:
+        active_i = np.ones(h0.shape, dtype=np.int32)
     else:
-        wp.launch(
-            kernel=compute_storage_release_from_ss_only_kernel,
-            dim=(nlay, nrow, ncol),
-            inputs=[
-                nlay,
-                nrow,
-                ncol,
-                st.ss_wp,
-                solver.area_wp,
-                solver.thickness_wp,
-                head_old,
-                head_new,
-                wp.float64(dt),
-            ],
-            outputs=[storage_out],
-            device=solver.device,
-        )
-
-
-def _solve_linear_system(
-    solver,
-    matrix,
-    rhs: wp.array,
-    x0: wp.array,
-    *,
-    tol: float,
-    maxiter: int,
-    linear_solver_kind: str,
-    verbose: bool = False,
-) -> tuple[wp.array, dict]:
-    """
-    Solve ``A x = b`` with the configured linear solver.
-
-    ``linear_solver_kind`` selects structured multigrid (``"smg"``), K-cycle
-    algebraic multigrid (``"kcycle"``), or Warp's built-in CG/BiCGSTAB.
-    Returns the solution array and an info dict with iterations and residual.
-    """
-    info: dict = {"converged": False, "iterations": 0, "residual_norm": float("nan")}
-
-    if linear_solver_kind == "smg":
-        if getattr(solver, "_smg_solver", None) is None:
-            solver._smg_solver = build_structured_multigrid_solver(solver, matrix)
-        solver._smg_solver.update_operator(matrix)
-        x, stats = solver._smg_solver.solve(rhs, x0=x0, tol=tol, maxiter=maxiter)
-        info["iterations"] = int(stats.get("iterations", 0))
-        info["residual_norm"] = float(stats.get("residual_norm", float("nan")))
-        info["converged"] = bool(info["residual_norm"] <= tol or info["iterations"] < maxiter)
-        return x, info
-
-    if linear_solver_kind == "kcycle":
-        if getattr(solver, "_kcycle_precond", None) is None:
-            solver._kcycle_precond = build_kcycle_smg_preconditioner(solver, matrix)
-        else:
-            set_kcycle_smg_preconditioner(solver._kcycle_precond, matrix)
-        x, stats = solver._kcycle_precond.solve(rhs, x0=x0, tol=tol, maxiter=maxiter)
-        info["iterations"] = int(stats.get("iterations", 0))
-        info["residual_norm"] = float(stats.get("residual_norm", float("nan")))
-        info["converged"] = bool(info["residual_norm"] <= tol or info["iterations"] < maxiter)
-        return x, info
-
-    # Fallback: plain conjugate gradient (symmetric positive-definite confined form).
-    from warp.optim.linear import conjugate_gradient, bicgstab
-
-    if linear_solver_kind == "cg":
-        x, stats = conjugate_gradient(matrix, rhs, x0=x0, tol=tol, maxiter=maxiter)
+        active_i = np.asarray(active, dtype=np.int32)
+    if bc_mask is None:
+        bc_i = np.zeros(h0.shape, dtype=np.int32)
     else:
-        x, stats = bicgstab(matrix, rhs, x0=x0, tol=tol, maxiter=maxiter)
-    info["iterations"] = int(stats.get("iterations", 0))
-    info["residual_norm"] = float(stats.get("residual_norm", float("nan")))
-    info["converged"] = bool(info["residual_norm"] <= tol or info["iterations"] < maxiter)
-    if verbose:
-        print(
-            f"[linear:{linear_solver_kind}] iter={info['iterations']} "
-            f"res={info['residual_norm']:.3e}"
-        )
-    return x, info
-
-
-def run_explicit_vcd_step(
-    solver,
-    head_old: wp.array,
-    dt: float,
-    *,
-    picard_maxiter: int = 25,
-    picard_tol: float = 1e-6,
-    linear_tol: float = 1e-10,
-    linear_maxiter: int = 500,
-    linear_solver_kind: str = "smg",
-    under_relax: float = 1.0,
-    use_anderson: bool = False,
-    anderson_depth: int = 4,
-    anderson_damping: float = 1.0,
-    anderson_regularization: float = 1e-12,
-    verbose: bool = False,
-) -> tuple[wp.array, dict]:
-    """
-    Advance one explicit-VCD time step with Picard outer iteration.
-
-    Explicit VCD evaluates advective/dispersive or storage terms from ``head_old``
-    and non-linear saturated conductivity from Picard head ``h^k``:
-
-        M(h^k) (h^{k+1} - h_old) / dt = F(h^k, h_old) + Q_bnd(h^k)
-
-    Parameters
-    ----------
-    solver : DarcyWarp
-        Solver instance holding grid, properties, boundary arrays, and workspaces.
-    head_old : wp.array, shape (nlay, nrow, ncol)
-        Head at start of step (unmodified).
-    dt : float
-        Time step length (must be > 0).
-    picard_maxiter : int, default 25
-        Maximum Picard outer iterations.
-    picard_tol : float, default 1e-6
-        Picard convergence tolerance on infinity-norm head change.
-    linear_tol : float, default 1e-10
-        Inner linear solver relative tolerance.
-    linear_maxiter : int, default 500
-        Inner linear solver maximum iterations.
-    linear_solver_kind : str, default "smg"
-        Linear solver selector (``"smg"``, ``"kcycle"``, ``"cg"``, ``"bicgstab"``).
-    under_relax : float, default 1.0
-        Picard under-relaxation factor in (0, 1].
-    use_anderson : bool, default False
-        Enable Anderson acceleration of Picard fixed-point map.
-    anderson_depth : int, default 4
-        Number of past residuals kept for Anderson mixing.
-    anderson_damping : float, default 1.0
-        Anderson relaxation parameter.
-    anderson_regularization : float, default 1e-12
-        Tikhonov regularisation added to the least-squares normal matrix.
-    verbose : bool, default False
-        Print per-Picard diagnostics when True.
-
-    Returns
-    -------
-    head_new : wp.array
-        Head at the end of the step.
-    info : dict
-        Diagnostics dictionary with keys ``picard_iters``, ``picard_converged``,
-        ``picard_history``, ``linear_iterations``, ``dt``.
-    """
-    if dt <= 0.0:
-        raise ValueError(f"dt must be positive, got {dt}")
-
-    nlay, nrow, ncol = solver.nlay, solver.nrow, solver.ncol
-    dev = solver.device
-
-    h_k = wp.clone(head_old, device=dev)
-    h_next = wp.clone(head_old, device=dev)
-    sat_old = wp.zeros((nlay, nrow, ncol), dtype=wp.float64, device=dev)
-
-    # Saturation at start of step (used by storage release and VCD coefficients).
-    compute_sat_from_head_kernel_launch(
-        solver, head_old, sat_old, solver.icelltype_wp, solver.top_wp, solver.botm_wp
-    )
-
-    picard_history: list[float] = []
-    total_linear_iters = 0
-    picard_converged = False
-
-    # Anderson acceleration buffers (allocated lazily when enabled).
-    aa_residuals: list[wp.array] = []
-    aa_g_values: list[wp.array] = []
-    aa_history_max = max(1, int(anderson_depth))
-
-    # Explicit VCD coefficient workspace (assembled once per step from head_old).
-    vcd = get_explicit_vcd_vars(solver)
-    wp.launch(
-        kernel=build_explicit_vcd_coefficients_kernel,
-        dim=(nlay, nrow, ncol),
-        inputs=[
-            nlay,
-            nrow,
-            ncol,
-            head_old,
-            sat_old,
-            solver.icelltype_wp,
-            solver.top_wp,
-            solver.botm_wp,
-            solver.area_wp,
-            solver.thickness_wp,
-            vcd.axial_conductance_wp if hasattr(vcd, "axial_conductance_wp") else solver.cond_lr_wp,
-            vcd.storage_coeff_wp if hasattr(vcd, "storage_coeff_wp") else solver.crr_wp,
-            wp.float64(dt),
-        ],
-        outputs=[solver.vcd_rhs_wp, solver.vcd_diag_wp],
-        device=dev,
-    )
-
-    # Recompute saturation-dependent K from head_old for RHS assembly.
-    _update_picard_saturation_and_coeffs(solver, head_old)
-    rhs_base = wp.zeros((nlay, nrow, ncol), dtype=wp.float64, device=dev)
-
-    for pic_it in range(1, int(picard_maxiter) + 1):
-        # Update conductivity/saturation from current Picard iterate h_k.
-        _update_picard_saturation_and_coeffs(solver, h_k)
-        _apply_chd_saturation_scaling(solver)
-
-        # Assemble linear system A(h_k) h = b(h_old, h_k).
-        matrix, rhs, bc_diag = solver._assemble_transient_system(
-            head_old=head_old,
-            sat_old=sat_old,
-            head_curr=h_k,
-            dt=dt,
-            rhs_base=rhs_base,
-        )
-
-        # Solve A x = rhs starting from h_k.
-        h_sol, lin_info = _solve_linear_system(
-            solver,
-            matrix,
-            rhs,
-            h_k,
-            tol=linear_tol,
-            maxiter=linear_maxiter,
-            linear_solver_kind=linear_solver_kind,
-            verbose=False,
-        )
-        total_linear_iters += int(lin_info.get("iterations", 0))
-
-        # Fixed-point update: G(h_k) = h_sol.
-        g_k = wp.clone(h_sol, device=dev)
-        if under_relax != 1.0:
-            h_relaxed = wp.zeros_like(h_sol, device=dev) if False else wp.clone(h_sol, device=dev)
-            # h_relaxed = (1 - omega) * h_k + omega * h_sol via numpy-free kernel below.
-            _axpy_head_combine(h_k, h_sol, h_relaxed, 1.0 - float(under_relax), float(under_relax))
-            g_k = h_relaxed
-
-        # Residual r_k = G(h_k) - h_k.
-        r_k = wp.clone(g_k, device=dev)
-        _axpy_inplace(r_k, h_k, -1.0)
-
-        if use_anderson and anderson_depth > 0:
-            aa_residuals.append(r_k)
-            aa_g_values.append(g_k)
-            if len(aa_residuals) > aa_history_max + 1:
-                aa_residuals.pop(0)
-                aa_g_values.pop(0)
-            m_hist = len(aa_residuals)
-            if m_hist >= 2:
-                h_comb = _anderson_mix(
-                    aa_residuals,
-                    aa_g_values,
-                    depth=m_hist - 1,
-                    damping=float(anderson_damping),
-                    regularization=float(anderson_regularization),
-                )
-                if h_comb is not None:
-                    h_next = h_comb
-                else:
-                    h_next = wp.clone(g_k, device=dev)
-            else:
-                h_next = wp.clone(g_k, device=dev)
-        else:
-            h_next = wp.clone(g_k, device=dev)
-
-        # Picard convergence check: ||h_next - h_k||_inf (active cells only).
-        diff_arr = wp.clone(h_next, device=dev)
-        _axpy_inplace(diff_arr, h_k, -1.0)
-        pic_err = _infinity_norm_active(solver, diff_arr)
-        picard_history.append(float(pic_err))
-
-        if verbose:
-            lin_res = lin_info.get("residual_norm", float("nan"))
-            print(
-                f"  picard {pic_it:3d}: |dh|_inf={pic_err:.3e} "
-                f"lin_iter={lin_info.get('iterations', 0)} lin_res={lin_res:.3e}"
-            )
-
-        # Store h_next into h_k for next iteration (reuse buffers where safe).
-        h_k = wp.clone(h_next, device=dev)
-
-        if pic_err <= picard_tol:
-            picard_converged = True
-            break
-
-    info = {
-        "picard_iters": len(picard_history),
-        "picard_converged": bool(picard_converged),
-        "picard_history": picard_history,
-        "linear_iterations": int(total_linear_iters),
-        "dt": float(dt),
-    }
-    return h_next, info
-
-
-# ==============================================================================
-# Small Warp kernels for vector operations on head arrays (no NumPy round-trip)
-# ==============================================================================
-
-
-@wp.kernel
-def _head_axpy_kernel(
-    n: wp.int32,
-    alpha: wp.float64,
-    x: wp.array(dtype=wp.float64),
-    y: wp.array(dtype=wp.float64),
-):
-    i = wp.tid()
-    if i < n:
-        y[i] = y[i] + alpha * x[i]
-
-
-@wp.kernel
-def _head_combine_kernel(
-    n: wp.int32,
-    a: wp.float64,
-    x: wp.array(dtype=wp.float64),
-    b: wp.float64,
-    y: wp.array(dtype=wp.float64),
-    out: wp.array(dtype=wp.float64),
-):
-    i = wp.tid()
-    if i < n:
-        out[i] = a * x[i] + b * y[i]
-
-
-@wp.kernel
-def _head_inf_norm_masked_kernel(
-    nlay: wp.int32,
-    nrow: wp.int32,
-    ncol: wp.int32,
-    active: wp.array3d(dtype=wp.int32),
-    x: wp.array3d(dtype=wp.float64),
-    out_max: wp.array(dtype=wp.float64),
-):
-    k, i, j = wp.tid()
-    if k < nlay and i < nrow and j < ncol:
-        if active[k, i, j] != 0:
-            val = wp.abs(x[k, i, j])
-            # Atomic max on positive float64 encoded via bit pattern (non-negative).
-            wp.atomic_max(out_max, 0, wp.bitcast(val, wp.int64))
-
-
-@wp.kernel
-def _anderson_gram_matvec_kernel(
-    ncells: wp.int32,
-    m: wp.int32,
-    r_mat: wp.array2d(dtype=wp.float64),
-    rhs: wp.array(dtype=wp.float64),
-    out: wp.array(dtype=wp.float64),
-):
-    i = wp.tid()
-    if i < m:
-        acc = wp.float64(0.0)
-        for c in range(ncells):
-            acc += r_mat[c, i] * rhs[c]
-        out[i] = acc
-
-
-def _flat_view(arr: wp.array) -> wp.array:
-    """Return a 1D float64 view/copy of a Warp array."""
-    if len(arr.shape) == 1:
-        return arr
-    n = int(np.prod(arr.shape))
-    return wp.array(np.asarray(arr.numpy(), dtype=np.float64).reshape(n), dtype=wp.float64, device=arr.device)
-
-
-def _axpy_inplace(y: wp.array, x: wp.array, alpha: float) -> None:
-    """In-place ``y += alpha * x`` using device kernels when contiguous shapes match."""
-    if y.shape != x.shape:
-        raise ValueError(f"Shape mismatch in _axpy_inplace: {y.shape} vs {x.shape}")
-    if len(y.shape) == 1:
-        n = int(y.shape[0])
-        wp.launch(_head_axpy_kernel, dim=n, inputs=[wp.int32(n), wp.float64(alpha)], outputs=[], device=y.device)
-        # Kernel above uses explicit args via launch helper below.
-        _launch_head_axpy(y, x, alpha)
+        bc_i = np.asarray(bc_mask, dtype=np.int32)
+    if bc_values is None:
+        bc_v = np.asarray(h0, dtype=NP_FLOAT)
     else:
-        _launch_head_axpy(y, x, alpha)
+        bc_v = np.asarray(bc_values, dtype=NP_FLOAT)
+    for name, arr in (("active", active_i), ("bc_mask", bc_i), ("bc_values", bc_v)):
+        if arr.shape != h0.shape:
+            raise ValueError(f"{name} shape {arr.shape} expected {h0.shape}")
 
+    from DARCY_WARP_PACKAGE.physics.inputs_3d import floating_field
+    rates = floating_field(value=recharge_rates, name="recharge_rates", dtype=NP_FLOAT).reshape(-1)
+    if rates.size < 1:
+        raise ValueError("recharge_rates must contain at least one period.")
+    dt_f = float(dt)
+    if not np.isfinite(dt_f) or dt_f <= 0.0:
+        raise ValueError("dt must be finite and > 0.")
 
-def _launch_head_axpy(y: wp.array, x: wp.array, alpha: float) -> None:
-    n = int(np.prod(y.shape))
-    y_flat = _flat_view(y)
-    x_flat = _flat_view(x)
-    wp.launch(
-        _head_axpy_kernel,
-        dim=n,
-        inputs=[wp.int32(n), wp.float64(alpha), x_flat, y_flat],
-        device=y.device,
+    controls = {} if solve_controls is None else dict(solve_controls)
+    save_diagnostics_b = bool(controls.pop("save_transient_diagnostics", save_diagnostics))
+    allow_rejected_trial = bool(controls.get("allow_unaccepted_transient_period", False)) and return_info
+    accepted_periods = 0
+    fast_path_controls = dict(controls)
+    # Drop keys consumed by this wrapper or the device fast path so the
+    # ``**controls`` spread forwarded to ``solve()`` does not inject unexpected
+    # keywords.
+    for _control_key in (
+        "unconfined_ghb_relax",
+        "strict_head_residual_tol",
+        "practical_head_residual_tol",
+        "unconfined_inner_max_cycles_early",
+        "unconfined_inner_max_cycles_middle",
+        "unconfined_inner_max_cycles_late",
+        "unconfined_inner_middle_dh",
+        "unconfined_inner_late_dh",
+        "adaptive_unconfined_inner_enabled",
+        "adaptive_inner_initial_block_cycles",
+        "adaptive_inner_min_block_cycles",
+        "adaptive_inner_max_block_cycles",
+        "adaptive_inner_min_total_cycles",
+        "adaptive_inner_eta_initial",
+        "adaptive_inner_eta_min",
+        "adaptive_inner_eta_max",
+        "adaptive_inner_eta_gamma",
+        "adaptive_inner_eta_power",
+        "adaptive_inner_good_contraction_ratio",
+        "adaptive_inner_weak_contraction_ratio",
+        "adaptive_inner_stall_contraction_ratio",
+        "adaptive_inner_divergence_contraction_ratio",
+        "adaptive_inner_stall_patience",
+        "adaptive_inner_minimum_usable_reduction_ratio",
+        "adaptive_inner_residual_floor",
+        "adaptive_inner_relative_flow_residual_target",
+        "adaptive_inner_save_block_history",
+        "allow_unaccepted_transient_period",
+        "use_device_transient_fast_path",
+        "profile_transient_fast_path",
+        "use_incremental_picard",
+        "transient_face_operator_enabled",
+        "transient_face_graphs_enabled",
+        "transient_mixed_precision_enabled",
+        "adaptive_dt_enabled",
+        "adaptive_dt_min_fraction",
+        "adaptive_dt_shrink_factor",
+        "adaptive_dt_grow_factor",
+        "adaptive_dt_strict_max_outer",
+        "adaptive_dt_max_growth_steps",
+        "adaptive_dt_early_shrink_enabled",
+        "adaptive_dt_early_shrink_min_outer",
+        "adaptive_dt_early_shrink_patience",
+        "adaptive_dt_extension_enabled",
+        "adaptive_dt_extension_factor",
+        "adaptive_dt_extension_max_outer",
+        "adaptive_dt_extension_contraction_ratio",
+    ):
+        controls.pop(_control_key, None)
+    min_sat = float(controls.get("min_saturated_thickness", min_saturated_thickness))
+    if not np.isfinite(min_sat) or min_sat <= 0.0:
+        raise ValueError("min_saturated_thickness must be positive and finite.")
+    controls["min_saturated_thickness"] = min_sat
+    thickness = np.clip(h0 - bottom, min_sat, np.maximum(top - bottom, min_sat))
+    initial_T = np.asarray(k * thickness, dtype=NP_FLOAT)
+    initial_T[active_i == 0] = 0.0
+    recharge_field = np.zeros(h0.shape, dtype=NP_FLOAT)
+    if bool(self.use_ghb):
+        # Phase D (UNCONFINED_FAST_PLAN.md): GHB state is forwarded to the
+        # model build; ghb_factor is derived from gh_width/gh_alpha/
+        # aq_thickness inside build_from_fields.  The device fast path
+        # supports GHB only with the face operator (see the gate below).
+        for _name, _arr in (("gh_mask", gh_mask), ("gh_head", gh_head), ("gh_width", gh_width)):
+            if _arr is None:
+                raise ValueError(f"{_name} is required when the model has use_ghb=True.")
+            if np.asarray(_arr).shape != h0.shape:
+                raise ValueError(f"{_name} shape {np.asarray(_arr).shape} expected {h0.shape}")
+    from DARCY_WARP_PACKAGE.physics.wel import validate_well_schedule
+    built_wells = self.wel_entries
+    well_schedule = validate_well_schedule(wel_rates=wel_rates, periods=int(rates.size),
+        shape=h0.shape, active=active_i, dtype=np.float64)
+    if well_schedule is not None:
+        self._track_well_sources = True
+    self.build_from_fields(
+        wel_entries=built_wells,
+        T_field=initial_T,
+        R_field=recharge_field,
+        active=active_i,
+        bc_mask=bc_i,
+        bc_values=bc_v,
+        gh_mask=gh_mask,
+        gh_head=gh_head,
+        gh_width=gh_width,
+        gh_alpha=gh_alpha,
+        aq_thickness=aq_thickness,
     )
-    if y_flat is not y:
-        _write_flat_back(y, y_flat)
 
-
-def _write_flat_back(y: wp.array, y_flat: wp.array) -> None:
-    arr = y_flat.numpy().reshape(y.shape)
-    y.assign(wp.array(arr, dtype=wp.float64, device=y.device))
-
-
-def _axpy_head_combine(x1: wp.array, x2: wp.array, out: wp.array, a: float, b: float) -> None:
-    n = int(np.prod(out.shape))
-    out_flat = _flat_view(out)
-    wp.launch(
-        _head_combine_kernel,
-        dim=n,
-        inputs=[
-            wp.int32(n),
-            wp.float64(a),
-            _flat_view(x1),
-            wp.float64(b),
-            _flat_view(x2),
-        ],
-        outputs=[out_flat],
-        device=out.device,
-    )
-    if out_flat is not out:
-        _write_flat_back(out, out_flat)
-
-
-def _infinity_norm_active(solver, arr: wp.array) -> float:
-    """Infinity norm over active cells, computed with NumPy staging (portable)."""
-    a = np.asarray(arr.numpy(), dtype=np.float64)
-    active = np.asarray(solver.active_wp.numpy()) != 0
-    if a.shape != active.shape:
-        active = np.broadcast_to(active, a.shape)
-    if not np.any(active):
-        return 0.0
-    vals = np.abs(a[active])
-    vals = vals[np.isfinite(vals)]
-    return float(np.max(vals)) if vals.size else 0.0
-
-
-def _anderson_mix(
-    residuals: Sequence[wp.array],
-    g_values: Sequence[wp.array],
-    *,
-    depth: int,
-    damping: float,
-    regularization: float,
-) -> Optional[wp.array]:
-    """
-    Anderson (Type-II) mixing on host with least squares in small m x m space.
-
-    Kept small and exact via NumPy on the host: m <= anderson_depth (typically <= 4),
-    so the (m x m) Gram system is negligible compared with a PDE solve.
-    """
-    m = int(depth)
-    if m < 1 or len(residuals) < m + 1 or len(g_values) < m + 1:
-        return None
-
-    # Differences of residuals: dR_j = r_{k-m+j+1} - r_{k-m+j}, j = 0..m-1.
-    dR = []
-    dG = []
-    for j in range(m):
-        r_hi = np.asarray(residuals[-(m - j)].numpy(), dtype=np.float64).ravel()
-        r_lo = np.asarray(residuals[-(m - j + 1)].numpy(), dtype=np.float64).ravel()
-        g_hi = np.asarray(g_values[-(m - j)].numpy(), dtype=np.float64).ravel()
-        g_lo = np.asarray(g_values[-(m - j + 1)].numpy(), dtype=np.float64).ravel()
-        mask = np.isfinite(r_hi) & np.isfinite(r_lo) & np.isfinite(g_hi) & np.isfinite(g_lo)
-        dR.append((r_hi - r_lo)[mask])
-        dG.append((g_hi - g_lo)[mask])
-
-    DR = np.column_stack(dR)  # shape (ncells_finite, m)
-    DG = np.column_stack(dG)
-
-    gram = DR.T @ DR
-    scale = float(np.trace(gram)) / float(m)
-    gram.flat[:: m + 1] += max(regularization * max(scale, 1.0), regularization)
-
-    r_last = np.asarray(residuals[-1].numpy(), dtype=np.float64).ravel()
-    g_last = np.asarray(g_values[-1].numpy(), dtype=np.float64).ravel()
-    valid = np.isfinite(r_last) & np.all(np.isfinite(DR), axis=1)
-    rhs = DR[valid].T @ r_last[valid]
-
-    try:
-        gamma = np.linalg.solve(gram, rhs)
-    except np.linalg.LinAlgError:
-        return None
-    if not np.all(np.isfinite(gamma)):
-        return None
-
-    # h_{k+1} = g_k - sum_j gamma_j dG_j - damping * (r_k - sum_j gamma_j dR_j)
-    # Standard Anderson (II) form: x_{k+1} = G(x_k) - (dG) gamma - beta * (r_k - dR gamma)
-    h_shape = residuals[-1].shape
-    h_new = g_last - DG @ gamma - float(damping) * (r_last - DR @ gamma)
-    # Guard against non-finite excursions in Anderson step.
-    if not np.all(np.isfinite(h_new)):
-        return None
-    dev = residuals[-1].device
-    return wp.array(h_new.reshape(h_shape), dtype=wp.float64, device=dev)
-
-
-# ==============================================================================
-# Boundary flux and source helpers
-# ==============================================================================
-
-
-def _prepare_period_boundary_arrays(solver, period: int) -> None:
-    """
-    Refresh stress-period-dependent boundary arrays (WEL, RCH, GHB, CHB/RIV, etc.).
-
-    Delegates to solver hooks where implemented so subclass solvers can extend
-    boundary handling without modifying this driver.
-    """
-    if hasattr(solver, "_load_period_boundaries") and callable(solver._load_period_boundaries):
-        solver._load_period_boundaries(period)
-
-
-def _zero_budget_arrays(solver) -> dict[str, wp.array]:
-    nlay, nrow, ncol = solver.nlay, solver.nrow, solver.ncol
-    dev = solver.device
-    names = (
-        "budget_storage",
-        "budget_wel",
-        "budget_rch",
-        "budget_drain",
-        "budget_ghb",
-        "budget_chd",
-        "budget_flow_lower_face",
-        "budget_flow_right_face",
-        "budget_flow_front_face",
-    )
-    out: dict[str, wp.array] = {}
-    for name in names:
-        out[name] = wp.zeros((nlay, nrow, ncol), dtype=wp.float64, device=dev)
-    return out
-
-
-def _compute_period_boundary_fluxes(
-    solver,
-    head_arr: wp.array,
-    period: int,
-    dt: float,
-    *,
-    stress_period_time: float,
-    total_simulation_time: float,
-) -> dict[str, float]:
-    """
-    Compute integrated volumetric boundary fluxes (L^3/T) for a given head field.
-
-    Uses ``boundary_flux_by_period_kind`` when available on the solver's boundary
-    configuration; otherwise falls back to per-package kernels.
-    """
-    fluxes: dict[str, float] = {
-        "wel": 0.0,
-        "rch": 0.0,
-        "ghb": 0.0,
-        "chd": 0.0,
-        "drain": 0.0,
-        "storage": 0.0,
-        "flow_lower": 0.0,
-        "flow_right": 0.0,
-        "flow_front": 0.0,
+    n_periods = int(rates.size)
+    heads_per_period = np.zeros((n_periods, self.ny, self.nx), dtype=np.float64)
+    if save_diagnostics_b:
+        heads_old_per_period = np.zeros_like(heads_per_period)
+        storage_reference_heads = np.zeros_like(heads_per_period)
+        storage_coeffs = np.zeros_like(heads_per_period)
+        sy_coeffs = np.zeros_like(heads_per_period)
+        ss_coeffs = np.zeros_like(heads_per_period)
+        storage_terms = np.zeros_like(heads_per_period)
+        sy_terms = np.zeros_like(heads_per_period)
+        ss_terms = np.zeros_like(heads_per_period)
+        sy_crossing_terms = np.zeros_like(heads_per_period)
+    else:
+        heads_old_per_period = None
+        storage_reference_heads = None
+        storage_coeffs = None
+        sy_coeffs = None
+        ss_coeffs = None
+        storage_terms = None
+        sy_terms = None
+        ss_terms = None
+        sy_crossing_terms = None
+    period_infos: list[dict] = []
+    period_times = np.zeros(n_periods, dtype=np.float64)
+    counters = {
+        "host_to_device_full_grid_copies": 0,
+        "device_to_host_full_grid_copies": 0,
+        "full_grid_allocations_inside_period_loop": 0,
+        "full_grid_allocations_inside_outer_loop": 0,
+        "hierarchy_rebuilds": 0,
+        "hierarchy_rebuilds_inside_picard": 0,
+        "hierarchy_device_coarse_value_refreshes": 0,
+        "T_device_updates": 0,
+        "storage_device_updates": 0,
+        "R_device_updates": 0,
+        "rhs_device_updates": 0,
+        "scalar_reductions": 0,
+        "gpu_scalar_synchronizations": 0,
+        "head_downloads": 0,
+        "full_head_downloads_inside_picard": 0,
+        "host_T_builds_inside_picard": 0,
+        "host_storage_builds_inside_picard": 0,
+        "host_rhs_builds_inside_picard": 0,
+        "host_to_device_T_uploads_inside_picard": 0,
+        "host_to_device_storage_uploads_inside_picard": 0,
+        "diagnostic_full_grid_arrays_saved": int(save_diagnostics_b),
+        "device_side_picard_fast_path_active": 0,
     }
+    if save_diagnostics_b:
+        counters["full_grid_allocations_inside_period_loop"] += 9
 
-    try:
-        out = boundary_flux_by_period_kind(
-            solver,
-            head_arr,
-            period,
-            dt=dt,
-            stress_period_time=stress_period_time,
-            total_simulation_time=total_simulation_time,
-        )
-        if isinstance(out, dict):
-            for key, val in out.items():
-                if isinstance(val, (int, float, np.floating)):
-                    fluxes[str(key)] = float(val)
-                elif isinstance(val, wp.array):
-                    fluxes[str(key)] = float(np.sum(val.numpy()))
-            return fluxes
-    except Exception:
-        # Fall back to explicit kernel-based flux estimates below.
-        pass
+    head_prev = np.asarray(h0, dtype=np.float64).copy()
+    total_t0 = time.perf_counter()
+    last_info: dict = {}
 
-    # RCH net flux (L^3/T)
-    rch = get_rch_vars(solver)
-    if rch is not None and getattr(rch, "active", True):
-        rch_arr = getattr(rch, "recharge_wp", None) or getattr(rch, "flux_wp", None)
-        if rch_arr is not None:
-            area = solver.area_wp.numpy()
-            rch_host = np.asarray(rch_arr.numpy(), dtype=np.float64)
-            if rch_host.ndim == 2:
-                fluxes["rch"] = float(np.sum(rch_host * area))
-
-    # WEL volumetric flux: well rates are already L^3/T per cell.
-    wel = get_wel_vars(solver)
-    if wel is not None and getattr(wel, "n_wel", 0) > 0:
-        rates = getattr(wel, "q_wp", None)
-        if rates is None:
-            rates = getattr(wel, "rate_wp", None)
-        if rates is not None:
-            fluxes["wel"] = float(np.sum(np.asarray(rates.numpy(), dtype=np.float64)[: int(wel.n_wel)]))
-
-    return fluxes
-
-
-def _compute_mass_balance_error_percent(
-    cumulative_in: float,
-    cumulative_out: float,
-    cumulative_storage_in: float,
-    cumulative_storage_out: float,
-) -> float:
-    """
-    MODFLOW-style mass-balance discrepancy percentage:
-        100 * (IN - OUT) / (0.5 * (IN + OUT) + 1e-30)
-    """
-    total_in = cumulative_in + cumulative_storage_in
-    total_out = cumulative_out + cumulative_storage_out
-    denom = 0.5 * (total_in + total_out)
-    if abs(denom) < 1e-30:
-        return 0.0
-    return 100.0 * (total_in - total_out) / denom
-
-
-# ==============================================================================
-# Main period driver: explicit VCD + Picard (MF6-parity default)
-# ==============================================================================
-
-
-def run_transient_unconfined_period(
-    solver,
-    period: int,
-    *,
-    nstp_override: Optional[int] = None,
-    dt0_override: Optional[float] = None,
-    tsmult_override: Optional[float] = None,
-    picard_maxiter: int = 50,
-    picard_tol: float = 1e-6,
-    linear_tol: float = 1e-10,
-    linear_maxiter: int = 1000,
-    linear_solver_kind: str = "smg",
-    under_relax: float = 1.0,
-    use_anderson: bool = False,
-    anderson_depth: int = 4,
-    anderson_damping: float = 1.0,
-    anderson_regularization: float = 1e-12,
-    nonconvergence_policy: str = "halve_and_retry",
-    max_step_halvings: int = 12,
-    min_dt: float = 1e-12,
-    check_mass_balance: bool = True,
-    mass_balance_warn_pct: float = 1.0,
-    compute_budget_terms: bool = False,
-    verbose: bool = True,
-    log_callback: Optional[Callable[[str], None]] = None,
-    save_head_history: bool = True,
-) -> dict:
-    """
-    Run one stress period of the transient unconfined solver (explicit VCD + Picard).
-
-    Time stepping
-    -------------
-    Step sizes follow MODFLOW-6 TDIS / GWF-IMS conventions:
-    ``dt_1 = perlen / nstp`` (or ``dt0_override``), and subsequent steps grow by
-    ``tsmult`` until the period length is reached; the final step is shortened
-    to land exactly on ``perlen``.
-
-    Non-convergence handling
-    ------------------------
-    When ``nonconvergence_policy == "halve_and_retry"`` and Picard fails to reach
-    ``picard_tol`` within ``picard_maxiter`` iterations, the step is rejected, the
-    head state is restored to the start-of-step value, and ``dt`` is halved (up to
-    ``max_step_halvings`` times). Remaining period time is redistributed over the
-    remaining steps without exceeding ``perlen``.
-
-    Parameters
-    ----------
-    solver : DarcyWarp
-        Solver instance with ``head_wp``, ``nlay``, ``nrow``, ``ncol`` and packages.
-    period : int
-        Zero-based stress period index.
-    nstp_override : int, optional
-        Override number of steps from TDIS for this period.
-    dt0_override : float, optional
-        Override initial time step size for this period.
-    tsmult_override : float, optional
-        Override time step multiplier for this period.
-    picard_maxiter : int, default 50
-        Maximum Picard iterations per accepted attempt.
-    picard_tol : float, default 1e-6
-        Picard convergence tolerance on maximum head change (model length units).
-    linear_tol : float, default 1e-10
-        Relative residual tolerance for inner linear solves.
-    linear_maxiter : int, default 1000
-        Maximum inner linear iterations per Picard step.
-    linear_solver_kind : str, default "smg"
-        Inner linear solver (``"smg"``, ``"kcycle"``, ``"cg"``, ``"bicgstab"``).
-    under_relax : float, default 1.0
-        Picard under-relaxation factor in (0, 1].
-    use_anderson : bool, default False
-        Enable Anderson acceleration of Picard outer loop.
-    anderson_depth : int, default 4
-        Anderson history depth.
-    anderson_damping : float, default 1.0
-        Anderson damping parameter.
-    anderson_regularization : float, default 1e-12
-        Regularisation added to Anderson least-squares Gram matrix.
-    nonconvergence_policy : str, default "halve_and_retry"
-        Either ``"halve_and_retry"`` or ``"accept"`` (record failure and continue).
-    max_step_halvings : int, default 12
-        Maximum number of consecutive dt halvings allowed on a single step.
-    min_dt : float, default 1e-12
-        Minimum allowable time step length.
-    check_mass_balance : bool, default True
-        Accumulate volumetric budget terms and compute percent discrepancy.
-    mass_balance_warn_pct : float, default 1.0
-        Emit a warning through ``log_callback``/``print`` if |% discrepancy| exceeds
-        this threshold at the end of the period.
-    compute_budget_terms : bool, default False
-        Compute face flow and budget arrays for post-processing.
-    verbose : bool, default True
-        Print step progress when True.
-    log_callback : callable, optional
-        Optional callable receiving formatted progress strings.
-    save_head_history : bool, default True
-        Append head snapshots (as host NumPy arrays) to returned history list.
-
-    Returns
-    -------
-    summary : dict
-        Keys include ``period``, ``n_steps_attempted``, ``n_steps_accepted``,
-        ``n_step_rejections``, ``head_final`` (wp.array), ``head_history`` (list of
-        np.ndarray when ``save_head_history``), ``times`` (list of float),
-        ``mass_balance`` (dict with ``percent_discrepancy`` and totals),
-        ``picard_converged_all`` (bool), ``max_picard_iters_used`` (int).
-    """
-    nlay, nrow, ncol = solver.nlay, solver.nrow, solver.ncol
-    dev = solver.device
-
-    def _log(msg: str) -> None:
-        if log_callback is not None:
-            log_callback(msg)
-        elif verbose:
-            print(msg)
-
-    perlen, nstp_default, tsmult_default, dt_init_default, _, _ = _validate_period_transient_controls(
-        solver, period
+    use_device_fast_path = bool(fast_path_controls.get("use_device_transient_fast_path", False))
+    use_incremental_picard = bool(fast_path_controls.get("use_incremental_picard", False))
+    # Face-array operator (Phase A of UNCONFINED_FAST_PLAN.md): precomputed
+    # face conductances + block-reduced reductions replace the per-outer
+    # harmonic-mean M_inv rebuilds and per-thread-atomic check kernels on the
+    # device fast path. FP64 uses faces by default; FP32 uses classic kernels.
+    _face_operator_env = str(os.environ.get("DARCY_TRANSIENT_FACE_OPERATOR", "")).strip().lower()
+    fp64_fields = WP_FLOAT == wp.float64
+    _face_operator_env_default = (
+        _face_operator_env not in {"0", "false", "off", "no"} if _face_operator_env else fp64_fields
     )
-    nstp = int(nstp_override) if nstp_override is not None else int(nstp_default)
-    if nstp < 1:
-        nstp = 1
-    tsmult = float(tsmult_override) if tsmult_override is not None else float(tsmult_default)
-    dt_next_nominal = float(dt0_override) if dt0_override is not None else float(dt_init_default)
-    if dt_next_nominal <= 0.0:
-        dt_next_nominal = perlen / float(nstp)
-
-    # Ensure boundary packages reflect this stress period.
-    _prepare_period_boundary_arrays(solver, period)
-    if hasattr(solver, "_prepare_period_bc") and callable(solver._prepare_period_bc):
-        solver._prepare_period_bc(period)
-
-    head_start = getattr(solver, "head_wp", None)
-    if head_start is None:
-        head_start = getattr(solver, "h", None)
-    if head_start is None:
-        raise AttributeError("Solver must expose `head_wp` or `h` initial head array.")
-
-    # Make a persistent device array representing current time level head.
-    head_curr = wp.array(np.asarray(head_start.numpy(), dtype=np.float64), dtype=wp.float64, device=dev)
-    head_old = wp.clone(head_curr, device=dev)
-
-    t_elapsed = 0.0  # time within stress period
-    total_time_start = float(getattr(solver, "total_simulation_time", 0.0))
-
-    head_history: list[np.ndarray] = []
-    times: list[float] = []
-    if save_head_history:
-        head_history.append(np.array(head_curr.numpy(), dtype=np.float64, copy=True))
-        times.append(total_time_start)
-
-    # Mass balance accumulators (positive = into aquifer).
-    cum_in = 0.0
-    cum_out = 0.0
-    cum_storage_in = 0.0
-    cum_storage_out = 0.0
-
-    n_steps_attempted = 0
-    n_steps_accepted = 0
-    n_step_rejections = 0
-    max_picard_iters_used = 0
-    picard_converged_all = True
-
-    # Step count logic: keep advancing until period length reached.
-    nominal_step_idx = 0
-    # Guard against pathological parameter combinations.
-    max_attempts_total = max(10000, int(nstp) * (int(max_step_halvings) + 2) * 20)
-
-    while t_elapsed < perlen - 1e-12 * max(perlen, 1.0):
-        if n_steps_attempted >= max_attempts_total:
-            raise RuntimeError(
-                f"Transient period {period} exceeded maximum attempt count ({max_attempts_total}); "
-                f"elapsed={t_elapsed}, perlen={perlen}. Check boundary conditions and dt halving settings."
-            )
-
-        # Determine nominal dt for this attempt.
-        if nominal_step_idx == 0:
-            dt_nom = dt_next_nominal
-        else:
-            dt_nom = dt_next_nominal * (tsmult ** (nominal_step_idx - 1)) if tsmult != 1.0 else dt_next_nominal
-            # Clamp growth relative to the initial nominal step so late steps do not explode.
-            dt_nom = max(dt_nom, dt_init_default * 1e-6)
-
-        remaining = perlen - t_elapsed
-        dt_try = min(dt_nom, remaining)
-        # Avoid tiny slivers when within roundoff of period end.
-        if remaining - dt_try <= 1e-12 * max(perlen, 1.0):
-            dt_try = remaining
-
-        halvings = 0
-        step_accepted = False
-        last_info: dict = {}
-
-        while not step_accepted:
-            if dt_try < min_dt and (remaining - dt_try) > 1e-12 * max(perlen, 1.0):
-                dt_try = min(remaining, max(dt_try, min_dt))
-            n_steps_attempted += 1
-
-            # Refresh time-dependent boundary stresses for sub-step midpoint.
-            stress_period_time_mid = t_elapsed + 0.5 * dt_try
-            total_sim_time_mid = total_time_start + t_elapsed + 0.5 * dt_try
-            if hasattr(solver, "_update_time_dependent_boundaries") and callable(
-                solver._update_time_dependent_boundaries
-            ):
-                solver._update_time_dependent_boundaries(
-                    period, stress_period_time_mid, total_sim_time_mid, dt_try
-                )
-
-            head_candidate, info = run_explicit_vcd_step(
-                solver,
-                head_old,
-                dt_try,
-                picard_maxiter=picard_maxiter,
-                picard_tol=picard_tol,
-                linear_tol=linear_tol,
-                linear_maxiter=linear_maxiter,
-                linear_solver_kind=linear_solver_kind,
-                under_relax=under_relax,
-                use_anderson=use_anderson,
-                anderson_depth=anderson_depth,
-                anderson_damping=anderson_damping,
-                anderson_regularization=anderson_regularization,
-                verbose=False,
-            )
-            last_info = info
-            pic_ok = bool(info["picard_converged"])
-
-            if not pic_ok:
-                picard_converged_all = False
-                n_step_rejections += 1
-                halvings += 1
-                if nonconvergence_policy == "accept" or halvings > int(max_step_halvings) or dt_try * 0.5 < min_dt:
-                    _log(
-                        f"[period {period}] WARNING: Picard did not converge at t={t_elapsed + dt_try:.6g} "
-                        f"(last |dh|={info['picard_history'][-1]:.3e}); "
-                        + (
-                            "accepting step per nonconvergence_policy='accept'."
-                            if nonconvergence_policy == "accept"
-                            else f"halving limit reached ({max_step_halvings}); accepting last iterate."
-                        )
-                    )
-                    step_accepted = True
-                else:
-                    dt_try *= 0.5
-                    # Do not advance head_old; retry with smaller dt.
-                    continue
-            else:
-                step_accepted = True
-
-        # Accepted step: advance time and head state.
-        max_picard_iters_used = max(max_picard_iters_used, int(last_info.get("picard_iters", 0)))
-        head_curr = wp.clone(head_candidate, device=dev)
-        head_old = wp.clone(head_curr, device=dev)
-
-        t_elapsed += dt_try
-        nominal_step_idx += 1
-        n_steps_accepted += 1
-
-        # Budget accumulation over accepted step.
-        step_fluxes = _compute_period_boundary_fluxes(
-            solver,
-            head_curr,
-            period,
-            dt_try,
-            stress_period_time=t_elapsed,
-            total_simulation_time=total_time_start + t_elapsed,
+    transient_face_operator_enabled_b = bool(
+        fast_path_controls.get("transient_face_operator_enabled", _face_operator_env_default)
+    )
+    # CUDA-graph capture for the face-operator path (Phase B of
+    # UNCONFINED_FAST_PLAN.md): one graph per inner K-cycle (replayed per
+    # fixed-work cycle) plus one graph for the per-outer refresh segment.
+    # Default on; an explicit control wins over the env var; requires the
+    # face operator and is disabled while profiling (per-phase syncs).
+    _face_graphs_env = str(os.environ.get("DARCY_TRANSIENT_FACE_GRAPHS", "")).strip().lower()
+    _face_graphs_env_default = _face_graphs_env not in {"0", "false", "off", "no"}
+    transient_face_graphs_enabled_b = bool(
+        transient_face_operator_enabled_b
+        and fast_path_controls.get("transient_face_graphs_enabled", _face_graphs_env_default)
+    )
+    # EXPERIMENTAL FP32 inner correction solve (Phase C of
+    # UNCONFINED_FAST_PLAN.md, Option 1): per Picard outer, the nonlinear
+    # residual is cast to FP32 and the inner correction A32*delta32 = r32 is
+    # solved with fixed-work FP32 K-cycles; the FP64 outer loop, Picard
+    # update, and acceptance checks are unchanged.  Opt-in only; requires
+    # the face operator.
+    _mixed_env = str(os.environ.get("DARCY_TRANSIENT_MIXED", "")).strip().lower()
+    _mixed_env_on = _mixed_env in {"1", "true", "on", "yes"}
+    transient_mixed_precision_enabled_b = bool(
+        fast_path_controls.get("transient_mixed_precision_enabled", _mixed_env_on)
+    )
+    # Per-block h_iter = h^k + delta sync clip: large enough to be a no-op so
+    # the residual check sees the true current head iterate (delta is a head
+    # correction, bounded by the domain scale; the final relaxed update does
+    # the real clipping via max_head_change_per_outer_iteration).
+    incremental_picard_sync_max_change = 1.0e9
+    fast_path = (
+        use_device_fast_path
+        and storage_mode == "mf6_convertible_secant_sy"
+        and storage_reference == "current_picard"
+    )
+    if use_device_fast_path and not fp64_fields:
+        graphs_requested = fast_path_controls.get(
+            "transient_face_graphs_enabled", bool(_face_graphs_env) and _face_graphs_env_default
         )
-        if check_mass_balance or compute_budget_terms:
-            # External inflows vs outflows from package sign conventions:
-            # WEL negative = extraction (outflow), positive = injection (inflow);
-            # RCH positive = recharge inflow; GHB positive = inflow into model.
-            for k_src, val in step_fluxes.items():
-                if k_src.startswith("flow_") or k_src in ("storage", "chd"):
-                    continue
-                vol = float(val) * float(dt_try)
-                if vol >= 0.0:
-                    cum_in += vol
-                else:
-                    cum_out += -vol
-
-            # Storage change (positive = release from storage into aquifer = source).
-            storage_rate_arr = wp.zeros((nlay, nrow, ncol), dtype=wp.float64, device=dev)
-            sat_prev = wp.zeros((nlay, nrow, ncol), dtype=wp.float64, device=dev)
-            sat_now = wp.zeros((nlay, nrow, ncol), dtype=wp.float64, device=dev)
-            compute_sat_from_head_kernel_launch(
-                solver, head_curr, sat_now, solver.icelltype_wp, solver.top_wp, solver.botm_wp
-            )
-            # Storage release from previous time-level head uses head_old; for budget
-            # accounting compute change relative to start-of-step head below.
-            _storage_release_work_launch(
-                solver, head_old, head_curr, sat_prev, sat_now, dt_try, storage_rate_arr
-            )
-            # Note: when head_old == head_curr after assignment above, storage term is zero;
-            # storage budget is instead computed directly from head delta below.
-            _ = storage_rate_arr
-
-        if compute_budget_terms:
-            nfaces_z = nlay + 1
-            nfaces_x = ncol + 1
-            nfaces_y = nrow + 1
-            _ = (nfaces_z, nfaces_x, nfaces_y)
-            wp.launch(
-                compute_velocity_and_budget_terms_kernel,
-                dim=(nlay, nrow, ncol),
-                inputs=[
-                    nlay,
-                    nrow,
-                    ncol,
-                    head_curr,
-                    solver.kx_eff_wp,
-                    solver.ky_eff_wp,
-                    solver.kz_eff_wp,
-                    solver.delr_wp,
-                    solver.delc_wp,
-                    solver.thickness_wp,
-                ],
-                outputs=[solver.flow_lower_wp, solver.flow_right_wp, solver.flow_front_wp],
-                device=dev,
-            ) if hasattr(solver, "flow_lower_wp") else None
-
-        if save_head_history:
-            head_history.append(np.array(head_curr.numpy(), dtype=np.float64, copy=True))
-            times.append(total_time_start + t_elapsed)
-
-        if verbose and (n_steps_accepted <= 5 or n_steps_accepted % 10 == 0 or t_elapsed >= perlen - 1e-12):
-            pic_last = last_info.get("picard_history", [float("nan")])[-1]
-            _log(
-                f"[period {period}] step {n_steps_accepted:4d}  dt={dt_try:.6g}  "
-                f"t={t_elapsed:.6g}/{perlen:.6g}  pic_it={last_info.get('picard_iters', 0)}  "
-                f"pic_res={pic_last:.3e}"
-            )
-
-    # Persist final head back to solver's primary head array.
-    target_head = getattr(solver, "head_wp", None)
-    if target_head is None:
-        target_head = getattr(solver, "h", None)
-    if target_head is not None and target_head.shape == head_curr.shape:
-        target_head.assign(head_curr)
-    solver.head_wp = head_curr
-
-    # Update cumulative simulation time bookkeeping when present.
-    if hasattr(solver, "total_simulation_time"):
-        try:
-            solver.total_simulation_time = float(total_time_start) + float(perlen)
-        except Exception:
-            pass
-
-    pct_disc = _compute_mass_balance_error_percent(
-        cum_in, cum_out, cum_storage_in, cum_storage_out
-    ) if check_mass_balance else float("nan")
-
-    if check_mass_balance and abs(pct_disc) > float(mass_balance_warn_pct) and verbose:
-        _log(
-            f"[period {period}] WARNING: mass balance discrepancy = {pct_disc:.3f}% "
-            f"(cum_in={cum_in:.6e}, cum_out={cum_out:.6e})"
-        )
-
-    return {
-        "period": int(period),
-        "perlen": float(perlen),
-        "n_steps_attempted": int(n_steps_attempted),
-        "n_steps_accepted": int(n_steps_accepted),
-        "n_step_rejections": int(n_step_rejections),
-        "head_final": head_curr,
-        "head_history": head_history,
-        "times": times,
-        "mass_balance": {
-            "percent_discrepancy": float(pct_disc),
-            "cumulative_inflow": float(cum_in),
-            "cumulative_outflow": float(cum_out),
-            "cumulative_storage_in": float(cum_storage_in),
-            "cumulative_storage_out": float(cum_storage_out),
-        },
-        "picard_converged_all": bool(picard_converged_all),
-        "max_picard_iters_used": int(max_picard_iters_used),
-    }
-
-
-def run_transient_unconfined_simulation(
-    solver,
-    nper: int,
-    **period_kwargs,
-) -> list[dict]:
-    """
-    Run multiple stress periods sequentially using :func:`run_transient_unconfined_period`.
-
-    Parameters
-    ----------
-    solver : DarcyWarp
-        Solver instance.
-    nper : int
-        Number of stress periods to run (period indices ``0 .. nper-1``).
-    **period_kwargs :
-        Keyword arguments forwarded to :func:`run_transient_unconfined_period`.
-
-    Returns
-    -------
-    list of dict
-        Per-period summary dictionaries in chronological order.
-    """
-    results: list[dict] = []
-    for p in range(int(nper)):
-        res = run_transient_unconfined_period(solver, p, **period_kwargs)
-        results.append(res)
-    return results
-
-
-# ==============================================================================
-# MF6 period-error comparison utilities (for regression / parity checks)
-# ==============================================================================
-
-
-def compare_period_heads_to_mf6(
-    darcy_head: np.ndarray,
-    mf6_head: np.ndarray,
-    *,
-    idomain: Optional[np.ndarray] = None,
-    mf6_error_norm: str = "l2",
-    tolerance: float = 1e-4,
-) -> dict:
-    """
-    Compare DarcyWarp period-end heads with MODFLOW 6 heads using solver error norm.
-
-    Uses ``transient_expl_period_error_from_mf6_error_norm`` so that DarcyWarp's
-    pass/fail criterion matches the MF6 reference error norm (L2, Linf, etc.).
-
-    Parameters
-    ----------
-    darcy_head : np.ndarray
-        DarcyWarp simulated head at end of period.
-    mf6_head : np.ndarray
-        MODFLOW 6 simulated head at end of period (same shape).
-    idomain : np.ndarray, optional
-        Integer active-domain indicator; only cells with ``idomain != 0`` and
-        non-dry/non-no-flow values are compared.
-    mf6_error_norm : str, default "l2"
-        Norm identifier passed to ``transient_expl_period_error_from_mf6_error_norm``.
-    tolerance : float, default 1e-4
-        Maximum acceptable error under the selected norm.
-
-    Returns
-    -------
-    dict
-        Keys ``error``, ``norm``, ``passed``, ``max_abs_diff``, ``l2_diff``.
-    """
-    dw = np.asarray(darcy_head, dtype=np.float64)
-    mf = np.asarray(mf6_head, dtype=np.float64)
-    if dw.shape != mf.shape:
-        raise ValueError(f"Head shape mismatch: DarcyWarp {dw.shape} vs MF6 {mf.shape}")
-
-    mask = np.ones(dw.shape, dtype=bool)
-    if idomain is not None:
-        mask &= np.asarray(idomain) != 0
-    # Exclude typical MF6 HDRY (-1e30) and HNOFLO (1e30) sentinels.
-    mask &= mf > -1e20
-    mask &= mf < 1e20
-    mask &= np.isfinite(dw) & np.isfinite(mf)
-
-    if not np.any(mask):
-        return {
-            "error": float("nan"),
-            "norm": str(mf6_error_norm),
-            "passed": False,
-            "max_abs_diff": float("nan"),
-            "l2_diff": float("nan"),
-        }
-
-    diff = (dw - mf)[mask]
-    err_norm = float(transient_expl_period_error_from_mf6_error_norm(diff, str(mf6_error_norm)))
-    max_abs = float(np.max(np.abs(diff)))
-    l2 = float(np.sqrt(np.mean(diff * diff)))
-
-    return {
-        "error": err_norm,
-        "norm": str(mf6_error_norm),
-        "passed": bool(err_norm <= tolerance),
-        "max_abs_diff": max_abs,
-        "l2_diff": l2,
-    }
-
-
-# ==============================================================================
-# K-cycle vs explicit-VCD Picard driver selection
-# ==============================================================================
-
-
-def run_transient_period(
-    solver,
-    period: int,
-    *,
-    driver: str = "picard",
-    **kwargs,
-) -> dict:
-    """
-    Dispatch transient period solve to the selected outer driver.
-
-    Parameters
-    ----------
-    driver : str, default "picard"
-        ``"picard"`` runs the production explicit-VCD Picard driver above.
-        ``"kcycle"`` delegates to ``solver.run_kcycle_period(period, **kwargs)``
-        when the solver implements it.
-    """
-    if driver == "kcycle":
-        fn = getattr(solver, "run_kcycle_period", None)
-        if fn is None or not callable(fn):
+        if transient_face_operator_enabled_b or transient_mixed_precision_enabled_b or graphs_requested:
+            raise ValueError("Transient Picard face, face-graph and mixed kernels require DARCY_FLOAT=float64.")
+        # FP32 GHB uses the host Picard implementation. A selected classic
+        # device operator or a device-only iteration policy must stay explicit.
+        face_configured = "transient_face_operator_enabled" in fast_path_controls or bool(_face_operator_env)
+        needs_device = use_incremental_picard or any(fast_path_controls.get(key, False) for key in (
+            "adaptive_dt_enabled", "adaptive_unconfined_inner_enabled", "profile_transient_fast_path",
+        ))
+        if self.use_ghb and not face_configured and not needs_device:
+            fast_path = False
+    if transient_mixed_precision_enabled_b and not transient_face_operator_enabled_b:
+        raise ValueError("transient_mixed_precision_enabled requires transient_face_operator_enabled=True.")
+    if fast_path:
+        controls = fast_path_controls
+        if self.use_ghb and not transient_face_operator_enabled_b:
+            # GHB on the device fast path is implemented via the face
+            # operator (Phase D): C_gh = T_c*ghb_factor lives in the face
+            # build's diag and in the GHB-aware RHS kernel.  The classic
+            # device path keeps its coarse-refresh GHB limitation
+            # (_refresh_transient_device_hierarchy_values), so GHB requires
+            # the face operator here (the default).  Use
+            # use_device_transient_fast_path=False for the host Picard path.
             raise NotImplementedError(
-                "Solver does not implement `run_kcycle_period`; use driver='picard'."
+                "device transient fast path supports GHB only with the face "
+                "operator enabled (DARCY_FLOAT=float64, transient_face_operator_enabled=True). "
+                "Use use_device_transient_fast_path=False for host Picard with GHB."
             )
-        return fn(period, **kwargs)
-    # Production default Picard period driver.
-    return run_transient_unconfined_period(solver, period, **kwargs)
+        counters["device_side_picard_fast_path_active"] = 1
+        device = self.device_str
+        n_free = int(np.count_nonzero((active_i != 0) & (bc_i == 0)))
+
+        h_prev_wp = wp.array(head_prev, dtype=WP_FLOAT, device=device)
+        h_iter_wp = wp.array(head_prev, dtype=WP_FLOAT, device=device)
+        h_substep_start_wp = wp.array(head_prev, dtype=WP_FLOAT, device=device)
+        h_snapshot_wp = wp.array(head_prev, dtype=WP_FLOAT, device=device)
+        h_inner_snapshot_wp = wp.array(head_prev, dtype=WP_FLOAT, device=device)
+        bottom_wp = wp.array(bottom, dtype=WP_FLOAT, device=device)
+        top_wp = wp.array(top, dtype=WP_FLOAT, device=device)
+        k_field_wp = wp.array(k, dtype=WP_FLOAT, device=device)
+
+        storage_diag_wp = wp.zeros((self.ny, self.nx), dtype=WP_FLOAT, device=device)
+        storage_diag_prev_wp = wp.zeros((self.ny, self.nx), dtype=WP_FLOAT, device=device)
+        storage_coeff_wp = wp.zeros((self.ny, self.nx), dtype=WP_FLOAT, device=device)
+        sy_coeff_wp = wp.zeros((self.ny, self.nx), dtype=WP_FLOAT, device=device)
+        ss_coeff_wp = wp.zeros((self.ny, self.nx), dtype=WP_FLOAT, device=device)
+        rhs_eff_wp = wp.zeros((self.ny, self.nx), dtype=WP_FLOAT, device=device)
+
+        # Incremental-Picard (correction) scratch buffers. ``delta_wp`` holds
+        # the per-outer-iteration correction solved from ``A*delta = r^k``;
+        # ``residual_wp`` holds the nonlinear residual field ``b - A*h^k``;
+        # ``zero_bc_values_wp`` pins the correction to 0 on Dirichlet cells;
+        # ``delta_snapshot_wp`` supports adaptive-block rollback. Allocated
+        # unconditionally (cheap) and only touched when ``use_incremental_picard``.
+        delta_wp = wp.zeros((self.ny, self.nx), dtype=WP_FLOAT, device=device)
+        residual_wp = wp.zeros((self.ny, self.nx), dtype=WP_FLOAT, device=device)
+        zero_bc_values_wp = wp.zeros((self.ny, self.nx), dtype=WP_FLOAT, device=device)
+        delta_snapshot_wp = wp.zeros((self.ny, self.nx), dtype=WP_FLOAT, device=device)
+
+        storage_change_sum_sq_buf = wp.zeros(1, dtype=wp.float64, device=device)
+        storage_change_max_buf = wp.zeros(1, dtype=wp.float64, device=device)
+        storage_change_block_span = 256
+        storage_change_n_partials = (int(self.nx) * int(self.ny) + storage_change_block_span - 1) // storage_change_block_span
+        storage_change_sum_sq_partials = wp.zeros(storage_change_n_partials, dtype=wp.float64, device=device)
+        storage_change_max_partials = wp.zeros(storage_change_n_partials, dtype=wp.float64, device=device)
+        dh_max_buf = wp.zeros(1, dtype=wp.float64, device=device)
+        dh_rms_buf = wp.zeros(1, dtype=wp.float64, device=device)
+        flow_rTr_buf = wp.zeros(1, dtype=wp.float64, device=device)
+        head_rTr_buf = wp.zeros(1, dtype=wp.float64, device=device)
+        rhs_rTr_buf = wp.zeros(1, dtype=wp.float64, device=device)
+        converged_flag_buf = wp.zeros(1, dtype=wp.int32, device=device)
+        head_nonfinite_flag_buf = wp.zeros(1, dtype=wp.int32, device=device)
+
+        self.storage_diag_wp = storage_diag_wp
+        self._storage_active = True
+
+        if not hasattr(self, "storage_diag_host") or self.storage_diag_host is None:
+            self.storage_diag_host = np.zeros_like(self.T_field_host)
+
+        if self.mg_levels is None:
+            self.build_hierarchy(
+                max_levels=int(controls.get("max_levels", 5)),
+                min_coarse_n=4,
+                min_coarse_cells=controls.get("min_coarse_cells", 500),
+            )
+        if self.mg_levels:
+            self.mg_levels[0].T_wp = self.T_wp
+            self.mg_levels[0].storage_diag_wp = storage_diag_wp
+        fast_path_coarse_operator_mode = "device_refreshed_dynamic_coarse_operator"
+
+        face_levels = None
+        if transient_face_operator_enabled_b:
+            from DARCY_WARP_PACKAGE.solvers.face_kernels_f64 import (
+                _BLOCK as _FACE_BLOCK,
+                launch_combine_partials,
+                dot_partials_f64_kernel,
+                face_residual_f64_kernel,
+            )
+            from DARCY_WARP_PACKAGE.solvers.face_transient_f64 import (
+                build_transient_rhs_ghb_f64_kernel,
+                ensure_transient_face_levels,
+                face_check_dh_dual_residual_f64_kernel,
+                face_dual_residual_f64_kernel,
+                refresh_transient_face_levels,
+                solve_kcycle_face_transient_device_buffers,
+            )
+            face_levels = ensure_transient_face_levels(self, self.mg_levels)
+
+        def _launch_storage_update(*, head_ref, head_previous, dt_value: float) -> None:
+            """Refresh storage and reduce change statistics without scalar atomics."""
+            if transient_face_operator_enabled_b:
+                wp.launch(
+                    kernel=update_secant_sy_storage_block_kernel,
+                    dim=dim2d,
+                    inputs=[
+                        head_ref, head_previous, bottom_wp, top_wp, self.active_wp, self.bc_mask_wp,
+                        sy_f, ss_f, dx_f, dt_value, min_sat_f, 1.0e-12, self.nx, self.ny,
+                        storage_change_block_span, storage_coeff_wp, sy_coeff_wp, ss_coeff_wp,
+                        storage_diag_wp, storage_diag_prev_wp, storage_change_sum_sq_partials,
+                        storage_change_max_partials,
+                    ],
+                    device=device,
+                )
+                launch_combine_partials(partials=storage_change_sum_sq_partials, out=storage_change_sum_sq_buf, n_partials=storage_change_n_partials, device=device)
+                launch_combine_partials(partials=storage_change_max_partials, out=storage_change_max_buf, n_partials=storage_change_n_partials, device=device, maximum=True)
+                return
+            # Classic path: the scalar statistics buffers accumulate via
+            # per-thread atomics and must be re-zeroed before every refresh
+            # (the face path self-cleans: the combine kernels overwrite the
+            # scalars and re-zero the partials).
+            wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[storage_change_sum_sq_buf], device=device)
+            wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[storage_change_max_buf], device=device)
+            wp.launch(
+                kernel=update_secant_sy_storage_kernel,
+                dim=dim2d,
+                inputs=[
+                    head_ref, head_previous, bottom_wp, top_wp, self.active_wp, self.bc_mask_wp,
+                    sy_f, ss_f, dx_f, dt_value, min_sat_f, 1.0e-12, self.nx, self.ny,
+                    storage_coeff_wp, sy_coeff_wp, ss_coeff_wp, storage_diag_wp, storage_diag_prev_wp,
+                    storage_change_sum_sq_buf, storage_change_max_buf,
+                ],
+                device=device,
+            )
+
+        mixed_session = None
+        if transient_mixed_precision_enabled_b:
+            from DARCY_WARP_PACKAGE.solvers.mixed_transient_f32 import (
+                MixedTransientInnerSession,
+            )
+            mixed_session = MixedTransientInnerSession(self, self.mg_levels)
+        # Correction-form inner solve (A*delta = r^k) is used by incremental
+        # Picard AND by the mixed-precision inner (which always solves for
+        # the correction in FP32 — see mixed_transient_f32.py).
+        use_correction_form = bool(use_incremental_picard or transient_mixed_precision_enabled_b)
+        n_cells0 = int(self.nx) * int(self.ny)
+
+        max_outer = int(controls.get("unconfined_max_picard_iter", controls.get("max_outer_iterations", 100)))
+        max_cycles_hard_i = int(controls.get("max_cycles", 200))
+        hclose = float(controls.get("unconfined_head_tol", controls.get("hclose", 1.0e-4)))
+        strict_head_residual_tol_f = float(controls.get("strict_head_residual_tol", hclose))
+        min_practical_outer_iterations_i = int(controls.get("min_practical_outer_iterations", 20))
+        practical_head_residual_tol_f = float(
+            controls.get("practical_head_residual_tol", controls.get("practical_residual_tol", 1.0e-4))
+        )
+        practical_residual_tol_alias_used = "practical_head_residual_tol" not in controls and "practical_residual_tol" in controls
+        practical_dh_rms_tol_f = float(controls.get("practical_dh_rms_tol", 3.0e-3))
+        practical_storage_diag_change_rms_tol_f = float(
+            controls.get("practical_storage_diag_change_rms_tol", 30.0)
+        )
+        practical_picard_acceptance_enabled_b = bool(
+            controls.get("practical_picard_acceptance_enabled", False)
+        )
+        omega_current_f = float(controls.get("unconfined_relax", controls.get("omega", 0.8)))
+        # Head-dependent GHB conductance can make full Picard updates
+        # oscillate even when the no-GHB problem contracts rapidly. Keep
+        # this optional outer damping independent of coarse smoothing.
+        if self.use_ghb:
+            omega_current_f = float(controls.get("unconfined_ghb_relax", omega_current_f))
+        omega_min_f = float(controls.get("omega_min", 0.05))
+        omega_max_f = float(controls.get("omega_max", 0.75))
+        if not (0.0 < omega_min_f <= omega_max_f):
+            raise ValueError("omega_min and omega_max must satisfy 0 < omega_min <= omega_max.")
+        omega_current_f = min(max(omega_current_f, omega_min_f), omega_max_f)
+        max_update_f = float(controls.get("max_head_change_per_outer_iteration", 5.0))
+        if max_update_f <= 0.0 or not np.isfinite(max_update_f):
+            raise ValueError("max_head_change_per_outer_iteration must be positive and finite.")
+        inner_max_cycles_early_i = int(controls.get("unconfined_inner_max_cycles_early", 10))
+        inner_max_cycles_middle_i = int(controls.get("unconfined_inner_max_cycles_middle", 25))
+        inner_max_cycles_late_i = int(controls.get("unconfined_inner_max_cycles_late", 60))
+        inner_middle_dh_f = float(controls.get("unconfined_inner_middle_dh", 1.0))
+        inner_late_dh_f = float(controls.get("unconfined_inner_late_dh", 1.0e-2))
+        inner_head_residual_tol_min_f = float(
+            controls.get("inner_head_residual_tol_min", controls.get("inner_head_residual_tol", hclose))
+        )
+        inner_head_residual_tol_max_f = float(controls.get("inner_head_residual_tol_max", 1.0e-2))
+        inner_picard_scale_max_fraction_f = float(controls.get("inner_picard_scale_max_fraction", 0.10))
+        startup_mode = str(controls.get("unconfined_startup_mode", "initial_head")).strip().lower()
+        if startup_mode not in {"initial_head", "confined_pre_solve"}:
+            raise ValueError("device transient fast path supports startup modes 'initial_head' and 'confined_pre_solve'.")
+        profile_fast_path_b = bool(controls.get("profile_transient_fast_path", False))
+        adaptive_inner_config = _build_adaptive_inner_solve_config_from_controls(
+            controls=controls,
+            max_cycles=max_cycles_hard_i,
+        )
+        min_sat_f = float(min_sat)
+        sy_f = float(sy)
+        ss_f = float(ss)
+        dx_f = float(self.dx)
+        dt_f_val = float(dt_f)
+        adaptive_dt_enabled_b = bool(controls.get("adaptive_dt_enabled", False))
+        adaptive_dt_min_fraction_f = float(controls.get("adaptive_dt_min_fraction", 0.0625))
+        adaptive_dt_shrink_factor_f = float(controls.get("adaptive_dt_shrink_factor", 0.5))
+        adaptive_dt_grow_factor_f = float(controls.get("adaptive_dt_grow_factor", 2.0))
+        adaptive_dt_strict_max_outer_i = int(controls.get("adaptive_dt_strict_max_outer", 20))
+        adaptive_dt_max_growth_steps_i = int(controls.get("adaptive_dt_max_growth_steps", 2))
+        adaptive_dt_early_shrink_enabled_b = bool(controls.get("adaptive_dt_early_shrink_enabled", True))
+        adaptive_dt_early_shrink_min_outer_i = int(controls.get("adaptive_dt_early_shrink_min_outer", 6))
+        adaptive_dt_early_shrink_patience_i = int(controls.get("adaptive_dt_early_shrink_patience", 3))
+        adaptive_dt_extension_enabled_b = bool(controls.get("adaptive_dt_extension_enabled", True))
+        adaptive_dt_extension_factor_f = float(controls.get("adaptive_dt_extension_factor", 5.0))
+        adaptive_dt_extension_max_outer_i = int(controls.get("adaptive_dt_extension_max_outer", 4))
+        adaptive_dt_extension_contraction_ratio_f = float(
+            controls.get("adaptive_dt_extension_contraction_ratio", 0.8)
+        )
+        if adaptive_dt_enabled_b:
+            if not (0.0 < adaptive_dt_min_fraction_f <= 1.0):
+                raise ValueError("adaptive_dt_min_fraction must be in (0, 1].")
+            if not (0.0 < adaptive_dt_shrink_factor_f < 1.0):
+                raise ValueError("adaptive_dt_shrink_factor must be in (0, 1).")
+            if adaptive_dt_grow_factor_f < 1.0:
+                raise ValueError("adaptive_dt_grow_factor must be >= 1.")
+            if adaptive_dt_strict_max_outer_i < 1:
+                raise ValueError("adaptive_dt_strict_max_outer must be >= 1.")
+            if adaptive_dt_strict_max_outer_i > max_outer:
+                raise ValueError(
+                    "adaptive_dt_strict_max_outer must be <= unconfined_max_picard_iter/max_outer."
+                )
+            if adaptive_dt_max_growth_steps_i < 0:
+                raise ValueError("adaptive_dt_max_growth_steps must be >= 0.")
+            if adaptive_dt_early_shrink_min_outer_i < 1:
+                raise ValueError("adaptive_dt_early_shrink_min_outer must be >= 1.")
+            if adaptive_dt_early_shrink_patience_i < 1:
+                raise ValueError("adaptive_dt_early_shrink_patience must be >= 1.")
+            if adaptive_dt_extension_factor_f < 1.0:
+                raise ValueError("adaptive_dt_extension_factor must be >= 1.")
+            if adaptive_dt_extension_max_outer_i < 1:
+                raise ValueError("adaptive_dt_extension_max_outer must be >= 1.")
+            if not (0.0 < adaptive_dt_extension_contraction_ratio_f < 1.0):
+                raise ValueError("adaptive_dt_extension_contraction_ratio must be in (0, 1).")
+
+        if inner_head_residual_tol_min_f < 0.0 or not np.isfinite(inner_head_residual_tol_min_f):
+            raise ValueError("inner_head_residual_tol_min must be non-negative and finite.")
+        if inner_head_residual_tol_max_f < inner_head_residual_tol_min_f:
+            raise ValueError("inner_head_residual_tol_max must be >= inner_head_residual_tol_min.")
+        if inner_picard_scale_max_fraction_f < 0.0 or inner_picard_scale_max_fraction_f > 1.0:
+            raise ValueError("inner_picard_scale_max_fraction must be in [0, 1].")
+
+        dim2d = (self.ny, self.nx)
+
+        def _fast_path_phase_start() -> float:
+            if profile_fast_path_b and str(device).startswith("cuda"):
+                wp.synchronize_device(device)
+            return time.perf_counter()
+
+        def _fast_path_phase_elapsed(t_start: float) -> float:
+            if profile_fast_path_b and str(device).startswith("cuda"):
+                wp.synchronize_device(device)
+            return float(time.perf_counter() - t_start)
+
+        # --- Phase B (UNCONFINED_FAST_PLAN.md): CUDA-graph capture ---------
+        # Graph caches are per-solve-call locals: every pointer baked into a
+        # captured graph (h_iter/h_prev/storage/rhs buffers, T_wp, R_wp,
+        # mg-level arrays, face-level arrays) is allocated once above and
+        # lives for the whole period loop, and the caches die with the call.
+        # Recharge changes per period via an in-place device update of
+        # self.R_wp (update_uniform_recharge_in_place), so captured graphs
+        # pick the new values up automatically.
+        face_kcycle_graphs: dict = {}
+        face_refresh_graphs: dict = {}
+        # Profiling wants per-phase device syncs, which fight graph replay;
+        # keep profiling and graphs mutually exclusive.
+        face_graphs_active = bool(
+            transient_face_graphs_enabled_b
+            and transient_face_operator_enabled_b
+            and not profile_fast_path_b
+            and str(device).startswith("cuda")
+        )
+
+        def _launch_rhs_build_face() -> None:
+            """Transient RHS assembly for the current outer iteration.
+
+            GHB mode (Phase D): ``build_transient_rhs_ghb_f64_kernel`` adds
+            the injection term ``C_gh*gh_head`` with ``C_gh = T_c*ghb_factor``
+            from the CURRENT outer T(h) — the identical discretization the
+            host path assembles via ``build_rhs_kernel`` /
+            ``build_rhs_fd_like`` + ``_prepare_5point_transient_terms``
+            (head_scale=1.0).  The matching diag term lives in the face
+            build (``face_build_storage_f64_kernel``), so operator and RHS
+            are rebuilt together every outer.  Launch-stable and
+            pointer-stable (gh arrays fixed for the run) — safe inside the
+            per-outer refresh CUDA graph.  Non-GHB mode launches the original
+            kernel unchanged."""
+            if bool(self.use_ghb):
+                wp.launch(
+                    kernel=build_transient_rhs_ghb_f64_kernel,
+                    dim=dim2d,
+                    inputs=[
+                        self.R_wp,
+                        self.T_wp,
+                        storage_diag_wp,
+                        h_prev_wp,
+                        self.active_wp,
+                        self.bc_mask_wp,
+                        self.bc_values_wp,
+                        self.gh_mask_wp,
+                        self.gh_head_wp,
+                        self.ghb_factor_wp,
+                        wp.float64(dx_f),
+                        self.nx,
+                        self.ny,
+                        rhs_eff_wp,
+                    ],
+                    device=device,
+                )
+            else:
+                wp.launch(
+                    kernel=build_transient_rhs_from_storage_kernel,
+                    dim=dim2d,
+                    inputs=[
+                        self.R_wp,
+                        storage_diag_wp,
+                        h_prev_wp,
+                        self.active_wp,
+                        self.bc_mask_wp,
+                        self.bc_values_wp,
+                        dx_f,
+                        self.nx,
+                        self.ny,
+                        rhs_eff_wp,
+                    ],
+                    device=device,
+                )
+
+
+        def _launch_outer_refresh_face(dt_value: float) -> None:
+            """Per-outer operator refresh, face mode: T(h) update, secant
+            storage diagonal + change stats, storage-diag history copy,
+            dynamic coarse-operator refresh + face builds, RHS assembly.
+
+            Launch-stable and pointer-stable (the only varying value is the
+            by-value ``dt_value``) — safe to CUDA-graph capture.  The storage
+            change scalar buffers are re-zeroed INSIDE the sequence so graph
+            replays are self-cleaning; the face-level partial buffers used by
+            the (uncaptured) check kernels self-clean via combine kernels."""
+            wp.launch(
+                kernel=update_unconfined_transmissivity_from_head_kernel,
+                dim=dim2d,
+                inputs=[h_iter_wp, k_field_wp, bottom_wp, top_wp, self.active_wp, min_sat_f, self.nx, self.ny, self.T_wp],
+                device=device,
+            )
+            _launch_storage_update(
+                head_ref=h_iter_wp,
+                head_previous=h_prev_wp,
+                dt_value=dt_value,
+            )
+            wp.launch(kernel=copy_field_kernel, dim=dim2d, inputs=[storage_diag_wp, storage_diag_prev_wp, self.nx, self.ny], device=device)
+            refresh_transient_face_levels(self, self.mg_levels, face_levels)
+            if mixed_session is not None:
+                mixed_session.refresh_faces()  # FP32 operator, in place (graph-safe)
+            _launch_rhs_build_face()
+
+        def _fast_path_outer_refresh(dt_value: float) -> None:
+            """Per-outer refresh as one CUDA graph, keyed on the by-value dt
+            (adaptive-dt retries change it and re-capture — rare) and on the
+            hierarchy/T pointer identities.  Eager fallback on any capture
+            failure (identical launch sequence, identical semantics)."""
+            key = ("face_outer_refresh_v1", float(dt_value), id(self.mg_levels), id(self.T_wp))
+            entry = face_refresh_graphs.get(key)
+            if entry is None:
+                graph = None
+                executed_eagerly = False
+                try:
+                    with wp.ScopedCapture() as cap:
+                        _launch_outer_refresh_face(dt_value)
+                    graph = cap.graph
+                except Exception:
+                    graph = None
+                else:
+                    # Null capture (e.g. profiler): launches already ran
+                    # eagerly inside the capture context (same contract as
+                    # mixed_fast._inner_correction_block).
+                    executed_eagerly = graph is None
+                if graph is not None:
+                    face_refresh_graphs[key] = graph
+                    wp.capture_launch(graph)
+                else:
+                    face_refresh_graphs[key] = False
+                    if not executed_eagerly:
+                        _launch_outer_refresh_face(dt_value)
+            elif entry is False:
+                _launch_outer_refresh_face(dt_value)
+            else:
+                wp.capture_launch(entry)
+
+
+        def _fast_path_inner_kcycle(
+            *,
+            x_wp,
+            rhs_wp,
+            bc_values_wp,
+            solve_controls: dict,
+            return_scalar_info: bool,
+        ) -> dict:
+            """Inner K-cycle dispatch: face operator (default) or classic kernels."""
+            if mixed_session is not None and not return_scalar_info:
+                # Phase C: FP32 fixed-work correction K-cycle (delta32
+                # continues in place across blocks), then cast the
+                # accumulated correction back to the FP64 delta buffer.
+                mixed_session.solve_block(
+                    int(solve_controls.get("max_cycles", 1)),
+                    solve_controls,
+                    graph_cache=(face_kcycle_graphs if face_graphs_active else None),
+                )
+                mixed_session.cast_correction_out(x_wp)
+                return {
+                    "converged": False,
+                    "n_cycles_used": int(solve_controls.get("max_cycles", 1)),
+                    "coarse_operator_mode": fast_path_coarse_operator_mode,
+                    "fine_operator_residual_checked": True,
+                    "implementation": "mixed_f32",
+                }
+            if transient_face_operator_enabled_b:
+                return solve_kcycle_face_transient_device_buffers(
+                    model=self,
+                    x_wp=x_wp,
+                    rhs_wp=rhs_wp,
+                    T_wp=self.T_wp,
+                    storage_diag_wp=storage_diag_wp,
+                    active_wp=self.active_wp,
+                    bc_mask_wp=self.bc_mask_wp,
+                    bc_values_wp=bc_values_wp,
+                    levels=self.mg_levels,
+                    face_levels=face_levels,
+                    solve_controls=solve_controls,
+                    graph_cache=(face_kcycle_graphs if face_graphs_active else None),
+                    return_scalar_info=return_scalar_info,
+                )
+            return self._solve_multigrid_kcycle_device_buffers(
+                x_wp=x_wp,
+                rhs_wp=rhs_wp,
+                T_wp=self.T_wp,
+                storage_diag_wp=storage_diag_wp,
+                active_wp=self.active_wp,
+                bc_mask_wp=self.bc_mask_wp,
+                bc_values_wp=bc_values_wp,
+                levels=self.mg_levels,
+                solve_controls=solve_controls,
+                return_scalar_info=return_scalar_info,
+            )
+
+        def _fast_path_head_residual_check() -> tuple[float, float, float, bool]:
+            wp.launch(kernel=zero_int_scalar_kernel, dim=1, inputs=[head_nonfinite_flag_buf], device=device)
+            if transient_face_operator_enabled_b:
+                fl0 = face_levels[0]
+                wp.launch(
+                    kernel=face_dual_residual_f64_kernel,
+                    dim=n_cells0,
+                    inputs=[
+                        h_iter_wp,
+                        rhs_eff_wp,
+                        fl0.Te,
+                        fl0.Tw,
+                        fl0.Tn,
+                        fl0.Ts,
+                        fl0.diag,
+                        self.active_wp,
+                        self.bc_mask_wp,
+                        fl0.partials,
+                        fl0.partials_b,
+                        self.nx,
+                        self.ny,
+                        _FACE_BLOCK,
+                    ],
+                    device=device,
+                )
+                launch_combine_partials(partials=fl0.partials, out=flow_rTr_buf, n_partials=fl0.n_partials, device=device)
+                launch_combine_partials(partials=fl0.partials_b, out=head_rTr_buf, n_partials=fl0.n_partials, device=device)
+                wp.launch(
+                    kernel=detect_nonfinite_field_kernel,
+                    dim=dim2d,
+                    inputs=[h_iter_wp, head_nonfinite_flag_buf, self.nx, self.ny],
+                    device=device,
+                )
+                wp.launch(
+                    kernel=dot_partials_f64_kernel,
+                    dim=n_cells0,
+                    inputs=[rhs_eff_wp, rhs_eff_wp, self.active_wp, self.bc_mask_wp,
+                            fl0.partials, self.nx, self.ny, _FACE_BLOCK],
+                    device=device,
+                )
+                launch_combine_partials(partials=fl0.partials, out=rhs_rTr_buf, n_partials=fl0.n_partials, device=device)
+            else:
+                wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[flow_rTr_buf], device=device)
+                wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[head_rTr_buf], device=device)
+                wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[rhs_rTr_buf], device=device)
+                wp.launch(
+                    kernel=compute_dual_residual_kernel,
+                    dim=dim2d,
+                    inputs=[
+                        h_iter_wp,
+                        rhs_eff_wp,
+                        self.T_wp,
+                        self.active_wp,
+                        self.bc_mask_wp,
+                        self.mg_levels[0].gh_mask_wp,
+                        self.mg_levels[0].ghb_factor_wp,
+                        storage_diag_wp,
+                        flow_rTr_buf,
+                        head_rTr_buf,
+                        self.nx,
+                        self.ny,
+                    ],
+                    device=device,
+                )
+                wp.launch(
+                    kernel=detect_nonfinite_field_kernel,
+                    dim=dim2d,
+                    inputs=[h_iter_wp, head_nonfinite_flag_buf, self.nx, self.ny],
+                    device=device,
+                )
+                wp.launch(
+                    kernel=compute_active_rhs_l2_kernel,
+                    dim=dim2d,
+                    inputs=[rhs_eff_wp, self.active_wp, self.bc_mask_wp, rhs_rTr_buf, self.nx, self.ny],
+                    device=device,
+                )
+            counters["scalar_reductions"] += 1
+            head_rtr = float(head_rTr_buf.numpy()[0])
+            flow_rtr = float(flow_rTr_buf.numpy()[0])
+            head_nonfinite = bool(int(head_nonfinite_flag_buf.numpy()[0]) != 0)
+            head_rms = float(np.sqrt(max(head_rtr, 0.0) / float(max(n_free, 1))))
+            flow_rms = float(np.sqrt(max(flow_rtr, 0.0) / float(max(n_free, 1))))
+            rhs_rms = float(np.sqrt(max(float(rhs_rTr_buf.numpy()[0]), 0.0) / float(max(n_free, 1))))
+            relative_flow_rms = flow_rms / max(rhs_rms, float(adaptive_inner_config.residual_floor))
+            return head_rms, flow_rms, relative_flow_rms, head_nonfinite
+
+        def evaluate_refreshed_nonlinear_candidate(
+            *,
+            outer_iteration: int,
+            info_lin: dict[str, Any],
+            dh_max: float,
+            dh_rms: float,
+            substep_dt: float,
+            require_strict: bool = False,
+        ) -> dict[str, Any]:
+            """Refresh the nonlinear operator and evaluate authoritative acceptance."""
+            wp.launch(kernel=copy_field_kernel, dim=dim2d, inputs=[storage_diag_wp, storage_diag_prev_wp, self.nx, self.ny], device=device)
+            wp.launch(
+                kernel=update_unconfined_transmissivity_from_head_kernel,
+                dim=dim2d,
+                inputs=[h_iter_wp, k_field_wp, bottom_wp, top_wp, self.active_wp, min_sat_f, self.nx, self.ny, self.T_wp],
+                device=device,
+            )
+            _launch_storage_update(
+                head_ref=h_iter_wp,
+                head_previous=h_prev_wp,
+                dt_value=substep_dt,
+            )
+            _launch_rhs_build_face()
+            if transient_face_operator_enabled_b:
+                # Fine-level faces must track the refreshed T/storage before
+                # the face dual-residual check below (coarse faces are not
+                # needed: this evaluation runs no inner solve).
+                refresh_transient_face_levels(self, self.mg_levels, face_levels, level0_only=True)
+            head_rms, flow_rms, relative_flow_rms, _ = _fast_path_head_residual_check()
+            storage_change_rms = float(
+                np.sqrt(max(float(storage_change_sum_sq_buf.numpy()[0]), 0.0) / float(max(n_free, 1)))
+            )
+            storage_change_max = float(storage_change_max_buf.numpy()[0])
+            adaptive_used = bool(
+                adaptive_inner_config.enabled and info_lin.get("adaptive_inner_controller_used", False)
+            )
+            inner_solved = _adaptive_practical_acceptance_allowed(
+                practical_acceptance_enabled=True,
+                adaptive_controller_used=adaptive_used,
+                inner_target_achieved=bool(info_lin.get("inner_target_achieved", False)),
+            )
+            strict = bool(
+                inner_solved and dh_max <= hclose and head_rms <= strict_head_residual_tol_f
+            )
+            practical = bool(
+                (not require_strict)
+                and _adaptive_practical_acceptance_allowed(
+                    practical_acceptance_enabled=practical_picard_acceptance_enabled_b,
+                    adaptive_controller_used=adaptive_used,
+                    inner_target_achieved=bool(info_lin.get("inner_target_achieved", False)),
+                )
+                and int(outer_iteration) >= min_practical_outer_iterations_i
+                and np.isfinite(head_rms) and head_rms <= practical_head_residual_tol_f
+                and np.isfinite(dh_rms) and dh_rms <= practical_dh_rms_tol_f
+                and np.isfinite(storage_change_rms)
+                and storage_change_rms <= practical_storage_diag_change_rms_tol_f
+            )
+            balance = candidate = None
+            if strict or practical:
+                candidate = h_iter_wp.numpy()
+                previous = h_prev_wp.numpy() if adaptive_dt_enabled_b else head_prev
+                counters["device_to_host_full_grid_copies"] += 1 + int(adaptive_dt_enabled_b)
+                balance = evaluate_picard_transient_balance(
+                    model=self, head=candidate, previous=previous, conductivity=k,
+                    bottom=bottom, top=top, min_sat=min_sat_f, dt=substep_dt,
+                    sy=float(sy), ss=float(ss), storage_coeff=None,
+                    head_tolerance=strict_head_residual_tol_f if strict else practical_head_residual_tol_f,
+                )
+                strict &= balance["accepted"]
+                practical &= balance["accepted"]
+            return {
+                "physical_period_balance": balance,
+                "checked_head": candidate,
+                "head_residual_rms": float(head_rms) if balance is None else balance["head_residual_rms"],
+                "flow_residual_rms": float(flow_rms) if balance is None else balance["flow_residual_rms"],
+                "relative_flow_residual_rms": float(relative_flow_rms),
+                "storage_diag_change_max": storage_change_max,
+                "storage_diag_change_rms": storage_change_rms,
+                "strict_acceptance_passed": strict,
+                "practical_acceptance_passed": practical,
+                "production_acceptance_passed": bool(strict or practical),
+            }
+
+        for period_index in range(n_periods):
+            if well_schedule is not None:
+                # Entries were validated before the history began. Recharge is
+                # assembled immediately below, so avoid uploading it twice.
+                self._upload_well_depth_rates(entries=well_schedule[period_index])
+            self.update_uniform_recharge_in_place(float(rates[period_index]))
+            counters["R_device_updates"] += 1
+            wp.launch(
+                kernel=copy_field_kernel,
+                dim=dim2d,
+                inputs=[h_prev_wp, h_substep_start_wp, self.nx, self.ny],
+                device=device,
+            )
+            if save_diagnostics_b:
+                period_head_old = np.asarray(head_prev, dtype=np.float64).copy()
+
+            period_t0 = time.perf_counter()
+            T_update_seconds = 0.0
+            storage_kernel_seconds = 0.0
+            fine_m_inv_refresh_seconds = 0.0
+            dynamic_coarse_refresh_seconds = 0.0
+            rhs_assembly_seconds = 0.0
+            storage_assembly_seconds = 0.0
+            inner_solver_seconds = 0.0
+            outer_convergence_check_seconds = 0.0
+            final_nonlinear_residual_check_seconds = 0.0
+            head_download_seconds = 0.0
+            refresh_segment_seconds = 0.0
+            startup_inner_cycles = 0
+            startup_converged = None
+
+            if startup_mode == "confined_pre_solve":
+                startup_t0 = _fast_path_phase_start()
+                phase_t0 = _fast_path_phase_start()
+                wp.launch(
+                    kernel=update_unconfined_transmissivity_from_head_kernel,
+                    dim=dim2d,
+                    inputs=[h_iter_wp, k_field_wp, bottom_wp, top_wp, self.active_wp, min_sat_f, self.nx, self.ny, self.T_wp],
+                    device=device,
+                )
+                T_update_seconds += _fast_path_phase_elapsed(phase_t0)
+                counters["T_device_updates"] += 1
+                phase_t0 = _fast_path_phase_start()
+                _launch_storage_update(
+                    head_ref=h_iter_wp,
+                    head_previous=h_prev_wp,
+                    dt_value=dt_f_val,
+                )
+                storage_kernel_seconds += _fast_path_phase_elapsed(phase_t0)
+                counters["storage_device_updates"] += 1
+                if transient_face_operator_enabled_b:
+                    phase_t0 = _fast_path_phase_start()
+                    refresh_transient_face_levels(self, self.mg_levels, face_levels)
+                    dynamic_coarse_refresh_seconds += _fast_path_phase_elapsed(phase_t0)
+                else:
+                    if hasattr(self, "_update_diag_preconditioner_device"):
+                        phase_t0 = _fast_path_phase_start()
+                        self._update_diag_preconditioner_device(
+                            T_wp=self.T_wp,
+                            active_wp=self.active_wp,
+                            bc_mask_wp=self.bc_mask_wp,
+                            gh_mask_wp=self.mg_levels[0].gh_mask_wp,
+                            ghb_factor_wp=self.mg_levels[0].ghb_factor_wp,
+                            M_inv_wp=self.mg_levels[0].M_inv_wp,
+                            nx=self.nx,
+                            ny=self.ny,
+                            use_ghb=bool(self.use_ghb),
+                            storage_diag_wp=storage_diag_wp,
+                        )
+                        fine_m_inv_refresh_seconds += _fast_path_phase_elapsed(phase_t0)
+                    phase_t0 = _fast_path_phase_start()
+                    self._refresh_transient_device_hierarchy_values(levels=self.mg_levels)
+                    dynamic_coarse_refresh_seconds += _fast_path_phase_elapsed(phase_t0)
+                counters["hierarchy_device_coarse_value_refreshes"] += 1
+                counters["rhs_device_updates"] += 1
+                phase_t0 = _fast_path_phase_start()
+                _launch_rhs_build_face()
+                rhs_assembly_seconds += _fast_path_phase_elapsed(phase_t0)
+                startup_controls = dict(controls)
+                startup_controls["max_cycles"] = int(controls.get("max_cycles", 200))
+                startup_controls["coarse_operator_mode"] = fast_path_coarse_operator_mode
+                phase_t0 = _fast_path_phase_start()
+                startup_info = _fast_path_inner_kcycle(
+                    x_wp=h_iter_wp,
+                    rhs_wp=rhs_eff_wp,
+                    bc_values_wp=self.bc_values_wp,
+                    solve_controls=startup_controls,
+                    return_scalar_info=True,
+                )
+                inner_solver_seconds += _fast_path_phase_elapsed(phase_t0)
+                startup_inner_cycles = int(startup_info.get("n_cycles_used", 0) or 0)
+                startup_converged = bool(startup_info.get("converged", False))
+                phase_t0 = _fast_path_phase_start()
+                wp.launch(
+                    kernel=clamp_unconfined_head_kernel,
+                    dim=dim2d,
+                    inputs=[
+                        h_iter_wp,
+                        bottom_wp,
+                        top_wp,
+                        self.active_wp,
+                        self.bc_mask_wp,
+                        self.bc_values_wp,
+                        min_sat_f,
+                        self.nx,
+                        self.ny,
+                    ],
+                    device=device,
+                )
+                storage_diag_prev_wp.fill_(WP_FLOAT(0.0))
+                inner_solver_seconds += _fast_path_phase_elapsed(phase_t0)
+            last_dh_max = float("nan")
+            last_dh_rms = float("nan")
+            last_flow_residual_rms = float("nan")
+            last_head_residual_rms = float("nan")
+            last_storage_diag_change_max = float("nan")
+            last_storage_diag_change_rms = float("nan")
+            accepted_refresh = None
+            accepted_substep_balances = []
+            strict_picard_convergence_passed = False
+            practical_picard_acceptance_passed = False
+            production_acceptance_passed = False
+            previous_dh_measure = None
+            previous_outer_head_residual_rms = None
+            previous_initial_head_residual_rms = None
+            previous_outer_dh_rms = None
+            total_inner_kcycles = 0
+            maximum_inner_kcycles_in_one_outer_iteration = 0
+            inner_kcycle_caps: list[int] = []
+            inner_kcycle_used: list[int] = []
+            inner_block_counts: list[int] = []
+            inner_residual_check_count = 0
+            adaptive_target_achievement_count = 0
+            legacy_dh_fallback_count = 0
+            stalled_inner_solve_count = 0
+            divergent_inner_solve_count = 0
+            rolled_back_block_count = 0
+            outer_iteration_summaries: list[dict[str, Any]] = []
+            period_gpu_scalar_syncs = 0
+            info_lin = {
+                "converged": False,
+                "coarse_operator_mode": fast_path_coarse_operator_mode,
+                "fine_operator_residual_checked": True,
+            }
+
+            period_dt_f = dt_f_val
+            remaining_dt_f = period_dt_f
+            current_dt_f = period_dt_f
+            actual_dt_f = period_dt_f
+            dt_min_f = period_dt_f * adaptive_dt_min_fraction_f
+            adaptive_dt_growth_steps_i = 0
+            adaptive_dt_substep_dts: list[float] = []
+            adaptive_dt_retry_count = 0
+            adaptive_dt_practical_fallback_count = 0
+            adaptive_dt_total_outer_iterations_i = 0
+            adaptive_dt_practical_at_min_b = not adaptive_dt_enabled_b
+            adaptive_dt_dh_history: list[float] = []
+            adaptive_dt_extension_used_b = False
+            adaptive_dt_early_shrink_streak_i = 0
+            adaptive_dt_early_shrink_count = 0
+            adaptive_dt_extension_count = 0
+            substep_outer_limit_i = (
+                adaptive_dt_strict_max_outer_i if adaptive_dt_enabled_b else max_outer
+            )
+            outer_iter = 0
+            while outer_iter < substep_outer_limit_i:
+                adaptive_dt_total_outer_iterations_i += 1
+                if face_graphs_active:
+                    refresh_t0 = _fast_path_phase_start()
+                    _fast_path_outer_refresh(float(actual_dt_f))
+                    refresh_segment_seconds += _fast_path_phase_elapsed(refresh_t0)
+                    counters["T_device_updates"] += 1
+                    counters["storage_device_updates"] += 1
+                    counters["hierarchy_device_coarse_value_refreshes"] += 1
+                    counters["rhs_device_updates"] += 1
+                else:
+                    storage_t0 = _fast_path_phase_start()
+                    phase_t0 = _fast_path_phase_start()
+                    wp.launch(
+                        kernel=update_unconfined_transmissivity_from_head_kernel,
+                        dim=dim2d,
+                        inputs=[h_iter_wp, k_field_wp, bottom_wp, top_wp, self.active_wp, min_sat_f, self.nx, self.ny, self.T_wp],
+                        device=device
+                    )
+                    T_update_seconds += _fast_path_phase_elapsed(phase_t0)
+                    counters["T_device_updates"] += 1
+
+                    phase_t0 = _fast_path_phase_start()
+                    _launch_storage_update(
+                        head_ref=h_iter_wp,
+                        head_previous=h_prev_wp,
+                        dt_value=actual_dt_f,
+                    )
+                    wp.launch(kernel=copy_field_kernel, dim=dim2d, inputs=[storage_diag_wp, storage_diag_prev_wp, self.nx, self.ny], device=device)
+                    storage_kernel_seconds += _fast_path_phase_elapsed(phase_t0)
+                    counters["storage_device_updates"] += 1
+                    storage_assembly_seconds += _fast_path_phase_elapsed(storage_t0)
+
+                    if transient_face_operator_enabled_b:
+                        phase_t0 = _fast_path_phase_start()
+                        refresh_transient_face_levels(self, self.mg_levels, face_levels)
+                        if mixed_session is not None:
+                            mixed_session.refresh_faces()
+                        dynamic_coarse_refresh_seconds += _fast_path_phase_elapsed(phase_t0)
+                    else:
+                        if hasattr(self, "_update_diag_preconditioner_device"):
+                            phase_t0 = _fast_path_phase_start()
+                            self._update_diag_preconditioner_device(
+                                T_wp=self.T_wp,
+                                active_wp=self.active_wp,
+                                bc_mask_wp=self.bc_mask_wp,
+                                gh_mask_wp=self.mg_levels[0].gh_mask_wp,
+                                ghb_factor_wp=self.mg_levels[0].ghb_factor_wp,
+                                M_inv_wp=self.mg_levels[0].M_inv_wp,
+                                nx=self.nx,
+                                ny=self.ny,
+                                use_ghb=bool(self.use_ghb),
+                                storage_diag_wp=storage_diag_wp
+                            )
+                            fine_m_inv_refresh_seconds += _fast_path_phase_elapsed(phase_t0)
+                        phase_t0 = _fast_path_phase_start()
+                        self._refresh_transient_device_hierarchy_values(levels=self.mg_levels)
+                        dynamic_coarse_refresh_seconds += _fast_path_phase_elapsed(phase_t0)
+                    counters["hierarchy_device_coarse_value_refreshes"] += 1
+
+                    rhs_t0 = _fast_path_phase_start()
+                    counters["rhs_device_updates"] += 1
+                    _launch_rhs_build_face()
+                    rhs_assembly_seconds += _fast_path_phase_elapsed(rhs_t0)
+
+                wp.launch(kernel=copy_field_kernel, dim=dim2d, inputs=[h_iter_wp, h_snapshot_wp, self.nx, self.ny], device=device)
+                # Incremental Picard: materialise the nonlinear residual field
+                # r^k = b - A*h^k (h_snapshot == h^k here) and reset the correction
+                # to zero, so the inner solve targets A*delta = r^k with delta=0 on
+                # Dirichlet cells. rhs_rTr_buf is reused as an unread scratch for the
+                # kernel's rTr reduction; it is re-zeroed before any later read.
+                if use_correction_form:
+                    if transient_face_operator_enabled_b:
+                        fl0 = face_levels[0]
+                        wp.launch(
+                            kernel=face_residual_f64_kernel,
+                            dim=dim2d,
+                            inputs=[
+                                h_snapshot_wp,
+                                rhs_eff_wp,
+                                fl0.Te,
+                                fl0.Tw,
+                                fl0.Tn,
+                                fl0.Ts,
+                                fl0.diag,
+                                self.active_wp,
+                                self.bc_mask_wp,
+                                residual_wp,
+                                self.nx,
+                                self.ny,
+                            ],
+                            device=device,
+                        )
+                    else:
+                        wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[rhs_rTr_buf], device=device)
+                        wp.launch(
+                            kernel=compute_residual_kernel,
+                            dim=dim2d,
+                            inputs=[
+                                h_snapshot_wp,
+                                rhs_eff_wp,
+                                self.T_wp,
+                                self.active_wp,
+                                self.bc_mask_wp,
+                                self.mg_levels[0].gh_mask_wp,
+                                self.mg_levels[0].ghb_factor_wp,
+                                storage_diag_wp,
+                                residual_wp,
+                                rhs_rTr_buf,
+                                self.nx,
+                                self.ny,
+                            ],
+                            device=device,
+                        )
+                    wp.launch(kernel=zero_field_kernel, dim=dim2d, inputs=[delta_wp, self.nx, self.ny], device=device)
+                    if mixed_session is not None:
+                        mixed_session.begin_outer(residual_wp)
+                adaptive_fallback_reason = ""
+                adaptive_controller_used = bool(adaptive_inner_config.enabled)
+                legacy_dh_fallback_used = False
+                forcing_eta_used = float("nan")
+                inner_initial_head_residual_rms = float("nan")
+                inner_initial_flow_residual_rms = float("nan")
+                inner_initial_relative_flow_residual_rms = float("nan")
+                inner_target_head_residual_rms = float("nan")
+                inner_target_relative_flow_residual_rms = float("nan")
+                inner_final_head_residual_rms = float("nan")
+                adaptive_state: AdaptiveInnerSolveState | None = None
+                adaptive_pre_fallback_cycles = 0
+                adaptive_pre_fallback_blocks = 0
+
+                if adaptive_inner_config.enabled:
+                    residual_check_t0 = _fast_path_phase_start()
+                    (
+                        initial_head_residual_rms,
+                        initial_flow_residual_rms,
+                        initial_relative_flow_residual_rms,
+                        initial_head_nonfinite,
+                    ) = _fast_path_head_residual_check()
+                    inner_solver_seconds += _fast_path_phase_elapsed(residual_check_t0)
+                    inner_residual_check_count += 1
+                    inner_initial_head_residual_rms = float(initial_head_residual_rms)
+                    inner_initial_flow_residual_rms = float(initial_flow_residual_rms)
+                    inner_initial_relative_flow_residual_rms = float(
+                        initial_relative_flow_residual_rms
+                    )
+
+                    if initial_head_nonfinite or not np.isfinite(initial_head_residual_rms):
+                        adaptive_fallback_reason = "nonfinite_initial_head_residual"
+                        adaptive_controller_used = False
+                        legacy_dh_fallback_used = True
+                    else:
+                        forcing_eta_used = _compute_inner_forcing_eta(
+                            current_outer_residual_rms=initial_head_residual_rms,
+                            previous_outer_residual_rms=previous_initial_head_residual_rms,
+                            config=adaptive_inner_config,
+                        )
+                        inner_target_head_residual_rms = _compute_inner_target_residual(
+                            initial_residual_rms=initial_head_residual_rms,
+                            forcing_eta=forcing_eta_used,
+                            residual_floor=float(adaptive_inner_config.residual_floor),
+                            inner_head_residual_tol_min=inner_head_residual_tol_min_f,
+                            inner_head_residual_tol_max=inner_head_residual_tol_max_f,
+                            inner_picard_scale_max_fraction=inner_picard_scale_max_fraction_f,
+                            previous_outer_dh_rms=previous_outer_dh_rms,
+                            hclose=hclose,
+                        )
+                        inner_target_relative_flow_residual_rms = max(
+                            float(adaptive_inner_config.residual_floor),
+                            float(forcing_eta_used) * float(initial_flow_residual_rms),
+                        )
+
+                        def _run_adaptive_block(block_cycles: int) -> dict[str, Any]:
+                            nonlocal inner_solver_seconds
+                            if use_correction_form:
+                                # Snapshot the running correction so a divergent
+                                # block can be rolled back; continue delta in place.
+                                wp.launch(
+                                    kernel=copy_field_kernel,
+                                    dim=dim2d,
+                                    inputs=[delta_wp, delta_snapshot_wp, self.nx, self.ny],
+                                    device=device,
+                                )
+                                block_controls = dict(controls)
+                                block_controls["max_cycles"] = int(block_cycles)
+                                block_controls["check_every_no"] = int(block_cycles)
+                                block_controls["coarse_operator_mode"] = fast_path_coarse_operator_mode
+                                block_t0 = _fast_path_phase_start()
+                                block_info = _fast_path_inner_kcycle(
+                                    x_wp=delta_wp,
+                                    rhs_wp=residual_wp,
+                                    bc_values_wp=zero_bc_values_wp,
+                                    solve_controls=block_controls,
+                                    return_scalar_info=False,
+                                )
+                                inner_solver_seconds += _fast_path_phase_elapsed(block_t0)
+                                # Sync h_iter = h^k + delta so the (unchanged) residual
+                                # check measures ||b - A*(h^k + delta)|| = ||r^k - A*delta||.
+                                wp.launch(
+                                    kernel=apply_relaxed_correction_kernel,
+                                    dim=dim2d,
+                                    inputs=[
+                                        h_snapshot_wp,
+                                        delta_wp,
+                                        self.active_wp,
+                                        self.bc_mask_wp,
+                                        self.bc_values_wp,
+                                        WP_FLOAT(1.0),
+                                        WP_FLOAT(incremental_picard_sync_max_change),
+                                        self.nx,
+                                        self.ny,
+                                        h_iter_wp,
+                                    ],
+                                    device=device,
+                                )
+                                residual_t0 = _fast_path_phase_start()
+                                head_rms_after, flow_rms_after, _, head_nonfinite_after = _fast_path_head_residual_check()
+                                inner_solver_seconds += _fast_path_phase_elapsed(residual_t0)
+                                return {
+                                    "actual_cycles": int(
+                                        block_info["n_cycles_used"]
+                                        if block_info.get("n_cycles_used") is not None else block_cycles
+                                    ),
+                                    "residual_after_rms": float(head_rms_after),
+                                    "relative_flow_residual_rms": float(flow_rms_after),
+                                    "rollback_required": bool(
+                                        head_nonfinite_after or (not np.isfinite(head_rms_after))
+                                    ),
+                                    "head_nonfinite": bool(head_nonfinite_after),
+                                    "numerical_breakdown": False,
+                                }
+                            wp.launch(
+                                kernel=copy_field_kernel,
+                                dim=dim2d,
+                                inputs=[h_iter_wp, h_inner_snapshot_wp, self.nx, self.ny],
+                                device=device,
+                            )
+                            block_controls = dict(controls)
+                            block_controls["max_cycles"] = int(block_cycles)
+                            block_controls["check_every_no"] = int(block_cycles)
+                            block_controls["coarse_operator_mode"] = fast_path_coarse_operator_mode
+                            block_t0 = _fast_path_phase_start()
+                            block_info = _fast_path_inner_kcycle(
+                                x_wp=h_iter_wp,
+                                rhs_wp=rhs_eff_wp,
+                                bc_values_wp=self.bc_values_wp,
+                                solve_controls=block_controls,
+                                return_scalar_info=False,
+                            )
+                            inner_solver_seconds += _fast_path_phase_elapsed(block_t0)
+                            residual_t0 = _fast_path_phase_start()
+                            head_rms_after, flow_rms_after, _, head_nonfinite_after = _fast_path_head_residual_check()
+                            inner_solver_seconds += _fast_path_phase_elapsed(residual_t0)
+                            return {
+                                "actual_cycles": int(
+                                    block_info["n_cycles_used"]
+                                    if block_info.get("n_cycles_used") is not None else block_cycles
+                                ),
+                                "residual_after_rms": float(head_rms_after),
+                                "relative_flow_residual_rms": float(flow_rms_after),
+                                "rollback_required": bool(
+                                    head_nonfinite_after or (not np.isfinite(head_rms_after))
+                                ),
+                                "head_nonfinite": bool(head_nonfinite_after),
+                                "numerical_breakdown": False,
+                            }
+
+                        def _rollback_adaptive_block() -> None:
+                            if use_correction_form:
+                                wp.launch(
+                                    kernel=copy_field_kernel,
+                                    dim=dim2d,
+                                    inputs=[delta_snapshot_wp, delta_wp, self.nx, self.ny],
+                                    device=device,
+                                )
+                                if mixed_session is not None:
+                                    mixed_session.sync_correction_in(delta_wp)
+                                return
+                            wp.launch(
+                                kernel=copy_field_kernel,
+                                dim=dim2d,
+                                inputs=[h_inner_snapshot_wp, h_iter_wp, self.nx, self.ny],
+                                device=device,
+                            )
+
+                        adaptive_state = _run_adaptive_inner_kcycle_blocks(
+                            initial_residual_rms=initial_head_residual_rms,
+                            target_residual_rms=inner_target_head_residual_rms,
+                            forcing_eta=forcing_eta_used,
+                            previous_outer_residual_rms=previous_outer_head_residual_rms,
+                            previous_outer_dh_rms=previous_outer_dh_rms,
+                            max_cycles=max_cycles_hard_i,
+                            config=adaptive_inner_config,
+                            run_block=_run_adaptive_block,
+                            rollback_block=_rollback_adaptive_block,
+                            initial_relative_flow_residual_rms=initial_flow_residual_rms,
+                            target_relative_flow_residual_rms=inner_target_relative_flow_residual_rms,
+                        )
+                        previous_initial_head_residual_rms = float(initial_head_residual_rms)
+                        inner_residual_check_count += int(adaptive_state.residual_check_count)
+                        inner_cycles_used_i = int(adaptive_state.total_cycles)
+                        adaptive_pre_fallback_cycles = int(adaptive_state.total_cycles)
+                        adaptive_pre_fallback_blocks = int(adaptive_state.block_index)
+                        inner_block_counts.append(int(adaptive_state.block_index))
+                        if adaptive_state.target_achieved:
+                            adaptive_target_achievement_count += 1
+                        if adaptive_state.stalled:
+                            stalled_inner_solve_count += 1
+                        if adaptive_state.diverged:
+                            divergent_inner_solve_count += 1
+                        if adaptive_state.rollback_count:
+                            rolled_back_block_count += int(adaptive_state.rollback_count)
+                        inner_final_head_residual_rms = float(adaptive_state.final_residual_rms)
+                        info_lin = {
+                            "converged": bool(adaptive_state.converged),
+                            "n_cycles_used": int(adaptive_state.total_cycles),
+                            "h_rms_end": (
+                                float(adaptive_state.final_residual_rms)
+                                if np.isfinite(float(adaptive_state.final_residual_rms))
+                                else None
+                            ),
+                            "adaptive_inner_residual_check_count": int(adaptive_state.residual_check_count),
+                            "coarse_operator_mode": fast_path_coarse_operator_mode,
+                            "fine_operator_residual_checked": True,
+                            "adaptive_inner_controller_enabled": True,
+                            "adaptive_inner_controller_used": True,
+                            "adaptive_inner_fallback_to_legacy_dh": False,
+                            "adaptive_inner_fallback_reason": "",
+                            "inner_target_achieved": bool(adaptive_state.target_achieved),
+                            "inner_usable_for_picard": bool(adaptive_state.usable_for_picard),
+                            "inner_stalled": bool(adaptive_state.stalled),
+                            "inner_diverged": bool(adaptive_state.diverged),
+                            "inner_rollback_count": int(adaptive_state.rollback_count),
+                            "inner_termination_reason": str(adaptive_state.termination_reason),
+                            "initial_head_residual_rms": float(initial_head_residual_rms),
+                            "initial_relative_flow_residual_rms": float(initial_relative_flow_residual_rms),
+                            "initial_flow_residual_rms": float(initial_flow_residual_rms),
+                            "target_head_residual_rms": float(inner_target_head_residual_rms),
+                            "target_relative_flow_residual_rms": float(inner_target_relative_flow_residual_rms),
+                            "final_flow_residual_rms": float(adaptive_state.final_relative_flow_residual_rms),
+                            "head_reduction_ratio": (
+                                float(adaptive_state.final_residual_rms)
+                                / max(float(adaptive_state.initial_residual_rms), float(adaptive_inner_config.residual_floor))
+                            ),
+                            "flow_reduction_ratio": (
+                                float(adaptive_state.final_relative_flow_residual_rms)
+                                / max(float(adaptive_state.initial_relative_flow_residual_rms), float(adaptive_inner_config.residual_floor))
+                            ),
+                            "head_q": list(adaptive_state.head_per_cycle_convergence_factors),
+                            "flow_q": list(adaptive_state.flow_per_cycle_convergence_factors),
+                            "controller_q": list(adaptive_state.controller_per_cycle_convergence_factors),
+                            "head_target_gap": (
+                                float(adaptive_state.final_residual_rms)
+                                / max(float(inner_target_head_residual_rms), float(adaptive_inner_config.residual_floor))
+                            ),
+                            "flow_target_gap": (
+                                float(adaptive_state.final_relative_flow_residual_rms)
+                                / max(float(inner_target_relative_flow_residual_rms), float(adaptive_inner_config.residual_floor))
+                            ),
+                            "controller_target_gap": max(
+                                float(adaptive_state.final_residual_rms)
+                                / max(float(inner_target_head_residual_rms), float(adaptive_inner_config.residual_floor)),
+                                float(adaptive_state.final_relative_flow_residual_rms)
+                                / max(float(inner_target_relative_flow_residual_rms), float(adaptive_inner_config.residual_floor)),
+                            ),
+                            "final_head_residual_rms": (
+                                float(adaptive_state.final_residual_rms)
+                                if np.isfinite(float(adaptive_state.final_residual_rms))
+                                else None
+                            ),
+                            "forcing_eta": float(forcing_eta_used),
+                            "controller_mode": "adaptive_residual_blocks",
+                            "inner_block_count": int(adaptive_state.block_index),
+                            "inner_cycles_per_block": list(adaptive_state.cycles_per_block),
+                        }
+                        if adaptive_inner_config.save_block_history:
+                            info_lin.update(
+                                {
+                                    "inner_cycles_per_block": list(adaptive_state.cycles_per_block),
+                                    "inner_residuals_per_block": list(adaptive_state.residuals_per_block),
+                                    "inner_contraction_ratios": list(adaptive_state.contraction_ratios),
+                                    "inner_per_cycle_convergence_factors": list(
+                                        adaptive_state.per_cycle_convergence_factors
+                                    ),
+                                    "inner_predicted_cycles_per_block": list(
+                                        adaptive_state.predicted_cycles_per_block
+                                    ),
+                                }
+                            )
+
+                        if not adaptive_state.target_achieved:
+                            adaptive_fallback_reason = (
+                                adaptive_state.fallback_reason or adaptive_state.termination_reason
+                            )
+                            adaptive_controller_used = False
+                            legacy_dh_fallback_used = True
+
+                if not adaptive_controller_used:
+                    legacy_dh_fallback_count += 1 if legacy_dh_fallback_used else 0
+                    inner_max_cycles_i = _select_legacy_unconfined_inner_max_cycles_from_dh(
+                        previous_dh_measure=previous_dh_measure,
+                        early_cycles=inner_max_cycles_early_i,
+                        middle_cycles=inner_max_cycles_middle_i,
+                        late_cycles=inner_max_cycles_late_i,
+                        middle_dh=inner_middle_dh_f,
+                        late_dh=inner_late_dh_f,
+                    )
+                    legacy_cycles_requested_i = int(inner_max_cycles_i)
+                    inner_max_cycles_i = _remaining_legacy_fallback_cycles(
+                        max_cycles=max_cycles_hard_i,
+                        adaptive_cycles_used=adaptive_pre_fallback_cycles,
+                        selected_legacy_cycles=inner_max_cycles_i,
+                    )
+                    inner_controls = dict(controls)
+                    inner_controls["max_cycles"] = int(inner_max_cycles_i)
+                    inner_controls["coarse_operator_mode"] = fast_path_coarse_operator_mode
+                    inner_kcycle_caps.append(int(inner_max_cycles_i))
+
+                    if inner_max_cycles_i > 0:
+                        inner_t0 = _fast_path_phase_start()
+                        if use_correction_form:
+                            _legacy_x_wp = delta_wp
+                            _legacy_rhs_wp = residual_wp
+                            _legacy_bc_values_wp = zero_bc_values_wp
+                        else:
+                            _legacy_x_wp = h_iter_wp
+                            _legacy_rhs_wp = rhs_eff_wp
+                            _legacy_bc_values_wp = self.bc_values_wp
+                        info_lin = _fast_path_inner_kcycle(
+                            x_wp=_legacy_x_wp,
+                            rhs_wp=_legacy_rhs_wp,
+                            bc_values_wp=_legacy_bc_values_wp,
+                            solve_controls=inner_controls,
+                            return_scalar_info=False,
+                        )
+                        inner_solver_seconds += _fast_path_phase_elapsed(inner_t0)
+                        inner_cycles_used_i = int(
+                            info_lin["n_cycles_used"]
+                            if info_lin.get("n_cycles_used") is not None else inner_max_cycles_i
+                        )
+                    else:
+                        info_lin = {
+                            "n_cycles_used": 0,
+                            "converged": False,
+                            "inner_termination_reason": "hard_cycle_ceiling_before_legacy_fallback",
+                        }
+                        inner_cycles_used_i = 0
+                    legacy_cycles_used_i = int(inner_cycles_used_i)
+                    if adaptive_pre_fallback_blocks > 0 and inner_block_counts:
+                        inner_block_counts.pop()
+                    inner_cycles_used_i += int(adaptive_pre_fallback_cycles)
+                    inner_block_counts.append(int(1 + adaptive_pre_fallback_blocks))
+                    inner_final_head_residual_rms = float("nan")
+                    info_lin.update(
+                        {
+                            "adaptive_inner_controller_enabled": bool(adaptive_inner_config.enabled),
+                            "adaptive_inner_controller_used": False,
+                            "adaptive_inner_fallback_to_legacy_dh": bool(legacy_dh_fallback_used),
+                            "adaptive_inner_fallback_reason": str(adaptive_fallback_reason),
+                            "controller_mode": "legacy_dh_schedule",
+                            "inner_block_count": int(1 + adaptive_pre_fallback_blocks),
+                            "inner_cycles_per_block": (
+                                list(adaptive_state.cycles_per_block)
+                                if adaptive_state is not None else []
+                            ) + [legacy_cycles_used_i],
+                            "adaptive_cycles_before_fallback": int(adaptive_pre_fallback_cycles),
+                            "legacy_fallback_cycles": int(legacy_cycles_used_i),
+                            "legacy_fallback_cycles_requested": int(legacy_cycles_requested_i),
+                            "inner_termination_reason": (
+                                "legacy_fixed_cycle_cap"
+                                if inner_max_cycles_i > 0
+                                else "hard_cycle_ceiling_before_legacy_fallback"
+                            ),
+                            "initial_head_residual_rms": (
+                                float(inner_initial_head_residual_rms)
+                                if np.isfinite(inner_initial_head_residual_rms)
+                                else None
+                            ),
+                            "target_head_residual_rms": (
+                                float(inner_target_head_residual_rms)
+                                if np.isfinite(inner_target_head_residual_rms)
+                                else None
+                            ),
+                            "final_head_residual_rms": (
+                                float(inner_final_head_residual_rms)
+                                if np.isfinite(inner_final_head_residual_rms)
+                                else None
+                            ),
+                            "forcing_eta": float(forcing_eta_used) if np.isfinite(forcing_eta_used) else None,
+                        }
+                    )
+                else:
+                    inner_kcycle_caps.append(int(max_cycles_hard_i))
+                    inner_cycles_used_i = int(info_lin.get("n_cycles_used", 0))
+
+                inner_kcycle_used.append(inner_cycles_used_i)
+                total_inner_kcycles += inner_cycles_used_i
+                maximum_inner_kcycles_in_one_outer_iteration = max(
+                    maximum_inner_kcycles_in_one_outer_iteration,
+                    inner_cycles_used_i,
+                )
+                if use_correction_form:
+                    wp.launch(
+                        kernel=apply_relaxed_correction_kernel,
+                        dim=dim2d,
+                        inputs=[
+                            h_snapshot_wp,
+                            delta_wp,
+                            self.active_wp,
+                            self.bc_mask_wp,
+                            self.bc_values_wp,
+                            WP_FLOAT(omega_current_f),
+                            WP_FLOAT(max_update_f),
+                            self.nx,
+                            self.ny,
+                            h_iter_wp,
+                        ],
+                        device=device,
+                    )
+                else:
+                    wp.launch(
+                        kernel=apply_relaxed_clipped_picard_update_kernel,
+                        dim=dim2d,
+                        inputs=[
+                            h_iter_wp,
+                            h_snapshot_wp,
+                            self.active_wp,
+                            self.bc_mask_wp,
+                            self.bc_values_wp,
+                            WP_FLOAT(omega_current_f),
+                            WP_FLOAT(max_update_f),
+                            self.nx,
+                            self.ny,
+                            h_iter_wp,
+                        ],
+                        device=device,
+                    )
+
+                outer_check_t0 = _fast_path_phase_start()
+                if transient_face_operator_enabled_b:
+                    fl0 = face_levels[0]
+                    wp.launch(
+                        kernel=face_check_dh_dual_residual_f64_kernel,
+                        dim=n_cells0,
+                        inputs=[
+                            h_iter_wp,
+                            h_snapshot_wp,
+                            rhs_eff_wp,
+                            fl0.Te,
+                            fl0.Tw,
+                            fl0.Tn,
+                            fl0.Ts,
+                            fl0.diag,
+                            self.active_wp,
+                            self.bc_mask_wp,
+                            fl0.partials,
+                            fl0.partials_b,
+                            fl0.partials_c,
+                            fl0.partials_d,
+                            self.nx,
+                            self.ny,
+                            _FACE_BLOCK,
+                        ],
+                        device=device,
+                    )
+                    launch_combine_partials(partials=fl0.partials, out=dh_rms_buf, n_partials=fl0.n_partials, device=device)
+                    launch_combine_partials(partials=fl0.partials_b, out=dh_max_buf, n_partials=fl0.n_partials, device=device, maximum=True)
+                    launch_combine_partials(partials=fl0.partials_c, out=flow_rTr_buf, n_partials=fl0.n_partials, device=device)
+                    launch_combine_partials(partials=fl0.partials_d, out=head_rTr_buf, n_partials=fl0.n_partials, device=device)
+                else:
+                    wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[dh_rms_buf], device=device)
+                    wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[dh_max_buf], device=device)
+                    wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[flow_rTr_buf], device=device)
+                    wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[head_rTr_buf], device=device)
+                    wp.launch(
+                        kernel=kcycle_check_dh_and_dual_residual_kernel,
+                        dim=dim2d,
+                        inputs=[
+                            h_iter_wp,
+                            h_snapshot_wp,
+                            rhs_eff_wp,
+                            self.T_wp,
+                            self.active_wp,
+                            self.bc_mask_wp,
+                            self.mg_levels[0].gh_mask_wp,
+                            self.mg_levels[0].ghb_factor_wp,
+                            storage_diag_wp,
+                            dh_rms_buf,
+                            dh_max_buf,
+                            flow_rTr_buf,
+                            head_rTr_buf,
+                            int(1 if self.use_ghb else 0),
+                            self.nx,
+                            self.ny,
+                        ],
+                        device=device
+                    )
+                counters["scalar_reductions"] += 1
+                counters["gpu_scalar_synchronizations"] += 6
+                period_gpu_scalar_syncs += 6
+                last_dh_max = float(dh_max_buf.numpy()[0])
+                last_dh_rms = float(np.sqrt(max(float(dh_rms_buf.numpy()[0]), 0.0) / float(max(n_free, 1))))
+                if adaptive_dt_enabled_b:
+                    adaptive_dt_dh_history.append(float(last_dh_max))
+                last_flow_residual_rms = float(
+                    np.sqrt(max(float(flow_rTr_buf.numpy()[0]), 0.0) / float(max(n_free, 1)))
+                )
+                last_head_residual_rms = float(
+                    np.sqrt(max(float(head_rTr_buf.numpy()[0]), 0.0) / float(max(n_free, 1)))
+                )
+                last_storage_diag_change_max = float(storage_change_max_buf.numpy()[0])
+                last_storage_diag_change_rms = float(
+                    np.sqrt(max(float(storage_change_sum_sq_buf.numpy()[0]), 0.0) / float(max(n_free, 1)))
+                )
+                outer_convergence_check_seconds += _fast_path_phase_elapsed(outer_check_t0)
+                previous_outer_head_residual_rms_before = previous_outer_head_residual_rms
+                previous_outer_dh_rms_before = previous_outer_dh_rms
+                previous_dh_measure = float(last_dh_max)
+                previous_outer_head_residual_rms = float(last_head_residual_rms)
+                previous_outer_dh_rms = float(last_dh_rms)
+
+                adaptive_final_linearisation = bool(
+                    adaptive_inner_config.enabled
+                    and info_lin.get("adaptive_inner_controller_used", False)
+                )
+                final_linearisation_solved = _adaptive_practical_acceptance_allowed(
+                    practical_acceptance_enabled=True,
+                    adaptive_controller_used=adaptive_final_linearisation,
+                    inner_target_achieved=bool(info_lin.get("inner_target_achieved", False)),
+                )
+                strict_picard_convergence_passed = bool(
+                    final_linearisation_solved
+                    and last_dh_max <= hclose
+                    and last_head_residual_rms <= strict_head_residual_tol_f
+                )
+                practical_picard_acceptance_passed = bool(
+                    _adaptive_practical_acceptance_allowed(
+                        practical_acceptance_enabled=practical_picard_acceptance_enabled_b,
+                        adaptive_controller_used=adaptive_final_linearisation,
+                        inner_target_achieved=bool(info_lin.get("inner_target_achieved", False)),
+                    )
+                    and int(outer_iter + 1) >= min_practical_outer_iterations_i
+                    and np.isfinite(last_head_residual_rms)
+                    and last_head_residual_rms <= practical_head_residual_tol_f
+                    and np.isfinite(last_dh_rms)
+                    and last_dh_rms <= practical_dh_rms_tol_f
+                    and np.isfinite(last_storage_diag_change_rms)
+                    and last_storage_diag_change_rms <= practical_storage_diag_change_rms_tol_f
+                )
+                production_acceptance_passed = bool(
+                    strict_picard_convergence_passed or practical_picard_acceptance_passed
+                )
+                outer_summary = {
+                    "outer_iteration": int(outer_iter + 1),
+                    "controller_mode": str(info_lin.get("controller_mode", "legacy_dh_schedule")),
+                    "initial_head_residual_rms": (
+                        float(inner_initial_head_residual_rms)
+                        if np.isfinite(inner_initial_head_residual_rms)
+                        else None
+                    ),
+                    "target_head_residual_rms": (
+                        float(inner_target_head_residual_rms)
+                        if np.isfinite(inner_target_head_residual_rms)
+                        else None
+                    ),
+                    "initial_relative_flow_residual_rms": (
+                        float(inner_initial_relative_flow_residual_rms)
+                        if np.isfinite(inner_initial_relative_flow_residual_rms) else None
+                    ),
+                    "initial_flow_residual_rms": (
+                        float(inner_initial_flow_residual_rms)
+                        if np.isfinite(inner_initial_flow_residual_rms) else None
+                    ),
+                    "target_flow_residual_rms": (
+                        float(inner_target_relative_flow_residual_rms)
+                        if np.isfinite(inner_target_relative_flow_residual_rms) else None
+                    ),
+                    "final_flow_residual_rms": info_lin.get("final_flow_residual_rms"),
+                    "target_relative_flow_residual_rms": (
+                        float(inner_target_relative_flow_residual_rms)
+                        if np.isfinite(inner_target_relative_flow_residual_rms) else None
+                    ),
+                    "final_head_residual_rms": float(last_head_residual_rms),
+                    "final_max_abs_head_change": float(last_dh_max),
+                    "final_rms_head_change": float(last_dh_rms),
+                    "final_relative_flow_residual_rms": info_lin.get(
+                        "final_relative_flow_residual_rms"
+                    ),
+                    "head_reduction_ratio": info_lin.get("head_reduction_ratio"),
+                    "flow_reduction_ratio": info_lin.get("flow_reduction_ratio"),
+                    "head_q": list(info_lin.get("head_q", [])),
+                    "flow_q": list(info_lin.get("flow_q", [])),
+                    "controller_q": list(info_lin.get("controller_q", [])),
+                    "head_target_gap": info_lin.get("head_target_gap"),
+                    "flow_target_gap": info_lin.get("flow_target_gap"),
+                    "controller_target_gap": info_lin.get("controller_target_gap"),
+                    "adaptive_cycles_before_fallback": int(
+                        info_lin.get("adaptive_cycles_before_fallback", adaptive_pre_fallback_cycles)
+                    ),
+                    "legacy_fallback_cycles": int(info_lin.get("legacy_fallback_cycles", 0)),
+                    "total_cycles": int(inner_cycles_used_i),
+                    "refreshed_acceptance_passed": None,
+                    "refreshed_acceptance_checked": False,
+                    "provisional_picard_acceptance_passed": bool(production_acceptance_passed),
+                    "outer_iteration_of_acceptance": None,
+                    "termination_reason": "continuing_picard",
+                    "forcing_eta": float(forcing_eta_used) if np.isfinite(forcing_eta_used) else None,
+                    "previous_outer_head_residual_rms": (
+                        float(previous_outer_head_residual_rms_before)
+                        if previous_outer_head_residual_rms_before is not None
+                        and np.isfinite(previous_outer_head_residual_rms_before)
+                        else None
+                    ),
+                    "previous_outer_dh_rms": (
+                        float(previous_outer_dh_rms_before)
+                        if previous_outer_dh_rms_before is not None and np.isfinite(previous_outer_dh_rms_before)
+                        else None
+                    ),
+                    "total_inner_kcycles": int(inner_cycles_used_i),
+                    "inner_block_count": int(info_lin.get("inner_block_count", 1)),
+                    "inner_target_achieved": bool(info_lin.get("inner_target_achieved", False)),
+                    "inner_usable_for_picard": bool(info_lin.get("inner_usable_for_picard", True)),
+                    "inner_stalled": bool(info_lin.get("inner_stalled", False)),
+                    "inner_diverged": bool(info_lin.get("inner_diverged", False)),
+                    "inner_rollback_count": int(info_lin.get("inner_rollback_count", 0) or 0),
+                    "inner_termination_reason": str(
+                        info_lin.get("inner_termination_reason", "legacy_fixed_cycle_cap")
+                    ),
+                    "legacy_dh_fallback_used": bool(info_lin.get("adaptive_inner_fallback_to_legacy_dh", False)),
+                    "inner_cycles_per_block": list(info_lin.get("inner_cycles_per_block", [])),
+                    "adaptive_dt_substep_index": int(len(adaptive_dt_substep_dts)),
+                    "adaptive_dt_substep_dt": float(actual_dt_f),
+                    "adaptive_dt_practical_at_min": bool(adaptive_dt_practical_at_min_b),
+                }
+                if adaptive_inner_config.save_block_history:
+                    outer_summary["inner_cycles_per_block"] = list(info_lin.get("inner_cycles_per_block", []))
+                    outer_summary["inner_residuals_per_block"] = list(info_lin.get("inner_residuals_per_block", []))
+                    outer_summary["inner_contraction_ratios"] = list(info_lin.get("inner_contraction_ratios", []))
+                    outer_summary["inner_per_cycle_convergence_factors"] = list(
+                        info_lin.get("inner_per_cycle_convergence_factors", [])
+                    )
+                    outer_summary["inner_predicted_cycles_per_block"] = list(
+                        info_lin.get("inner_predicted_cycles_per_block", [])
+                    )
+                outer_iteration_summaries.append(outer_summary)
+                if production_acceptance_passed and (
+                    not adaptive_dt_enabled_b
+                    or strict_picard_convergence_passed
+                    or adaptive_dt_practical_at_min_b
+                ):
+                    refreshed_result = evaluate_refreshed_nonlinear_candidate(
+                        outer_iteration=int(outer_iter + 1),
+                        info_lin=info_lin,
+                        dh_max=last_dh_max,
+                        dh_rms=last_dh_rms,
+                        substep_dt=actual_dt_f,
+                        require_strict=bool(adaptive_dt_enabled_b and not adaptive_dt_practical_at_min_b),
+                    )
+                    outer_summary["refreshed_acceptance_checked"] = True
+                    outer_summary["refreshed_acceptance_passed"] = bool(
+                        refreshed_result["production_acceptance_passed"]
+                    )
+                    if refreshed_result["production_acceptance_passed"]:
+                        last_head_residual_rms = float(refreshed_result["head_residual_rms"])
+                        last_flow_residual_rms = float(refreshed_result["flow_residual_rms"])
+                        last_storage_diag_change_max = float(refreshed_result["storage_diag_change_max"])
+                        last_storage_diag_change_rms = float(refreshed_result["storage_diag_change_rms"])
+                        strict_picard_convergence_passed = bool(refreshed_result["strict_acceptance_passed"])
+                        practical_picard_acceptance_passed = bool(refreshed_result["practical_acceptance_passed"])
+                        production_acceptance_passed = True
+                        outer_summary["termination_reason"] = (
+                            "refreshed_strict_acceptance"
+                            if strict_picard_convergence_passed else "refreshed_practical_acceptance"
+                        )
+                        outer_summary["outer_iteration_of_acceptance"] = int(outer_iter + 1)
+                        if not adaptive_dt_enabled_b:
+                            accepted_refresh = refreshed_result
+                            break
+                        adaptive_dt_substep_dts.append(float(actual_dt_f))
+                        accepted_substep_balances.append(refreshed_result["physical_period_balance"])
+                        remaining_dt_f = max(0.0, remaining_dt_f - actual_dt_f)
+                        wp.launch(
+                            kernel=copy_field_kernel,
+                            dim=dim2d,
+                            inputs=[h_iter_wp, h_substep_start_wp, self.nx, self.ny],
+                            device=device,
+                        )
+                        if remaining_dt_f <= max(1.0e-12, period_dt_f * 1.0e-12):
+                            accepted_refresh = refreshed_result
+                            break
+                        wp.launch(
+                            kernel=copy_field_kernel,
+                            dim=dim2d,
+                            inputs=[h_substep_start_wp, h_prev_wp, self.nx, self.ny],
+                            device=device,
+                        )
+                        if refreshed_result["strict_acceptance_passed"] and not adaptive_dt_practical_at_min_b and not adaptive_dt_extension_used_b:
+                            # Grow only after a clean strict acceptance (no practical
+                            # fallback or budget extension touched this sub-step). A
+                            # sub-step that needed assistance keeps dt instead of
+                            # re-attempting strict at a larger dt and shrinking
+                            # straight back (retry storm / grow-shrink oscillation).
+                            if adaptive_dt_growth_steps_i < adaptive_dt_max_growth_steps_i:
+                                current_dt_f = min(
+                                    period_dt_f,
+                                    current_dt_f * adaptive_dt_grow_factor_f,
+                                )
+                                adaptive_dt_growth_steps_i += 1
+                        actual_dt_f = min(current_dt_f, remaining_dt_f)
+                        if remaining_dt_f - actual_dt_f < dt_min_f:
+                            # Absorb a sub-dt_min sliver into the final sub-step.
+                            actual_dt_f = remaining_dt_f
+                        substep_outer_limit_i = adaptive_dt_strict_max_outer_i
+                        adaptive_dt_practical_at_min_b = False
+                        adaptive_dt_dh_history = []
+                        adaptive_dt_extension_used_b = False
+                        adaptive_dt_early_shrink_streak_i = 0
+                        previous_dh_measure = None
+                        previous_outer_head_residual_rms = None
+                        previous_initial_head_residual_rms = None
+                        previous_outer_dh_rms = None
+                        storage_diag_prev_wp.fill_(WP_FLOAT(0.0))
+                        outer_iter = 0
+                        continue
+                    production_acceptance_passed = False
+
+                adaptive_dt_budget_exhausted_b = bool(
+                    adaptive_dt_enabled_b and outer_iter + 1 >= substep_outer_limit_i
+                )
+                adaptive_dt_early_shrink_b = False
+                if (
+                    adaptive_dt_enabled_b
+                    and not adaptive_dt_budget_exhausted_b
+                    and not adaptive_dt_practical_at_min_b
+                    and adaptive_dt_early_shrink_enabled_b
+                    and actual_dt_f > dt_min_f + max(1.0e-12, period_dt_f * 1.0e-12)
+                ):
+                    # Early shrink: the dh contraction projection says strict
+                    # cannot reach hclose within the remaining budget — but the
+                    # comparison is against budget + available extension, since an
+                    # extension at exhaustion finishes a near-miss far cheaper
+                    # than a shrink + full retry. Only genuinely hopeless
+                    # sub-steps shrink early, and only after the pessimistic
+                    # projection persists for early_shrink_patience consecutive
+                    # checks (early-iteration contraction is often pessimistic;
+                    # it accelerates as the Picard iterate settles).
+                    adaptive_dt_effective_budget_i = int(substep_outer_limit_i)
+                    if adaptive_dt_extension_enabled_b and not adaptive_dt_extension_used_b:
+                        adaptive_dt_effective_budget_i += adaptive_dt_extension_max_outer_i
+                    if _adaptive_dt_should_early_shrink(
+                        adaptive_dt_dh_history,
+                        tol=hclose,
+                        outer_iterations_done=int(outer_iter + 1),
+                        budget=int(adaptive_dt_effective_budget_i),
+                        min_outer=adaptive_dt_early_shrink_min_outer_i,
+                        update_limit=max_update_f,
+                    ):
+                        adaptive_dt_early_shrink_streak_i += 1
+                        adaptive_dt_early_shrink_b = bool(
+                            adaptive_dt_early_shrink_streak_i >= adaptive_dt_early_shrink_patience_i
+                        )
+                    else:
+                        adaptive_dt_early_shrink_streak_i = 0
+                        adaptive_dt_early_shrink_b = False
+                if adaptive_dt_budget_exhausted_b or adaptive_dt_early_shrink_b:
+                    if (
+                        adaptive_dt_budget_exhausted_b
+                        and not adaptive_dt_early_shrink_b
+                        and not adaptive_dt_practical_at_min_b
+                        and adaptive_dt_extension_enabled_b
+                        and not adaptive_dt_extension_used_b
+                        and _adaptive_dt_should_extend_budget(
+                            adaptive_dt_dh_history,
+                            tol=hclose,
+                            extension_factor=adaptive_dt_extension_factor_f,
+                            extension_contraction_ratio=adaptive_dt_extension_contraction_ratio_f,
+                        )
+                    ):
+                        # Budget extension: strict is close and still contracting,
+                        # so a few extra iterations are cheaper than a shrink and
+                        # a full retry of the sub-step. At most one per sub-step.
+                        substep_outer_limit_i += adaptive_dt_extension_max_outer_i
+                        adaptive_dt_extension_used_b = True
+                        adaptive_dt_extension_count += 1
+                        outer_iter += 1
+                        continue
+                    if actual_dt_f > dt_min_f + max(1.0e-12, period_dt_f * 1.0e-12):
+                        current_dt_f = max(dt_min_f, actual_dt_f * adaptive_dt_shrink_factor_f)
+                        actual_dt_f = min(current_dt_f, remaining_dt_f)
+                        if remaining_dt_f - actual_dt_f < dt_min_f:
+                            # Absorb a sub-dt_min sliver into the final sub-step.
+                            actual_dt_f = remaining_dt_f
+                        adaptive_dt_growth_steps_i = 0
+                        adaptive_dt_retry_count += 1
+                        if adaptive_dt_early_shrink_b:
+                            adaptive_dt_early_shrink_count += 1
+                        wp.launch(
+                            kernel=copy_field_kernel,
+                            dim=dim2d,
+                            inputs=[h_substep_start_wp, h_prev_wp, self.nx, self.ny],
+                            device=device,
+                        )
+                        wp.launch(
+                            kernel=copy_field_kernel,
+                            dim=dim2d,
+                            inputs=[h_substep_start_wp, h_iter_wp, self.nx, self.ny],
+                            device=device,
+                        )
+                        storage_diag_prev_wp.fill_(WP_FLOAT(0.0))
+                        adaptive_dt_dh_history = []
+                        adaptive_dt_extension_used_b = False
+                        adaptive_dt_early_shrink_streak_i = 0
+                        previous_dh_measure = None
+                        previous_outer_head_residual_rms = None
+                        previous_initial_head_residual_rms = None
+                        previous_outer_dh_rms = None
+                        outer_iter = 0
+                        continue
+                    if not adaptive_dt_practical_at_min_b:
+                        adaptive_dt_practical_at_min_b = True
+                        adaptive_dt_practical_fallback_count += 1
+                        substep_outer_limit_i = max_outer
+                        wp.launch(
+                            kernel=copy_field_kernel,
+                            dim=dim2d,
+                            inputs=[h_substep_start_wp, h_prev_wp, self.nx, self.ny],
+                            device=device,
+                        )
+                        wp.launch(
+                            kernel=copy_field_kernel,
+                            dim=dim2d,
+                            inputs=[h_substep_start_wp, h_iter_wp, self.nx, self.ny],
+                            device=device,
+                        )
+                        storage_diag_prev_wp.fill_(WP_FLOAT(0.0))
+                        adaptive_dt_dh_history = []
+                        adaptive_dt_extension_used_b = False
+                        adaptive_dt_early_shrink_streak_i = 0
+                        previous_dh_measure = None
+                        previous_outer_head_residual_rms = None
+                        previous_initial_head_residual_rms = None
+                        previous_outer_dh_rms = None
+                        outer_iter = 0
+                        continue
+
+                outer_iter += 1
+
+            phase_t0 = _fast_path_phase_start()
+            wp.launch(kernel=copy_field_kernel, dim=dim2d, inputs=[storage_diag_wp, storage_diag_prev_wp, self.nx, self.ny], device=device)
+            wp.launch(
+                kernel=update_unconfined_transmissivity_from_head_kernel,
+                dim=dim2d,
+                inputs=[h_iter_wp, k_field_wp, bottom_wp, top_wp, self.active_wp, min_sat_f, self.nx, self.ny, self.T_wp],
+                device=device
+            )
+            T_update_seconds += _fast_path_phase_elapsed(phase_t0)
+            counters["T_device_updates"] += 1
+            phase_t0 = _fast_path_phase_start()
+            _launch_storage_update(
+                head_ref=h_iter_wp,
+                head_previous=h_prev_wp,
+                dt_value=actual_dt_f,
+            )
+            storage_kernel_seconds += _fast_path_phase_elapsed(phase_t0)
+            counters["storage_device_updates"] += 1
+            counters["rhs_device_updates"] += 1
+            phase_t0 = _fast_path_phase_start()
+            _launch_rhs_build_face()
+            rhs_assembly_seconds += _fast_path_phase_elapsed(phase_t0)
+            phase_t0 = _fast_path_phase_start()
+            if transient_face_operator_enabled_b:
+                refresh_transient_face_levels(self, self.mg_levels, face_levels, level0_only=True)
+                fl0 = face_levels[0]
+                wp.launch(
+                    kernel=face_dual_residual_f64_kernel,
+                    dim=n_cells0,
+                    inputs=[
+                        h_iter_wp,
+                        rhs_eff_wp,
+                        fl0.Te,
+                        fl0.Tw,
+                        fl0.Tn,
+                        fl0.Ts,
+                        fl0.diag,
+                        self.active_wp,
+                        self.bc_mask_wp,
+                        fl0.partials,
+                        fl0.partials_b,
+                        self.nx,
+                        self.ny,
+                        _FACE_BLOCK,
+                    ],
+                    device=device,
+                )
+                launch_combine_partials(partials=fl0.partials, out=flow_rTr_buf, n_partials=fl0.n_partials, device=device)
+                launch_combine_partials(partials=fl0.partials_b, out=head_rTr_buf, n_partials=fl0.n_partials, device=device)
+                wp.launch(
+                    kernel=dot_partials_f64_kernel,
+                    dim=n_cells0,
+                    inputs=[rhs_eff_wp, rhs_eff_wp, self.active_wp, self.bc_mask_wp,
+                            fl0.partials, self.nx, self.ny, _FACE_BLOCK],
+                    device=device,
+                )
+                launch_combine_partials(partials=fl0.partials, out=rhs_rTr_buf, n_partials=fl0.n_partials, device=device)
+            else:
+                wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[flow_rTr_buf], device=device)
+                wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[head_rTr_buf], device=device)
+                wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[rhs_rTr_buf], device=device)
+                wp.launch(
+                    kernel=compute_dual_residual_kernel,
+                    dim=dim2d,
+                    inputs=[
+                        h_iter_wp,
+                        rhs_eff_wp,
+                        self.T_wp,
+                        self.active_wp,
+                        self.bc_mask_wp,
+                        self.mg_levels[0].gh_mask_wp,
+                        self.mg_levels[0].ghb_factor_wp,
+                        storage_diag_wp,
+                        flow_rTr_buf,
+                        head_rTr_buf,
+                        self.nx,
+                        self.ny,
+                    ],
+                    device=device,
+                )
+                wp.launch(
+                    kernel=compute_active_rhs_l2_kernel,
+                    dim=dim2d,
+                    inputs=[rhs_eff_wp, self.active_wp, self.bc_mask_wp, rhs_rTr_buf, self.nx, self.ny],
+                    device=device,
+                )
+            final_nonlinear_residual_check_seconds += _fast_path_phase_elapsed(phase_t0)
+            counters["scalar_reductions"] += 1
+            counters["gpu_scalar_synchronizations"] += 4
+            period_gpu_scalar_syncs += 4
+            last_flow_residual_rms = float(
+                np.sqrt(max(float(flow_rTr_buf.numpy()[0]), 0.0) / float(max(n_free, 1)))
+            )
+            last_head_residual_rms = float(
+                np.sqrt(max(float(head_rTr_buf.numpy()[0]), 0.0) / float(max(n_free, 1)))
+            )
+            final_rhs_rms = float(
+                np.sqrt(max(float(rhs_rTr_buf.numpy()[0]), 0.0) / float(max(n_free, 1)))
+            )
+            final_relative_flow_residual_rms = last_flow_residual_rms / max(
+                final_rhs_rms, float(adaptive_inner_config.residual_floor)
+            )
+            last_storage_diag_change_max = float(storage_change_max_buf.numpy()[0])
+            last_storage_diag_change_rms = float(
+                np.sqrt(max(float(storage_change_sum_sq_buf.numpy()[0]), 0.0) / float(max(n_free, 1)))
+            )
+            strict_picard_convergence_passed = bool(
+                final_linearisation_solved
+                and last_dh_max <= hclose
+                and last_head_residual_rms <= strict_head_residual_tol_f
+            )
+            practical_picard_acceptance_passed = bool(
+                _adaptive_practical_acceptance_allowed(
+                    practical_acceptance_enabled=practical_picard_acceptance_enabled_b,
+                    adaptive_controller_used=adaptive_final_linearisation,
+                    inner_target_achieved=bool(info_lin.get("inner_target_achieved", False)),
+                    final_relative_flow_residual_rms=final_relative_flow_residual_rms,
+                    relative_flow_target=float(adaptive_inner_config.relative_flow_residual_target),
+                )
+                and int(min(max_outer, outer_iter + 1)) >= min_practical_outer_iterations_i
+                and np.isfinite(last_head_residual_rms)
+                and last_head_residual_rms <= practical_head_residual_tol_f
+                and np.isfinite(last_dh_rms)
+                and last_dh_rms <= practical_dh_rms_tol_f
+                and np.isfinite(last_storage_diag_change_rms)
+                and last_storage_diag_change_rms <= practical_storage_diag_change_rms_tol_f
+            )
+            production_acceptance_passed = bool(
+                strict_picard_convergence_passed or practical_picard_acceptance_passed
+            )
+            if outer_iteration_summaries:
+                outer_iteration_summaries[-1]["refreshed_acceptance_passed"] = bool(
+                    production_acceptance_passed
+                )
+
+            refreshed_result = accepted_refresh or evaluate_refreshed_nonlinear_candidate(
+                outer_iteration=int(min(max_outer, outer_iter + 1)),
+                info_lin=info_lin,
+                dh_max=last_dh_max,
+                dh_rms=last_dh_rms,
+                substep_dt=actual_dt_f,
+                require_strict=bool(adaptive_dt_enabled_b and not adaptive_dt_practical_at_min_b),
+            )
+            strict_picard_convergence_passed = bool(refreshed_result["strict_acceptance_passed"])
+            practical_picard_acceptance_passed = bool(refreshed_result["practical_acceptance_passed"])
+            production_acceptance_passed = bool(refreshed_result["production_acceptance_passed"]
+                and (not adaptive_dt_enabled_b or accepted_refresh is not None))
+            strict_picard_convergence_passed &= production_acceptance_passed
+            practical_picard_acceptance_passed &= production_acceptance_passed
+            last_head_residual_rms = float(refreshed_result["head_residual_rms"])
+            last_flow_residual_rms = float(refreshed_result["flow_residual_rms"])
+            last_storage_diag_change_max = float(refreshed_result["storage_diag_change_max"])
+            last_storage_diag_change_rms = float(refreshed_result["storage_diag_change_rms"])
+            if outer_iteration_summaries:
+                outer_iteration_summaries[-1]["refreshed_acceptance_checked"] = True
+                outer_iteration_summaries[-1]["refreshed_acceptance_passed"] = bool(production_acceptance_passed)
+                if not production_acceptance_passed:
+                    outer_iteration_summaries[-1]["termination_reason"] = "max_outer_iterations"
+
+            if not production_acceptance_passed and not allow_rejected_trial:
+                if adaptive_dt_enabled_b and actual_dt_f <= dt_min_f + max(
+                    1.0e-12,
+                    period_dt_f * 1.0e-12,
+                ):
+                    raise RuntimeError(f"adaptive dt failed at dt_min={dt_min_f}")
+                raise RuntimeError(
+                    _format_unaccepted_transient_period_error(
+                        period_index=period_index,
+                        outer_iterations=int(min(max_outer, outer_iter + 1)),
+                        final_max_abs_head_change=last_dh_max,
+                        final_rms_head_change=last_dh_rms,
+                        final_head_residual_rms=last_head_residual_rms,
+                        final_flow_residual_rms=last_flow_residual_rms,
+                        storage_diag_change_max=last_storage_diag_change_max,
+                        storage_diag_change_rms=last_storage_diag_change_rms,
+                        storage_mode=str(storage_mode),
+                        storage_reference=str(storage_reference),
+                        coarse_operator_mode=str(fast_path_coarse_operator_mode),
+                        coarse_krylov_method="recursive_kcycle_safe_alpha",
+                        total_inner_cycles=int(total_inner_kcycles),
+                        inner_controller_mode=str(info_lin.get("controller_mode", "legacy_dh_schedule")),
+                        last_inner_termination_reason=str(
+                            info_lin.get("inner_termination_reason", "legacy_fixed_cycle_cap")
+                        ),
+                        last_inner_initial_residual=info_lin.get("initial_head_residual_rms"),
+                        last_inner_target_residual=info_lin.get("target_head_residual_rms"),
+                        last_inner_final_residual=info_lin.get("final_head_residual_rms"),
+                        last_inner_block_count=info_lin.get("inner_block_count"),
+                        stalled_inner_solve_count=int(stalled_inner_solve_count),
+                        divergent_inner_solve_count=int(divergent_inner_solve_count),
+                    )
+                )
+
+            if production_acceptance_passed:
+                wp.launch(kernel=copy_field_kernel, dim=dim2d, inputs=[h_iter_wp, h_prev_wp, self.nx, self.ny], device=device)
+
+            period_times[period_index] = time.perf_counter() - period_t0
+            counters["device_to_host_full_grid_copies"] += 1
+            counters["head_downloads"] += 1
+            head_download_t0 = _fast_path_phase_start()
+            checked_head = refreshed_result["checked_head"]
+            if checked_head is not None:
+                counters["device_to_host_full_grid_copies"] -= 1
+            head_arr = np.asarray(h_iter_wp.numpy() if checked_head is None else checked_head, dtype=np.float64)
+            head_download_seconds += _fast_path_phase_elapsed(head_download_t0)
+            heads_per_period[period_index] = head_arr
+            if save_diagnostics_b:
+                counters["device_to_host_full_grid_copies"] += 3
+                storage_ref_arr = head_arr.copy()
+                storage_coeff_arr = np.asarray(storage_coeff_wp.numpy(), dtype=np.float64)
+                sy_coeff_arr = np.asarray(sy_coeff_wp.numpy(), dtype=np.float64)
+                ss_coeff_arr = np.asarray(ss_coeff_wp.numpy(), dtype=np.float64)
+                delta_head = head_arr - period_head_old
+                exact_storage_term, exact_sy_term, exact_ss_term = exact_unconfined_storage_terms(
+                    head_new=storage_ref_arr,
+                    head_old=period_head_old,
+                    bottom=bottom,
+                    top=top,
+                    specific_yield=float(sy),
+                    specific_storage=float(ss),
+                    dt=dt_f,
+                )
+                heads_old_per_period[period_index] = period_head_old
+                storage_reference_heads[period_index] = storage_ref_arr
+                storage_coeffs[period_index] = storage_coeff_arr
+                sy_coeffs[period_index] = sy_coeff_arr
+                ss_coeffs[period_index] = ss_coeff_arr
+                storage_terms[period_index] = exact_storage_term
+                sy_terms[period_index] = exact_sy_term
+                ss_terms[period_index] = exact_ss_term
+                sy_crossing_terms[period_index] = exact_sy_term
+            period_balance = refreshed_result["physical_period_balance"]
+            if production_acceptance_passed and adaptive_dt_enabled_b:
+                period_balance = dict(period_balance)
+                for term in ("total_in", "total_out", "storage_in", "storage_out",
+                             "in_minus_out", "flow_roundoff_floor"):
+                    period_balance[term] = sum(
+                        balance[term] * sub_dt for balance, sub_dt in zip(
+                            accepted_substep_balances, adaptive_dt_substep_dts, strict=True
+                        )
+                    ) / period_dt_f
+                period_balance["worst_component_percent_discrepancy"] = max(
+                    balance["worst_component_percent_discrepancy"] for balance in accepted_substep_balances
+                )
+                total = period_balance["total_in"] + period_balance["total_out"]
+                period_balance["percent_discrepancy"] = 200.0 * period_balance["in_minus_out"] / total if total else 0.0
+            info_period = dict(info_lin) if isinstance(info_lin, dict) else {}
+            info_period.update(
+                {
+                    "solver_type": "kcycle_unconfined_picard_device_fast_path",
+                    "converged": bool(production_acceptance_passed),
+                    "physical_period_balance": period_balance,
+                    "outer_iterations": int(min(max_outer, outer_iter + 1)),
+                    "strict_picard_convergence_passed": bool(strict_picard_convergence_passed),
+                    "practical_picard_acceptance_passed": bool(practical_picard_acceptance_passed),
+                    "production_acceptance_passed": bool(production_acceptance_passed),
+                    "final_max_abs_head_change": float(last_dh_max),
+                    "final_rms_head_change": float(last_dh_rms),
+                    "final_flow_residual_rms": float(last_flow_residual_rms),
+                    "final_rhs_rms": float(final_rhs_rms),
+                    "final_relative_flow_residual_rms": float(final_relative_flow_residual_rms),
+                    "refreshed_acceptance_passed": bool(production_acceptance_passed),
+                    "final_head_residual_rms": float(last_head_residual_rms),
+                    "final_residual": float(last_head_residual_rms),
+                    "adaptive_inner_controller_enabled": bool(adaptive_inner_config.enabled),
+                    "adaptive_inner_controller_used": bool(info_lin.get("adaptive_inner_controller_used", False)),
+                    "adaptive_inner_fallback_to_legacy_dh": bool(
+                        info_lin.get("adaptive_inner_fallback_to_legacy_dh", False)
+                    ),
+                    "adaptive_inner_fallback_reason": str(
+                        info_lin.get("adaptive_inner_fallback_reason", "")
+                    ),
+                    "storage_diag_change_max": float(last_storage_diag_change_max),
+                    "storage_diag_change_rms": float(last_storage_diag_change_rms),
+                    "storage_mode": str(storage_mode),
+                    "storage_specific_storage_formulation": "secant_potential",
+                    "unconfined_storage_mode_2d": str(storage_mode),
+                    "storage_reference": str(storage_reference),
+                    "transient_mixed_precision": bool(transient_mixed_precision_enabled_b),
+                    "incremental_picard_enabled": bool(use_incremental_picard),
+                    "adaptive_dt_enabled": bool(adaptive_dt_enabled_b),
+                    "adaptive_dt_min_fraction": float(adaptive_dt_min_fraction_f),
+                    "adaptive_dt_retry_count": int(adaptive_dt_retry_count),
+                    "adaptive_dt_practical_fallback_count": int(adaptive_dt_practical_fallback_count),
+                    "adaptive_dt_early_shrink_count": int(adaptive_dt_early_shrink_count),
+                    "adaptive_dt_extension_count": int(adaptive_dt_extension_count),
+                    "adaptive_dt_total_outer_iterations": int(adaptive_dt_total_outer_iterations_i),
+                    "adaptive_dt_substep_count": int(len(adaptive_dt_substep_dts)),
+                    "adaptive_dt_substep_dts": [float(value) for value in adaptive_dt_substep_dts],
+                    "device_side_picard_fast_path_active": True,
+                    "transient_face_operator": bool(transient_face_operator_enabled_b),
+                    "transient_face_graphs": bool(face_graphs_active),
+                    "transient_face_kcycle_graph_count": int(
+                        sum(1 for v in face_kcycle_graphs.values() if v is not False)
+                    ),
+                    "transient_face_refresh_graph_count": int(
+                        sum(1 for v in face_refresh_graphs.values() if v is not False)
+                    ),
+                    "transient_face_kcycle_graph_fallback_count": int(
+                        sum(1 for v in face_kcycle_graphs.values() if v is False)
+                    ),
+                    "transient_face_refresh_graph_fallback_count": int(
+                        sum(1 for v in face_refresh_graphs.values() if v is False)
+                    ),
+                    "unconfined_startup_mode": str(startup_mode),
+                    "startup_inner_kcycles": int(startup_inner_cycles),
+                    "startup_converged": startup_converged,
+                    "practical_picard_acceptance_enabled": bool(practical_picard_acceptance_enabled_b),
+                    "picard_relax": float(omega_current_f),
+                    "max_head_change_per_outer_iteration": float(max_update_f),
+                    "strict_head_residual_tol": float(strict_head_residual_tol_f),
+                    "min_practical_outer_iterations": int(min_practical_outer_iterations_i),
+                    "practical_head_residual_tol": float(practical_head_residual_tol_f),
+                    "practical_residual_tol": float(practical_head_residual_tol_f),
+                    "practical_residual_tol_deprecated_alias_used": bool(practical_residual_tol_alias_used),
+                    "practical_dh_rms_tol": float(practical_dh_rms_tol_f),
+                    "practical_storage_diag_change_rms_tol": float(practical_storage_diag_change_rms_tol_f),
+                    "total_inner_kcycles": int(total_inner_kcycles),
+                    "maximum_inner_kcycles_in_one_outer_iteration": int(maximum_inner_kcycles_in_one_outer_iteration),
+                    "mean_inner_kcycles_per_outer_iteration": float(
+                        total_inner_kcycles / float(max(int(min(max_outer, outer_iter + 1)), 1))
+                    ),
+                    "total_inner_blocks": int(sum(inner_block_counts)),
+                    "mean_cycles_per_block": float(
+                        total_inner_kcycles / float(max(sum(inner_block_counts), 1))
+                    ),
+                    "stalled_inner_solve_count": int(stalled_inner_solve_count),
+                    "divergent_inner_solve_count": int(divergent_inner_solve_count),
+                    "rolled_back_block_count": int(rolled_back_block_count),
+                    "legacy_dh_fallback_count": int(legacy_dh_fallback_count),
+                    "adaptive_target_achievement_count": int(adaptive_target_achievement_count),
+                    "adaptive_inner_residual_check_count": int(inner_residual_check_count),
+                    "coarse_operator_mode": str(fast_path_coarse_operator_mode),
+                    "fine_operator_residual_checked": True,
+                    "coarse_krylov_method": "recursive_kcycle_safe_alpha",
+                    "gpu_scalar_synchronization_count": int(period_gpu_scalar_syncs),
+                    "outer_iteration_summaries": outer_iteration_summaries,
+                    "T_update_seconds": float(T_update_seconds),
+                    "storage_kernel_seconds": float(storage_kernel_seconds),
+                    "fine_m_inv_refresh_seconds": float(fine_m_inv_refresh_seconds),
+                    "dynamic_coarse_refresh_seconds": float(dynamic_coarse_refresh_seconds),
+                    "rhs_assembly_seconds": float(rhs_assembly_seconds),
+                    "storage_assembly_seconds": float(storage_assembly_seconds),
+                    "refresh_segment_seconds": float(refresh_segment_seconds),
+                    "inner_solver_seconds": float(inner_solver_seconds),
+                    "outer_convergence_check_seconds": float(outer_convergence_check_seconds),
+                    "final_nonlinear_residual_check_seconds": float(final_nonlinear_residual_check_seconds),
+                    "head_download_seconds": float(head_download_seconds),
+                    "period_total_seconds": float(period_times[period_index]),
+                }
+            )
+            if save_diagnostics_b:
+                info_period["inner_kcycle_caps"] = [int(v) for v in inner_kcycle_caps]
+                info_period["inner_kcycle_used"] = [int(v) for v in inner_kcycle_used]
+                info_period["inner_block_counts"] = [int(v) for v in inner_block_counts]
+            from DARCY_WARP_PACKAGE.physics.wel import attach_accepted_well_state
+            attach_accepted_well_state(model=self, head=head_arr, info=info_period, dt=dt_f)
+            period_infos.append(info_period)
+            last_info = info_period
+            info_period["state"] = "accepted" if production_acceptance_passed else "rejected_trial"
+            if not production_acceptance_passed:
+                break
+            accepted_periods += 1
+            # head_arr may be a view of the live h_iter_wp buffer (warp's
+            # .numpy() copies on CUDA but views host memory on the CPU
+            # device). Own the accepted head here so the next fixed-step
+            # period cannot compare its candidate against itself in the
+            # physical budget check, and heads_final cannot pick up a later
+            # rejected trial.
+            head_prev = head_arr.copy()
+
+    else:
+        for period_index in range(n_periods):
+            if well_schedule is not None:
+                # Entries were validated before the history began. Recharge is
+                # assembled immediately below, so avoid uploading it twice.
+                self._upload_well_depth_rates(entries=well_schedule[period_index])
+            self.update_uniform_recharge_in_place(float(rates[period_index]))
+            counters["R_device_updates"] += 1
+            if save_diagnostics_b:
+                period_head_old = np.asarray(head_prev, dtype=np.float64).copy()
+            else:
+                period_head_old = head_prev
+            period_t0 = time.perf_counter()
+            head, info = self.solve(
+                solver="unconfined_picard_kcycle",
+                formulation="unconfined",
+                initial_head=head_prev,
+                K_field=k,
+                zbot_field=bottom,
+                ztop_field=top,
+                transient=True,
+                storage_coeff=None,
+                dt=dt_f,
+                head_prev=head_prev,
+                return_info=True,
+                storage_reference=storage_reference,
+                unconfined_storage_mode_2d=storage_mode,
+                save_transient_diagnostics=save_diagnostics_b,
+                sy=float(sy),
+                ss=float(ss),
+                **controls,
+            )
+            period_times[period_index] = time.perf_counter() - period_t0
+            counters["device_to_host_full_grid_copies"] += 1
+            counters["head_downloads"] += 1
+            head_arr = np.asarray(head, dtype=np.float64)
+            info_out = dict(info) if isinstance(info, dict) else {}
+            period_accepted = bool(info_out.get("converged", False))
+            if not period_accepted and not allow_rejected_trial:
+                raise RuntimeError(f"Unconfined transient period {period_index + 1} did not converge.")
+            info_out["state"] = "accepted" if period_accepted else "rejected_trial"
+            info_out.setdefault("incremental_picard_enabled", False)
+            info_out.setdefault("adaptive_dt_enabled", False)
+            storage_ref = info_out.pop("storage_reference_head_last_linearization_array", None)
+            storage_coeff = info_out.pop("storage_coeff_last_linearization_array", None)
+            sy_coeff = info_out.pop("sy_storage_coeff_last_linearization_array", None)
+            ss_coeff = info_out.pop("ss_storage_coeff_last_linearization_array", None)
+            if bool(info_out.get("cuda_graph_built_this_call", False)):
+                counters["hierarchy_rebuilds"] += 1
+
+            heads_per_period[period_index] = head_arr
+            if save_diagnostics_b:
+                if storage_ref is None:
+                    storage_ref = head_arr if storage_reference == "current_picard" else period_head_old
+                if storage_coeff is None:
+                    storage_coeff = np.zeros_like(head_arr)
+                if sy_coeff is None:
+                    sy_coeff = np.zeros_like(head_arr)
+                if ss_coeff is None:
+                    ss_coeff = np.asarray(storage_coeff, dtype=np.float64) - np.asarray(sy_coeff, dtype=np.float64)
+
+                storage_ref_arr = np.asarray(storage_ref, dtype=np.float64)
+                storage_coeff_arr = np.asarray(storage_coeff, dtype=np.float64)
+                sy_coeff_arr = np.asarray(sy_coeff, dtype=np.float64)
+                ss_coeff_arr = np.asarray(ss_coeff, dtype=np.float64)
+                if storage_reference == "previous_period":
+                    delta_head = head_arr - period_head_old
+                    exact_sy_term = sy_coeff_arr * delta_head / dt_f
+                    exact_ss_term = ss_coeff_arr * delta_head / dt_f
+                    exact_storage_term = exact_sy_term + exact_ss_term
+                else:
+                    exact_storage_term, exact_sy_term, exact_ss_term = exact_unconfined_storage_terms(
+                        head_new=head_arr, head_old=period_head_old, bottom=bottom, top=top,
+                        specific_yield=float(sy), specific_storage=float(ss), dt=dt_f,
+                    )
+                heads_old_per_period[period_index] = period_head_old
+                storage_reference_heads[period_index] = storage_ref_arr
+                storage_coeffs[period_index] = storage_coeff_arr
+                sy_coeffs[period_index] = sy_coeff_arr
+                ss_coeffs[period_index] = ss_coeff_arr
+                storage_terms[period_index] = exact_storage_term
+                sy_terms[period_index] = exact_sy_term
+                ss_terms[period_index] = exact_ss_term
+                sy_crossing_terms[period_index] = exact_sy_term
+            period_infos.append(info_out)
+            last_info = info_out
+            if not period_accepted:
+                break
+            accepted_periods += 1
+            head_prev = head_arr
+
+    returned_periods = len(period_infos)
+    heads_per_period = heads_per_period[:returned_periods]
+    info_all = {
+        "heads_per_period": heads_per_period,
+        "heads_final": np.asarray(head_prev).copy(),
+        "accepted_periods": accepted_periods,
+        "accepted_time": accepted_periods * dt_f,
+        "requested_periods": n_periods,
+        "period_infos": period_infos,
+        "last_info": last_info,
+        "period_times": period_times[:returned_periods],
+        "total_time": float(time.perf_counter() - total_t0),
+        "n_periods": returned_periods,
+        "storage_reference": storage_reference,
+        "dt": dt_f,
+        "solve_controls": controls,
+        "save_diagnostics": bool(save_diagnostics_b),
+        "transient_replay_counters": counters,
+    }
+    if save_diagnostics_b:
+        # Prescribed and inactive cells have no storage equation. Head history
+        # still records their values; only storage rates and coefficients vanish.
+        excluded = (active_i == 0) | (bc_i != 0)
+        for field in (storage_coeffs, sy_coeffs, ss_coeffs, storage_terms, sy_terms, ss_terms, sy_crossing_terms):
+            field[:returned_periods, excluded] = 0.0
+        info_all.update(
+            {
+                "heads_old_per_period": heads_old_per_period[:returned_periods],
+                "storage_reference_heads_per_period": storage_reference_heads[:returned_periods],
+                "storage_coeffs_per_period": storage_coeffs[:returned_periods],
+                "sy_storage_coeffs_per_period": sy_coeffs[:returned_periods],
+                "ss_storage_coeffs_per_period": ss_coeffs[:returned_periods],
+                "storage_terms_per_period": storage_terms[:returned_periods],
+                "sy_storage_terms_per_period": sy_terms[:returned_periods],
+                "ss_storage_terms_per_period": ss_terms[:returned_periods],
+                "sy_crossing_volume_terms_per_period": sy_crossing_terms[:returned_periods],
+            }
+        )
+    self._transient_replay_counters = dict(counters)
+    return (heads_per_period, info_all) if return_info else heads_per_period
+
+def solve_transient_unconfined(
+    context: SolverContext,
+    *,
+    solver: str | None = "unconfined_picard_kcycle",
+    **kwargs: Any,
+):
+    """Run the model-owned transient driver through its compatibility bridge.
+
+    The bridge is deliberately narrow: all period, adaptive-dt, and diagnostic
+    behaviour remains byte-for-byte in the existing implementation until the
+    single-step Picard and K-cycle bodies have been extracted.
+    """
+    if context.formulation != "unconfined":
+        raise ValueError("transient unconfined backend requires formulation='unconfined'.")
+    backend = select_backend(
+        solver=solver,
+        formulation=context.formulation,
+        transient=True,
+        default="unconfined_picard_kcycle",
+    )
+    if not CAPABILITIES[backend.name].supports_production_period_driver:
+        capable = ", ".join(
+            name for name, item in CAPABILITIES.items() if item.supports_production_period_driver
+        )
+        raise ValueError(
+            f"solver={backend.name!r} cannot drive the multi-period transient "
+            f"production driver; choose one of: {capable}."
+        )
+    if backend.name == "unconfined_picard_kcycle":
+        # Production default Picard period driver.
+        result = solve_transient_unconfined_backend(model=context.model, **kwargs)
+    else:
+        # Explicitly selected nonlinear backends run through the alternate
+        # capability-gated driver (per-timestep solves, retry, fallback,
+        # budgets, full histories). FAS remains experimental; Newton is a
+        # production alternative.
+        result = solve_transient_unconfined_experimental(
+            model=context.model,
+            backend_name=backend.name,
+            **kwargs,
+        )
+    if kwargs.get("return_info", True):
+        heads, info = result
+        info_out = dict(info)
+        info_out["solver_backend"] = backend.name
+        last_info = info_out.get("last_info")
+        if isinstance(last_info, dict):
+            info_out["last_info"] = dict(last_info, solver_backend=backend.name)
+        period_infos = info_out.get("period_infos")
+        if isinstance(period_infos, list):
+            info_out["period_infos"] = [
+                dict(period_info, solver_backend=backend.name)
+                if isinstance(period_info, dict)
+                else period_info
+                for period_info in period_infos
+            ]
+        return heads, info_out
+    return result
