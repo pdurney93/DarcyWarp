@@ -11,11 +11,18 @@ does not require ``warp`` to be installed.
 from __future__ import annotations
 
 import os
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 
 _float_env = os.environ.get("DARCY_FLOAT", "float32")
+
+if TYPE_CHECKING:
+    import warp as wp
+
+    NP_FLOAT: type[np.float32] | type[np.float64]
+    WP_FLOAT: type[wp.float32] | type[wp.float64]
 
 __all__ = ["NP_FLOAT", "WP_FLOAT"]
 

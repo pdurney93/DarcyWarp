@@ -5,7 +5,10 @@ from __future__ import annotations
 
 from typing import Any
 
+import numpy as np
+
 from .base import SolverContext
+from .picard_unconfined import solve_unconfined_picard
 
 
 STEADY_CONFINED_KCYCLE_DEFAULTS = {
@@ -719,8 +722,40 @@ def solve_multigrid_kcycle_backend(
         save_transient_diagnostics: bool = False,
         transient_face_graphs_enabled: bool = True,
 ):
-    from DARCY_WARP_PACKAGE import warped_darcy as kernel_module
-    globals().update(kernel_module.__dict__)
+    from DARCY_WARP_PACKAGE.warped_darcy import (
+        NP_FLOAT,
+        WP_FLOAT,
+        _chebyshev_relaxation_sequence,
+        _prepare_5point_transient_terms,
+        add_correction_kernel,
+        apply_A_and_pAp_kernel,
+        apply_A_and_pAp_no_storage_kernel,
+        axpy_active_scalar_2dmask_kernel,
+        axpy_active_scalar_kernel,
+        check_rtr_converged_kernel,
+        compute_alpha_kernel,
+        compute_beta_and_update_rho_kernel,
+        compute_head_residual_kernel,
+        compute_head_residual_no_storage_kernel,
+        compute_residual_kernel,
+        compute_residual_no_storage_kernel,
+        compute_safe_alpha_kernel,
+        copy_field_kernel,
+        dot_active_kernel,
+        init_pcg_with_A_kernel,
+        init_pcg_with_A_no_storage_kernel,
+        jacobi_applyA_fused_kernel,
+        jacobi_applyA_fused_no_storage_kernel,
+        kcycle_check_dh_and_residual_kernel,
+        kcycle_check_dh_and_residual_no_storage_kernel,
+        prolong_bilinear_any_kernel,
+        reset_kcycle_check_buffers_kernel,
+        restrict_blockavg_kernel,
+        update_p_kernel,
+        update_x_r_z_rho_rTr_kernel,
+        wp,
+        zero_scalar_kernel,
+    )
     self = model
     """
     Run a K-cycle on the hierarchy in ``self.mg_levels``.
@@ -877,7 +912,91 @@ def solve_multigrid_kcycle_backend(
         post_omegas = (float(omega),)
 
     if bool(unconfined):
-        return solve_unconfined_picard(model=self, state=locals())
+        return solve_unconfined_picard(model=self, state=dict(
+            max_cycles=max_cycles,
+            nu_pre=nu_pre,
+            nu_post=nu_post,
+            nu_coarse=nu_coarse,
+            omega=omega,
+            rel_tol=rel_tol,
+            abs_tol_min=abs_tol_min,
+            initial_head=initial_head,
+            aq_thickness=aq_thickness,
+            gh_alpha=gh_alpha,
+            max_levels=max_levels,
+            return_info=return_info,
+            check_every_no=check_every_no,
+            dh_rms_tol=dh_rms_tol,
+            dh_max_tol=dh_max_tol,
+            dh_max_factor=dh_max_factor,
+            min_coarse_cells=min_coarse_cells,
+            inner_implementation=inner_implementation,
+            fallback_to_pcg=fallback_to_pcg,
+            divergence_cycle_start=divergence_cycle_start,
+            divergence_residual_factor=divergence_residual_factor,
+            fallback_pcg_max_iter=fallback_pcg_max_iter,
+            fallback_pcg_history_every=fallback_pcg_history_every,
+            cheby_lambda_min=cheby_lambda_min,
+            cheby_lambda_max=cheby_lambda_max,
+            K_field=K_field,
+            zbot_field=zbot_field,
+            ztop_field=ztop_field,
+            max_outer_iterations=max_outer_iterations,
+            omega_min=omega_min,
+            omega_max=omega_max,
+            chebyshev_enabled=chebyshev_enabled,
+            chebyshev_order=chebyshev_order,
+            chebyshev_lambda_min_fraction=chebyshev_lambda_min_fraction,
+            chebyshev_reset_on_residual_increase=chebyshev_reset_on_residual_increase,
+            chebyshev_rejection_factor=chebyshev_rejection_factor,
+            min_saturated_thickness=min_saturated_thickness,
+            initial_saturated_thickness=initial_saturated_thickness,
+            max_head_change_per_outer_iteration=max_head_change_per_outer_iteration,
+            hclose=hclose,
+            dry_cell_flag_threshold=dry_cell_flag_threshold,
+            unconfined_min_sat=unconfined_min_sat,
+            unconfined_max_picard_iter=unconfined_max_picard_iter,
+            unconfined_relax=unconfined_relax,
+            unconfined_head_tol=unconfined_head_tol,
+            residual_floor_tol=residual_floor_tol,
+            inner_head_residual_tol=inner_head_residual_tol,
+            unconfined_inner_max_cycles_early=unconfined_inner_max_cycles_early,
+            unconfined_inner_max_cycles_middle=unconfined_inner_max_cycles_middle,
+            unconfined_inner_max_cycles_late=unconfined_inner_max_cycles_late,
+            unconfined_inner_late_dh=unconfined_inner_late_dh,
+            unconfined_inner_middle_dh=unconfined_inner_middle_dh,
+            inner_forcing_eta=inner_forcing_eta,
+            inner_head_residual_tol_min=inner_head_residual_tol_min,
+            inner_head_residual_tol_max=inner_head_residual_tol_max,
+            inner_picard_scale_max_fraction=inner_picard_scale_max_fraction,
+            chebyshev_reset_factor=chebyshev_reset_factor,
+            chebyshev_minor_increase_patience=chebyshev_minor_increase_patience,
+            transmissivity_relaxation_enabled=transmissivity_relaxation_enabled,
+            transmissivity_relaxation_early=transmissivity_relaxation_early,
+            transmissivity_relaxation_middle=transmissivity_relaxation_middle,
+            transmissivity_relaxation_late=transmissivity_relaxation_late,
+            transmissivity_relaxation_middle_iteration=transmissivity_relaxation_middle_iteration,
+            transmissivity_relaxation_late_iteration=transmissivity_relaxation_late_iteration,
+            unconfined_startup_mode=unconfined_startup_mode,
+            unconfined_pre_solve_iterations=unconfined_pre_solve_iterations,
+            transient=transient,
+            storage_coeff=storage_coeff,
+            dt=dt,
+            head_prev=head_prev,
+            storage_reference=storage_reference,
+            unconfined_storage_mode_2d=unconfined_storage_mode_2d,
+            sy=sy,
+            ss=ss,
+            accept_on_head_change_only=accept_on_head_change_only,
+            practical_picard_acceptance_enabled=practical_picard_acceptance_enabled,
+            min_practical_outer_iterations=min_practical_outer_iterations,
+            practical_residual_tol=practical_residual_tol,
+            practical_dh_rms_tol=practical_dh_rms_tol,
+            practical_storage_diag_change_rms_tol=practical_storage_diag_change_rms_tol,
+            save_transient_diagnostics=save_transient_diagnostics,
+            dh_rms_tol_f=dh_rms_tol_f,
+            smoother_mode=smoother_mode,
+        ))
 
     if str(inner_implementation).strip().lower() not in {"classic", ""}:
         raise ValueError(
