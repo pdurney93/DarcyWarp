@@ -6,58 +6,59 @@ on:
   pull_request:
     branches: [main, 'release/**']
 
+permissions:
+  contents: read
+
 jobs:
-  smoke:
+  package:
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Public API is importable without Warp
-        run: |
-          python -c "import sys; sys.modules['warp'] = None; import DARCY_WARP_PACKAGE; import DARCY_WARP_PACKAGE.factory; assert callable(DARCY_WARP_PACKAGE.create_solver)"
-
-      - name: Install dependencies
-        run: python -m pip install numpy scipy pandas pytest warp-lang==1.17.0
-
-      - name: Byte-compile package (syntax check)
-        run: python -m compileall -q DARCY_WARP_PACKAGE tests working_tests
-
-      - name: Public API imports cleanly with Warp installed
-        run: |
-          python -c "import DARCY_WARP_PACKAGE; assert callable(DARCY_WARP_PACKAGE.create_solver)"
-          python -c "import DARCY_WARP_PACKAGE.factory, DARCY_WARP_PACKAGE.solver_capabilities"
-
-      - name: Build portable wheel verification bundle
-        run: |
-          mkdir wheel-check
-          python -m pip wheel --no-deps --wheel-dir wheel-check .
-          cp tests/installed_wheel_smoke.py tests/fixtures/prepared/* wheel-check/
-      - uses: actions/upload-artifact@v4
-        with:
-          name: installed-wheel
-          path: wheel-check/
-
-  installed-wheel:
+    timeout-minutes: 40
     strategy:
+      fail-fast: false
       matrix:
         python: ["3.10", "3.12"]
-    needs: smoke
-    runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - uses: actions/download-artifact@v4
-        with:
-          name: installed-wheel
-          path: wheel-check
-      - name: Verify native heads and conservation on a runner without a checkout
-        working-directory: wheel-check
+      - name: Check source syntax and lazy imports without Warp
         run: |
-          python -m pip install ./*.whl
+          python -m compileall -q darcywarp DARCY_WARP_PACKAGE examples tests working_tests
+          python -c "import sys; sys.modules['warp'] = None; import darcywarp, DARCY_WARP_PACKAGE as dw; assert callable(dw.create_solver) and darcywarp.create_solver is dw.create_solver"
+      - name: Build source distribution and wheel
+        run: |
+          python -m pip install build twine
+          python -m build
+          python -m twine check --strict dist/*
+      - name: Build the manual from the source distribution
+        if: matrix.python == '3.12'
+        run: |
+          manual="$RUNNER_TEMP/manual"
+          mkdir -p "$manual"
+          tar -xzf dist/*.tar.gz --strip-components=1 -C "$manual"
+          python -m pip install -r "$manual/docs/requirements.txt"
+          python -m sphinx -n -W --keep-going -b html "$manual/source" build/html
+      - name: Check the wheel outside the source tree
+        run: |
+          check_dir="$RUNNER_TEMP/wheel-check"
+          python -m venv "$check_dir/venv"
+          source "$check_dir/venv/bin/activate"
+          python -m pip install dist/*.whl
           python -m pip check
+          cp tests/installed_wheel_smoke.py tests/fixtures/prepared/* "$check_dir/"
+          cp source/examples/first_model.py "$check_dir/"
+          cd "$check_dir"
+          darcywarp --version
+          darcywarp check
+          python -I first_model.py
           python -I installed_wheel_smoke.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: darcywarp-${{ matrix.python }}
+          path: dist/
+      - uses: actions/upload-artifact@v4
+        if: matrix.python == '3.12'
+        with:
+          name: html-manual
+          path: build/html/

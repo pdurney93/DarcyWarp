@@ -23,7 +23,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install the release package and numerical test dependencies
-        run: python -m pip install '.[test]' matplotlib
+        run: python -m pip install '.[test]'
       - name: Verify production resources outside the checkout import path
         run: python -I -c "from DARCY_WARP_PACKAGE.solver_profiles import load_controls; assert load_controls(name='npf_ghb_five_level_controls.json')['multigrid']['levels'] == 5"
       - name: Install pinned MODFLOW 6.6.2
