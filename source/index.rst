@@ -43,6 +43,7 @@ and `integrated hydrology <https://github.com/pdurney93/DarcyWarp/blob/dev/docs/
    :caption: Verification and performance
 
    validation
+   qualification
    benchmarking
    main_audit
    release_2d
