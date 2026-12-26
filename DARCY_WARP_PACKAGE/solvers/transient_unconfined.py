@@ -2575,7 +2575,7 @@ def solve_transient_unconfined(
             f"production driver; choose one of: {capable}."
         )
     if backend.name == "unconfined_picard_kcycle":
-        # Production default: the Picard period driver, byte-for-byte unchanged.
+        # Production default Picard period driver.
         result = solve_transient_unconfined_backend(model=context.model, **kwargs)
     else:
         # Explicitly selected nonlinear backends run through the alternate

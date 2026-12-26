@@ -497,7 +497,7 @@ def solve_kcycle_device_buffers(
     if rTr0 <= float(thr_rTr):
         converged = True
         n_cycles_used = 0
-        # Also populate buffers so check is okay
+        # Populate buffers for residual checks.
         wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[lvl0.dh_max_buf], device=device)
         wp.launch(kernel=zero_scalar_kernel, dim=1, inputs=[lvl0.rho_buf], device=device)
         return {
