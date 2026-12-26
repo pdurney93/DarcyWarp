@@ -3,7 +3,7 @@ name: Regional MODFLOW parity
 on:
   workflow_dispatch:
   push:
-    branches: [main, dev, 'release/**']
+    branches: [main, dev, 'release/**', 'hardening/**']
     paths: &regional_paths
       - '.github/workflows/steady-2d-qualification.yml'
       - 'DARCY_WARP_PACKAGE/**'
