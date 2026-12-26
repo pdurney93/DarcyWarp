@@ -60,7 +60,6 @@ from DARCY_WARP_PACKAGE.solvers_3d import (
     _picard_unconfined_7point_3d,
     _prepare_7point_transient_terms,
     _resolve_isolated_free_cells,
-    build_7point_face_conductance_unconfined_from_sat,
 )
 from DARCY_WARP_PACKAGE.warped_darcy import _chebyshev_relaxation_sequence
 

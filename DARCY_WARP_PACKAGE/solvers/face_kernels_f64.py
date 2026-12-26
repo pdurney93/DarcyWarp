@@ -25,9 +25,7 @@ the acceptance semantics.
 from __future__ import annotations
 
 from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
-from typing import Any
 
-import numpy as np
 import warp as wp
 
 _BLOCK = 256

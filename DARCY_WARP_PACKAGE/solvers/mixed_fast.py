@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from DARCY_WARP_PACKAGE._rust.dispatch import capture_launch as _replay_graph
 from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 from weakref import WeakValueDictionary
 

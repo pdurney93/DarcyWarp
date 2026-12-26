@@ -24,9 +24,7 @@ from DARCY_WARP_PACKAGE.kernels_3d import (
     dot_active_3d_kernel,
     jacobi_applyA_fused_7point_kernel,
     prolong_bilinear_axes_3d_kernel,
-    prolong_bilinear_xy_3d_kernel,
     restrict_blockavg_axes_3d_kernel,
-    restrict_blockavg_xy_3d_kernel,
     zero_scalar_kernel,
 )
 from DARCY_WARP_PACKAGE.validation.head_checks import invalid_head_values
@@ -2347,9 +2345,6 @@ def solve_chebyshev_7point_3d(
     ):
         if arr.shape != shape:
             raise ValueError(f"{name} shape {arr.shape} expected {shape}")
-
-    free = (act != 0) & (bcm == 0)
-    n_free = int(np.count_nonzero(free))
 
     if bool(unconfined):
         from DARCY_WARP_PACKAGE.physics.storage_contract_3d import validate_unconfined_storage_inputs

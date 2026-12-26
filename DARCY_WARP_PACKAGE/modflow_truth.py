@@ -12,7 +12,6 @@ from DARCY_WARP_PACKAGE.model_builder import (
     _build_dirichlet_boundary_mask,
     _build_ghb_boundary_masks,
     _build_dem,
-    _model_bottom,
     _create_chd_single_period,
     steady_domain_2d,
 )
@@ -1127,7 +1126,6 @@ def run_mf6_persistent_worker_batch_shm(
         extract_times: list[float] = []
         total_times: list[float] = []
 
-        name = gwf.name
 
         for case_id in range(int(case_start), int(case_end)):
             recharge_arr = np.asarray(recharge_all[int(case_id), :, :], dtype=float)

@@ -1,5 +1,4 @@
 """Read benchmark controls from the actual 2D sanity sources without importing them."""
-from pathlib import Path
 import ast
 import hashlib
 

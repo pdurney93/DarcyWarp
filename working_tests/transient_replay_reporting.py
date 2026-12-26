@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import math
 
-import numpy as np
 from working_tests.transient_replay_settings import (
     HEAD_ACCURACY_CRITERIA,
     PRODUCTION_RUNTIME_STRETCH_TARGET_S,

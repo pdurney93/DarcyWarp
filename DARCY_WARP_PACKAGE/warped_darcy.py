@@ -3,7 +3,7 @@ from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from DARCY_WARP_PACKAGE._rust import prepare as _prepare
 import warp as wp
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 import gc
 import numpy as np
 import os
@@ -13,11 +13,6 @@ import warnings
 from DARCY_WARP_PACKAGE.validation.head_checks import invalid_head_values
 from DARCY_WARP_PACKAGE.transport_support import NativeTransportMethods
 from DARCY_WARP_PACKAGE.model_builder import (
-    _build_domain,
-    _build_dirichlet_boundary_mask,
-    _build_dem,
-    _model_bottom,
-    build_base_fields,
     build_truth_inputs,
 )
 from DARCY_WARP_PACKAGE.physics.operator_data import (
@@ -57,7 +52,6 @@ from DARCY_WARP_PACKAGE.solvers.multigrid_kcycle import (
     solve_kcycle_device_buffers,
     solve_multigrid_kcycle_backend,
 )
-from DARCY_WARP_PACKAGE.solvers.picard_unconfined import solve_unconfined_picard
 from DARCY_WARP_PACKAGE.solvers.convergence import (
     chebyshev_relaxation_sequence as _solver_chebyshev_relaxation_sequence,
     chebyshev_update_weights as _solver_chebyshev_update_weights,

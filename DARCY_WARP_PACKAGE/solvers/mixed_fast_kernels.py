@@ -21,9 +21,7 @@ Krylov dot products accumulate per-thread partial sums in FP64.
 
 from __future__ import annotations
 
-from typing import Any
 
-import numpy as np
 import warp as wp
 
 EXPERIMENTAL = False

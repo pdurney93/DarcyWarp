@@ -11,7 +11,7 @@ from dataclasses import dataclass
 import numpy as np
 import warp as wp
 
-from DARCY_WARP_PACKAGE.physics.sfr2_wave_routing import SFR2WaveState, route_wave_columns
+from DARCY_WARP_PACKAGE.physics.sfr2_wave_routing import route_wave_columns
 
 
 _CROSS_SECTION_POINTS = 8

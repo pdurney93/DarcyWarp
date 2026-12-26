@@ -25,10 +25,10 @@ PRODUCTION_RUNTIME_TARGET_S = 30.0
 PRODUCTION_RUNTIME_STRETCH_TARGET_S = 20.0
 
 from DARCY_WARP_PACKAGE.solvers.transient_config import (
-    DEFAULT_MIN_SAT,
+    DEFAULT_MIN_SAT as DEFAULT_MIN_SAT,
     STORAGE_REFERENCE_CURRENT_PICARD,
-    default_solve_controls,
-    production_secant_sy_settings,
+    default_solve_controls as default_solve_controls,
+    production_secant_sy_settings as production_secant_sy_settings,
 )
 
 VALIDATED_METHOD_SETTINGS = {

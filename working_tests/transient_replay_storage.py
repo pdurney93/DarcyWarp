@@ -4,7 +4,6 @@ import numpy as np
 
 from working_tests.transient_artifacts import (
     UNCONFINED_STORAGE_MF6_CONVERTIBLE_SECANT_SY,
-    UNCONFINED_STORAGE_MODES,
 )
 from working_tests.transient_replay_settings import DEFAULT_MIN_SAT
 

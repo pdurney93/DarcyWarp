@@ -55,7 +55,6 @@ def solve_kcycle_device_buffers(
 ):
     from DARCY_WARP_PACKAGE import warped_darcy as kernel_module
     self = model
-    wp = kernel_module.wp
     np = kernel_module.np
     WP_FLOAT = kernel_module.WP_FLOAT
     _chebyshev_relaxation_sequence = kernel_module._chebyshev_relaxation_sequence

@@ -403,7 +403,6 @@ def solve_transient_unconfined_backend(
         flow_rTr_buf = wp.zeros(1, dtype=wp.float64, device=device)
         head_rTr_buf = wp.zeros(1, dtype=wp.float64, device=device)
         rhs_rTr_buf = wp.zeros(1, dtype=wp.float64, device=device)
-        converged_flag_buf = wp.zeros(1, dtype=wp.int32, device=device)
         head_nonfinite_flag_buf = wp.zeros(1, dtype=wp.int32, device=device)
 
         self.storage_diag_wp = storage_diag_wp
@@ -995,7 +994,7 @@ def solve_transient_unconfined_backend(
             startup_converged = None
 
             if startup_mode == "confined_pre_solve":
-                startup_t0 = _fast_path_phase_start()
+                _fast_path_phase_start()
                 phase_t0 = _fast_path_phase_start()
                 _launch_kernel(
                     kernel=update_unconfined_transmissivity_from_head_kernel,

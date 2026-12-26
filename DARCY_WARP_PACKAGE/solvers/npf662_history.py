@@ -20,7 +20,6 @@ from .npf662_3d import accept_sfr_step, case_from_model, prepare_sfr_step
 from .npf662_newton import NPF662NewtonControls, solve_newton_device
 from .npf662_kcycle import NPF662KCycleControls
 from . import npf662_kernels as kernels
-from DARCY_WARP_PACKAGE.physics.wel import well_cell_volume_rates
 from DARCY_WARP_PACKAGE.validation.npf662_transient_reference import NPF662TransientReference, storage_previous_heads
 
 
@@ -550,7 +549,6 @@ def solve_transient_history(*, model, dt, head_prev, ss, sy,
             if workspace.has_sfr:
                 workspace._load_sfr_packages(case=step_case)
             step_seeds = []
-            activation_head = None
             # Freeze the accepted physical state and assemble the upcoming
             # forcing/storage before perturbing the numerical initial guess.
             prepare_next_step(workspace=workspace, sources=sources, index=index,

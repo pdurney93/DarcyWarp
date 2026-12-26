@@ -830,7 +830,6 @@ class NPF662Reference:
         unused_drn_ed, drain, unused_riv_ed, river = self.boundary_terms(head=head)
         boundary_c = self.ghb_conductance + drain.diagonal + river.diagonal
         boundary_head = np.zeros(self.shape)
-        head_field = np.asarray(head, dtype=np.float64)
         boundary_row_scale = self.ghb_conductance * np.abs(self.ghb_head)
         drn_ed, riv_ed = self.entry_discharge_scales(head=head)
         boundary_row_scale += drn_ed
