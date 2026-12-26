@@ -11,7 +11,9 @@ Regional MODFLOW comparisons
 The **Regional MODFLOW parity** workflow checks out the pull request head,
 the pushed commit or the revision selected under **Run workflow**. Changes
 to solver code, numerical tests, fixtures, native code, replay scripts and
-build inputs trigger this job on the maintained branches. For a release,
+build inputs trigger this job on the maintained branches, release branches
+and branches under ``hardening/``. The confined comparison checks both the
+first and repeated solves against MF6 from the same initial DEM. For a release,
 require a successful regional run with no skips for the final commit.
 A run on the pre-merge head cannot cover subsequent changes. Match the
 commit in the uploaded evidence to the intended revision.

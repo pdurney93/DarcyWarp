@@ -202,9 +202,7 @@ class TestWarpVsMf6Truth(unittest.TestCase):
                         width=width,
                     )
 
-                    head_warp = None
-                    solve_info = None
-                    for _ in range(n_solves_i):
+                    for repeat in range(n_solves_i):
                         solve_kwargs = dict(kcycle_kwargs)
                         solve_kwargs["initial_head"] = np.asarray(
                             dem,
@@ -224,38 +222,47 @@ class TestWarpVsMf6Truth(unittest.TestCase):
                                 dtype=np.float64,
                             )
 
+                        phase = "cold" if repeat == 0 else f"warm-{repeat}"
+                        self._check_heads(
+                            case_desc=f"{case_desc} {phase}", head_warp=head_warp,
+                            heads_mf6=heads_mf6, active_mask=active_mask, solve_info=solve_info, tol=tol,
+                        )
+
                 wp.synchronize_device(device)
                 gc.collect()
                 wp.synchronize_device(device)
 
-                self.assertEqual(
-                    head_warp.shape,
-                    heads_mf6.shape,
-                    f"{case_desc} head shape mismatch",
-                )
+    def _check_heads(self, *, case_desc, head_warp, heads_mf6, active_mask, solve_info, tol):
+        self.assertEqual(
+            head_warp.shape,
+            heads_mf6.shape,
+            f"{case_desc} head shape mismatch",
+        )
 
-                abs_diff = np.abs(head_warp - heads_mf6)
-                abs_diff = abs_diff[active_mask]
-                self.assertTrue(
-                    np.all(np.isfinite(abs_diff)),
-                    f"{case_desc} non-finite diffs in active cells",
-                )
-                max_diff = float(abs_diff.max()) if abs_diff.size else 0.0
-                self.assertLessEqual(
-                    max_diff,
-                    tol,
-                    (
-                        f"{case_desc} max abs diff {max_diff} exceeds tolerance {tol}; "
-                        f"DARCY_FLOAT={os.environ.get('DARCY_FLOAT')}, "
-                        f"converged={None if solve_info is None else solve_info.get('converged')}, "
-                        f"cycles={None if solve_info is None else solve_info.get('n_cycles_used')}/"
-                        f"{None if solve_info is None else solve_info.get('max_cycles')}, "
-                        f"r_rms_end={None if solve_info is None else solve_info.get('r_rms_end')}, "
-                        f"tol_abs={None if solve_info is None else solve_info.get('tol_abs')}, "
-                        f"dh_rms_end={None if solve_info is None else solve_info.get('dh_rms_end')}, "
-                        f"dh_max_end={None if solve_info is None else solve_info.get('dh_max_end')}"
-                    ),
-                )
+        abs_diff = np.abs(head_warp - heads_mf6)
+        abs_diff = abs_diff[active_mask]
+        self.assertTrue(
+            np.all(np.isfinite(abs_diff)),
+            f"{case_desc} non-finite diffs in active cells",
+        )
+        max_diff = float(abs_diff.max()) if abs_diff.size else 0.0
+        print(f"{case_desc} converged={solve_info['converged']} max_abs_diff={max_diff:.12g} m tol={tol:.1e}")
+        self.assertTrue(solve_info["converged"], f"{case_desc} failed convergence")
+        self.assertLessEqual(
+            max_diff,
+            tol,
+            (
+                f"{case_desc} max abs diff {max_diff} exceeds tolerance {tol}; "
+                f"DARCY_FLOAT={os.environ.get('DARCY_FLOAT')}, "
+                f"converged={solve_info.get('converged')}, "
+                f"cycles={solve_info.get('n_cycles_used')}/"
+                f"{solve_info.get('max_cycles')}, "
+                f"r_rms_end={solve_info.get('r_rms_end')}, "
+                f"tol_abs={solve_info.get('tol_abs')}, "
+                f"dh_rms_end={solve_info.get('dh_rms_end')}, "
+                f"dh_max_end={solve_info.get('dh_max_end')}"
+            ),
+        )
 
     def test_warp_heads_within_tolerance(self) -> None:
         self._run_warp_truth_comparison(
