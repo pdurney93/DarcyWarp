@@ -1356,7 +1356,7 @@ def solve_multigrid_kcycle_backend(
             z1_wp, coarse.b_wp, coarse.T_wp, coarse.active_wp, coarse.bc_mask_wp,
             coarse.gh_mask_wp, coarse.ghb_factor_wp,
         ]
-        if getattr(coarse, "storage_diag_wp", None) is not None:
+        if self._storage_active:
             _ccr_in.append(coarse.storage_diag_wp)
         _ccr_in += [coarse.r_wp, coarse.rTr_buf, nxC, nyC]
         wp.launch(kernel=_ccr_k, dim=dimC, inputs=_ccr_in, device=device)
