@@ -1,7 +1,9 @@
 """Replay an existing six-period MF6 Cartesian history without a native run."""
 from pathlib import Path
 from time import perf_counter
+import argparse
 import hashlib
+import math
 import json
 
 import flopy
@@ -9,7 +11,10 @@ import numpy as np
 import warp as wp
 
 from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
-from sanity_3d_controls import read_profiles
+if __package__:
+    from .sanity_3d_controls import read_profiles
+else:
+    from sanity_3d_controls import read_profiles
 
 
 def load_reference(*, reference_path):
@@ -72,14 +77,27 @@ def replay(*, reference_path, output, device, implementations, repeats, options,
             print(f'Saved transient {implementation} repeat={repeat}: {elapsed:.4f}s accepted={row["accepted"]}', flush=True)
 
 
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("reference", type=Path, help="Saved .npz beside the mf6_transient directory")
+    parser.add_argument("--output", type=Path, default=Path("outputs/saved-3d-transient"))
+    parser.add_argument("--device", default="cuda:0")
+    parser.add_argument("--implementations", nargs="+", choices=("classic", "fast"),
+                        default=("classic", "fast"))
+    parser.add_argument("--repeats", type=int, default=3, help="Measured runs after one warm-up")
+    parser.add_argument("--tolerance", type=float, default=1e-2, help="Maximum head error in metres")
+    args = parser.parse_args(argv)
+    if args.repeats < 1 or not math.isfinite(args.tolerance) or args.tolerance <= 0:
+        parser.error("repeats and tolerance must be positive and finite")
+    if not args.reference.is_file() or not (args.reference.parent / "mf6_transient").is_dir():
+        parser.error("supply the saved archive and its adjacent mf6_transient directory")
+    root = Path(__file__).resolve().parents[1]
+    options = read_profiles(root=root, transient_only=True)["transient"]
+    args.output.mkdir(parents=True, exist_ok=True)
+    replay(reference_path=args.reference, output=args.output, device=args.device,
+           implementations=args.implementations, repeats=args.repeats, options=options,
+           tolerance=args.tolerance)
+
+
 if __name__ == "__main__":
-    reference_path = Path('/home/patrickdurney/PycharmProjects/DarcyWarp/DARCY_WARP_PACKAGE/data/working_tests/mf6_vs_warp_3d/mf6_transient_heads.npz')
-    output = Path('release_evidence/gpu_20261111_2d_sanity')
-    device = 'cuda:0'
-    implementations = ('classic', 'fast')
-    repeats = 3
-    profiles = read_profiles(root=Path('.'))
-    options = profiles['transient']
-    tolerance = 1e-2
-    replay(reference_path=reference_path, output=output, device=device, implementations=implementations,
-        repeats=repeats, options=options, tolerance=tolerance)
+    main()

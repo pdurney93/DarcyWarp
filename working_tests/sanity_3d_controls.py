@@ -58,7 +58,7 @@ def function_defaults(*, node):
             if isinstance(value, (ast.Constant, ast.UnaryOp))}
 
 
-def read_profiles(*, root):
+def read_profiles(*, root, transient_only=False):
     steady_path = root/'DARCY_WARP_PACKAGE/model_convergence_and_sanity_tests.py'
     backend_path = root/'DARCY_WARP_PACKAGE/solvers/multigrid_kcycle.py'
     truth_path = root/'DARCY_WARP_PACKAGE/modflow_truth.py'
@@ -90,6 +90,9 @@ def read_profiles(*, root):
         for key, value in zip(dictionary.keys, dictionary.values)
         if ast.literal_eval(node_or_string=key) in relevant}
     transient['dh_max_tol'] = defaults['dh_max_factor']*transient['dh_rms_tol']
+    if transient_only:
+        return {"transient": transient}
+
     native = {}
     for label, path, name in (
         ('steady_confined', truth_path, 'make_mf_model'),
