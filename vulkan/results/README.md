@@ -120,3 +120,22 @@ All endpoints passed the independent checks within 1.78e-15 m of CUDA.
 Both high contrast variants took six restarts. The [small restart
 control](pairsmall.json) at a09db97 used restart three, exercised
 eleven restarts and matched CUDA heads exactly in 7 / 42 iterations.
+
+## Vertical line experiment
+
+At 09a1912 the [primary comparison](linesprimary.json) gave 539 ms
+for the line smoother and 489 ms for the point smoother. Each used
+7 Newton steps and 71 Krylov iterations. In the [high contrast
+case](linesrestart.json) with restart 16, vertical lines reduced
+8 / 145 to 7 / 103 and six restarts to two. The median decreased
+from 270 ms to 251 ms. These are different established multigrid
+configurations, so this comparison includes changes in convergence.
+Both passed the independent residual and local balance tests. Maximum
+differences from point CUDA were 2.74e-13 m and 6.70e-13 m respectively.
+
+Reproduce with saved reference heads, three warm solves and
+`--order lines auto` for primary or `--case restart --order auto lines
+lines auto` for high contrast. The CPU also compiled the shared runtime.
+No thermal flag was sampled. Total Vulkan buffers for the line
+solver needed 358 and 66 MB respectively for the two grids, compared
+with 348 and 64 MB for the point cases.
