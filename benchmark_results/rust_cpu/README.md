@@ -437,10 +437,16 @@ exact dry zero rows. No HDS drain adjustment was needed.
 
 1504 passed 29 of 30 gates against the original MF6 reference.
 The maximum aligned difference was 4.182150 mm (limit 5 mm). RMS was
-0.202008 mm (limit 0.1 mm). The tighter reference was incomplete at
-the reporting cutoff. **1504 remains unqualified**. For this case the
-audit used the saved solution directly against the original budget and
-heads. No separate translation audit at the native head was repeated.
+0.202008 mm (limit 0.1 mm). The unchanged Rust HDS passed all 30
+gates against the completed MF6 6.6.2 run with IMS DVCLOSE 1e-6.
+Maximum aligned difference was 0.009356 mm and RMS was 0.000360 mm.
+This tighter reference took 9,732.61 s, 263 outer iterations and
+22,478 inner iterations. The saved solver timing excludes that work.
+The audit used the original active rows, with no ungrounded component.
+The verified DEM and solution hashes and both comparisons are retained.
+Translation and operator construction for the final audit overlapped
+the independent MF6 run. Reading heads and budgets waited for normal
+termination. No separate translation audit at the native head was repeated.
 
 Use the same regional driver with `--defer-comparison` on the solve
 stage to run independently of MF6. Complete the audit stage with the
