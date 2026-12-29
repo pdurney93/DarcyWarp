@@ -1200,6 +1200,15 @@ class NPF662Workspace:
         :param slots: Compact index for each free full grid row.
         :return: None.
         """
+        if getattr(self, 'confined', False) and not self.cpu:
+            # _bind_faces guarantees dl == c == c0 and dr == -c0 for
+            # all three directions here, including long pass-through links.
+            from .npf662_packed import confined_action
+            _launch_kernel(confined_action, dim=rows.size, device=self.device,
+                           inputs=[vector, out, rows, slots, self.free, self.left, self.right,
+                                   self.dl, self.dr, self.linear_operator_tangent, self.scale,
+                                   self.mode, self.jv_counter])
+            return
         _launch_kernel(kernel=kernels.jacobian_action, dim=rows.size,
             inputs=[vector,out,out,self.free,self.left,self.right,self.dl,self.dr,self.c,self.c0,
                     self.scale,self.mode,self.jv_counter,1.,0.,self.linear_operator_tangent,
@@ -2476,6 +2485,11 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                                 and not flex_preconditioner.use_cg)
             if arnoldi_prepared:
                 flex_preconditioner.prepare_arnoldi(workspace, impossible=workspace.maximum)
+            elif packed and workspace.confined and not workspace.cpu:
+                from .npf662_packed import confined_check_rows
+                _launch_kernel(confined_check_rows, dim=workspace.n, device=workspace.device,
+                               inputs=[workspace.rhs, workspace.free, workspace.left, workspace.right,
+                                       workspace.c0, workspace.linear_operator_tangent, workspace.maximum])
             else:
                 _launch_kernel(kernel=kernels.impossible_linear_rows, dim=workspace.n,
                     inputs=[workspace.rhs, workspace.free, workspace.left, workspace.right,

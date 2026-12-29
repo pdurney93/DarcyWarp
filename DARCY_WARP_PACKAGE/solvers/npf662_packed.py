@@ -125,6 +125,56 @@ def _packed_action(x: F, out: F, adjacent: Links, slopes: Weights,
 
 
 @wp.kernel(enable_backward=False)
+def confined_check_rows(rhs: F, free: I, left: Links, right: Links, c0: Weights, tangent: F, count: F):
+    """Check the original zero-row condition before every confined direction."""
+    i = wp.tid()
+    if free[i] == 0 or rhs[i] == wp.float64(0.):
+        return
+    diagonal = wp.float64(0.)
+    for a in range(3):
+        j = right[i, a]
+        if j >= 0:
+            c = c0[i, a]
+            # A nonzero off-diagonal proves the row is nonzero regardless
+            # of cancellation in the diagonal. CHDs contribute only there.
+            if free[j] != 0 and c != wp.float64(0.):
+                return
+            diagonal += c
+        k = left[i, a]
+        if k >= 0:
+            c = c0[k, a]
+            if free[k] != 0 and c != wp.float64(0.):
+                return
+            diagonal += c
+    if diagonal + tangent[i] == wp.float64(0.):
+        wp.atomic_add(count, 0, wp.float64(1.))
+
+
+@wp.kernel(enable_backward=False)
+def confined_action(x: F, out: F, rows: I, slots: I, free: I, left: Links, right: Links,
+                    dl: Weights, dr: Weights, tangent: F, scale: F, mode: I, counter: wp.array(dtype=wp.int64)):
+    """Verify against both signed physical derivatives independently of the Arnoldi product."""
+    row = wp.tid()
+    i = rows[row]
+    centre = x[row]
+    value = wp.float64(0.)
+    for a in range(3):
+        j = right[i, a]
+        if j >= 0:
+            value += dl[i, a]*centre
+            if free[j] != 0:
+                value += dr[i, a]*x[slots[j]]
+        k = left[i, a]
+        if k >= 0:
+            value -= dr[k, a]*centre
+            if free[k] != 0:
+                value -= dl[k, a]*x[slots[k]]
+    out[row] = (value + tangent[i]*centre)/scale[i]
+    if row == 0 and mode[0] == 1:
+        wp.atomic_add(counter, 0, wp.int64(1))
+
+
+@wp.kernel(enable_backward=False)
 def _confined_product(x: F, out: F, rows: I, slots: I, left: Links, right: Links,
                       c0: Weights, tangent: F, scale: F, mode: I, counter: wp.array(dtype=wp.int64),
                       v: F, partials: F):

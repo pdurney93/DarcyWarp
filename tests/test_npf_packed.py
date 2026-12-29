@@ -935,6 +935,7 @@ def test_previous_tangent_matches_independent_storage(graded):
 @pytest.mark.skipif(not wp.is_cuda_available(), reason="CUDA unavailable")
 def test_confined_cuda_product_matches_physical_faces():
     """All signed CHD directions, a hole, a partial tile and refreshed K and storage."""
+    from DARCY_WARP_PACKAGE.solvers import npf662_kernels as kernels, npf662_packed as packed
     from working_tests.validate_npf662_confined import make_gpu_model
 
     case = _case("masked", nz=4, ny=15, nx=37)
@@ -968,6 +969,28 @@ def test_confined_cuda_product_matches_physical_faces():
             for mode in (0, 1, 2):
                 w.mode.fill_(mode)
                 w.compact_matvec(vector=x, out=reference, rows=mg.rows, slots=mg.slots)
+                wp.launch(kernels.jacobian_action, dim=mg.rows.size, device=device,
+                          inputs=[x, out, out, w.free, w.left, w.right, w.dl, w.dr, w.c, w.c0, w.scale,
+                                  w.mode, w.jv_counter, 1., 0., w.linear_operator_tangent, mg.rows, mg.slots, True])
+                np.testing.assert_array_equal(out.numpy(), reference.numpy())
                 mg.arnoldi_product(w, x, out, x, partials)
                 np.testing.assert_array_equal(out.numpy(), reference.numpy())
                 np.testing.assert_allclose(partials.numpy().sum(), values @ reference.numpy(), rtol=1.e-13)
+
+        # Create empty rows next to ordinary free rows. Compare the
+        # early exit against the general zero-row guard before closing.
+        c = w.c0.numpy()
+        c[:w.n//2] = 0.
+        w.c0.assign(c)
+        w.dr.assign(-c)
+        w.rhs.fill_(1.)
+        w.linear_operator_tangent.zero_()
+        counts = []
+        for kernel, fields in (
+            (kernels.impossible_linear_rows, [w.dl, w.dr, w.c, w.c0, 1, w.maximum, w.linear_operator_tangent]),
+            (packed.confined_check_rows, [w.c0, w.linear_operator_tangent, w.maximum]),
+        ):
+            w.maximum.zero_()
+            wp.launch(kernel, dim=w.n, device=device, inputs=[w.rhs, w.free, w.left, w.right, *fields])
+            counts.append(w.maximum.numpy()[0])
+        assert 0 < counts[0] == counts[1] < mg.rows.size
