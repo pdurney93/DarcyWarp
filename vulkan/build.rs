@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+use std::{env, path::PathBuf, process::Command};
+
+fn main() {
+    println!("cargo:rerun-if-changed=shaders");
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let mut list = String::new();
+    for (group, kernels) in [
+        (
+            "multigrid",
+            "diagonal aggregate initialize relax restrict_grid prolong",
+        ),
+        ("vector", "physical jacobian verify project combine metrics"),
+        ("scalar", "normalize rotate backsolve correction trial"),
+    ] {
+        for name in kernels.split_whitespace() {
+            for mode in if group == "vector" {
+                &["shared", "shuffle"][..]
+            } else {
+                &[""][..]
+            } {
+                let id = format!("{name}{mode}");
+                let file = out.join(format!("{id}.spv"));
+                let output = Command::new("glslangValidator")
+                    .args(["--target-env", "vulkan1.1", "-V", "-Ishaders"])
+                    .arg(format!("-D{}=1", name.to_uppercase()))
+                    .arg(format!("-DMODE_{}=1", mode.to_uppercase()))
+                    .arg(format!("shaders/{group}.comp"))
+                    .arg("-o")
+                    .arg(&file)
+                    .output()
+                    .expect("install glslangValidator");
+                assert!(
+                    output.status.success(),
+                    "{} {} {}",
+                    name,
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                let status = Command::new("spirv-val")
+                    .args(["--target-env", "vulkan1.1"])
+                    .arg(file)
+                    .status()
+                    .expect("install SPIR-V Tools");
+                assert!(status.success());
+                list.push_str(&format!(
+                    "(\"{id}\",include_bytes!(concat!(env!(\"OUT_DIR\"),\"/{id}.spv\"))),\n"
+                ));
+            }
+        }
+    }
+    std::fs::write(
+        out.join("shaders.rs"),
+        format!("const SHADERS:&[(&str,&[u8])]=&[{list}];"),
+    )
+    .unwrap();
+}

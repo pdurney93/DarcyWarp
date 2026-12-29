@@ -1,0 +1,155 @@
+#version 450
+// SPDX-License-Identifier: AGPL-3.0-only
+#extension GL_GOOGLE_include_directive : require
+#ifdef MODE_SHUFFLE
+#extension GL_KHR_shader_subgroup_shuffle_relative : require
+#endif
+#include "common.glsl"
+layout(local_size_x=256) in;
+shared double scratch[256];
+
+// Match Warp 1.17 tile_sum. Eight groups of 32 use descending offsets,
+// followed by a serial sum of their eight leaders. No partial group exits.
+double tile(double value) {
+    precise double x=value;
+#ifdef MODE_SHUFFLE
+    for(int step=16; step>0; step/=2)
+        x+=packDouble2x32(subgroupShuffleDown(unpackDouble2x32(x),step));
+    if ((lane&31)==0) scratch[lane/32]=x;
+#else
+    scratch[lane]=x;
+    for(int step=16; step>0; step/=2) {
+        barrier();
+        if ((lane&31)<step) scratch[lane]+=scratch[lane+step];
+    }
+#endif
+    barrier();
+    if(lane==0) {
+        x=scratch[0];
+        for(int j=1;j<8;++j) {
+#ifdef MODE_SHUFFLE
+            x+=scratch[j];
+#else
+            x+=scratch[32*j];
+#endif
+        }
+    }
+    barrier();
+    return x;
+}
+void partialSum(int channel,double value) {
+    double total=tile(value);
+    if (lane==0) d[p.part+channel*blocks+group]=total;
+}
+double finalSum(int channel) {
+    precise double sum=0.0LF;
+    for(int k=lane;k<blocks;k+=256) sum+=d[p.part+channel*blocks+k];
+    return tile(sum);
+}
+
+double element(int i) {
+#ifdef VERIFY
+    return d[p.delta+i];
+#else
+    return z[p.x+i];
+#endif
+}
+double action(int t) {
+    double h=element(t);
+    precise double val=0.0LF;
+    for (int k=0;k<6;++k) {
+        int dir=k/2+(k%2)*3;
+        int j=link(t,dir);
+        double c=weight(t,dir);
+        val=fma(c,h,val);
+        if (j>=0) val=fma(-c,element(j),val);
+    }
+    return val/d[p.scale+t];
+}
+void main() {
+    int i=id;
+#if defined(JACOBIAN) || defined(VERIFY)
+    double term=0.0LF;
+    if(i<p.n){
+        int t=indices[p.dis+i];
+        double value=action(t);
+#ifdef VERIFY
+        value=d[p.rhs+i]-value;
+        term=value*value;
+#else
+        term=value*v[i];
+#endif
+        d[p.w+i]=value;
+    }
+    partialSum(0,term);
+#elif defined(PROJECT)
+    double term=0.0LF;
+    if (i<p.n) {
+        double a=product;
+        double w=fma(-a,v[p.row*p.n+i],d[p.w+i]);
+        d[p.w+i]=w;
+        term=w*(p.option!=0?w:v[p.offset*p.n+i]);
+        if (i==0) {
+            if (p.pass==0) H(p.row,p.col)=a;
+            else H(p.row,p.col)+=a;
+        }
+    }
+    partialSum(0,term);
+#elif defined(COMBINE)
+    double value=finalSum(0);
+    if (lane==0) product=value;
+#elif defined(PHYSICAL)
+    double flow=0.0LF, scaled=0.0LF, head2=0.0LF, gross=0.0LF, failed=0.0LF;
+    if (i<p.n) {
+        double h=d[p.head+i], q=d[p.src+i];
+        precise double div=0.0LF;
+        double through=abs(q), anchor=0.0LF, roundoff=0.0LF;
+        gross=abs(q);
+        for(int k=0;k<6;++k){
+            int dir=k/2+3*(k%2);
+            int j=link(i,dir);
+            double c=weight(i,dir);
+            double other=d[p.head+(j>=0?j:p.n-1-j)];
+            precise double flux=c*(h-other);
+            div+=flux;
+            through+=abs(flux);
+            if (j<0) {gross+=abs(flux);anchor+=c;}
+            if (flux!=0.0LF) roundoff+=2.220446049250313e-16LF*(abs(h)+abs(other))*c;
+        }
+        flow=q-div;
+        double diag=d[p.scale+i];
+        scaled=flow/diag;
+        if (anchor>0.0LF || q!=0.0LF || abs(flow)>1.e-12LF) head2=scaled*scaled;
+        double allowance=anchor>0.0LF?anchor*1.e-6LF:max(1.e-12LF,through*1.e-11LF);
+        if (abs(flow)>allowance+roundoff || !finite64(allowance+roundoff)) failed=1.0LF;
+        if (!finite64(h) || abs(h)>=1.e20LF) atomicOr(control[0],2u);
+        int dis=indices[p.colour+i];
+        d[p.rhs+dis]=scaled;
+        d[p.w+dis]=scaled;
+        d[p.delta+i]=0.0LF;
+    }
+    partialSum(0,scaled*scaled);
+    partialSum(1,flow*flow);
+    partialSum(2,head2);
+    partialSum(3,abs(flow));
+    partialSum(4,gross);
+    partialSum(5,flow);
+    partialSum(6,failed);
+#elif defined(METRICS)
+    double l2=finalSum(0), flow=finalSum(1), head2=finalSum(2);
+    double l1=finalSum(3), gross=finalSum(4), balance=finalSum(5), failed=finalSum(6);
+    if (lane==0) {
+        beta=sqrt(l2);
+        target=max(0.01LF*beta,tiny);
+        estimate=target;
+        iterations=0.0LF;
+        s[9]=sqrt(flow/double(p.n));
+        s[10]=sqrt(head2/double(p.n));
+        s[11]=l1/max(tiny,gross);
+        s[12]=balance;
+        s[13]=failed;
+        s[14]=failed==0.0LF && s[10]<=1.e-6LF && (s[9]<=1.e-12LF || s[11]<=1.e-11LF) ? 1.0LF : 0.0LF;
+        if (!finite64(l2+flow+head2+l1+gross+balance) || control[0]!=0u) s[0]=1.0LF;
+    }
+#endif
+}

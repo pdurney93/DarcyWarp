@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+mod context;
+mod engine;
+mod model;
+use engine::{Commands, Engine, Replay, REPORT};
+use model::{Model, Params};
+use std::{env, io::Write, time::Instant};
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+unsafe fn relax(cmd: &mut Commands<'_>, mut p: Params, red: bool, start: bool) {
+    p[28] = i32::from(start);
+    p[30] = if red { 0 } else { p[1] };
+    p[31] = if red { p[1] } else { p[0] - p[1] };
+    cmd.launch("relax", p, p[31]);
+}
+unsafe fn cycle(cmd: &mut Commands<'_>, levels: &[Params], col: i32) {
+    let mut p = levels[0];
+    if p[8] == 0 {
+        p[26] = col;
+        p[8] = p[0] * col;
+        cmd.launch("initialize", p, p[0]);
+    } else {
+        relax(cmd, p, true, true);
+    }
+    relax(cmd, p, false, false);
+    if levels.len() > 1 {
+        cmd.launch("restrict_grid", p, p[11]);
+        cycle(cmd, &levels[1..], col);
+        cmd.launch("prolong", p, p[1]);
+        relax(cmd, p, false, false);
+    } else {
+        for _ in 0..6 {
+            relax(cmd, p, true, false);
+            relax(cmd, p, false, false);
+        }
+    }
+    relax(cmd, p, true, false);
+}
+struct Graph {
+    restore: Replay,
+    assembly: Replay,
+    physical: [Replay; 2],
+    columns: Vec<Replay>,
+    correct: Replay,
+}
+impl Graph {
+    unsafe fn record(e: &Engine, m: &Model) -> Result<Self> {
+        let f = m.levels[0];
+        let cmd = e.record()?;
+        cmd.restore(f);
+        let restore = cmd.finish(false)?;
+        let mut cmd = e.record()?;
+        for (depth, &level) in m.levels.iter().enumerate() {
+            let mut p = level;
+            p[30] = depth as i32;
+            cmd.launch("diagonal", p, p[0]);
+            cmd.launch("aggregate", p, p[11]);
+        }
+        let assembly = cmd.finish(false)?;
+        let mut physical = Vec::new();
+        for step in 0..2 {
+            let mut cmd = e.record()?;
+            let mut p = f;
+            p[31] = step;
+            if step == 1 {
+                cmd.launch("trial", p, p[0]);
+            }
+            cmd.launch("physical", p, p[0]);
+            cmd.launch("metrics", p, 256);
+            physical.push(cmd.finish(true)?);
+        }
+        let mut columns = Vec::new();
+        for j in 0..m.restart as i32 {
+            let mut cmd = e.record()?;
+            let mut p = f;
+            p[26] = j;
+            p[8] = j * p[0];
+            cmd.launch("normalize", p, p[0]);
+            cycle(&mut cmd, &m.levels, j);
+            cmd.launch("jacobian", p, p[0]);
+            cmd.launch("combine", p, 256);
+            for pass in 0..2 {
+                p[28] = pass;
+                for row in 0..=j {
+                    p[27] = row;
+                    p[30] = if row < j { row + 1 } else { 0 };
+                    p[31] = i32::from(pass == 1 && row == j);
+                    cmd.launch("project", p, p[0]);
+                    cmd.launch("combine", p, 256);
+                }
+            }
+            cmd.launch("rotate", p, 1);
+            columns.push(cmd.finish(true)?);
+        }
+        let mut cmd = e.record()?;
+        cmd.launch("backsolve", f, 1);
+        cmd.launch("correction", f, f[0]);
+        cmd.launch("verify", f, f[0]);
+        cmd.launch("combine", f, 256);
+        cmd.launch("trial", f, 256);
+        let correct = cmd.finish(true)?;
+        Ok(Self {
+            restore,
+            assembly,
+            physical: physical.try_into().ok().unwrap(),
+            columns,
+            correct,
+        })
+    }
+}
+#[derive(Default)]
+struct Stats {
+    gpu_ns: f64,
+    submit_ns: u128,
+    wait_ns: u128,
+    dispatches: u32,
+    submits: u32,
+    downloads: u32,
+    report: [f64; REPORT],
+}
+impl Stats {
+    unsafe fn run(&mut self, e: &Engine, r: &Replay) -> Result<()> {
+        let t = e.run(r, &mut self.report)?;
+        self.gpu_ns += t.gpu.unwrap_or_default();
+        self.submit_ns += t.submit;
+        self.wait_ns += t.wall - t.submit;
+        self.dispatches += r.count;
+        self.submits += 1;
+        self.downloads += u32::from(r.download);
+        Ok(())
+    }
+}
+unsafe fn solve(e: &Engine, g: &Graph, index: usize) -> Result<()> {
+    let mut stats = Stats::default();
+    let start = Instant::now();
+    e.run(&g.restore, &mut stats.report)?;
+    let restore = start.elapsed().as_secs_f64();
+    let start = Instant::now();
+    stats.run(e, &g.assembly)?;
+    stats.run(e, &g.physical[0])?;
+    let mut history = Vec::new();
+    let mut krylov = 0;
+    let mut restarts = 0;
+    let mut linear = 0.;
+    while stats.report[14] == 0. {
+        if history.len() >= 100 {
+            return Err("Newton budget exhausted".into());
+        }
+        let now = Instant::now();
+        let previous = stats.report;
+        let mut residuals = vec![previous[1]];
+        loop {
+            for cmd in &g.columns {
+                stats.run(e, cmd)?;
+                if stats.report[7] > 400. {
+                    return Err("Krylov budget exhausted".into());
+                }
+                if stats.report[6] != 0. {
+                    break;
+                }
+            }
+            stats.run(e, &g.correct)?;
+            let r = stats.report;
+            residuals.push(r[1]);
+            if r[1] <= r[2] {
+                break;
+            }
+            if residuals.len() >= 5 && r[1] >= 0.999 * residuals[residuals.len() - 5] {
+                return Err("true residual stagnation".into());
+            }
+            restarts += 1;
+        }
+        linear += now.elapsed().as_secs_f64();
+        let r = stats.report;
+        krylov += r[7] as u32;
+        history.push(format!(
+            r#"{{"iterations":{},"target":{},"residuals":{:?},"max_change":{}}}"#,
+            r[7], r[2], residuals, r[17]
+        ));
+        stats.run(e, &g.physical[1])?;
+        let r = stats.report;
+        let old = (previous[9] / previous[9].max(1e-12)).max(previous[10] / previous[10].max(1e-6));
+        let new = (r[9] / previous[9].max(1e-12)).max(r[10] / previous[10].max(1e-6));
+        if r[14] == 0. && new >= old {
+            return Err(format!("full step requires backtracking {r:?}").into());
+        }
+    }
+    let elapsed = start.elapsed().as_secs_f64();
+    let r = stats.report;
+    println!(
+        r#"{{"run":{index},"restore_s":{restore},"solve_s":{elapsed},"linear_s":{linear},"gpu_ns":{},"submit_ns":{},"wait_ns":{},"dispatches":{},"submissions":{},"downloads":{},"download_bytes":{},"newton":{},"krylov":{krylov},"restarts":{restarts},"physical_rms":{},"head_rms":{},"relative":{},"signed":{},"linear":[{}]}}"#,
+        stats.gpu_ns,
+        stats.submit_ns,
+        stats.wait_ns,
+        stats.dispatches,
+        stats.submits,
+        stats.downloads,
+        stats.downloads * REPORT as u32 * 8,
+        history.len(),
+        r[9],
+        r[10],
+        r[11],
+        r[12],
+        history.join(",")
+    );
+    Ok(())
+}
+fn main() -> Result<()> {
+    let start = Instant::now();
+    let args: Vec<_> = env::args().collect();
+    if args.len() < 3 || args.len() > 6 {
+        return Err("dw-vulkan INPUT HEADS [RESTART [WARM_REPEATS [auto|shuffle|shared]]]".into());
+    }
+    let restart = args.get(3).map_or(Ok(24), |v| v.parse())?;
+    let repeats = args.get(4).map_or(Ok(2), |v| v.parse::<usize>())?;
+    let mode = args.get(5).map_or("auto", String::as_str);
+    let model = Model::load(&args[1], restart)?;
+    let topology = start.elapsed().as_secs_f64();
+    // SAFETY: all indices and buffer sizes derive from the validated fixed
+    // topology. The sole queue is fenced before every replay and host access.
+    unsafe {
+        let e = Engine::new(&model, mode, &env::var("DW_VK_PCI").unwrap_or_default())?;
+        let now = Instant::now();
+        let graph = Graph::record(&e, &model)?;
+        let record = now.elapsed().as_secs_f64();
+        let levels: Vec<_> = model.levels.iter().map(|p| p[0]).collect();
+        println!(
+            r#"{{"device":{:?},"driver":{},"reduction":{:?},"cells":{},"levels":{:?},"restart":{},"allocated_bytes":{},"topology_s":{topology},"pipelines_s":{},"record_s":{record},"setup_s":{}}}"#,
+            e.c.name,
+            e.c.driver,
+            e.mode,
+            model.cells,
+            levels,
+            restart,
+            e.c.peak,
+            e.pipeline_s,
+            start.elapsed().as_secs_f64()
+        );
+        for index in 0..=repeats {
+            solve(&e, &graph, index)?;
+        }
+        let heads = e.read(model.levels[0][18] as usize, model.rows.len())?;
+        let mut output = std::io::BufWriter::new(std::fs::File::create(&args[2])?);
+        for &t in &model.rows {
+            output.write_all(&heads[t].to_le_bytes())?;
+        }
+        output.flush()?;
+    }
+    Ok(())
+}

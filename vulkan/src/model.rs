@@ -1,0 +1,325 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Static topology. Numerical Galerkin sums, diagonal checks and solves run on the device.
+use crate::Result;
+use std::io::Read;
+
+pub type Params = [i32; 32];
+pub struct Model {
+    pub levels: Vec<Params>,
+    pub indices: Vec<i32>,
+    pub input: Vec<f64>,
+    pub doubles: usize,
+    pub z_size: usize,
+    pub rows: Vec<usize>,
+    pub cells: usize,
+    pub restart: usize,
+}
+
+fn offset(size: &mut usize, count: usize) -> i32 {
+    let start = *size;
+    *size += count;
+    start as i32
+}
+
+fn neighbour(i: usize, axis: usize, positive: bool, shape: [usize; 3]) -> Option<usize> {
+    let stride = [1, shape[0], shape[0] * shape[1]][axis];
+    let coord = (i / stride) % shape[axis];
+    if positive {
+        (coord + 1 < shape[axis]).then_some(i + stride)
+    } else {
+        (coord > 0).then_some(i.wrapping_sub(stride))
+    }
+}
+
+fn coords(i: usize, shape: [usize; 3]) -> [usize; 3] {
+    [
+        i % shape[0],
+        (i / shape[0]) % shape[1],
+        i / (shape[0] * shape[1]),
+    ]
+}
+
+impl Model {
+    pub fn load(path: &str, restart: usize) -> Result<Self> {
+        let mut file = std::fs::File::open(path)?;
+        let mut header = [0; 20];
+        file.read_exact(&mut header)?;
+        if &header[..8] != b"DWVK0001" || !(1..=64).contains(&restart) {
+            return Err("invalid fixture or restart".into());
+        }
+        let mut shape = [0; 3];
+        for (s, bytes) in shape.iter_mut().zip(header[8..].as_chunks::<4>().0) {
+            *s = u32::from_le_bytes(*bytes) as usize;
+        }
+        let cells = shape
+            .iter()
+            .try_fold(1usize, |a, b| a.checked_mul(*b))
+            .ok_or("size overflow")?;
+        if cells == 0 || cells > 16_000_000 || file.metadata()?.len() != 20 + 49 * cells as u64 {
+            return Err("invalid dimensions or payload size".into());
+        }
+        let mut state = vec![0u8; cells];
+        file.read_exact(&mut state)?;
+        let mut data = vec![0u8; cells * 8 * 6];
+        file.read_exact(&mut data)?;
+        let field = |plane: usize, i: usize| {
+            let start = 8 * (plane * cells + i);
+            f64::from_le_bytes(data[start..start + 8].try_into().unwrap())
+        };
+        let mut fixed = vec![0.];
+        let mut slots = vec![-1; cells];
+        let mut ids = Vec::new();
+        for (i, &kind) in state.iter().enumerate() {
+            if !field(0, i).is_finite() || field(0, i).abs() >= 1e20 || !field(1, i).is_finite() {
+                return Err("invalid initial or source data".into());
+            }
+            match kind {
+                0 => (),
+                1 => ids.push(i),
+                2 => {
+                    slots[i] = -1 - fixed.len() as i32;
+                    fixed.push(field(0, i));
+                }
+                _ => return Err("invalid cell state".into()),
+            }
+        }
+        let n = ids.len();
+        if n == 0 || fixed.len() == 1 {
+            return Err("requires free rows and prescribed heads".into());
+        }
+        let mut indices = vec![0; 2 * n];
+        let mut rows = Vec::new();
+        let mut input = vec![0.; 3 * n + fixed.len()];
+        input[n..n + fixed.len()].copy_from_slice(&fixed);
+        let source = n + fixed.len();
+        let scale = source + n;
+        let mut doubles = input.len() + 6 * n;
+        let h = offset(&mut doubles, n + fixed.len());
+        let rhs = offset(&mut doubles, n);
+        let delta = offset(&mut doubles, n);
+        let work = offset(&mut doubles, n);
+        let partials = offset(&mut doubles, n.div_ceil(256) * 8);
+        let mut z_size = restart * n;
+        let mut levels: Vec<Params> = Vec::new();
+        let mut previous = Vec::new();
+        loop {
+            let fine = levels.is_empty();
+            let count = ids.len();
+            let mut order = Vec::with_capacity(count);
+            let mut red = 0;
+            for parity in 0..2 {
+                for (dis, &id) in ids.iter().enumerate() {
+                    let [x, y, z] = coords(id, shape);
+                    if (x + y + z) % 2 == parity {
+                        let t = order.len();
+                        order.push(id);
+                        slots[id] = t as i32;
+                        if fine {
+                            indices[dis] = t as i32;
+                            indices[n + t] = dis as i32;
+                            input[t] = field(0, id);
+                            input[source + t] = field(1, id);
+                            input[scale + t] = field(2, id);
+                            if !field(2, id).is_finite() || field(2, id) <= 0. {
+                                return Err("nonpositive principal diagonal".into());
+                            }
+                        }
+                    }
+                }
+                if parity == 0 {
+                    red = order.len();
+                }
+            }
+            let adj = indices.len() as i32;
+            for direction in 0..6 {
+                let axis = direction % 3;
+                for &id in &order {
+                    let next = neighbour(id, axis, direction < 3, shape);
+                    let link = next.map_or(-1, |j| slots[j]);
+                    indices.push(link);
+                    if fine {
+                        let owner = if direction < 3 { Some(id) } else { next };
+                        let c = owner.map_or(0., |j| field(3 + axis, j));
+                        if !c.is_finite() || c < 0. || (link == -1 && c != 0.) {
+                            return Err("invalid or masked face conductance".into());
+                        }
+                        input.push(c);
+                    }
+                }
+            }
+            if fine {
+                // Follow only positive faces. A prescribed cell in a different
+                // connected component is not a hydraulic restraint.
+                let mut grounded = vec![false; count];
+                let mut frontier = Vec::new();
+                let base = scale + n;
+                for t in 0..count {
+                    let mut diagonal = 0.;
+                    for k in [0, 3, 1, 4, 2, 5] {
+                        let slot = k * count + t;
+                        let c = input[base + slot];
+                        diagonal += c;
+                        if c > 0. && indices[adj as usize + slot] < -1 {
+                            grounded[t] = true;
+                        }
+                    }
+                    if !diagonal.is_finite()
+                        || diagonal <= 0.
+                        || (diagonal - input[scale + t]).abs() > 8. * f64::EPSILON * diagonal
+                    {
+                        return Err("inconsistent principal diagonal".into());
+                    }
+                    if grounded[t] {
+                        frontier.push(t);
+                    }
+                }
+                while let Some(t) = frontier.pop() {
+                    for k in 0..6 {
+                        let slot = k * count + t;
+                        let j = indices[adj as usize + slot];
+                        if j >= 0 && !grounded[j as usize] && input[base + slot] > 0. {
+                            grounded[j as usize] = true;
+                            frontier.push(j as usize);
+                        }
+                    }
+                }
+                if grounded.contains(&false) {
+                    return Err("ungrounded free component".into());
+                }
+            }
+            let weight = if fine {
+                (scale + n) as i32
+            } else {
+                offset(&mut doubles, 6 * count)
+            };
+            let diag = offset(&mut doubles, count);
+            let inv = offset(&mut doubles, count);
+            let anchor = offset(&mut doubles, count);
+            let b = offset(&mut doubles, count);
+            let x = if fine { 0 } else { offset(&mut z_size, count) };
+            if let Some(prev) = levels.last_mut() {
+                prev[9] = indices.len() as i32;
+                for &(parent, _) in &previous {
+                    indices.push(slots[parent]);
+                }
+                let kids = indices.len();
+                indices.resize(kids + 8 * count, -1);
+                for (child, &(parent, slot)) in previous.iter().enumerate() {
+                    indices[kids + slot * count + slots[parent] as usize] = child as i32;
+                }
+                prev[10..16].copy_from_slice(&[kids as i32, count as i32, x, b, anchor, weight]);
+            }
+            levels.push([
+                count as i32,
+                red as i32,
+                adj,
+                weight,
+                diag,
+                inv,
+                anchor,
+                b,
+                x,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                n as i32,
+                h,
+                0,
+                source as i32,
+                scale as i32,
+                rhs,
+                delta,
+                work,
+                partials,
+                0,
+                0,
+                0,
+                restart as i32,
+                0,
+                0,
+            ]);
+            if fine {
+                rows = indices[..n].iter().map(|&i| i as usize).collect();
+            }
+            if count < 128 || levels.len() == 9 {
+                break;
+            }
+            let coarse = shape.map(|v| v.div_ceil(2));
+            let total = coarse.iter().product();
+            slots = vec![-1; total];
+            previous.clear();
+            for &id in &order {
+                let [x, y, z] = coords(id, shape);
+                let parent = x / 2 + coarse[0] * (y / 2 + coarse[1] * (z / 2));
+                let slot = (x & 1) + 2 * (y & 1) + 4 * (z & 1);
+                previous.push((parent, slot));
+                slots[parent] = 0;
+            }
+            ids = (0..total).filter(|&i| slots[i] >= 0).collect();
+            shape = coarse;
+        }
+        Ok(Self {
+            levels,
+            indices,
+            input,
+            doubles,
+            z_size,
+            rows,
+            cells,
+            restart,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colour_map_and_component_checks() -> Result<()> {
+        // Four cells in a row. The first is fixed. Removing the central
+        // face leaves a positive diagonal but no datum on the far pair.
+        let path = std::env::temp_dir().join(format!("dw-fixture-{}.bin", std::process::id()));
+        let path = path.to_str().unwrap();
+        for connected in [true, false] {
+            let mut payload = b"DWVK0001".to_vec();
+            for n in [4u32, 1, 1] {
+                payload.extend(n.to_le_bytes());
+            }
+            payload.extend([2, 1, 1, 1]);
+            let mid = f64::from(connected);
+            for plane in [
+                [1.; 4],
+                [0.; 4],
+                [1., 1. + mid, 1. + mid, 1.],
+                [1., mid, 1., 0.],
+                [0.; 4],
+                [0.; 4],
+            ] {
+                for x in plane {
+                    payload.extend(x.to_le_bytes());
+                }
+            }
+            std::fs::write(path, payload)?;
+            let result = Model::load(path, 24);
+            if connected {
+                let m = result?;
+                assert_eq!(m.rows, [1, 0, 2]);
+                assert_eq!(m.levels[0][1], 1);
+                assert_eq!(&m.indices[6..9], &[2, 0, -1]);
+            } else {
+                assert_eq!(
+                    result.err().unwrap().to_string(),
+                    "ungrounded free component"
+                );
+            }
+        }
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+}

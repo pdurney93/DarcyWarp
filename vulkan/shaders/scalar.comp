@@ -1,0 +1,86 @@
+#version 450
+// SPDX-License-Identifier: AGPL-3.0-only
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+#if defined(ROTATE) || defined(BACKSOLVE)
+layout(local_size_x=1) in;
+#else
+layout(local_size_x=256) in;
+#endif
+shared double limits[256];
+void main() {
+    int i=id;
+#if defined(NORMALIZE)
+    if (i>=p.n) return;
+    if (p.col==0) {
+        v[i]=d[p.w+i]/beta;
+        if (i==0) {g(0)=beta;stopped=0.0LF;columns=0.0LF;}
+    } else if (stopped==0.0LF) {
+        v[p.col*p.n+i]=d[p.w+i]/norm;
+    }
+#elif defined(ROTATE)
+    int j=p.col;
+    double r=sqrt(product), square=0.0LF;
+    iterations+=1.0LF;
+    for (int k=0;k<=j;k++) square+=H(k,j)*H(k,j);
+    if(!finite64(r) || !finite64(square)) {s[0]=2.0LF;return;}
+    bool happy=r<=1.e-14LF*max(sqrt(square),tiny);
+    for (int k=0;k<j;k++) {
+        double a=H(k,j), b=H(k+1,j);
+        H(k,j)=cs(k)*a+sn(k)*b;
+        H(k+1,j)=-sn(k)*a+cs(k)*b;
+    }
+    double a=H(j,j), larger=max(abs(a),r);
+    if (larger==0.0LF) {s[0]=3.0LF;return;}
+    double ratio=min(abs(a),r)/larger;
+    double denominator=larger*sqrt(1.0LF+ratio*ratio);
+    if(!finite64(denominator)) {s[0]=4.0LF;return;}
+    cs(j)=a/denominator;
+    sn(j)=r/denominator;
+    H(j,j)=denominator;
+    g(j+1)=-sn(j)*g(j);
+    g(j)*=cs(j);
+    columns=double(j+1);
+    norm=r;
+    stopped=happy?2.0LF:(abs(g(j+1))<=estimate?1.0LF:(j+1==p.restart?3.0LF:0.0LF));
+#elif defined(BACKSOLVE)
+    for(int j=int(columns)-1;j>=0;--j) {
+        double value=g(j);
+        for(int k=j+1;k<int(columns);++k) value-=H(j,k)*y(k);
+        if (H(j,j)==0.0LF) {s[0]=5.0LF;return;}
+        y(j)=value/H(j,j);
+    }
+#elif defined(CORRECTION)
+    double value=0.0LF;
+    if (i<p.n) {
+        value=d[p.delta+i];
+        for(int j=0;j<int(columns);++j) value+=y(j)*z[j*p.n+i];
+        d[p.delta+i]=value;
+    }
+    limits[lane]=abs(value);
+    for(int step=128;step>0;step/=2) {
+        barrier();
+        if(lane<step) limits[lane]=max(limits[lane],limits[lane+step]);
+    }
+    if (lane==0) d[p.part+7*blocks+group]=limits[0];
+#elif defined(TRIAL)
+    if(p.option==0) {
+        double m=0.0LF;
+        for(int j=lane;j<blocks;j+=256) m=max(m,d[p.part+7*blocks+j]);
+        limits[lane]=m;
+        for(int step=128;step>0;step/=2) {
+            barrier();
+            if (lane<step) limits[lane]=max(limits[lane],limits[lane+step]);
+        }
+        if(lane==0) {
+            maxDelta=limits[0];
+            beta=sqrt(product);
+            if (!finite64(beta) || !finite64(maxDelta) || maxDelta==0.0LF) s[0]=6.0LF;
+            if (stopped==1.0LF && beta>target) estimate*=0.5LF;
+            alpha=maxDelta>50.0LF ? 50.0LF/maxDelta : 1.0LF;
+        }
+    } else if (i<p.n) {
+        d[p.head+i]+=alpha*d[p.delta+i];
+    }
+#endif
+}

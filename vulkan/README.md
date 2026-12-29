@@ -1,0 +1,84 @@
+# Experimental direct Vulkan confined solver
+
+This standalone Rust binary implements the steady, confined, Cartesian
+packed FGMRES path. It accepts a masked DIS grid, prescribed heads and a signed
+source. It has no runtime dependency on Warp, Python or a CUDA library.
+DarcyWarp is needed to prepare the benchmark and independently audit results.
+Keep this experiment separate from the production solver.
+
+## Reproduce
+
+Use a Rust toolchain with edition 2021 and slice::as_chunks support, ash 0.38,
+glslangValidator and spirv-val. Use the same Python environment as
+working_tests/benchmark_cuda_packed.py. From the repository root, run
+
+```sh
+export DARCY_FLOAT=float64 OPENBLAS_NUM_THREADS=1 PYTHONPATH=.
+cargo test --release --manifest-path vulkan/Cargo.toml
+cargo build --release --manifest-path vulkan/Cargo.toml
+python vulkan/fixture.py export /tmp/dw.input
+python working_tests/benchmark_cuda_packed.py /tmp/cuda.json --save /tmp/cuda.npy
+vulkan/target/release/dw-vulkan /tmp/dw.input /tmp/dw.head 24 3
+python vulkan/fixture.py verify /tmp/dw.head --reference /tmp/cuda.npy
+```
+
+Set DW_VK_PCI to a PCI address such as `0000:01:00.0` to pin a device with
+VK_EXT_pci_bus_info. Otherwise a discrete GPU is preferred. Vulkan 1.2,
+shaderFloat64, robustBufferAccess, six storage bindings and 256 invocations
+per workgroup are required. Use VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
+for correctness runs only. Append `shared` to the binary invocation for the
+portable shared-memory ordered reduction. The auto path selects 32-lane
+shuffle reduction where supported. Both use descending 16, 8, 4, 2, 1 sums,
+eight leaders added in order and the 256-lane strided final sum. Compare
+shared and shuffle results on each new adapter before trusting this fast path.
+
+For the restart case add `--grid 161 257 --contrast 2` to all Python commands,
+`--restart 16` to the CUDA command and replace 24 with 16 in the native
+command. Use `--grid 961 1025` and restart 24 for the large case.
+
+## Contract and scope
+
+The little-endian DWVK0001 file contains three u32 dimensions (x fastest),
+one byte per cell (inactive 0, free 1, prescribed 2), then six FP64 planes
+in DIS order. They are initial heads with prescribed values installed, source,
+principal row scale and the three positive-direction saturated conductances.
+There are no solved heads or preconditioner factors in the input. The output
+is one FP64 value per free cell in increasing DIS order. The audit restores
+the immutable prescribed values, checks all active heads against CUDA when
+provided, and reruns the independent NPF reference including grounding and
+local balance.
+
+Rust builds colour permutations, six direction-major signed adjacency planes
+and eight child slots per parent. Negative links encode missing (-1) and
+prescribed (-2 and lower) heads. Only positive faces count towards grounding.
+Device assembly gathers crossing faces and anchors, rejecting invalid diagonals.
+The V-cycle uses forward red then black and reverse black then red sweeps,
+the six extra coarse sweep pairs and gain 1.7. Restriction gathers the four
+possible red children in increasing corner order. The CUDA atomic order is
+not prescribed, so bitwise agreement across backends is not guaranteed.
+
+V is in compact DIS order. Z stores independent preconditioned columns in
+colour order. A complete cycle writes directly to the current Z column. The
+Krylov product fuses the first dot. Each of two modified Gram-Schmidt passes
+fuses the vector update with the next dot or norm. Givens rotations,
+triangular solves, accumulation and the fresh scaled true residual run on
+device. A failed estimate tightens only the subsequent estimate. Rust checks
+restart stagnation and enforces the true target and the physical acceptance
+test. The initial implementation rejects a step requiring backtracking,
+breakdown, budget exhaustion or unsupported recovery. It has no sparse
+recovery, convertible, transient, SFR or adjoint path. Use production DarcyWarp
+for those workloads. Never interpret a failed native run as a qualified solve.
+
+The JSON Lines stream separates topology, pipeline construction, recording and
+restoration from solve time. Run zero is cold. Subsequent runs restore the same
+initial heads and rebuild numerical factors on device. The recorded solve time
+includes scalar readbacks and Rust decisions, excluding disk I/O, model
+preparation, final output transfer and independent verification. GPU timestamps
+span complete submitted commands. Allocated bytes cover all explicit Vulkan
+buffer allocations including the 8 MiB coherent staging buffer, excluding
+private driver and pipeline memory.
+
+The context adapts AGPL-3.0-only code from
+[pdurney93/Gpu-execution at f98bbdf](https://github.com/pdurney93/Gpu-execution/blob/f98bbdf/native/rust/vulkan-probe/src/context.rs).
+The solver follows DarcyWarp dev 0d0dec2, especially npf662_packed.py,
+npf662_fgmres.py and npf662_kernels.py.

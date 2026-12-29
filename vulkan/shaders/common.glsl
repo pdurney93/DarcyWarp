@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// All offsets are in elements. Keep the 128-byte layout in sync with model.rs.
+layout(push_constant) uniform Config {
+    int n, red, adj, weight, diag, inv, anchor, b;
+    int x, parent, kids, nc, xc, bc, ac, wc;
+    int dis, colour, head, h0, src, scale, rhs, delta;
+    int w, part, col, row, pass, restart, offset, option;
+} p;
+layout(std430, binding=0) buffer Doubles { double d[]; };
+layout(std430, binding=1) readonly buffer Indices { int indices[]; };
+layout(std430, binding=2) buffer Basis { double v[]; };
+layout(std430, binding=3) buffer Preconditioned { double z[]; };
+layout(std430, binding=4) buffer State { double s[]; };
+layout(std430, binding=5) buffer Control { uint control[]; };
+#define id int(gl_GlobalInvocationID.x)
+#define lane int(gl_LocalInvocationID.x)
+#define group int(gl_WorkGroupID.x)
+#define blocks ((p.n+255)/256)
+#define beta s[1]
+#define target s[2]
+#define estimate s[3]
+#define product s[4]
+#define columns s[5]
+#define stopped s[6]
+#define iterations s[7]
+#define norm s[8]
+#define alpha s[16]
+#define maxDelta s[17]
+#define cs(i) s[32+(i)]
+#define sn(i) s[96+(i)]
+#define g(i) s[160+(i)]
+#define y(i) s[226+(i)]
+#define H(r,c) s[300+65*(c)+(r)]
+const double tiny=2.2250738585072014e-308LF;
+bool finite64(double x) {return !isnan(x) && !isinf(x);}
+int link(int t,int k) {return indices[p.adj+k*p.n+t];}
+double weight(int t,int k) {return d[p.weight+k*p.n+t];}

@@ -1,0 +1,81 @@
+#version 450
+// SPDX-License-Identifier: AGPL-3.0-only
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x=256) in;
+
+double term(int t,int k) {
+    int j=link(t,k);
+    return j>=0 ? weight(t,k)*z[p.x+j] : 0.0LF;
+}
+double neighbours(int t) {
+    double a=term(t,0)+term(t,1)+term(t,2)+term(t,3);
+    return a+(term(t,4)+term(t,5));
+}
+void main() {
+    int i=id;
+#if defined(DIAGONAL)
+    if (i>=p.n) return;
+    double a=0.0LF;
+    if (p.offset==0) {
+        for (int k=0;k<3;++k) {
+            if (link(i,k)<0) a+=weight(i,k);
+            if (link(i,k+3)<0) a+=weight(i,k+3);
+        }
+        d[p.anchor+i]=a;
+    } else {
+        a=d[p.anchor+i];
+        for (int k=0;k<3;++k) {
+            int j=link(i,k+3);
+            d[p.weight+(k+3)*p.n+i]=j>=0 ? weight(j,k) : 0.0LF;
+        }
+    }
+    for (int k=0;k<3;++k) {
+        double f=link(i,k)>=0?weight(i,k):0.0LF;
+        double b=link(i,k+3)>=0?weight(i,k+3):0.0LF;
+        a+=f+b;
+    }
+    if (!finite64(a) || a<=0.0LF) atomicOr(control[0],1u);
+    d[p.diag+i]=a;
+    d[p.inv+i]=1.0LF/a;
+#elif defined(AGGREGATE)
+    if (i>=p.nc) return;
+    double a=0.0LF;
+    dvec3 c=dvec3(0.0LF);
+    for (int j=0;j<8;++j) {
+        int t=indices[p.kids+j*p.nc+i];
+        if (t<0) continue;
+        a+=d[p.anchor+t];
+        for (int k=0;k<3;++k) {
+            int q=link(t,k);
+            if (q>=0 && indices[p.parent+q]!=i) c[k]+=weight(t,k);
+        }
+    }
+    d[p.ac+i]=a;
+    for (int k=0;k<3;++k) d[p.wc+k*p.nc+i]=c[k];
+#elif defined(INITIALIZE)
+    if (i>=p.n) return;
+    double rhs=v[p.col*p.n+indices[p.colour+i]]*d[p.scale+i];
+    d[p.b+i]=rhs;
+    if (i<p.red) z[p.x+i]=rhs*d[p.inv+i];
+#elif defined(RELAX)
+    int t=i+p.offset;
+    if (i>=p.option) return;
+    double rhs=d[p.b+t];
+    if (p.pass==0) rhs+=neighbours(t);
+    z[p.x+t]=rhs*d[p.inv+t];
+#elif defined(RESTRICT_GRID)
+    if (i>=p.nc) return;
+    // Even child corners have parity 0. The last black sweep has zero
+    // algebraic residual, as in the production red-only restriction.
+    const int corners[4]=int[4](0,3,5,6);
+    double sum=0.0LF;
+    for (int j=0;j<4;++j) {
+        int t=indices[p.kids+corners[j]*p.nc+i];
+        if (t>=0) sum+=d[p.b+t]+neighbours(t)-d[p.diag+t]*z[p.x+t];
+    }
+    d[p.bc+i]=sum;
+#elif defined(PROLONG)
+    if (i<p.red) z[p.x+i]+=1.7LF*z[p.xc+indices[p.parent+i]];
+#endif
+}
