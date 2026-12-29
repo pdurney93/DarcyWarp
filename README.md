@@ -129,6 +129,7 @@ Open `build/html/index.html` or use the guides directly.
 
 - [Capabilities and limitations](source/capabilities.rst) and [structured 3D models](docs/3D_CARTESIAN_NPF.md)
 - [Numerical validation](source/validation.rst), [benchmarks](source/benchmarking.rst) and [GPU performance](source/npf_gpu_native.rst)
+- [CUDA reference measurements, regional checks and reproduction steps](docs/cuda_reference.md)
 - [Contributing](CONTRIBUTING.md) and [distribution checks](source/docs_build.rst)
 
 ## Validation and performance
