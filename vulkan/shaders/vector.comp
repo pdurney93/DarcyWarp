@@ -186,7 +186,7 @@ void main() {
         int seed=p.offset;
         double h=d[p.head+t];
         if(p.option==0) {
-            rhs=d[seed+p.n+i];
+            rhs=d[seed+i];
             for(int k=0;k<6;k++) {
                 int j=link(t,k);
                 if(j==-1) continue;
@@ -205,8 +205,8 @@ void main() {
 #endif
             }
         } else {
-            double w=d[seed+3*p.n+i];
-            weighted=w*(h-d[seed+2*p.n+i]);
+            double w=d[seed+p.n+i];
+            weighted=w*(h-d[seed+i]);
             rhs=w*weighted;
         }
         // C_t u_(t-1) in the forward sweep, C_(t+1) lambda_(t+1)

@@ -50,8 +50,11 @@ fn harmonic_boundary_and_zero_repeat() {
 
 // The middle step carries an elastic rate of two. The final steady
 // system must neither see the earlier tangent nor affect its adjoint.
-fn timeline(slots: u32, shared: bool) -> std::process::Output {
-    let path = std::env::temp_dir().join(format!("dw-time-{}-{slots}", std::process::id()));
+fn timeline(slots: u32, shared: bool, gradient_only: bool) -> std::process::Output {
+    let path = std::env::temp_dir().join(format!(
+        "dw-time-{}-{slots}-{gradient_only}",
+        std::process::id()
+    ));
     let heads = path.with_extension("heads");
     let mut data = if shared { b"DWVK0009" } else { b"DWVK0008" }.to_vec();
     for v in [2u32, 1, 1] {
@@ -82,6 +85,7 @@ fn timeline(slots: u32, shared: bool) -> std::process::Output {
     }
     std::fs::write(&path, data).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_dw-vulkan"))
+        .env("DW_VK_GRADIENT_ONLY", if gradient_only { "1" } else { "0" })
         .arg(&path)
         .arg(&heads)
         .args(["4", "1"])
@@ -98,7 +102,10 @@ fn timeline(slots: u32, shared: bool) -> std::process::Output {
             .copied()
             .map(f64::from_le_bytes)
             .collect();
-        if shared {
+        if gradient_only {
+            assert_eq!(actual, [12., 10., 6., -7.]);
+            assert!(!String::from_utf8_lossy(&output.stdout).contains("jvp"));
+        } else if shared {
             // Common log-K perturbation acts on every face. The last
             // output accumulates -1, -1 and -5, once per replay.
             assert_eq!(
@@ -118,7 +125,7 @@ fn timeline(slots: u32, shared: bool) -> std::process::Output {
 
 #[test]
 fn incomplete_derivative_series_rejected_before_vulkan() {
-    let out = timeline(4, false);
+    let out = timeline(4, false, false);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("scheduled endpoint"));
 }
@@ -126,7 +133,7 @@ fn incomplete_derivative_series_rejected_before_vulkan() {
 #[test]
 #[ignore = "requires a Vulkan device with shaderFloat64"]
 fn stored_tangent_and_reverse_storage_reset_between_steady_steps() {
-    let out = timeline(6, false);
+    let out = timeline(6, false, false);
     assert!(
         out.status.success(),
         "{}",
@@ -137,7 +144,7 @@ fn stored_tangent_and_reverse_storage_reset_between_steady_steps() {
 #[test]
 #[ignore = "requires a Vulkan device with shaderFloat64"]
 fn shared_permeability_overwrites_on_replay() {
-    let out = timeline(3, true);
+    let out = timeline(3, true, false);
     assert!(
         out.status.success(),
         "{}",
@@ -241,4 +248,26 @@ fn convertible_donor_transpose_and_undefined_switch() {
             assert!((got - want).abs() < 1.0e-10, "got {got} expected {want}");
         }
     }
+}
+
+#[test]
+#[ignore = "requires a Vulkan device with shaderFloat64"]
+fn rolling_adjoint_matches_static_field_after_replay() {
+    let out = timeline(3, true, true);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).matches("vjp").count(),
+        6
+    );
+}
+
+#[test]
+fn rolling_adjoint_requires_one_shared_field() {
+    let out = timeline(3, false, true);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("static log-K"));
 }

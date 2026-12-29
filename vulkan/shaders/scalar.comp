@@ -100,7 +100,7 @@ void main() {
         // contributions in reverse chronological order on the device.
         if(p.pass!=0) grad+=d[p.xc+i];
         if (!finite64(grad)) atomicOr(control[0],64u);
-        d[p.offset+p.n+i]=adj;
+        d[p.offset+i]=adj;
         d[p.xc+i]=grad;
     }
 #elif defined(CHECK_GRADIENT)

@@ -334,6 +334,30 @@ on every replay. This saves two FP64 fields per additional step and
 avoids summing time contributions on the host. Use DWVK0008 when
 separate endpoint contributions are required.
 
+### Static log-K calibration without tangent output
+
+For DWVK0009 and DWVK000B only, run the binary with
+`DW_VK_GRADIENT_ONLY=1` to request a forward and reverse sweep. Use
+the same input file. The reader still validates all fields but skips
+uploading the perturbation directions. Each reverse step consumes the
+future adjoint before overwriting its storage. A steady step breaks
+the coupling to the preceding step. An initially
+empty direction never reuses a previous correction.
+
+The output contains the forward heads followed by one static log-K
+gradient in free DIS order. Sum the per-step VJP losses for the
+objective. This mode intentionally omits source gradients and tangents.
+With T steps it saves 3T FP64 fields on device relative to the full
+shared-field run, and 2T FP64 fields of download. It still stores all
+forward heads and the observation series.
+
+Add `--shared-k --compare-gradient-only` to the Python transient
+sensitivity driver to run both variants separately. The driver checks
+the complete sweep against the independent physical and transpose
+tests, then compares all forward heads and the static gradient bit for
+bit and checks the losses on every replay. Pass `--fd` for finite
+differences on small synthetic grids.
+
 ### Convertible transient derivatives
 
 The scheduled derivative formats DWVK000A and DWVK000B pair the derivative

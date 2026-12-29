@@ -18,6 +18,7 @@ pub struct Sensitivity {
     pub history: usize,
     pub pairs: usize,
     pub shared_k: bool,
+    pub gradient_only: bool,
     pub output_len: usize,
 }
 
@@ -40,9 +41,24 @@ impl Sensitivity {
         // A static series supplies log-K once, before the other triples.
         let directions = if shared_k { 1 } else { pairs };
         let len = (3 + directions + 3 * pairs) * n;
-        let history = base + len;
-        let output_len = (2 * pairs + directions) * n;
-        let end = history + output_len;
+        let gradient_only = std::env::var("DW_VK_GRADIENT_ONLY").as_deref() == Ok("1");
+        if gradient_only && !shared_k {
+            return Err("gradient-only execution requires a static log-K series".into());
+        }
+        // The reduced layout uploads just resistances, observations and
+        // weights. Keep one rolling adjoint after the aggregate gradient.
+        let uploaded = if gradient_only {
+            (3 + 2 * pairs) * n
+        } else {
+            len
+        };
+        let history = base + uploaded;
+        let output_len = if gradient_only {
+            n
+        } else {
+            (2 * pairs + directions) * n
+        };
+        let end = history + output_len + usize::from(gradient_only) * n;
         let remaining = file.metadata()?.len() - file.stream_position()?;
         if pairs == 0
             || end > i32::MAX as usize
@@ -72,6 +88,14 @@ impl Sensitivity {
                 }
             }
         }
+        if gradient_only {
+            // Validate the entire original payload, even unused directions.
+            for pair in 0..pairs {
+                let observation = (5 + 3 * pair) * n;
+                input.copy_within(observation..observation + 2 * n, (3 + 2 * pair) * n);
+            }
+            input.truncate(uploaded);
+        }
         *doubles = end;
         Ok(Self {
             base,
@@ -79,14 +103,14 @@ impl Sensitivity {
             history,
             pairs,
             shared_k,
+            gradient_only,
             output_len,
         })
     }
 }
 
 pub struct Pair {
-    init: [Replay; 2],
-    store: [Replay; 2],
+    actions: Vec<(Replay, Replay)>,
 }
 
 impl Pair {
@@ -104,17 +128,26 @@ impl Pair {
             // half-resistances. Keep h0 for convertible geometry.
             p[9] = s.base as i32;
             let stride = if s.shared_k { 2 } else { 3 };
-            let seed = s.base + (3 + (stride + 1) * pair) * n;
+            let seed = if s.gradient_only {
+                s.base + (3 + 2 * pair) * n
+            } else {
+                s.base + (3 + (stride + 1) * pair) * n
+            };
             p[12] = if s.shared_k {
                 (s.base + 3 * n) as i32
             } else {
                 seed as i32
             };
-            p[30] = seed as i32;
-            let mut init = Vec::new();
-            let mut store = Vec::new();
-            for reverse in 0..=1 {
-                p[31] = reverse;
+            let mut actions = Vec::new();
+            for reverse in usize::from(s.gradient_only)..=1 {
+                // Bind the source for a tangent or the observation for an
+                // adjoint. The adjacent field holds its observation weight.
+                p[30] = if s.gradient_only {
+                    seed
+                } else {
+                    seed + (1 + reverse) * n
+                } as i32;
+                p[31] = reverse as i32;
                 let mut cmd = e.record()?;
                 // Seed reads the derivative at the adjacent endpoint
                 // directly from output storage, in free DIS order.
@@ -142,7 +175,9 @@ impl Pair {
                             p[10] = (schedule.history + (adjacent - 1) * n) as i32;
                             p[11] = coupled.prescribed - n as i32;
                         }
-                        let slot = if future {
+                        let slot = if s.gradient_only {
+                            1
+                        } else if future {
                             (pair + 1) * stride + 1
                         } else {
                             (pair - 1) * stride
@@ -152,25 +187,28 @@ impl Pair {
                 }
                 cmd.launch("seed", p, p[0]);
                 cmd.launch("seed_norm", p, 256);
-                init.push(cmd.finish(true)?);
+                let init = cmd.finish(true)?;
                 let mut cmd = e.record()?;
                 let mut output = p;
-                output[30] = (s.history + stride * n * pair) as i32;
-                output[12] = if s.shared_k {
-                    (s.history + 2 * n * steps) as i32
+                // Read the next adjoint in seed, then overwrite that
+                // slot only after the linear solve has finished.
+                let first = if s.gradient_only { 0 } else { stride * pair };
+                output[30] = (s.history + (first + reverse) * n) as i32;
+                let gradient = if s.gradient_only {
+                    0
+                } else if s.shared_k {
+                    2 * steps
                 } else {
-                    output[30] + 2 * p[0]
+                    first + 2
                 };
+                output[12] = (s.history + gradient * n) as i32;
                 // First reverse step overwrites stale values from a previous replay.
                 output[28] = i32::from(s.shared_k && step + 1 < steps);
                 cmd.launch("gradient", output, p[0]);
                 cmd.launch("check_gradient", output, 1);
-                store.push(cmd.finish(true)?);
+                actions.push((init, cmd.finish(true)?));
             }
-            pairs.push(Self {
-                init: init.try_into().ok().unwrap(),
-                store: store.try_into().ok().unwrap(),
-            });
+            pairs.push(Self { actions });
         }
         Ok(pairs)
     }
@@ -181,24 +219,25 @@ impl Pair {
 pub unsafe fn run(e: &Engine, g: &Graph, m: &Model, run: usize) -> Result<()> {
     let steps = g.assembly.len();
     for (pair, series) in g.pairs.chunks_exact(steps).enumerate() {
-        for (reverse, direction) in ["jvp", "vjp"].into_iter().enumerate() {
+        let first = 2 - series[0].actions.len();
+        for (reverse, direction) in ["jvp", "vjp"].into_iter().enumerate().skip(first) {
             for ordinal in 0..steps {
                 let step = if reverse == 0 {
                     ordinal
                 } else {
                     steps - 1 - ordinal
                 };
-                let action = &series[step];
+                let (init, store) = &series[step].actions[reverse - first];
                 let mut stats = Stats::default();
                 let start = Instant::now();
-                stats.run(e, &action.init[reverse])?;
+                stats.run(e, init)?;
                 let residuals = if stats.report[1] == 0. {
                     vec![0.]
                 } else {
                     stats.linear(e, g, m, 500)?
                 };
                 let r: [f64; REPORT] = stats.report;
-                stats.run(e, &action.store[reverse])?;
+                stats.run(e, store)?;
                 let seconds = start.elapsed().as_secs_f64();
                 println!(
                     r#"{{"run":{run},"pair":{pair},"step":{step},"direction":"{direction}","seconds":{seconds},"target":{},"residuals":{residuals:?},"iterations":{},"loss":{},"gpu_ns":{},"submissions":{},"dispatches":{},"download_bytes":{}}}"#,
