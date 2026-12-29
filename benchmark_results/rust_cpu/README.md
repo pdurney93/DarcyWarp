@@ -388,3 +388,23 @@ On 1807 the bounded trials cost four extra Newton corrections and
 2.29e-12 m. No drain switch needed directed rounding there. The
 runtime difference between the two 1807 trials cannot establish a
 speedup. Ordinary Rust and CUDA defaults remain unchanged.
+
+### Larger regional comparisons
+
+[Four further DEM starts](regional_large.json) use the ordinary single-thread
+Rust profile at `a40ecde`. Each passed independent physical acceptance.
+Times are single observations on the i7-8750H. Numerical time includes setup
+and solution retrieval and excludes the independent audit. Differences are
+maximum absolute heads in millimetres over the aligned active cells.
+
+| Region | Active cells | Newton / Krylov | Solve s | Numerical s | Original MF6 mm | Tight MF6 mm |
+|---|---:|---:|---:|---:|---:|---:|
+| 1604 | 1,712,335 | 25 / 288 | 199.65 | 212.30 | 4.316 | — |
+| 1803 | 1,335,945 | 36 / 767 | 283.78 | 290.97 | 33.273 | 0.000308 |
+| 1602 | 1,871,472 | 40 / 972 | 459.27 | 466.12 | 1.271 | — |
+| 1404 | 2,012,852 | 26 / 559 | 329.20 | 339.65 | 21.175 | 0.001035 |
+
+1604 and 1602 passed the original comparisons. The original head gates
+failed on 1803 and 1404. Each passed the existing tight comparison
+without a change to the DarcyWarp solution. Reproduce with the regional
+commands above using `cases="1604 1803 1602 1404"` and `--profile rust`.

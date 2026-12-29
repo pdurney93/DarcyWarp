@@ -1,0 +1,559 @@
+{
+  "compiler": "rustc 1.101.0 (4fe83d837 2026-12-22)",
+  "mode": "Rust release, one thread. Independent acceptance. MF6 comparisons use the FP64 HDS export. The original MF6 gates are evaluated first. A tight head comparison is used only after head-only misses. Single trials during development, no timing guarantees.",
+  "models": [
+    {
+      "model": "1604_1605_MF6_SS_Unconfined_250",
+      "environment": {
+        "solver": {
+          "revision": "a40ecdeb288069f64aed87b729e23fefeef8054a",
+          "dirty": false,
+          "python_sha256": "900459a2046ec8fbdd38f906d0d3acf1a9b929a119fa09a3322d3cb789fa1c0f"
+        },
+        "driver": {
+          "revision": "a40ecdeb288069f64aed87b729e23fefeef8054a",
+          "dirty": false
+        },
+        "python": "3.12.1",
+        "numpy": "2.3.5",
+        "warp": "1.17.0",
+        "cpu": "Intel(R) Core(TM) i7-8750H CPU @ 2.20GHz",
+        "rust": {
+          "revision": "a40ecdeb288069f64aed87b729e23fefeef8054a",
+          "dirty": false
+        },
+        "binary_sha256": "af6edd5dd49d9f0fb17d48e831007477cbed71cab2f9c3a719abca3a598d6d95"
+      },
+      "profile": "rust",
+      "initial_head_sha256": "35c15f69888a882a3cee0585ca78b8894b46ba0ab8d3585d94edf486eb17a65a",
+      "heads_sha256": "1546626c33c1339959edb97eab3964306b057b1e294b9d09df8198b516adc19c",
+      "active_cells": 1712335,
+      "import_seconds": 55.23201102000894,
+      "model_construction_seconds": 55.38585122201766,
+      "run_seconds": 283.92312309400586,
+      "accepted_steps": 1,
+      "recovered_step_count": 0,
+      "solve_seconds": 199.6456612940092,
+      "numerical_solution_seconds": 212.29528893901443,
+      "numerical_setup_seconds": 11.576794599997811,
+      "operator_assembly_seconds": 11.551843570996425,
+      "solution_retrieval_seconds": 1.0728330450074282,
+      "independent_acceptance_seconds": 15.631808656995418,
+      "outer_iterations": 25,
+      "krylov_iterations": 288,
+      "shifted_corrections": 24,
+      "dry_zero_rows": 1,
+      "stalled_linear_solves": 0,
+      "effective_solver_settings": {
+        "npf_profile": "strict",
+        "npf_krylov_method": "auto",
+        "linear_tolerance": 1e-10,
+        "krylov_restart": 24,
+        "max_cycles": 400,
+        "max_outer": 80,
+        "polish_fraction": 0.9,
+        "npf_final_relative_tolerance": 1e-10,
+        "npf_final_physical_tolerance": 1e-12,
+        "npf_final_head_tolerance_m": 1e-08
+      },
+      "threads": 1,
+      "krylov_method": "FGMRES",
+      "preconditioner": "packed point V-cycle",
+      "physical": {
+        "physical_rms": 2.899477072040857e-09,
+        "relative_cell_imbalance": 1.380981774104853e-11,
+        "signed_imbalance": 4.820501240218621e-06,
+        "max_cell_residual": 1.1363783869455801e-07,
+        "independent_accepted": true,
+        "head_residual_rms": 5.297452040733221e-11
+      },
+      "native_mf6": {
+        "seconds": 376.95635260899144,
+        "version": "mf6: 6.6.2 05/12/2025",
+        "ims_dvclose": null
+      },
+      "native": {
+        "gates_passed": true,
+        "failed_gates": {},
+        "cpu": {
+          "physical_rms": 2.899477065262825e-09,
+          "head_residual_rms": 5.2974518892318097e-11,
+          "acceptance_head_residual_rms": 5.297451889231588e-11,
+          "relative_cell_imbalance": 1.380981763320248e-11,
+          "signed_imbalance": 4.8204668174432134e-06,
+          "independent_accepted": true,
+          "ungrounded_current_components": 0,
+          "exact_dry_zero_rows": 1
+        },
+        "head_m": {
+          "max_abs": 0.004316074076996301,
+          "rms": 5.4534710967573114e-05,
+          "count": 1712335
+        },
+        "aligned_m": {
+          "max_abs": 0.004316074076996301,
+          "rms": 5.4534710967573114e-05,
+          "count": 1712335
+        },
+        "gates": {
+          "datum-aligned head maximum": {
+            "passed": true,
+            "max_abs": 0.004316074076996301,
+            "atol": 0.005,
+            "rtol": 0.0
+          },
+          "datum-aligned head RMS": {
+            "passed": true,
+            "max_abs": 5.4534710967573114e-05,
+            "atol": 0.0001,
+            "rtol": 0.0
+          }
+        }
+      },
+      "tight_mf6": {
+        "seconds": 925.6266707059985,
+        "version": "mf6: 6.6.2 05/12/2025",
+        "ims_dvclose": 1e-06
+      }
+    },
+    {
+      "model": "1803_1804_MF6_SS_Unconfined_250",
+      "environment": {
+        "solver": {
+          "revision": "a40ecdeb288069f64aed87b729e23fefeef8054a",
+          "dirty": false,
+          "python_sha256": "900459a2046ec8fbdd38f906d0d3acf1a9b929a119fa09a3322d3cb789fa1c0f"
+        },
+        "driver": {
+          "revision": "a40ecdeb288069f64aed87b729e23fefeef8054a",
+          "dirty": false
+        },
+        "python": "3.12.1",
+        "numpy": "2.3.5",
+        "warp": "1.17.0",
+        "cpu": "Intel(R) Core(TM) i7-8750H CPU @ 2.20GHz",
+        "rust": {
+          "revision": "a40ecdeb288069f64aed87b729e23fefeef8054a",
+          "dirty": false
+        },
+        "binary_sha256": "af6edd5dd49d9f0fb17d48e831007477cbed71cab2f9c3a719abca3a598d6d95"
+      },
+      "profile": "rust",
+      "initial_head_sha256": "e9fefea4795be0a19c8ffb5646338c15af3b4486ccc7a882404e331304c785f6",
+      "heads_sha256": "e7d0e67c987bd2a4bb83f45efe6c839ae6c7fc464d4ea7306927d5e754259bd7",
+      "active_cells": 1335945,
+      "import_seconds": 40.488878844014835,
+      "model_construction_seconds": 40.650623433000874,
+      "run_seconds": 346.97289902099874,
+      "accepted_steps": 1,
+      "recovered_step_count": 0,
+      "solve_seconds": 283.7791987170058,
+      "numerical_solution_seconds": 290.9745796179923,
+      "numerical_setup_seconds": 6.556616089990712,
+      "operator_assembly_seconds": 6.544648335999227,
+      "solution_retrieval_seconds": 0.6387648109957809,
+      "independent_acceptance_seconds": 14.73054577500443,
+      "outer_iterations": 36,
+      "krylov_iterations": 767,
+      "shifted_corrections": 35,
+      "dry_zero_rows": 0,
+      "stalled_linear_solves": 0,
+      "effective_solver_settings": {
+        "npf_profile": "strict",
+        "npf_krylov_method": "auto",
+        "linear_tolerance": 1e-10,
+        "krylov_restart": 24,
+        "max_cycles": 400,
+        "max_outer": 80,
+        "polish_fraction": 0.9,
+        "npf_final_relative_tolerance": 1e-10,
+        "npf_final_physical_tolerance": 1e-12,
+        "npf_final_head_tolerance_m": 1e-08
+      },
+      "threads": 1,
+      "krylov_method": "FGMRES",
+      "preconditioner": "packed point V-cycle",
+      "physical": {
+        "physical_rms": 1.2223682068602486e-10,
+        "relative_cell_imbalance": 3.797467962893833e-13,
+        "signed_imbalance": -6.111340008324187e-08,
+        "max_cell_residual": 2.7968319216142845e-08,
+        "independent_accepted": true,
+        "head_residual_rms": 1.3192453775784326e-11
+      },
+      "native_mf6": {
+        "seconds": 652.4596526620007,
+        "version": "mf6: 6.6.2 05/12/2025",
+        "ims_dvclose": null
+      },
+      "native": {
+        "gates_passed": false,
+        "failed_gates": {
+          "datum-aligned head maximum": {
+            "passed": false,
+            "max_abs": 0.03327324772152451,
+            "atol": 0.005,
+            "rtol": 0.0
+          },
+          "datum-aligned head RMS": {
+            "passed": false,
+            "max_abs": 0.00011173582249855016,
+            "atol": 0.0001,
+            "rtol": 0.0
+          }
+        },
+        "cpu": {
+          "physical_rms": 1.2223620546094405e-10,
+          "head_residual_rms": 1.3192453943793328e-11,
+          "acceptance_head_residual_rms": 1.319240187304194e-11,
+          "relative_cell_imbalance": 3.7974824234687506e-13,
+          "signed_imbalance": -6.118785652954365e-08,
+          "independent_accepted": true,
+          "ungrounded_current_components": 0,
+          "exact_dry_zero_rows": 0
+        },
+        "head_m": {
+          "max_abs": 0.03327324772152451,
+          "rms": 0.00011173582249855016,
+          "count": 1335945
+        },
+        "aligned_m": {
+          "max_abs": 0.03327324772152451,
+          "rms": 0.00011173582249855016,
+          "count": 1335945
+        },
+        "gates": {
+          "datum-aligned head maximum": {
+            "passed": false,
+            "max_abs": 0.03327324772152451,
+            "atol": 0.005,
+            "rtol": 0.0
+          },
+          "datum-aligned head RMS": {
+            "passed": false,
+            "max_abs": 0.00011173582249855016,
+            "atol": 0.0001,
+            "rtol": 0.0
+          }
+        }
+      },
+      "tight_mf6": {
+        "seconds": 2432.897051816006,
+        "version": "mf6: 6.6.2 05/12/2025",
+        "ims_dvclose": 1e-06
+      },
+      "tight": {
+        "gates_passed": true,
+        "failed_gates": {},
+        "cpu": {
+          "physical_rms": 1.2223620546094405e-10,
+          "head_residual_rms": 1.3192453943793328e-11,
+          "acceptance_head_residual_rms": 1.319240187304194e-11,
+          "relative_cell_imbalance": 3.7974824234687506e-13,
+          "signed_imbalance": -6.118785652954365e-08,
+          "independent_accepted": true,
+          "ungrounded_current_components": 0,
+          "exact_dry_zero_rows": 0
+        },
+        "head_m": {
+          "max_abs": 3.075254539908201e-07,
+          "rms": 9.739231720216914e-09,
+          "count": 1335945
+        },
+        "aligned_m": {
+          "max_abs": 3.075254539908201e-07,
+          "rms": 9.739231720216914e-09,
+          "count": 1335945
+        },
+        "gates": {
+          "datum-aligned head maximum": {
+            "passed": true,
+            "max_abs": 3.075254539908201e-07,
+            "atol": 0.005,
+            "rtol": 0.0
+          },
+          "datum-aligned head RMS": {
+            "passed": true,
+            "max_abs": 9.739231720216914e-09,
+            "atol": 0.0001,
+            "rtol": 0.0
+          }
+        }
+      }
+    },
+    {
+      "model": "1602_1603_MF6_SS_Unconfined_250",
+      "environment": {
+        "solver": {
+          "revision": "a40ecdeb288069f64aed87b729e23fefeef8054a",
+          "dirty": false,
+          "python_sha256": "900459a2046ec8fbdd38f906d0d3acf1a9b929a119fa09a3322d3cb789fa1c0f"
+        },
+        "driver": {
+          "revision": "a40ecdeb288069f64aed87b729e23fefeef8054a",
+          "dirty": false
+        },
+        "python": "3.12.1",
+        "numpy": "2.3.5",
+        "warp": "1.17.0",
+        "cpu": "Intel(R) Core(TM) i7-8750H CPU @ 2.20GHz",
+        "rust": {
+          "revision": "a40ecdeb288069f64aed87b729e23fefeef8054a",
+          "dirty": false
+        },
+        "binary_sha256": "af6edd5dd49d9f0fb17d48e831007477cbed71cab2f9c3a719abca3a598d6d95"
+      },
+      "profile": "rust",
+      "initial_head_sha256": "eb276469996f6c37ad15f688abce580dca0174f7b85fba65027364ce7204f808",
+      "heads_sha256": "ea67b90d82795ab2f78c84aff6d5c95fa790088d1428c0e8e2963c68e22c34a7",
+      "active_cells": 1871472,
+      "import_seconds": 69.2257374059991,
+      "model_construction_seconds": 69.3358219399961,
+      "run_seconds": 557.0593810840073,
+      "accepted_steps": 1,
+      "recovered_step_count": 0,
+      "solve_seconds": 459.2708220019995,
+      "numerical_solution_seconds": 466.1224454649928,
+      "numerical_setup_seconds": 6.232088965000003,
+      "operator_assembly_seconds": 6.219300163997104,
+      "solution_retrieval_seconds": 0.6195344979932997,
+      "independent_acceptance_seconds": 21.01411165499303,
+      "outer_iterations": 40,
+      "krylov_iterations": 972,
+      "shifted_corrections": 39,
+      "dry_zero_rows": 0,
+      "stalled_linear_solves": 0,
+      "effective_solver_settings": {
+        "npf_profile": "strict",
+        "npf_krylov_method": "auto",
+        "linear_tolerance": 1e-10,
+        "krylov_restart": 24,
+        "max_cycles": 400,
+        "max_outer": 80,
+        "polish_fraction": 0.9,
+        "npf_final_relative_tolerance": 1e-10,
+        "npf_final_physical_tolerance": 1e-12,
+        "npf_final_head_tolerance_m": 1e-08
+      },
+      "threads": 1,
+      "krylov_method": "FGMRES",
+      "preconditioner": "packed point V-cycle",
+      "physical": {
+        "physical_rms": 1.7202351806237356e-08,
+        "relative_cell_imbalance": 1.1271543489973569e-11,
+        "signed_imbalance": 2.173935288657698e-05,
+        "max_cell_residual": 3.6377146250821113e-07,
+        "independent_accepted": true,
+        "head_residual_rms": 8.017638719368407e-10
+      },
+      "native_mf6": {
+        "seconds": 2988.715508870009,
+        "version": "mf6: 6.6.2 05/12/2025",
+        "ims_dvclose": null
+      },
+      "native": {
+        "gates_passed": true,
+        "failed_gates": {},
+        "cpu": {
+          "physical_rms": 1.720234665794196e-08,
+          "head_residual_rms": 8.017638688732909e-10,
+          "acceptance_head_residual_rms": 8.017638688732909e-10,
+          "relative_cell_imbalance": 1.1271535498685043e-11,
+          "signed_imbalance": 2.1738977424962217e-05,
+          "independent_accepted": true,
+          "ungrounded_current_components": 0,
+          "exact_dry_zero_rows": 0
+        },
+        "head_m": {
+          "max_abs": 0.001271347765396058,
+          "rms": 7.055331884228366e-05,
+          "count": 1871472
+        },
+        "aligned_m": {
+          "max_abs": 0.001271347765396058,
+          "rms": 7.055331884228366e-05,
+          "count": 1871472
+        },
+        "gates": {
+          "datum-aligned head maximum": {
+            "passed": true,
+            "max_abs": 0.001271347765396058,
+            "atol": 0.005,
+            "rtol": 0.0
+          },
+          "datum-aligned head RMS": {
+            "passed": true,
+            "max_abs": 7.055331884228366e-05,
+            "atol": 0.0001,
+            "rtol": 0.0
+          }
+        }
+      }
+    },
+    {
+      "model": "1404_1405_1406_MF6_SS_Unconfined_250",
+      "environment": {
+        "solver": {
+          "revision": "a40ecdeb288069f64aed87b729e23fefeef8054a",
+          "dirty": false,
+          "python_sha256": "900459a2046ec8fbdd38f906d0d3acf1a9b929a119fa09a3322d3cb789fa1c0f"
+        },
+        "driver": {
+          "revision": "a40ecdeb288069f64aed87b729e23fefeef8054a",
+          "dirty": false
+        },
+        "python": "3.12.1",
+        "numpy": "2.3.5",
+        "warp": "1.17.0",
+        "cpu": "Intel(R) Core(TM) i7-8750H CPU @ 2.20GHz",
+        "rust": {
+          "revision": "a40ecdeb288069f64aed87b729e23fefeef8054a",
+          "dirty": false
+        },
+        "binary_sha256": "af6edd5dd49d9f0fb17d48e831007477cbed71cab2f9c3a719abca3a598d6d95"
+      },
+      "profile": "rust",
+      "initial_head_sha256": "e3e3972ee46756562ee516cac6b698954c02dff6e5506e7ee51c6da2666f8e2a",
+      "heads_sha256": "33b1db3b187b52f8b37297a5a07445d24153646d5d8513075ff110361b79b575",
+      "active_cells": 2012852,
+      "import_seconds": 92.04766958400432,
+      "model_construction_seconds": 92.21746759999951,
+      "run_seconds": 451.39066365100734,
+      "accepted_steps": 1,
+      "recovered_step_count": 0,
+      "solve_seconds": 329.20318574599514,
+      "numerical_solution_seconds": 339.6548277450056,
+      "numerical_setup_seconds": 9.333340873010457,
+      "operator_assembly_seconds": 9.31189464199997,
+      "solution_retrieval_seconds": 1.1183011260000058,
+      "independent_acceptance_seconds": 18.567705434994423,
+      "outer_iterations": 26,
+      "krylov_iterations": 559,
+      "shifted_corrections": 25,
+      "dry_zero_rows": 0,
+      "stalled_linear_solves": 0,
+      "effective_solver_settings": {
+        "npf_profile": "strict",
+        "npf_krylov_method": "auto",
+        "linear_tolerance": 1e-10,
+        "krylov_restart": 24,
+        "max_cycles": 400,
+        "max_outer": 80,
+        "polish_fraction": 0.9,
+        "npf_final_relative_tolerance": 1e-10,
+        "npf_final_physical_tolerance": 1e-12,
+        "npf_final_head_tolerance_m": 1e-08
+      },
+      "threads": 1,
+      "krylov_method": "FGMRES",
+      "preconditioner": "packed point V-cycle",
+      "physical": {
+        "physical_rms": 6.570045122631684e-10,
+        "relative_cell_imbalance": 1.3303873516771386e-12,
+        "signed_imbalance": 4.494624597820185e-07,
+        "max_cell_residual": 2.925277726717468e-07,
+        "independent_accepted": true,
+        "head_residual_rms": 1.8829737186781043e-10
+      },
+      "native_mf6": {
+        "seconds": 945.831685371988,
+        "version": "mf6: 6.6.2 05/12/2025",
+        "ims_dvclose": null
+      },
+      "native": {
+        "gates_passed": false,
+        "failed_gates": {
+          "datum-aligned head maximum": {
+            "passed": false,
+            "max_abs": 0.021175234088786965,
+            "atol": 0.005,
+            "rtol": 0.0
+          },
+          "datum-aligned head RMS": {
+            "passed": false,
+            "max_abs": 0.0006673726625835493,
+            "atol": 0.0001,
+            "rtol": 0.0
+          }
+        },
+        "cpu": {
+          "physical_rms": 6.570061101755668e-10,
+          "head_residual_rms": 1.882973710084083e-10,
+          "acceptance_head_residual_rms": 1.882973710084083e-10,
+          "relative_cell_imbalance": 1.3303881216450335e-12,
+          "signed_imbalance": 4.49506743352058e-07,
+          "independent_accepted": true,
+          "ungrounded_current_components": 0,
+          "exact_dry_zero_rows": 0
+        },
+        "head_m": {
+          "max_abs": 0.021175234088786965,
+          "rms": 0.0006673726625835493,
+          "count": 2012852
+        },
+        "aligned_m": {
+          "max_abs": 0.021175234088786965,
+          "rms": 0.0006673726625835493,
+          "count": 2012852
+        },
+        "gates": {
+          "datum-aligned head maximum": {
+            "passed": false,
+            "max_abs": 0.021175234088786965,
+            "atol": 0.005,
+            "rtol": 0.0
+          },
+          "datum-aligned head RMS": {
+            "passed": false,
+            "max_abs": 0.0006673726625835493,
+            "atol": 0.0001,
+            "rtol": 0.0
+          }
+        }
+      },
+      "tight_mf6": {
+        "seconds": 1445.9705269550032,
+        "version": "mf6: 6.6.2 05/12/2025",
+        "ims_dvclose": 1e-06
+      },
+      "tight": {
+        "gates_passed": true,
+        "failed_gates": {},
+        "cpu": {
+          "physical_rms": 6.570061101755668e-10,
+          "head_residual_rms": 1.882973710084083e-10,
+          "acceptance_head_residual_rms": 1.882973710084083e-10,
+          "relative_cell_imbalance": 1.3303881216450335e-12,
+          "signed_imbalance": 4.49506743352058e-07,
+          "independent_accepted": true,
+          "ungrounded_current_components": 0,
+          "exact_dry_zero_rows": 0
+        },
+        "head_m": {
+          "max_abs": 1.034752358464175e-06,
+          "rms": 3.302614284305872e-08,
+          "count": 2012852
+        },
+        "aligned_m": {
+          "max_abs": 1.034752358464175e-06,
+          "rms": 3.302614284305872e-08,
+          "count": 2012852
+        },
+        "gates": {
+          "datum-aligned head maximum": {
+            "passed": true,
+            "max_abs": 1.034752358464175e-06,
+            "atol": 0.005,
+            "rtol": 0.0
+          },
+          "datum-aligned head RMS": {
+            "passed": true,
+            "max_abs": 3.302614284305872e-08,
+            "atol": 0.0001,
+            "rtol": 0.0
+          }
+        }
+      }
+    }
+  ]
+}
