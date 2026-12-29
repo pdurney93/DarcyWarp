@@ -337,3 +337,11 @@ requires a positive physical diagonal and prescribed restraint in each
 connected component. It cannot certify arbitrary isolated dry rows or
 a change in hydraulic connectivity. Keep the independent verification
 and use the production solver for unsupported cases.
+
+For a matched graph-enabled CUDA run add `--cuda` to the steady
+convertible driver. It restores the same initial heads before each warm
+solve and requires packed FGMRES, true residuals within target, independent
+acceptance and no sparse recovery. The maximum free-head difference must
+be at most 1e-8 m. This driver runs CUDA after Vulkan. The process and
+telemetry fields refer to Vulkan and separate CUDA wall times exclude
+the final cross-backend comparison.

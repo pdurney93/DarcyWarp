@@ -81,6 +81,57 @@ def audit(case, transient, path, expected):
     return results
 
 
+def compare_cuda(case, heads, repeat):
+    import warp as wp
+    from working_tests.validate_npf662_confined import make_gpu_model
+    from DARCY_WARP_PACKAGE.solvers.npf662_kcycle import NPF662KCycleControls
+
+    wp.config.enable_backward = False
+    device = wp.get_device('cuda:0')
+    controls = NPF662KCycleControls(levels=9, use_cuda_graph=True)
+    expected = np.fromfile(heads, dtype='<f8')
+    free = (case.active != 0) & (case.fixed == 0)
+    initial = case.initial.copy()
+    runs = []
+    start = perf_counter()
+    with make_gpu_model(case=case, device=str(device)) as model:
+        wp.synchronize_device(device)
+        build = perf_counter()-start
+        for i in range(repeat+1):
+            start = perf_counter()
+            if i:
+                model.update_initial_head(initial.copy())
+                wp.synchronize_device(device)
+            restore = perf_counter()-start
+            start = perf_counter()
+            head, info = model.solve(unconfined=True, npf_cell_type=case.cell_types,
+                top_elevation=case.top, acceptance_mode='independent', npf_preconditioner='kcycle',
+                npf_final_relative_tolerance=1.e-11, npf_layout='packed', npf_krylov_method='fgmres',
+                krylov_restart=24, npf_kcycle_controls=controls)
+            wp.synchronize_device(device)
+            wall = perf_counter()-start
+            checks = info['independent_acceptance']
+            history = info['linear_history']
+            if not (info['converged'] and checks['independent_accepted'] and history and
+                    all(row['true_residual'] <= row['target'] for row in history) and
+                    info['fgmres_graph_solves'] == len(history) and info['sparse_recovery_solves'] == 0
+                    and info['npf_layout'] == 'packed' and info['krylov_method'] == 'FGMRES'):
+                raise RuntimeError((info['stop_reason'], checks))
+            values = head[free]
+            np.testing.assert_allclose(values, expected, atol=1.e-8, rtol=0., equal_nan=False)
+            record = {k: info[k] for k in ('numerical_solution_seconds', 'numerical_setup_seconds',
+                      'independent_acceptance_seconds', 'solution_retrieval_seconds', 'outer_iterations',
+                      'krylov_iterations', 'krylov_restarts', 'fgmres_graph_solves')}
+            record.update(restore_s=restore, wall_s=wall, peak_bytes=wp.get_mempool_used_mem_high(device),
+                max_head_difference_m=float(np.max(np.abs(values-expected))),
+                physical_rms=float(checks['physical_rms']), signed_imbalance=float(checks['signed_imbalance']),
+                true_residuals=[[row['true_residual'], row['target']] for row in history])
+            runs.append(record)
+            print('CUDA', i, record['numerical_solution_seconds'], record['krylov_iterations'],
+                  record['max_head_difference_m'], flush=True)
+    return dict(device=device.name, warp=wp.__version__, build_s=build, runs=runs)
+
+
 def run(args, directory):
     start = perf_counter()
     case = make_case(args.grid, args.dry)
@@ -110,6 +161,8 @@ def run(args, directory):
         ss=SS, sy=SY, export_s=export_s, settings=settings, runs=runs, checks=checks,
         verification_s=perf_counter()-start, input_sha256=digest(inputs), binary_sha256=digest(args.binary),
         mf6_sha256=digest(args.mf6) if args.mf6 else None, heads_sha256=digest(heads), **timings)
+    if args.cuda:
+        report['cuda'] = compare_cuda(case, heads, args.repeat)
     args.output.write_text(json.dumps(report, separators=(',', ':'), allow_nan=False)+'\n')
     print(checks)
     print('Warm numerical seconds', [sum(row['solve_s'] for row in runs if row['run'] == i)
@@ -122,10 +175,13 @@ if __name__ == '__main__':
     parser.add_argument('--binary', required=True, type=Path)
     parser.add_argument('--grid', nargs=2, type=int, default=[11, 17])
     parser.add_argument('--mf6', type=Path)
+    parser.add_argument('--cuda', action='store_true', help='compare the steady result with Warp CUDA')
     parser.add_argument('--dry', action='store_true')
     parser.add_argument('--transient', action='store_true')
     parser.add_argument('--repeat', type=int, default=2)
     options = parser.parse_args()
+    if options.cuda and options.transient:
+        parser.error('the CUDA comparison driver requires a steady input')
     if min(options.grid) < 7 or options.repeat < 1:
         parser.error('use a grid at least 7 by 7 with at least one warm repeat')
     options.binary = options.binary.resolve(strict=True)
