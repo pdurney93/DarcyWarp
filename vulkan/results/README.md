@@ -492,3 +492,30 @@ Independent CPU finite differences (`--fd`, step 1e-4) covered
 The largest relative tangent discrepancy was 4.00e-10 and the
 largest absolute loss derivative discrepancy was 9.29e-10. Neither
 test establishes differentiability exactly at a wet/dry switch.
+
+## Static log-K gradient with a rolling adjoint
+
+[86328a2, 592,515 convertible cells](sensitivity/gonlylarge.json) used
+the same four-step, 590,202-row line hierarchy as above with
+`--shared-k --compare-gradient-only`. The two processes each restored
+one cold and one warm series from identical input. All forward heads
+and every entry of the static gradient agreed bit for bit. The eight
+losses also matched across the two processes.
+
+| Requested output | Forward s | JVP s | VJP s | Total s | Allocated MB |
+|---|---:|---:|---:|---:|---:|
+| All derivatives | 2.190 | 2.093 | 2.434 | 6.717 | 650.53 |
+| Static log-K gradient | 2.132 | — | 2.478 | 4.610 | 593.87 |
+
+The smaller request avoids a tangent solve and 56,659,392 bytes of
+resident storage. It saves 37,772,928 bytes in the output. The two
+reverse timings are close. The compact run reached 94 °C with software
+thermal slowdown in 18 of 46 samples. The full run reached 93 °C with
+no slowdown flag. Do not infer a change in per-iteration speed.
+
+Both the [confined MF6 fixture](sensitivity/gonlyconf.json) and
+[convertible 1,035-cell case](sensitivity/gonlywet.json) matched the
+complete outputs for the same requested fields. Full-sweep independent
+finite differences, transpose and physical checks passed. GPU tests
+also cover a steady reset and multiple replays under synchronization
+validation. The optional mode still needs the chronological heads.
