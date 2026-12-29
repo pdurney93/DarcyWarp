@@ -994,3 +994,31 @@ def test_confined_cuda_product_matches_physical_faces():
             wp.launch(kernel, dim=w.n, device=device, inputs=[w.rhs, w.free, w.left, w.right, *fields])
             counts.append(w.maximum.numpy()[0])
         assert 0 < counts[0] == counts[1] < mg.rows.size
+
+
+@pytest.mark.skipif(not wp.is_cuda_available(), reason="CUDA unavailable")
+@pytest.mark.parametrize("ghb", [False, True])
+def test_cuda_transient_restart_diagonal(ghb):
+    """The transition changes a storage binding, but leaves a combined GHB diagonal in place."""
+    from working_tests.validate_npf662_confined import make_gpu_model
+
+    case = _case("masked", nz=3, ny=11, nx=19)
+    with make_gpu_model(case=case, device="cuda:0") as model:
+        if ghb:
+            free = (case.active != 0) & (case.fixed == 0)
+            model.update_ghb(ghb_conductance=np.where(free, .02, 0.), ghb_head=case.initial)
+        graphs = None
+        for dt in (None, .25, .5):
+            model.update_initial_head(case.initial.copy())
+            step = {} if dt is None else dict(transient=True, dt=dt, ss=.01, sy=0., head_prev=case.initial)
+            _, info = model.solve(**step, npf_layout="packed", npf_preconditioner="kcycle",
+                                  npf_krylov_method="fgmres", krylov_restart=8, acceptance_mode="independent")
+            assert info["converged"] and info["independent_acceptance"]["independent_accepted"]
+            if wp.is_conditional_graph_supported():
+                w = model._session._npf662_workspace_holder["workspace"]
+                current = w.flexible.restart_graphs
+                assert current and info["fgmres_graph_solves"]
+                if graphs is not None:
+                    reused = all(current.get(key) is graph for key, graph in graphs.items())
+                    assert reused == (ghb or dt == .5)
+                graphs = current.copy()

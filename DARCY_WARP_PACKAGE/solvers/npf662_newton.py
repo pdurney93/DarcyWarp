@@ -470,13 +470,17 @@ class NPF662Workspace:
         if self.transient:
             if not self.storage_ss.size:
                 if self.storage_rate is self.zero:
+                    # Trial commits bind individual storage arrays. Matvecs
+                    # bind only the correction diagonal, which can already
+                    # have a stable package or shift buffer. The hierarchy
+                    # invalidates its own graphs for changed line settings.
+                    self.commit_graph = None
+                    if self.linear_operator_tangent is self.storage_tangent:
+                        self.krylov = None
+                        if self.flexible is not None:
+                            self.flexible.invalidate_graphs()
                     for name in self._storage_terms:
                         setattr(self, name, wp.zeros_like(self.zero))
-                    # Matvec and trial commit graphs can bind the old
-                    # storage diagonal and rates. The topology is unchanged.
-                    self.krylov = self.commit_graph = None
-                    if self.flexible is not None:
-                        self.flexible.invalidate_graphs()
                 self.storage_ss = wp.empty_like(self.storage_previous)
                 self.storage_sy = wp.empty_like(self.storage_previous)
             if same_resident_head:
