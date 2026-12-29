@@ -2159,8 +2159,11 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
             backend = "warp"
             progress("Using Warp", reason=reason)
     native = backend == "rust"
+    fresh_steady = native and not has_transient and total_steps == 1 and not resume and existing_heads is None
+    allow_compensated_retry = (fresh_steady and model.shape[0] == 1 and model.cell_type.any()
+                               and any(p.package_type == "drn" for p in model.packages))
     if options.get("npf_compensated_head"):
-        if not native or has_transient or total_steps != 1 or resume or existing_heads is not None:
+        if not fresh_steady:
             raise ValueError("Compensated heads require a fresh, single steady Rust solve")
         if acceptance_mode != "independent":
             raise ValueError("Compensated heads require independent acceptance")
@@ -2409,12 +2412,13 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                              device_native=controls.get("npf_device_native", False))
                     if native:
                         head, info = mf6_rust.solve_step(solver, controls,
-                            rebuilt=rebuild and kstp == first_step, progress=progress)
+                            rebuilt=rebuild and kstp == first_step, progress=progress,
+                            allow_compensated_retry=allow_compensated_retry)
                     else:
                         head, info = solver.solve(**controls)
                     metrics = info.get("device_final_metrics", {})
                     recovery = {name: info[name] for name in (
-                        "head_refinements", "sparse_recovery_attempts", "sparse_recovery_updates",
+                        "compensated_retry", "head_refinements", "sparse_recovery_attempts", "sparse_recovery_updates",
                         "sparse_recovery_solves", "sparse_recovery_backends", "sparse_recovery_seconds",
                         "routed_sfr_recovery",
                         "local_regularised_updates",

@@ -2063,8 +2063,9 @@ def test_open_drain_smaller_than_half_a_head_increment(tmp_path, exponent):
     flopy.mf6.ModflowGwfrcha(gwf, recharge=2.**-28)
     sim.write_simulation(silent=True)
     out = tmp_path / 'result'
-    report = run_mf6_model(folder, out, backend='rust', threads=1, verbose=False,
-        solver_options={'npf_compensated_head': True}, acceptance_mode='independent')
+    report = run_mf6_model(folder, out, threads=1, verbose=False)
+    assert report['steps'][0]['compensated_retry']['seconds'] > 0.
+    assert report['steps'][0]['independent_audit_performed']
     receipt = report['steps'][0]['compensated_head']
     assert receipt['audit']['independent_accepted']
     assert receipt['hds_open_drain_cells'] == 1

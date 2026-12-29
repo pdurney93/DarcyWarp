@@ -152,7 +152,7 @@ def _budget(solver, info):
     info["physical_acceptance"].update(metrics)
 
 
-def solve_step(solver, controls, *, rebuilt, progress):
+def solve_step(solver, controls, *, rebuilt, progress, allow_compensated_retry=False):
     """Translate verification cadence and keep native acceptance and tolerances intact."""
     from .solvers.acceptance import verification_due
 
@@ -166,19 +166,32 @@ def solve_step(solver, controls, *, rebuilt, progress):
     progress("Solving packed Rust V-cycle", threads=solver.threads, audit=audit)
     start = perf_counter()
     previous = solver.sfr_state()
-    try:
-        head, info = solver.solve(**options)
-    except RuntimeError as exc:
-        # The engine rolls back on failure. Never publish the last accepted head
-        # as the failed trial, or launch another backend after non-convergence.
-        return None, {
-            "converged": False,
-            "stop_reason": str(exc),
-            "seconds": perf_counter() - start,
-        }
+    retry = None
+    while True:
+        try:
+            head, info = solver.solve(**options)
+            break
+        except RuntimeError as exc:
+            # A failed native solve rolls back. Only retry a fresh steady
+            # plane. Rust checks the actual stress, source and wet-start
+            # conditions before taking any compensated Newton steps.
+            if allow_compensated_retry and retry is None and "npf_compensated_head" not in options:
+                retry = dict(reason=str(exc), seconds=perf_counter() - start)
+                options.update(npf_compensated_head=True, acceptance_mode="independent")
+                if options.get("max_cycles") is None:
+                    options["max_cycles"] = 2000
+                progress("Retrying with two-part heads", reason=str(exc))
+                continue
+            reason = str(exc)
+            if retry is not None:
+                reason = retry["reason"] + " / compensated retry: " + reason
+            return None, dict(converged=False, stop_reason=reason, seconds=perf_counter() - start)
     done = perf_counter()
+    if retry is not None:
+        info["compensated_retry"] = retry
+        info["seconds"] += retry["seconds"]
     info["physical_acceptance"].update(production_accepted=True, accepted=True)
-    if audit:
+    if info["independent_audit_performed"]:
         info["physical_acceptance"]["independent_accepted"] = True
     _stream_report(solver, head, info, previous, options["transient"])
     _budget(solver, info)
