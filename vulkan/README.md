@@ -799,8 +799,8 @@ are the packed fine RHS and expected fine correction.
 
 Set `DW_PROBE_LINEAR=/tmp/first.fs` to isolate the first complete
 linear solve from that same initial state. Before each sample the
-test restores heads, assembles the operator and computes the physical
-right hand side. Timing includes all FGMRES columns, restarts and
+test refreshes the physical right hand side using the same assembled
+operator and immutable starting head for that equation. Timing includes all FGMRES columns, restarts and
 fresh residual checks. It excludes setup and independent readback
 of the correction. Seven runs must agree bitwise on correction and
 terminal norm, with identical iteration and restart counts. The first
@@ -839,3 +839,11 @@ depth squared while the ratio to wet conductance stayed large. The
 paired endpoint path reached the mandatory unshifted polish at
 correction 54. That correction required 499 columns. Preserve both
 the head representation and the work limit when reproducing it.
+
+For a later equation use a zero-based `DW_PROBE_NEWTON` index and
+`DW_PROBE_RESTART` (2 to 64, default 24). The test follows the normal
+Newton loop to that point, then holds the selected head fixed. The
+production binary ignores these options. For example, use index 4
+and restart 16 on the high-contrast input for an actual restart and
+fresh residual recomputation. Use separate file prefixes for different
+equations. No MF6 heads or converged solution enter the starting state.

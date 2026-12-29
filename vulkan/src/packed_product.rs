@@ -4,6 +4,14 @@
 use super::*;
 use std::io::BufWriter;
 
+pub(super) fn equation() -> Result<usize> {
+    match env::var("DW_PROBE_NEWTON") {
+        Ok(index) => Ok(index.parse()?),
+        Err(env::VarError::NotPresent) => Ok(0),
+        Err(error) => Err(error.into()),
+    }
+}
+
 #[test]
 #[ignore = "requires Vulkan, DW_PROBE_INPUT and DW_PROBE_OUTPUT"]
 fn first_product() -> Result<()> {
@@ -11,7 +19,15 @@ fn first_product() -> Result<()> {
         return Ok(());
     };
     let output = env::var("DW_PROBE_OUTPUT")?;
-    let m = Model::load(&path, 24, false)?;
+    let restart = match env::var("DW_PROBE_RESTART") {
+        Ok(value) => value.parse()?,
+        Err(env::VarError::NotPresent) => 24,
+        Err(error) => return Err(error.into()),
+    };
+    if !(2..=64).contains(&restart) {
+        return Err("probe restart outside 2..64".into());
+    }
+    let m = Model::load(&path, restart, false)?;
     if m.schedule.is_some() || m.sensitivity.is_some() {
         return Err("expected a static confined input".into());
     }
@@ -26,9 +42,15 @@ fn first_product() -> Result<()> {
         }
         let g = Graph::record(&e, &m)?;
         let mut state = [0.; REPORT];
-        for cmd in [&g.restore, &g.assembly[0], &g.physical[0]] {
-            e.run(cmd, &mut state)?;
-        }
+        let selected = equation()?;
+        solve(&e, &g, &m, 0, 0)?;
+        // Refresh the RHS with the same accepted head. Neither a
+        // preconditioner nor a linear solve writes that head.
+        e.run(&g.physical[0], &mut state)?;
+        println!(
+            "equation {selected}, restart {restart}, physical {}",
+            state[9]
+        );
         if state[14] != 0. {
             return Err("input already converged".into());
         }
@@ -181,8 +203,8 @@ unsafe fn frozen_cycle(e: &Engine, m: &Model, state: &mut [f64; REPORT], file: &
     Ok(())
 }
 
-// Benchmark just the first Newton equation. Rebuild the operator and
-// restore the initial residual outside each measured interval. Export a
+// Benchmark just the first Newton equation. Freeze the operator and
+// refresh the initial residual outside each measured interval. Export a
 // logical RHS and a packed correction, never the converged heads.
 unsafe fn frozen_linear(e: &Engine, m: &Model, g: &Graph, file: &str) -> Result<()> {
     let n = m.rows;
@@ -193,9 +215,7 @@ unsafe fn frozen_linear(e: &Engine, m: &Model, g: &Graph, file: &str) -> Result<
     let mut signature = None;
     for sample in 0..=6 {
         let mut stats = Stats::default();
-        for cmd in [&g.restore, &g.assembly[0], &g.physical[0]] {
-            e.run(cmd, &mut stats.report)?;
-        }
+        e.run(&g.physical[0], &mut stats.report)?;
         if sample == 0 {
             target.write_all(b"FP64FS01")?;
             for count in [n, m.restart, 2000] {
