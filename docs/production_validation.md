@@ -115,7 +115,7 @@ the independent Vulkan work. No DarcyWarp branches were removed.
 
 ## Resident Vulkan derivatives
 
-Use the GPU Execution direct release worker from e9a7f74 or later.
+Use the GPU Execution direct release worker from f3294ba or later.
 Pass `npf_vulkan_calibration=True` to a direct 3D solve and construct
 `NPFLinearization(model)` for JVP, VJP or weighted objective gradients.
 The adapter maps physical DIS perturbations and observations with NumPy.
@@ -124,7 +124,34 @@ two-layer test checks the transpose identity with face flows, prescribed
 heads, conductivity, HFB, GHB, storage, DRN, RIV, EVT and reducing WEL,
 then compares the anisotropic response with central differences.
 
-For a transient series prepared with the same flag, use
+For native histories, bind one operator after the accepted forward trajectory.
+
+```python
+from DARCY_WARP_PACKAGE.solvers.npf662_adjoint import NPFLinearization
+
+heads, report = model.solve_transient_npf(
+    dt=durations, head_prev=initial, ss=ss, sy=sy, npf_vulkan_calibration=True,
+)
+op = NPFLinearization(model)
+try:
+    response = op.jvp(dict(conductivity=dk))
+    cost, gradient = op.objective_gradient(
+        heads - targets, inverse_sigma, fields=("conductivity", "ss", "sy"),
+    )
+finally:
+    op.close()
+```
+
+Conductivity has shape (layers, rows, columns, 3) ordered x, y, z.
+Shared parameter gradients sum over time. The previous control applies
+only to the initial head. Source directions, heads and observation weights
+have a leading timestep axis. Scalar weights also work. Each action uses
+one trajectory solve. Reverse diagnostics are in reverse chronological
+order, while returned arrays remain chronological. The worker keeps the
+forward trajectory. Host maps reuse the packed readback and construct
+one endpoint at a time. Call op.refresh() after each new physical solve.
+
+For a source-only action use
 `model.solve_linearized_vulkan(forcing, transpose=True)` with chronological
 (steps, layers, rows, columns) head seeds. Omit transpose for source
 directions. Only free rows enter these actions. Each returns the field
@@ -141,11 +168,14 @@ continuation derivatives are outside both paths.
 Direct MF6 runs retain compatible periods on the device by default.
 Durable checkpoints cover four accepted steps by default (the
 output_buffer_steps setting) and the last step. Set checkpoint_interval=1
-for durability at every accepted endpoint. Independent acceptance still
-runs per step. For a fresh MF6 calibration pass the log-K dictionary
-through solver_options. The report contains the loss, derivative times,
-residual histories and path to darcywarp_calibration.npz. All periods
-must fit one compatible schedule for temporal gradients.
+for durability at every accepted endpoint.
+
+CUDA and direct Vulkan default to device acceptance. Use acceptance_mode
+set to "independent" for external verification or "periodic" with a
+positive acceptance_interval. Compensated heads, unproven dry component
+grounding and directed fixed reservoir budgets retain additional checks.
+Native Rust CPU uses its native checks by default. Benchmark regular runs
+in device mode and report independent verification separately.
 
 ## Stationary solute on direct Vulkan
 

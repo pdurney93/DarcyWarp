@@ -427,9 +427,15 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
     if calibration is not None and index+1 == plan.settings["steps"]:
         info["calibration"] = _derivatives(bulk, reference.free, reports[index+1:])
         holder["vulkan_calibration"] = (model._session.revision, plan, reference.free)
+    if linearize and series is not None and "durations" in series and not index:
+        # The independent reference refreshes its storage arrays in each period.
+        series["initial_storage"] = reference.previous, reference.preconditioner_storage
     if linearize and index+1 == plan.settings["steps"]:
-        holder["vulkan_linearization"] = (model._session.revision, plan, reference,
-                                          head.copy() if index == 0 else None)
+        endpoint = head.copy() if index == 0 else None
+        if series is not None and "initial_storage" in series:
+            from .shared_adjoint import Trajectory
+            endpoint = Trajectory(np.array(series["durations"]), *series["initial_storage"], bulk["heads"])
+        holder["vulkan_linearization"] = (model._session.revision, plan, reference, endpoint)
         info["linearization_ready"] = True
     settings = plan.settings
     seconds = report["solve_s"]

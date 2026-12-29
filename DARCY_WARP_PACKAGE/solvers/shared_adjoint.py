@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """DIS control and observation maps for resident Vulkan implicit derivatives."""
+from dataclasses import dataclass
+
 import numpy as np
 
 from ..grid import cell_area
@@ -73,21 +75,19 @@ def _records(ref, head):
     return result
 
 
-class VulkanLinearization:
-    """Use one physical Jacobian solve per action. Host maps use accepted DIS fields."""
+@dataclass(frozen=True)
+class Trajectory:
+    """Keep only the packed readback and initial storage data across actions."""
+    durations: np.ndarray
+    initial: np.ndarray
+    initial_tangent: np.ndarray
+    heads: np.ndarray
 
-    def __init__(self, solver):
-        self.solver = solver
-        self.closed = False
-        self.refresh()
 
-    def refresh(self, *, conductivity_changed=True):
-        if self.closed:
-            raise RuntimeError("Linearization closed")
-        self.state = _accepted(self.solver)
-        _, plan, ref, head = self.state
-        if head is None:
-            raise ValueError("Use solve_linearized_vulkan for a trajectory")
+class _PhysicalMap:
+    """Partial derivatives at one endpoint, excluding the implicit solve."""
+
+    def __init__(self, ref, head, previous, dt, initial_tangent):
         case = ref.case
         self.shape = ref.shape
         self.fixed = case.fixed.astype(bool)
@@ -104,16 +104,15 @@ class VulkanLinearization:
         self.left, self.right, self.axis = ref.left, ref.right, 2-ref.axes
         conductance, self.dl, self.dr, sat = ref.face_terms(head=head)
         self.storage = {}
-        if hasattr(ref, "previous"):
-            old, _ = quadratic_saturation_derivative(head=ref.previous, bottom=case.bottoms,
+        if previous is not None:
+            old, _ = quadratic_saturation_derivative(head=previous, bottom=case.bottoms,
                 thickness=case.thicknesses, cell_type=case.cell_types)
-            scale = -case.thicknesses*cell_area(case.dx, case.dy, self.shape)/ref.dt
-            elastic = sat*(head-ref.previous)+(sat-old)*(
-                ref.previous-case.bottoms-.5*case.thicknesses*(sat+old))
-            self.storage = dict(ss=scale*elastic, sy=scale*(sat-old), previous=ref.preconditioner_storage)
+            scale = -case.thicknesses*cell_area(case.dx, case.dy, self.shape)/dt
+            elastic = sat*(head-previous)+(sat-old)*(
+                previous-case.bottoms-.5*case.thicknesses*(sat+old))
+            self.storage = dict(ss=scale*elastic, sy=scale*(sat-old), previous=initial_tangent)
         q = conductance*(head.ravel()[self.left]-head.ravel()[self.right])
         self._conductivity(case, q, ref.c0)
-        self.diagnostics = {}
 
     def _conductivity(self, case, q, full):
         dx = np.broadcast_to(case.dx, self.shape).ravel()
@@ -147,16 +146,7 @@ class VulkanLinearization:
         self.dk_left = partial(self.left)
         self.dk_right = partial(self.right)
 
-    def _solve(self, rhs, transpose, device):
-        if device:
-            raise ValueError("Vulkan returns NumPy fields across the worker boundary")
-        if self.closed or self.state is not _accepted(self.solver):
-            raise RuntimeError("Refresh the linearization after a new solve")
-        result, reports = solve_history(self.solver, rhs[None], transpose)
-        self.diagnostics = reports[0]
-        return result[0]
-
-    def jvp(self, direction, *, face_flows=False, boundary_flows=False, device=False):
+    def tangent_rhs(self, direction):
         if set(direction).difference(self.fields):
             raise ValueError("Unsupported NPF control")
         seeds = {key: _checked(v, self.fields[key]) for key, v in direction.items()}
@@ -180,7 +170,11 @@ class VulkanLinearization:
         for name, (cells, _, partials) in self.records.items():
             outputs[name] = np.sum(partials*seeds.get(name, 0.), axis=1)
             np.add.at(rhs.ravel(), cells, -outputs[name])
-        dh = self._solve(rhs, False, device)+fixed
+        return rhs, (fixed, direct, ghb, outputs)
+
+    def tangent_output(self, response, terms, face_flows, boundary_flows):
+        fixed, direct, ghb, outputs = terms
+        dh = response+fixed
         result = [dh]
         if face_flows:
             dq = np.zeros(self.fields["conductivity"])
@@ -194,10 +188,7 @@ class VulkanLinearization:
             result.append(outputs)
         return tuple(result) if len(result) > 1 else dh
 
-    def vjp(self, forcing, *, face_forcing=None, boundary_forcing=None, fields=None, device=False):
-        keys = self.fields if fields is None else tuple(dict.fromkeys(fields))
-        if set(keys).difference(self.fields):
-            raise ValueError("Unsupported NPF control")
+    def reverse_rhs(self, forcing, face_forcing, boundary_forcing):
         rhs = _checked(forcing, self.shape).copy(order="C")
         flow = np.zeros_like(self.dl)
         if face_forcing is not None:
@@ -216,7 +207,10 @@ class VulkanLinearization:
                 np.add.at(rhs.ravel(), cells, slope*boundaries[name])
             else:
                 raise ValueError("Unavailable NPF boundary flux")
-        adj = self._solve(rhs, True, device)
+        return rhs, (flow, boundaries)
+
+    def pullback(self, adj, keys, rhs, terms):
+        flow, boundaries = terms
         jump = adj.ravel()[self.right]-adj.ravel()[self.left]
         gradients = {}
         for key in keys:
@@ -244,6 +238,156 @@ class VulkanLinearization:
                 gradients[key] = np.where(self.free, adj*self.storage.get(key, 0.), 0.)
         return gradients
 
+class VulkanLinearization:
+    """Matrix-free DIS actions on the last accepted solve or native history.
+
+    History heads, fluxes and additive source perturbations have a leading
+    time axis. Conductivity, fixed heads, storage and package controls are
+    shared. The previous-head control acts only on the initial condition.
+    The resident solver propagates the storage coupling in both directions.
+    """
+
+    def __init__(self, solver):
+        self.solver = solver
+        self.closed = False
+        self.refresh()
+
+    def refresh(self, *, conductivity_changed=True):
+        if self.closed:
+            raise RuntimeError("Linearization closed")
+        self.state = _accepted(self.solver)
+        _, plan, ref, endpoint = self.state
+        if endpoint is None:
+            raise ValueError("Use the native history driver for physical trajectory derivatives")
+        self.history = isinstance(endpoint, Trajectory)
+        self.steps = plan.settings["steps"]
+        self.shape = (self.steps, *ref.shape) if self.history else ref.shape
+        self.first = self._map(0)
+        self.fields = dict(self.first.fields)
+        self.fields["source"] = self.shape
+        self.diagnostics = {}
+
+    def _map(self, index):
+        _, _, ref, endpoint = self.state
+        if not self.history:
+            return _PhysicalMap(ref, endpoint, getattr(ref, "previous", None),
+                                getattr(ref, "dt", None), getattr(ref, "preconditioner_storage", None))
+        head = np.where(ref.case.fixed, ref.case.values, endpoint.initial)
+        head[ref.free] = endpoint.heads[index]
+        previous = endpoint.initial
+        if index:
+            previous = previous.copy()
+            previous[ref.free] = endpoint.heads[index-1]
+        return _PhysicalMap(ref, head, previous, endpoint.durations[index], endpoint.initial_tangent)
+
+    def _maps(self):
+        # Avoid retaining a full face Jacobian per step on long trajectories.
+        yield self.first
+        for index in range(1, self.steps):
+            yield self._map(index)
+
+    def _check(self, keys, device):
+        if device:
+            raise ValueError("Vulkan returns NumPy fields across the worker boundary")
+        if self.closed or self.state is not _accepted(self.solver):
+            raise RuntimeError("Refresh the linearization after a new solve")
+        if set(keys).difference(self.fields):
+            raise ValueError("Unsupported NPF control")
+
+    def _solve(self, rhs, transpose):
+        result, reports = solve_history(self.solver, rhs, transpose)
+        if self.history:
+            self.diagnostics = dict(periods=reports, iterations=sum(r["iterations"] for r in reports),
+                                    seconds=sum(r["seconds"] for r in reports))
+        else:
+            self.diagnostics = reports[0]
+        return result
+
+    def jvp(self, direction, *, face_flows=False, boundary_flows=False, device=False):
+        self._check(direction, device)
+        if not self.history:
+            rhs, terms = self.first.tangent_rhs(direction)
+            return self.first.tangent_output(self._solve(rhs[None], False)[0], terms, face_flows, boundary_flows)
+        seeds = dict(direction)
+        source = None
+        if "source" in seeds:
+            source = _checked(seeds.pop("source"), self.shape)
+        rhs = np.empty(self.shape)
+        for index, mapping in enumerate(self._maps()):
+            if index:
+                seeds.pop("previous", None)
+            if source is not None:
+                seeds["source"] = source[index]
+            rhs[index], _ = mapping.tangent_rhs(seeds)
+        result = self._solve(rhs, False)
+        if not face_flows and not boundary_flows:
+            if "fixed" in direction:
+                result += np.where(self.first.fixed, direction["fixed"], 0.)
+            return result
+        # Rebuild the optional observation maps one endpoint at a time.
+        faces = np.empty((*self.shape, 3)) if face_flows else None
+        boundaries = {}
+        seeds = dict(direction)
+        seeds.pop("source", None)
+        for index, mapping in enumerate(self._maps()):
+            if index:
+                seeds.pop("previous", None)
+            _, terms = mapping.tangent_rhs(seeds)
+            outputs = mapping.tangent_output(result[index], terms, face_flows, boundary_flows)
+            result[index] = outputs[0]
+            if face_flows:
+                faces[index] = outputs[1]
+            if boundary_flows:
+                for name, values in outputs[-1].items():
+                    if not index:
+                        boundaries[name] = np.empty((self.steps, *values.shape))
+                    boundaries[name][index] = values
+        return (result,) + ((faces,) if face_flows else ()) + ((boundaries,) if boundary_flows else ())
+
+    def vjp(self, forcing, *, face_forcing=None, boundary_forcing=None, fields=None, device=False):
+        keys = self.fields if fields is None else tuple(dict.fromkeys(fields))
+        self._check(keys, device)
+        if not self.history:
+            rhs, terms = self.first.reverse_rhs(forcing, face_forcing, boundary_forcing)
+            return self.first.pullback(self._solve(rhs[None], True)[0], keys, rhs, terms)
+        rhs = _checked(forcing, self.shape).copy(order="C")
+        if face_forcing is not None:
+            face_forcing = _checked(face_forcing, (*self.shape, 3))
+        boundaries = {}
+        for name, field in (boundary_forcing or {}).items():
+            if name == "ghb" and self.first.has_ghb:
+                shape = self.shape
+            elif name in self.first.records:
+                shape = (self.steps, len(self.first.records[name][0]))
+            else:
+                raise ValueError("Unavailable NPF boundary flux")
+            boundaries[name] = _checked(field, shape)
+        if face_forcing is not None or boundaries:
+            for index, mapping in enumerate(self._maps()):
+                face = None if face_forcing is None else face_forcing[index]
+                rates = {name: field[index] for name, field in boundaries.items()}
+                rhs[index], _ = mapping.reverse_rhs(rhs[index], face, rates)
+        adj = self._solve(rhs, True)
+        gradient = {}
+        if "source" in keys:
+            gradient["source"] = adj
+        shared = [key for key in keys if key != "source"]
+        if not shared:
+            return gradient
+        for index, mapping in enumerate(self._maps()):
+            if index == 1 and "previous" in shared:
+                shared.remove("previous")
+            flow = 0.
+            if face_forcing is not None:
+                flow = face_forcing[index].reshape(-1, 3)[mapping.left, mapping.axis]
+            rates = {name: field[index] for name, field in boundaries.items()}
+            for name, value in mapping.pullback(adj[index], shared, rhs[index], (flow, rates)).items():
+                if not index:
+                    gradient[name] = value
+                else:
+                    gradient[name] += value
+        return gradient
+
     def objective_gradient(self, residual, weights, *, fields=None, device=False, cutoff=None):
         from .npf662_adjoint import observation_loss
         values = _checked(residual, self.shape)
@@ -254,3 +398,4 @@ class VulkanLinearization:
     def close(self):
         self.closed = True
         self.state = None
+        self.first = None

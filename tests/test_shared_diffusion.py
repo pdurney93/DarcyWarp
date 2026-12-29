@@ -339,3 +339,77 @@ def test_device_certificate_rejects_failed_local_row():
     ref = SimpleNamespace(case=None, free=np.array([True]))
     with pytest.raises(RuntimeError, match="device physical acceptance"):
         _device_budgets(ref, np.array([9.]), report, {})
+
+
+@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+def test_native_trajectory_gradient_and_flux_transpose():
+    from DARCY_WARP_PACKAGE.solvers.npf662_adjoint import NPFLinearization
+
+    model, values = model_for_test()
+    initial = np.full_like(values, 10.)
+    initial[:, :, 1:-1] += .3
+    options = dict(dt=[.25, .75, 1.5], head_prev=initial, ss=.05, sy=0.)
+    rng = np.random.default_rng(1050)
+    with model:
+        heads, report = model.solve_transient_npf(**options, npf_vulkan_calibration=True)
+        assert report["output_history_readbacks"] == 1
+        op = NPFLinearization(model)
+        direction = {key: rng.normal(size=op.fields[key]) for key in
+                     ("fixed", "source", "ss", "previous", "conductivity")}
+        dh, dq = op.jvp(direction, face_flows=True)
+        seed = rng.normal(size=heads.shape)
+        flux = rng.normal(size=dq.shape)
+        gradient = op.vjp(seed, face_forcing=flux, fields=direction)
+        assert [entry["step"] for entry in op.diagnostics["periods"]] == [2, 1, 0]
+        product = sum(np.vdot(gradient[name], value) for name, value in direction.items())
+        assert product == pytest.approx(np.vdot(seed, dh)+np.vdot(flux, dq), abs=1.e-8)
+        cost, grad = op.objective_gradient(seed, 1., fields=("conductivity",))
+        assert cost == pytest.approx(.5*np.vdot(seed, seed))
+        dk = direction["conductivity"]
+        tangent = op.jvp(dict(conductivity=dk))
+        assert np.vdot(seed, tangent) == pytest.approx(np.vdot(dk, grad["conductivity"]), abs=1.e-8)
+        samples = []
+        for eps in (1.e-5, -1.e-5):
+            model.update_K_fields(kx_field=1.+eps*dk[..., 0], ky_field=1.+eps*dk[..., 1],
+                                  kz_field=1.+eps*dk[..., 2])
+            samples.append(model.solve_transient_npf(**options)[0])
+        np.testing.assert_allclose(tangent, (samples[0]-samples[1])/2.e-5, atol=2.e-7)
+        with pytest.raises(RuntimeError):
+            op.vjp(seed)
+        op.close()
+
+
+@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+def test_convertible_history_storage_direction():
+    from DARCY_WARP_PACKAGE.solvers.npf662_adjoint import NPFLinearization
+
+    shape = (1, 2, 5)
+    ones = np.ones(shape)
+    fixed = np.zeros(shape, dtype=int)
+    fixed[:, :, (0, -1)] = 1
+    values = np.broadcast_to(np.linspace(7., 5., 5), shape).copy()
+    ghb = np.zeros(shape)
+    ghb[0, 1, 2] = .2
+    with create_solver(dim=3, nx=5, ny=2, nz=1, dx=2., dz=1., device="vulkan:0") as model:
+        model.build_from_layers(z_interfaces=np.concatenate((10.*ones, 0.*ones)),
+                                kx_field=ones, ky_field=ones, kz_field=ones, active=ones,
+                                bc_mask=fixed, bc_values=values, initial_head=values,
+                                ghb_conductance=ghb, ghb_head=values, ghb_mask=ghb > 0.)
+        controls = dict(dt=[.03, .2, .75], unconfined=True, npf_cell_type=1)
+        initial = np.where(fixed, values, 6.2)
+        heads, _ = model.solve_transient_npf(**controls, ss=.001, sy=.15, head_prev=initial,
+                                             npf_vulkan_calibration=True)
+        op = NPFLinearization(model)
+        direction = dict(ss=.0003*ones, sy=.02*ones, previous=np.where(fixed, 0., .1))
+        dh, rates = op.jvp(direction, boundary_flows=True)
+        seed, flow = np.sin(heads), np.cos(heads)
+        grad = op.vjp(seed, boundary_forcing=dict(ghb=flow), fields=direction)
+        dot = sum(np.vdot(grad[name], value) for name, value in direction.items())
+        assert dot == pytest.approx(np.vdot(seed, dh)+np.vdot(flow, rates["ghb"]), abs=1.e-9)
+        samples = []
+        for eps in (1.e-4, -1.e-4):
+            h, _ = model.solve_transient_npf(**controls, ss=.001+eps*direction["ss"],
+                sy=.15+eps*direction["sy"], head_prev=initial+eps*direction["previous"])
+            samples.append(h)
+        np.testing.assert_allclose(dh, (samples[0]-samples[1])/2.e-4, atol=2.e-7)
+        op.close()
