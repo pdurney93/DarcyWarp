@@ -408,3 +408,41 @@ maximum absolute heads in millimetres over the aligned active cells.
 failed on 1803 and 1404. Each passed the existing tight comparison
 without a change to the DarcyWarp solution. Reproduce with the regional
 commands above using `cases="1604 1803 1602 1404"` and `--profile rust`.
+
+### Two larger drain planes from the DEM
+
+[Results and gates](regional_recovery.json) at `bd7704e` use the archived
+free-row DEM starts. Each ran once with one Rust thread while MF6
+reference and compiler work shared the laptop. These are correctness
+trials. Numerical time includes setup and retrieval. Independent
+acceptance is separate. Both used iterative FGMRES and a packed point
+V-cycle with no recovered step.
+
+| Case | Active | Newton / Krylov | Solve s | Numerical s | Relative cell imbalance |
+|---|---:|---:|---:|---:|---:|
+| 1503 | 1,337,370 | 52 / 1,966 | 1,687.50 | 1,712.30 | 3.45e-12 |
+| 1504 | 1,536,322 | 54 / 3,676 | 3,132.43 | 3,145.20 | 1.02e-14 |
+
+1503 used `--profile rust`. The original comparison passed 28 of 30
+gates, missing only the head gates (32.874289 mm maximum and
+1.497546 mm RMS). Exactly the same HDS file passed all 30 gates
+against MF6 6.6.2 with IMS DVCLOSE 1e-6, at 0.003351 mm maximum and
+0.000284 mm RMS. The separate physical audit passed before comparison.
+
+1504 used `--profile rust-pair --rust-max-cycles 2000` on the solve
+stage. This raises the per-correction work budget for this trial only.
+The compensated line search tests the exact perched endpoint. Both
+checkpoint and rounded HDS passed independent balance, including 29
+exact dry zero rows. No HDS drain adjustment was needed.
+
+1504 passed 29 of 30 gates against the original MF6 reference.
+The maximum aligned difference was 4.182150 mm (limit 5 mm). RMS was
+0.202008 mm (limit 0.1 mm). The tighter reference was incomplete at
+the reporting cutoff. **1504 remains unqualified**. For this case the
+audit used the saved solution directly against the original budget and
+heads. No separate translation audit at the native head was repeated.
+
+Use the same regional driver with `--defer-comparison` on the solve
+stage to run independently of MF6. Complete the audit stage with the
+original reference first. Only head-only failures after independent
+acceptance can be reassessed with the tighter control.

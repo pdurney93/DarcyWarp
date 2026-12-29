@@ -709,6 +709,19 @@ grounding and acceptance checks are recomputed before returning a
 solution. Only the existing exact zero-row and column test can assign
 a dry datum. Pumping, recharge and GHB rows retain their own controls.
 
+A perched row can also drain towards bottom without crossing it.
+Inside the quadratic saturation cap its outward flux approaches zero
+quadratically, while the ratio of flux to conductance can remain several
+metres. The paired line search also tries the bottom endpoint for a
+decreasing, unforced wet trial in that cap when every possible wet
+neighbour is strictly below bottom. It classifies all candidates against
+the same trial, then reevaluates all faces. This is a trial step, subject
+to the same physical decrease, grounding, exact dry-row and independent
+checks. It never rounds a conductance to zero. The ordinary FP64 path
+is unchanged. The regional driver accepts an explicit
+`--rust-max-cycles N` for investigating a larger linear work budget.
+Restart length, forcing and acceptance are unchanged.
+
 Keep both `head` and `head_low` in `darcywarp_checkpoint.npz`.
 For example, evaluate depth as `(head - bottom) + head_low`.
 HDS stores one FP64 head. If rounding a flowing drain to its exact

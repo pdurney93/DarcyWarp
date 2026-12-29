@@ -77,6 +77,17 @@ def check_start(folder, record):
     return digest
 
 
+def reference_heads(native, defer):
+    """Use the original HDS only for the optional post-solve comparison."""
+    if defer:
+        return None
+    files = list(native.glob('*.hds'))
+    if len(files) != 1 or files[0].stat().st_size == 0:
+        raise FileNotFoundError(f'Expected one populated MF6 HDS in {native}. '
+                                'Finish the native stage or use --defer-comparison and audit later.')
+    return files[0]
+
+
 def run(args, record):
     folder = args.work / record['model']
     native = args.work / 'native' / folder.name
@@ -117,12 +128,14 @@ def run(args, record):
         options = {'npf_layout': 'packed'} if packed else None
         if args.profile == 'rust-pair':
             options = {'npf_compensated_head': True}
+        if args.rust_max_cycles is not None:
+            options = dict(options or {}, max_cycles=args.rust_max_cycles)
         with guard, hierarchy:
             report = run_mf6_model(folder, output, device='cpu' if rust else 'cuda:0',
                                    backend='rust' if rust else 'warp', threads=1 if rust else None,
                                    precision='mixed_fast' if args.profile == 'mixed' else 'float64',
                                    solver_options=options,
-                                   verbose=True, reference_head_file=next(native.glob('*.hds')),
+                                   verbose=True, reference_head_file=reference_heads(native, args.defer_comparison),
                                    acceptance_mode='independent')
         save_receipt(wp, output, args)
         step = report['steps'][0]
@@ -134,7 +147,8 @@ def run(args, record):
             raise RuntimeError(f'Packed layout unavailable in {output}')
         if packed and (step['krylov_method'] != 'FGMRES' or step['multigrid_cycle'] != 'v'):
             raise RuntimeError(f'Unexpected iterative solver in {output}')
-        print(report['head_comparison'], step['solve_seconds'],
+        comparison = 'MF6 comparison pending' if args.defer_comparison else report['head_comparison']
+        print(comparison, step['solve_seconds'],
               None if rust else wp.get_mempool_used_mem_high('cuda:0'), flush=True)
     elif args.stage == 'audit':
         checks = dict(archive=folder, directory=native, output=output, device='cpu', write_maps=False)
@@ -159,11 +173,20 @@ if __name__ == '__main__':
     parser.add_argument('--archives', type=Path, default=Path.cwd())
     parser.add_argument('--mf6', default='mf6')
     parser.add_argument('--profile', choices=('rust', 'rust-pair', 'packed', 'mixed'), default='packed')
+    parser.add_argument('--rust-max-cycles', type=int,
+                        help='Override only the per-correction Rust Krylov work limit')
     parser.add_argument('--allow-sparse', action='store_true', help='Separate production recovery control')
     parser.add_argument('--label', default='candidate')
+    parser.add_argument('--defer-comparison', action='store_true',
+                        help='Solve independently while MF6 runs. Complete the audit stage for qualification.')
     parser.add_argument('--forward-only', action='store_true', help='Pascal control for the original revision')
     parser.add_argument('--archive-revision', help='Full commit SHA for an exported solver')
     args = parser.parse_args()
+    if args.rust_max_cycles is not None and (args.stage != 'solve' or args.profile not in ('rust', 'rust-pair')
+                                             or args.rust_max_cycles < 1):
+        parser.error('--rust-max-cycles requires a Rust solve and a positive column budget')
+    if args.defer_comparison and args.stage != 'solve':
+        parser.error('--defer-comparison only applies to solve')
     if args.label in ('.', '..', 'native', 'tight') or not args.label or Path(args.label).name != args.label:
         parser.error('Use a separate run name')
     with (SUITE / 'dem_qualification.csv').open() as stream:

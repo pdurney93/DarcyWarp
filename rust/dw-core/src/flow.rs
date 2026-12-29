@@ -1187,6 +1187,7 @@ impl Model {
         for _ in 0..28 {
             let mut trial = a.head.clone();
             let mut low = a.head_low.clone();
+            let mut draining = Vec::new();
             for (&i, &x) in self.ids.iter().zip(direction) {
                 if low.is_empty() {
                     trial[i] += length * x;
@@ -1201,9 +1202,16 @@ impl Model {
                 // Recompute the full equations, including inbound faces.
                 if !low.is_empty() && s.source[i] == 0. && s.ghb[i] == 0. {
                     let bottom = self.grid.interfaces[self.size() + i];
-                    if s.initial[i] > bottom && (trial[i] - bottom) + low[i] < 0. {
+                    let depth = (trial[i] - bottom) + low[i];
+                    if s.initial[i] > bottom && depth < 0. {
                         trial[i] = bottom;
                         low[i] = 0.;
+                    } else if s.initial[i] > bottom
+                        && x < 0.
+                        && depth > 0.
+                        && depth < self.height[i] * SATURATION_EPS
+                    {
+                        draining.push(i);
                     }
                 }
                 // A dry plane cell under positive recharge cannot discharge
@@ -1225,6 +1233,20 @@ impl Model {
                         }
                     }
                 }
+            }
+            // Read a single immutable trial when classifying neighbours.
+            // Only an exact dry row and column can qualify for dry_datum.
+            let mut ready = 0;
+            for index in 0..draining.len() {
+                let i = draining[index];
+                if self.perched_endpoint(s, i, &trial, &low) {
+                    draining[ready] = i;
+                    ready += 1;
+                }
+            }
+            for &i in &draining[..ready] {
+                trial[i] = self.grid.interfaces[self.size() + i];
+                low[i] = 0.;
             }
             report.trials += 1;
             if let Ok(candidate) = self.evaluate_parts(s, trial, low) {

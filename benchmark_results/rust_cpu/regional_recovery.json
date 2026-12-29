@@ -1,0 +1,969 @@
+{
+  "mode": "One Rust thread, warm cache, CPU compiler and reference jobs concurrent. Single runs for correctness. Original DEM starts, iterative only. Verification timed separately. Time is unsuitable for backend speed ratios.",
+  "models": [
+    {
+      "model": "1503_1507_MF6_SS_Unconfined_250",
+      "environment": {
+        "solver": {
+          "revision": "bd7704e3b948f895924ec964da691b0f30aac27d",
+          "dirty": false,
+          "python_sha256": "900459a2046ec8fbdd38f906d0d3acf1a9b929a119fa09a3322d3cb789fa1c0f"
+        },
+        "driver": {
+          "revision": "bd7704e3b948f895924ec964da691b0f30aac27d",
+          "dirty": false
+        },
+        "python": "3.12.1",
+        "numpy": "2.3.5",
+        "warp": "1.17.0",
+        "cpu": "Intel(R) Core(TM) i7-8750H CPU @ 2.20GHz",
+        "rust": {
+          "revision": "bd7704e3b948f895924ec964da691b0f30aac27d",
+          "dirty": false
+        },
+        "binary_sha256": "2d294090d46d53b892a21e3924ee1d2d0f31c65202901c2db7fba3978108d026"
+      },
+      "profile": "rust",
+      "max_cycles_override": null,
+      "initial_head_sha256": "578545e533f965f1154c22d7f6d1dee8358235fbd070a9fa4d3aa052c7fb42f6",
+      "heads_sha256": "1c17b520e504883feb22f25f1481b9cd8352bf1f6cc505128dbb310eda94b18a",
+      "active_cells": 1337370,
+      "import_seconds": 132.50369464603136,
+      "model_construction_seconds": 132.9980557380186,
+      "run_seconds": 1881.0164381380018,
+      "accepted_steps": 1,
+      "recovered_step_count": 0,
+      "solve_seconds": 1687.4973799569998,
+      "numerical_solution_seconds": 1712.3010253809916,
+      "numerical_setup_seconds": 23.736378521978622,
+      "operator_assembly_seconds": 23.6961774819938,
+      "solution_retrieval_seconds": 1.0672669020132162,
+      "independent_acceptance_seconds": 34.97008995799115,
+      "outer_iterations": 52,
+      "krylov_iterations": 1966,
+      "shifted_corrections": 51,
+      "dry_zero_rows": 0,
+      "stalled_linear_solves": 0,
+      "effective_solver_settings": {
+        "npf_profile": "strict",
+        "npf_krylov_method": "auto",
+        "linear_tolerance": 1e-10,
+        "krylov_restart": 24,
+        "max_cycles": 400,
+        "max_outer": 80,
+        "polish_fraction": 0.9,
+        "npf_final_relative_tolerance": 1e-10,
+        "npf_final_physical_tolerance": 1e-12,
+        "npf_final_head_tolerance_m": 1e-08
+      },
+      "threads": 1,
+      "krylov_method": "FGMRES",
+      "preconditioner": "packed point V-cycle",
+      "physical": {
+        "physical_rms": 1.1850614626423535e-09,
+        "relative_cell_imbalance": 3.4500927722662847e-12,
+        "signed_imbalance": -8.976249033853143e-07,
+        "max_cell_residual": 5.431616045825649e-07,
+        "independent_accepted": true,
+        "head_residual_rms": 2.1764218450382713e-10
+      },
+      "native_mf6": {
+        "seconds": 3300.364275216998,
+        "version": "mf6: 6.6.2 05/12/2025",
+        "ims_dvclose": null
+      },
+      "tight_mf6": {
+        "seconds": 6950.110549873993,
+        "version": "mf6: 6.6.2 05/12/2025",
+        "ims_dvclose": 1e-06
+      },
+      "qualified": true,
+      "native": {
+        "gates_passed": false,
+        "gates": {
+          "translation:active": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "translation:kx": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "translation:ky": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "translation:kz": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "translation:tops": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "translation:bottoms": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "translation:thicknesses": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "translation:initial": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "translation:values": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "translation:fixed": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "translation:cell_types": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "translation:source": {
+            "passed": true,
+            "max_abs": 3.552713678800501e-15,
+            "atol": 1e-12,
+            "rtol": 1e-14
+          },
+          "translation:ghb_conductance": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 1e-12,
+            "rtol": 1e-14
+          },
+          "translation:ghb_head": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 1e-12,
+            "rtol": 1e-14
+          },
+          "translation:drn_conductance": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "translation:drn_elevation": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "CPU/GPU face flow": {
+            "passed": true,
+            "max_abs": 9.094947017729282e-13,
+            "atol": 1e-06,
+            "rtol": 1e-10
+          },
+          "CPU/GPU conductance": {
+            "passed": true,
+            "max_abs": 3.637978807091713e-12,
+            "atol": 1e-06,
+            "rtol": 1e-10
+          },
+          "CPU/GPU residual": {
+            "passed": true,
+            "max_abs": 5.820766091346741e-11,
+            "atol": 1e-06,
+            "rtol": 1e-10
+          },
+          "CPU/GPU DRN entries": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 1e-06,
+            "rtol": 1e-10
+          },
+          "native face reciprocity": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 1e-06,
+            "rtol": 1e-10
+          },
+          "native residual reassembly": {
+            "passed": true,
+            "max_abs": 5.820766091346741e-11,
+            "atol": 1e-06,
+            "rtol": 1e-10
+          },
+          "DRN: gross budget": {
+            "passed": true,
+            "max_abs": 48.93264682032168,
+            "atol": 15276.833412489084,
+            "rtol": 0.0
+          },
+          "GHB: gross budget": {
+            "passed": true,
+            "max_abs": 3.684233918786049,
+            "atol": 26117.817053637085,
+            "rtol": 0.0
+          },
+          "RCHA: gross budget": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 3788.1590373832028,
+            "rtol": 0.0
+          },
+          "native saved-saturation face law": {
+            "passed": true,
+            "max_abs": 1.4551915228366852e-11,
+            "atol": 1e-06,
+            "rtol": 1e-10
+          },
+          "datum-aligned head maximum": {
+            "passed": false,
+            "max_abs": 0.03287428904695844,
+            "atol": 0.005,
+            "rtol": 0.0
+          },
+          "datum-aligned head RMS": {
+            "passed": false,
+            "max_abs": 0.0014975461589254889,
+            "atol": 0.0001,
+            "rtol": 0.0
+          },
+          "DarcyWarp independent physical acceptance": {
+            "passed": true
+          },
+          "GPU finite physical metrics": {
+            "passed": true
+          }
+        },
+        "cpu": {
+          "physical_rms": 1.1850615801376272e-09,
+          "head_residual_rms": 2.176421819488681e-10,
+          "acceptance_head_residual_rms": 2.176421819488035e-10,
+          "relative_cell_imbalance": 3.4500911137887443e-12,
+          "signed_imbalance": -8.975066932960459e-07,
+          "independent_accepted": true,
+          "ungrounded_current_components": 0,
+          "exact_dry_zero_rows": 0
+        },
+        "head_m": {
+          "count": 1337370,
+          "min": -0.03287428904695844,
+          "max": 0.003179349645279217,
+          "mean": -0.00022382154162624412,
+          "mae": 0.000226723356067929,
+          "rms": 0.0014975461589254889,
+          "percentiles": {
+            "p01": -0.0042498208293315545,
+            "p50": -8.617462299298495e-11,
+            "p95": 3.104469357140291e-08,
+            "p99": 1.4330963389426353e-05
+          },
+          "abs_p95": 0.0009437888724548328,
+          "abs_p99": 0.004249820829331557,
+          "max_abs": 0.03287428904695844
+        },
+        "aligned_m": {
+          "count": 1337370,
+          "min": -0.03287428904695844,
+          "max": 0.003179349645279217,
+          "mean": -0.00022382154162624412,
+          "mae": 0.000226723356067929,
+          "rms": 0.0014975461589254889,
+          "percentiles": {
+            "p01": -0.0042498208293315545,
+            "p50": -8.617462299298495e-11,
+            "p95": 3.104469357140291e-08,
+            "p99": 1.4330963389426353e-05
+          },
+          "abs_p95": 0.0009437888724548328,
+          "abs_p99": 0.004249820829331557,
+          "max_abs": 0.03287428904695844
+        }
+      },
+      "tight": {
+        "gates_passed": true,
+        "gates": {
+          "translation:active": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "translation:kx": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "translation:ky": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "translation:kz": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "translation:tops": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "translation:bottoms": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "translation:thicknesses": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "translation:initial": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "translation:values": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "translation:fixed": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "translation:cell_types": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "translation:source": {
+            "passed": true,
+            "max_abs": 3.552713678800501e-15,
+            "atol": 1e-12,
+            "rtol": 1e-14
+          },
+          "translation:ghb_conductance": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 1e-12,
+            "rtol": 1e-14
+          },
+          "translation:ghb_head": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 1e-12,
+            "rtol": 1e-14
+          },
+          "translation:drn_conductance": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "translation:drn_elevation": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "CPU/GPU face flow": {
+            "passed": true,
+            "max_abs": 9.094947017729282e-13,
+            "atol": 1e-06,
+            "rtol": 1e-10
+          },
+          "CPU/GPU conductance": {
+            "passed": true,
+            "max_abs": 3.637978807091713e-12,
+            "atol": 1e-06,
+            "rtol": 1e-10
+          },
+          "CPU/GPU residual": {
+            "passed": true,
+            "max_abs": 5.820766091346741e-11,
+            "atol": 1e-06,
+            "rtol": 1e-10
+          },
+          "CPU/GPU DRN entries": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 1e-06,
+            "rtol": 1e-10
+          },
+          "native face reciprocity": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 1e-06,
+            "rtol": 1e-10
+          },
+          "native residual reassembly": {
+            "passed": true,
+            "max_abs": 4.3655745685100555e-11,
+            "atol": 1e-06,
+            "rtol": 1e-10
+          },
+          "DRN: gross budget": {
+            "passed": true,
+            "max_abs": 0.012871308252215385,
+            "atol": 15276.784492713574,
+            "rtol": 0.0
+          },
+          "GHB: gross budget": {
+            "passed": true,
+            "max_abs": 0.0007069520652294159,
+            "atol": 26117.820475619174,
+            "rtol": 0.0
+          },
+          "RCHA: gross budget": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 3788.1590373832028,
+            "rtol": 0.0
+          },
+          "native saved-saturation face law": {
+            "passed": true,
+            "max_abs": 2.9103830456733704e-11,
+            "atol": 1e-06,
+            "rtol": 1e-10
+          },
+          "datum-aligned head maximum": {
+            "passed": true,
+            "max_abs": 3.351330434497868e-06,
+            "atol": 0.005,
+            "rtol": 0.0
+          },
+          "datum-aligned head RMS": {
+            "passed": true,
+            "max_abs": 2.837609206080899e-07,
+            "atol": 0.0001,
+            "rtol": 0.0
+          },
+          "DarcyWarp independent physical acceptance": {
+            "passed": true
+          },
+          "GPU finite physical metrics": {
+            "passed": true
+          }
+        },
+        "cpu": {
+          "physical_rms": 1.1850615801376272e-09,
+          "head_residual_rms": 2.176421819488681e-10,
+          "acceptance_head_residual_rms": 2.176421819488035e-10,
+          "relative_cell_imbalance": 3.4500911137887443e-12,
+          "signed_imbalance": -8.975066932960459e-07,
+          "independent_accepted": true,
+          "ungrounded_current_components": 0,
+          "exact_dry_zero_rows": 0
+        },
+        "head_m": {
+          "count": 1337370,
+          "min": -3.351330434497868e-06,
+          "max": 1.5594233104820887e-07,
+          "mean": -3.323488382843752e-08,
+          "mae": 4.059223544903215e-08,
+          "rms": 2.837609206080899e-07,
+          "percentiles": {
+            "p01": -1.4147521275731377e-06,
+            "p50": -2.2737367544323206e-13,
+            "p95": 1.6354441356725206e-08,
+            "p99": 1.1014416202215244e-07
+          },
+          "abs_p95": 7.429525794577785e-08,
+          "abs_p99": 1.4147521275731553e-06,
+          "max_abs": 3.351330434497868e-06
+        },
+        "aligned_m": {
+          "count": 1337370,
+          "min": -3.351330434497868e-06,
+          "max": 1.5594233104820887e-07,
+          "mean": -3.323488382843752e-08,
+          "mae": 4.059223544903215e-08,
+          "rms": 2.837609206080899e-07,
+          "percentiles": {
+            "p01": -1.4147521275731377e-06,
+            "p50": -2.2737367544323206e-13,
+            "p95": 1.6354441356725206e-08,
+            "p99": 1.1014416202215244e-07
+          },
+          "abs_p95": 7.429525794577785e-08,
+          "abs_p99": 1.4147521275731553e-06,
+          "max_abs": 3.351330434497868e-06
+        }
+      }
+    },
+    {
+      "model": "1504_1505_1508_MF6_SS_Unconfined_250",
+      "environment": {
+        "solver": {
+          "revision": "bd7704e3b948f895924ec964da691b0f30aac27d",
+          "dirty": false,
+          "python_sha256": "900459a2046ec8fbdd38f906d0d3acf1a9b929a119fa09a3322d3cb789fa1c0f"
+        },
+        "driver": {
+          "revision": "bd7704e3b948f895924ec964da691b0f30aac27d",
+          "dirty": false
+        },
+        "python": "3.12.1",
+        "numpy": "2.3.5",
+        "warp": "1.17.0",
+        "cpu": "Intel(R) Core(TM) i7-8750H CPU @ 2.20GHz",
+        "rust": {
+          "revision": "bd7704e3b948f895924ec964da691b0f30aac27d",
+          "dirty": false
+        },
+        "binary_sha256": "2d294090d46d53b892a21e3924ee1d2d0f31c65202901c2db7fba3978108d026"
+      },
+      "profile": "rust-pair",
+      "max_cycles_override": 2000,
+      "initial_head_sha256": "ae57ea88706824270779b39502d64bb3e7dafe157645a8d4da1b1102a264c9e0",
+      "heads_sha256": "4e21d042504bec9ac5b58327587bd44513c3e9c43e9a06b935dedc06b3ba18c8",
+      "active_cells": 1536322,
+      "import_seconds": 53.19227668197709,
+      "model_construction_seconds": 53.39909576700302,
+      "run_seconds": 3233.9819923139876,
+      "accepted_steps": 1,
+      "recovered_step_count": 0,
+      "solve_seconds": 3132.427824737999,
+      "numerical_solution_seconds": 3145.2006326949922,
+      "numerical_setup_seconds": 11.366856725973776,
+      "operator_assembly_seconds": 11.345227240992244,
+      "solution_retrieval_seconds": 1.4059512310195714,
+      "independent_acceptance_seconds": 34.40646473801462,
+      "outer_iterations": 54,
+      "krylov_iterations": 3676,
+      "shifted_corrections": 53,
+      "dry_zero_rows": 29,
+      "stalled_linear_solves": 0,
+      "effective_solver_settings": {
+        "npf_profile": "strict",
+        "npf_krylov_method": "auto",
+        "linear_tolerance": 1e-10,
+        "krylov_restart": 24,
+        "max_cycles": 2000,
+        "max_outer": 80,
+        "polish_fraction": 0.9,
+        "npf_final_relative_tolerance": 1e-10,
+        "npf_final_physical_tolerance": 1e-12,
+        "npf_final_head_tolerance_m": 1e-08,
+        "npf_compensated_head": true
+      },
+      "threads": 1,
+      "krylov_method": "FGMRES",
+      "preconditioner": "packed point V-cycle",
+      "compensated_head": {
+        "remainder": "darcywarp_checkpoint.npz:head_low",
+        "max_abs_m": 2.2737298494308146e-13,
+        "audit_mantissa_bits": 64,
+        "rounded_head_audit": {
+          "prescribed_cells_checked": 0,
+          "prescribed_head_error_max_m": null,
+          "prescribed_head_tolerance_m": 1e-10,
+          "boundary_condition_valid": true,
+          "invalid_active_heads": 0,
+          "inactive_marker_cells": 0,
+          "active_cells_checked": 1536322,
+          "input_valid": true,
+          "head_residual_rms": 2.3717635985883565e-10,
+          "acceptance_head_residual_rms": 2.371763550303879e-10,
+          "physical_rms": 2.194187649960542e-09,
+          "physical_max": 7.195158104877919e-07,
+          "residual_l1": 0.00040100805009746286,
+          "relative_cell_imbalance": 8.095319167979304e-12,
+          "gross_throughput": 49535792.447027095,
+          "signed_imbalance": -5.433947126418863e-06,
+          "boundary_inflow": 15670341.738762546,
+          "boundary_outflow": 24767896.223516263,
+          "ghb_inflow": 15670341.738762546,
+          "ghb_outflow": 1175724.1244422602,
+          "drn_inflow": 0.0,
+          "drn_outflow": 23592172.099074002,
+          "riv_inflow": 0.0,
+          "riv_outflow": 0.0,
+          "fixed_cell_source_total": 0.0,
+          "free_cells": 1536322,
+          "fixed_reservoir_required_inflow": 0.0,
+          "ungrounded_current_components": 0,
+          "balanced_nullspace_components": 0,
+          "balanced_nullspace_cells": 0,
+          "exact_zero_equation_rows": 29,
+          "exact_dry_zero_rows": 29,
+          "physical_metrics_valid": true,
+          "final_acceptance_thresholds": {
+            "physical_rms_m3_day": 1e-12,
+            "relative_cell_imbalance": 1e-10,
+            "head_equivalent_rms_m": 1e-08,
+            "prescribed_head_error_m": 1e-10
+          },
+          "evaluator": "matrix-free physical incidence; connectivity graph only",
+          "independent_accepted": true,
+          "local_balance_valid": true
+        },
+        "hds_open_drain_cells": 0,
+        "hds_audit": {
+          "prescribed_cells_checked": 0,
+          "prescribed_head_error_max_m": null,
+          "prescribed_head_tolerance_m": 1e-10,
+          "boundary_condition_valid": true,
+          "invalid_active_heads": 0,
+          "inactive_marker_cells": 0,
+          "active_cells_checked": 1536322,
+          "input_valid": true,
+          "head_residual_rms": 2.3717635985883565e-10,
+          "acceptance_head_residual_rms": 2.371763550303879e-10,
+          "physical_rms": 2.194187649960542e-09,
+          "physical_max": 7.195158104877919e-07,
+          "residual_l1": 0.00040100805009746286,
+          "relative_cell_imbalance": 8.095319167979304e-12,
+          "gross_throughput": 49535792.447027095,
+          "signed_imbalance": -5.433947126418863e-06,
+          "boundary_inflow": 15670341.738762546,
+          "boundary_outflow": 24767896.223516263,
+          "ghb_inflow": 15670341.738762546,
+          "ghb_outflow": 1175724.1244422602,
+          "drn_inflow": 0.0,
+          "drn_outflow": 23592172.099074002,
+          "riv_inflow": 0.0,
+          "riv_outflow": 0.0,
+          "fixed_cell_source_total": 0.0,
+          "free_cells": 1536322,
+          "fixed_reservoir_required_inflow": 0.0,
+          "ungrounded_current_components": 0,
+          "balanced_nullspace_components": 0,
+          "balanced_nullspace_cells": 0,
+          "exact_zero_equation_rows": 29,
+          "exact_dry_zero_rows": 29,
+          "physical_metrics_valid": true,
+          "final_acceptance_thresholds": {
+            "physical_rms_m3_day": 1e-12,
+            "relative_cell_imbalance": 1e-10,
+            "head_equivalent_rms_m": 1e-08,
+            "prescribed_head_error_m": 1e-10
+          },
+          "evaluator": "matrix-free physical incidence; connectivity graph only",
+          "independent_accepted": true,
+          "local_balance_valid": true
+        },
+        "audit": {
+          "prescribed_cells_checked": 0,
+          "prescribed_head_error_max_m": null,
+          "prescribed_head_tolerance_m": 1e-10,
+          "boundary_condition_valid": true,
+          "invalid_active_heads": 0,
+          "inactive_marker_cells": 0,
+          "active_cells_checked": 1536322,
+          "input_valid": true,
+          "head_residual_rms": 9.63625322461381e-14,
+          "acceptance_head_residual_rms": 9.636228766389344e-14,
+          "physical_rms": 2.3639347013685338e-11,
+          "physical_max": 2.5047928176036294e-08,
+          "residual_l1": 6.396817251036008e-07,
+          "relative_cell_imbalance": 1.2913525624683188e-14,
+          "gross_throughput": 49535792.44702156,
+          "signed_imbalance": -3.6995377165827275e-09,
+          "boundary_inflow": 15670341.738762496,
+          "boundary_outflow": 24767896.223510783,
+          "ghb_inflow": 15670341.738762496,
+          "ghb_outflow": 1175724.1244420651,
+          "drn_inflow": 0.0,
+          "drn_outflow": 23592172.099068716,
+          "riv_inflow": 0.0,
+          "riv_outflow": 0.0,
+          "fixed_cell_source_total": 0.0,
+          "free_cells": 1536322,
+          "fixed_reservoir_required_inflow": 0.0,
+          "ungrounded_current_components": 0,
+          "balanced_nullspace_components": 0,
+          "balanced_nullspace_cells": 0,
+          "exact_zero_equation_rows": 29,
+          "exact_dry_zero_rows": 29,
+          "physical_metrics_valid": true,
+          "final_acceptance_thresholds": {
+            "physical_rms_m3_day": 1e-12,
+            "relative_cell_imbalance": 1e-10,
+            "head_equivalent_rms_m": 1e-08,
+            "prescribed_head_error_m": 1e-10
+          },
+          "evaluator": "matrix-free physical incidence; connectivity graph only",
+          "independent_accepted": true,
+          "local_balance_valid": true
+        }
+      },
+      "physical": {
+        "physical_rms": 2.360978868138524e-11,
+        "relative_cell_imbalance": 1.0195631742764368e-14,
+        "signed_imbalance": -9.072070589496675e-10,
+        "max_cell_residual": 2.504731710928354e-08,
+        "independent_accepted": true,
+        "head_residual_rms": 1.2648316662408143e-14
+      },
+      "native_mf6": {
+        "seconds": 7736.568316977005,
+        "version": "mf6: 6.6.2 05/12/2025",
+        "ims_dvclose": null
+      },
+      "tight_mf6": {
+        "status": "not completed at reporting cutoff"
+      },
+      "qualified": false,
+      "native": {
+        "gates_passed": false,
+        "gates": {
+          "translation:active": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "translation:kx": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "translation:ky": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "translation:kz": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "translation:tops": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "translation:bottoms": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "translation:thicknesses": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "translation:initial": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "translation:values": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "translation:fixed": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "translation:cell_types": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "translation:source": {
+            "passed": true,
+            "max_abs": 1.4210854715202004e-14,
+            "atol": 1e-12,
+            "rtol": 1e-14
+          },
+          "translation:ghb_conductance": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 1e-12,
+            "rtol": 1e-14
+          },
+          "translation:ghb_head": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 1e-12,
+            "rtol": 1e-14
+          },
+          "translation:drn_conductance": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "translation:drn_elevation": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 0.0,
+            "rtol": 0.0
+          },
+          "CPU/GPU face flow": {
+            "passed": true,
+            "max_abs": 1.1368683772161603e-13,
+            "atol": 1e-06,
+            "rtol": 1e-10
+          },
+          "CPU/GPU conductance": {
+            "passed": true,
+            "max_abs": 3.637978807091713e-12,
+            "atol": 1e-06,
+            "rtol": 1e-10
+          },
+          "CPU/GPU residual": {
+            "passed": true,
+            "max_abs": 1.1641532182693481e-10,
+            "atol": 1e-06,
+            "rtol": 1e-10
+          },
+          "CPU/GPU DRN entries": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 1e-06,
+            "rtol": 1e-10
+          },
+          "native face reciprocity": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 1e-06,
+            "rtol": 1e-10
+          },
+          "native residual reassembly": {
+            "passed": true,
+            "max_abs": 1.0186340659856796e-10,
+            "atol": 1e-06,
+            "rtol": 1e-10
+          },
+          "DRN: gross budget": {
+            "passed": true,
+            "max_abs": 8.242147948592901,
+            "atol": 23592.180342221953,
+            "rtol": 0.0
+          },
+          "GHB: gross budget": {
+            "passed": true,
+            "max_abs": 2.281134383752942,
+            "atol": 16846.064566487275,
+            "rtol": 0.0
+          },
+          "RCHA: gross budget": {
+            "passed": true,
+            "max_abs": 0.0,
+            "atol": 9097.554485748286,
+            "rtol": 0.0
+          },
+          "native saved-saturation face law": {
+            "passed": true,
+            "max_abs": 2.9103830456733704e-11,
+            "atol": 1e-06,
+            "rtol": 1e-10
+          },
+          "datum-aligned head maximum": {
+            "passed": true,
+            "max_abs": 0.004182150158101194,
+            "atol": 0.005,
+            "rtol": 0.0
+          },
+          "datum-aligned head RMS": {
+            "passed": false,
+            "max_abs": 0.00020200774771039434,
+            "atol": 0.0001,
+            "rtol": 0.0
+          },
+          "DarcyWarp independent physical acceptance": {
+            "passed": true
+          },
+          "GPU finite physical metrics": {
+            "passed": true
+          }
+        },
+        "cpu": {
+          "physical_rms": 2.1941867559486587e-09,
+          "head_residual_rms": 2.371763614323554e-10,
+          "acceptance_head_residual_rms": 2.371763566040213e-10,
+          "relative_cell_imbalance": 8.095319479824586e-12,
+          "signed_imbalance": -5.433701982379731e-06,
+          "independent_accepted": true,
+          "ungrounded_current_components": 0,
+          "exact_dry_zero_rows": 29
+        },
+        "head_m": {
+          "count": 1536322,
+          "min": -0.001855224932796773,
+          "max": 0.004182150158101194,
+          "mean": 2.133721763558821e-06,
+          "mae": 2.3608665951246525e-05,
+          "rms": 0.00020200774771039434,
+          "percentiles": {
+            "p01": -0.00036459226426643454,
+            "p50": -1.1368683772161603e-13,
+            "p95": 6.652505589954671e-07,
+            "p99": 2.414660376246068e-05
+          },
+          "abs_p95": 2.862264184386729e-05,
+          "abs_p99": 0.0006899356584432336,
+          "max_abs": 0.004182150158101194
+        },
+        "aligned_m": {
+          "count": 1536322,
+          "min": -0.001855224932796773,
+          "max": 0.004182150158101194,
+          "mean": 2.133721763558821e-06,
+          "mae": 2.3608665951246525e-05,
+          "rms": 0.00020200774771039434,
+          "percentiles": {
+            "p01": -0.00036459226426643454,
+            "p50": -1.1368683772161603e-13,
+            "p95": 6.652505589954671e-07,
+            "p99": 2.414660376246068e-05
+          },
+          "abs_p95": 2.862264184386729e-05,
+          "abs_p99": 0.0006899356584432336,
+          "max_abs": 0.004182150158101194
+        }
+      },
+      "comparison_status": "Unqualified. The original MF6 comparison failed the datum-aligned RMS gate. The tight reference was incomplete."
+    }
+  ],
+  "reference_protocol": "Archived DEM. Compare the unchanged solution against original MF6 output first. Recheck only head-only failures with independent acceptance using IMS DVCLOSE 1e-6. Native solution gates use 5 mm maximum and 0.1 mm RMS."
+}
