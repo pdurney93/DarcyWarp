@@ -144,7 +144,8 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     transient=False,dt=None,head_prev=None,ss=None,sy=None,npf_final_relative_tolerance=None,
     npf_device_native=None,npf_roundoff_acceptance=False,progress_callback=None,
     acceptance_mode='device',acceptance_interval=None,acceptance_step=1,
-    npf_vulkan="auto", npf_compensated_head=None, npf_vulkan_lines=None, _resident_head=False, _initial_head_device=None, **unsupported):
+    npf_vulkan="auto", npf_compensated_head=None, npf_vulkan_lines=None, npf_vulkan_calibration=None, _vulkan_series=None,
+    _resident_head=False, _initial_head_device=None, **unsupported):
     """Solve the pinned 3D NPF and optional STO equations.
 
     :param model: Built 3D NPF groundwater model.
@@ -162,6 +163,7 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     :param krylov_restart: Restart size for GMRES or FGMRES.
     :param npf_newton_controls: Nonlinear recovery and line-search controls.
     :param npf_vulkan: Select auto, shared direct finite volumes or the explicit importer on Vulkan.
+    :param npf_vulkan_calibration: Optional log_direction, observations and gradient_only for direct Vulkan.
     :param npf_vulkan_lines: Override automatic vertical line relaxation on Vulkan.
     :param npf_compensated_head: Use high/low heads on a steady directed Vulkan drain plane.
     :param npf_layout: 'dense', 'packed' free-row V-cycle or 'auto'. CPU multigrid defaults to auto.
@@ -315,7 +317,8 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
         reference_seconds = perf_counter()-started
         try:
             head, info = shared_diffusion.solve(model, case, reference, krylov_restart, acceptance_mode,
-                                               directed, npf_compensated_head, npf_vulkan_lines, relative_tolerance)
+                                               directed, npf_compensated_head, npf_vulkan_lines, relative_tolerance,
+                                               npf_vulkan_calibration, _vulkan_series)
         except Exception:
             shared_diffusion.release_plan(model._session)
             raise
@@ -324,7 +327,7 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
                     reference_reused=reference_reused, reference_setup_seconds=reference_seconds,
                     public_total_seconds=perf_counter()-started)
         return accepted_head_result(head=head, info=info, return_info=return_info)
-    if npf_vulkan == "shared" or npf_vulkan_lines is not None or npf_compensated_head is not None:
+    if npf_vulkan == "shared" or npf_vulkan_calibration is not None or npf_vulkan_lines is not None or npf_compensated_head is not None:
         raise ValueError("Direct Vulkan controls require a Vulkan device and the shared solver")
     if transient:
         if npf_device_native:

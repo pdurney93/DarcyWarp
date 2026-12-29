@@ -437,6 +437,22 @@ def total_accepted_exchange_volumes(*, periods):
     return result or None
 
 
+def _accepted_wells(model, periods, sources, factors, heads, times):
+    if getattr(model, '_track_well_sources', False):
+        from DARCY_WARP_PACKAGE.physics.wel import WellEntries, attach_accepted_source_state, own_source_inputs
+        for index, period in enumerate(periods):
+            entries = sources.wells_at(index=index)
+            if sources.wells is None and sources.built_well_entries is not None:
+                entries = WellEntries(cells=sources.built_well_entries.cells,
+                    rates=sources.built_well_entries.rates * factors[index])
+            attach_accepted_source_state(model=model, head=heads[index], info=period,
+                dt=float(times[index]), entries=entries, budgets=period['source_budgets'],
+                source_inputs=own_source_inputs(volumetric=sources.volumetric,
+                    recharge=sources.rate_at(index) if sources.rates is not None else sources.built_recharge,
+                    volumetric_factor=factors[index], recharge_factor=1. if sources.rates is not None else factors[index],
+                    cell_area=sources.area, copy_arrays=False))
+
+
 def solve_transient_history(*, model, dt, head_prev, ss, sy,
                             source_factors=None, recharge_rates=None, wel_rates=None, sfr_forcing=None,
                             acceptance_mode='device', acceptance_interval=None, acceptance_step=1,
@@ -510,6 +526,48 @@ def solve_transient_history(*, model, dt, head_prev, ss, sy,
     was_running = getattr(model, '_npf_history_running', False)
     model._npf_history_running = True
     try:
+        if str(model.device).startswith("vulkan:") and options.get("npf_vulkan") != "importer":
+            from .npf662_3d import independent_reference
+            from .shared_diffusion import period as pack_period
+            series = dict(index=0, steps=[], orders=[])
+            for index, duration in enumerate(times):
+                step_case = replace(base, source=sources.host_source(index),
+                    source_gross=sources.host_gross_source(index=index), sfr_packages=stream_steps[index])
+                ref, _ = independent_reference(model=model, case=step_case,
+                    storage=dict(previous=initial, dt=duration, ss=ss, sy=sy))
+                packed, order = pack_period(ref)
+                series["steps"].append(packed)
+                series["orders"].append(order)
+            heads = np.empty((len(times), *base.active.shape))
+            previous = initial
+            for index, duration in enumerate(times):
+                model._session.sfr_packages = stream_steps[index]
+                model._npf_history_sources = (sources, index)
+                model._session.update_rhs(sources.host_source(index))
+                model.update_initial_head(initial_head=previous)
+                head, info = model.solve(transient=True, return_info=True, dt=float(duration),
+                    head_prev=previous, ss=ss, sy=sy, acceptance_mode=acceptance_mode,
+                    acceptance_interval=acceptance_interval, acceptance_step=acceptance_step+index,
+                    _vulkan_series=series, **options)
+                heads[index] = head
+                previous = head
+                info.update(index=index, dt=float(duration), source_factor=float(factors[index]),
+                            source_budgets=sources.component_budget(index))
+                periods.append(attach_accepted_exchange_volumes(period=info))
+            attach_history_water_receipts(model=model, context=receipt_context, sources=sources,
+                times=times, initial=initial, heads=heads, periods=periods, ss=ss, stream_steps=stream_steps)
+            _accepted_wells(model, periods, sources, factors, heads, times)
+            summary = dict(converged=True, execution="direct_vulkan_history", periods=periods,
+                requested_steps=len(times), returned_steps=len(times), accepted_steps=len(times),
+                accepted_head=heads[-1], seconds=perf_counter()-started, precision="float64",
+                formulation=model.formulation, device=model.device, sfr_states=model.sfr_state(),
+                solver_head_readbacks=0, output_history_readbacks=len(times),
+                numerical_seconds=sum(row["seconds"] for row in periods),
+                accepted_exchange_volume_totals=total_accepted_exchange_volumes(periods=periods),
+                final_acceptance_thresholds=periods[-1]["final_acceptance_thresholds"])
+            if "calibration" in periods[-1]:
+                summary["calibration"] = periods[-1]["calibration"]
+            return heads, summary
         model._session.sfr_packages = stream_steps[0]
         model._npf_history_sources = (sources, 0)
         model._session.update_rhs(sources.host_source(0))
@@ -614,19 +672,7 @@ def solve_transient_history(*, model, dt, head_prev, ss, sy,
             # Keep the rejected candidate as a diagnostic history record.
             # The resident physical state resumes from the accepted endpoint.
             wp.copy(dest=workspace.head, src=workspace.storage_previous)
-        if getattr(model, '_track_well_sources', False):
-            from DARCY_WARP_PACKAGE.physics.wel import WellEntries, attach_accepted_source_state, own_source_inputs
-            for index, period in enumerate(periods):
-                entries = sources.wells_at(index=index)
-                if sources.wells is None and sources.built_well_entries is not None:
-                    entries = WellEntries(cells=sources.built_well_entries.cells,
-                        rates=sources.built_well_entries.rates * factors[index])
-                attach_accepted_source_state(model=model, head=heads[index], info=period,
-                    dt=float(times[index]), entries=entries, budgets=period['source_budgets'],
-                    source_inputs=own_source_inputs(volumetric=sources.volumetric,
-                        recharge=sources.rate_at(index) if sources.rates is not None else sources.built_recharge,
-                        volumetric_factor=factors[index], recharge_factor=1. if sources.rates is not None else factors[index],
-                        cell_area=sources.area, copy_arrays=False))
+        _accepted_wells(model, periods, sources, factors, heads, times)
         last_previous = initial if count == 1 else heads[-2]
         state = model._session._npf662_workspace_holder['native_state']
         state.refresh(model=model, case=replace(step_case, source=sources.host_source(count-1), source_gross=sources.host_gross_source(index=count-1), initial=last_previous),
@@ -648,6 +694,10 @@ def solve_transient_history(*, model, dt, head_prev, ss, sy,
         model._session.sfr_packages = original_sfr
         model._session.update_rhs(source_host)
         model.update_initial_head(initial_head=old_initial)
+        holder = model._session._npf662_workspace_holder
+        if "vulkan_calibration" in holder and periods and "calibration" in periods[-1]:
+            _, plan, free = holder["vulkan_calibration"]
+            holder["vulkan_calibration"] = (model._session.revision, plan, free)
     # Restoring the public source schedule above does not modify the accepted
     # workspace. The derivative still represents the final physical period.
     workspace.accepted_revision = model._session.revision

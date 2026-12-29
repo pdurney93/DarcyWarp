@@ -806,6 +806,16 @@ class WarpDarcySolver3D(NativeTransportMethods):
         from DARCY_WARP_PACKAGE.transport_receipts import accepted_water_receipt
         return accepted_water_receipt(model=self, head=head, info=info)
 
+    def differentiate_vulkan(self, *, log_direction, observations):
+        """Reuse the last direct calibration with new directions and objective data.
+
+        Supply one static log-K direction and a chronological list of
+        (source direction, target head, inverse sigma) fields. Fixed cells
+        do not participate in the log-K parameterisation or loss.
+        """
+        from .solvers.shared_diffusion import differentiate
+        return differentiate(self, log_direction, observations)
+
     def solve_transient_npf(self, *, dt, head_prev, ss, sy, source_factors=None,
                             recharge_rates=None, wel_rates=None, sfr_forcing=None, **solver_options):
         """Solve an NPF/STO history with intermediate heads retained on the GPU.

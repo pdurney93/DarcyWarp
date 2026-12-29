@@ -11,6 +11,7 @@ from ..validation.npf662_metrics import final_tolerances
 
 
 def release_plan(session):
+    session._npf662_workspace_holder.pop("vulkan_calibration", None)
     cached = session._npf662_workspace_holder.pop("diffusion", None)
     if cached is not None:
         cached[1].close()
@@ -221,7 +222,7 @@ def _endpoint(plan, i, report, reference, order, tolerances):
     return head, data
 
 
-def solve(model, case, reference, restart, acceptance_mode, directed, pair, lines, relative):
+def solve(model, case, reference, restart, acceptance_mode, directed, pair, lines, relative, calibration=None, series=None):
     """Run one step. The worker always restores the supplied initial field."""
     start = perf_counter()
     if pair and not directed:
@@ -229,23 +230,49 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
     if hasattr(reference, "previous") and not np.array_equal(
             case.initial[reference.free], reference.previous[reference.free]):
         raise ValueError("Direct transient steps require the previous head as the initial iterate")
-    step, order = period(reference)
-    inputs = grid(model, case, reference.free, case.initial, directed)
-    inputs["periods"] = [step]
-    if lines is None:
-        lines = case.active.shape[0] > 1 and (hasattr(reference, "previous") or "mobility" in inputs)
-    elif not isinstance(lines, bool):
-        raise ValueError("npf_vulkan_lines must be Boolean")
+    holder = model._session._npf662_workspace_holder
+    holder.pop("vulkan_calibration", None)
     limits = dict(physical_tolerance=1.e-12, relative_tolerance=min(relative, 1.e-10 if directed else 1.e-11),
                   head_tolerance_m=1.e-8 if directed else 1.e-6)
     retry = None
-    try:
-        plan, reused = _prepare(model, inputs, restart, lines, bool(pair))
+    index = 0 if series is None else series["index"]
+    if index:
+        plan = holder["diffusion"][1]
+        lines = plan.settings["lines"]
+        reports = series["reports"]
+        order = series["orders"][index]
+        reused = True
+        setup = 0.
+    else:
+        if series is None:
+            step, order = period(reference)
+            steps = [step]
+        else:
+            steps = series["steps"]
+            order = series["orders"][0]
+        inputs = grid(model, case, reference.free, case.initial, directed)
+        inputs["periods"] = steps
+        if lines is None:
+            lines = case.active.shape[0] > 1 and ("mobility" in inputs or any(p.get("transient") for p in steps))
+        elif not isinstance(lines, bool):
+            raise ValueError("npf_vulkan_lines must be Boolean")
+        rolling = False
+        if calibration is not None:
+            if directed:
+                raise ValueError("Directed continuation does not support calibration")
+            inputs["calibration"] = _calibration(case, reference.free, calibration)
+            rolling = calibration.get("gradient_only", False)
+        plan, reused = _prepare(model, inputs, restart, lines, bool(pair), rolling)
         setup = perf_counter() - start
-        report, = plan.run()
-        head, info = _endpoint(plan, 0, report, reference, order, limits)
+    try:
+        if not index:
+            reports = plan.run()
+            if series is not None:
+                series["reports"] = reports
+        report = reports[index]
+        head, info = _endpoint(plan, index, report, reference, order, limits)
     except RuntimeError as error:
-        if not directed or pair is not None:
+        if not directed or pair is not None or series is not None:
             raise
         retry = dict(reason=str(error), elapsed_seconds=perf_counter()-start)
         start = perf_counter()
@@ -253,6 +280,11 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
         setup = perf_counter() - start
         report, = plan.run()
         head, info = _endpoint(plan, 0, report, reference, order, limits)
+    if series is not None:
+        series["index"] += 1
+    if calibration is not None and index+1 == plan.settings["steps"]:
+        info["calibration"] = _derivatives(plan, reference.free, reports[index+1:])
+        holder["vulkan_calibration"] = (model._session.revision, plan, reference.free)
     settings = plan.settings
     seconds = report["solve_s"]
     thresholds = final_tolerances(**limits)
@@ -276,3 +308,51 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
             z_bits=settings["z_bits"], max_outer=80 if directed else 2000, convergence=thresholds,
             krylov_budget_per_outer=400 if directed and not settings["head_pair"] else 2000))
     return head, info
+
+
+def _directions(free, direction, observations):
+    def packed(field):
+        return np.broadcast_to(np.asarray(field, dtype=float), free.shape)[free]
+
+    return packed(direction), [(packed(source), packed(target), packed(weight))
+                               for source, target, weight in observations]
+
+
+def _calibration(case, free, request):
+    if case.hfb_entries is not None or case.sfr_packages:
+        raise ValueError("Direct log-K calibration requires harmonic faces without streams or barriers")
+    dx = np.asarray(case.dx)
+    dy = np.asarray(case.dy).reshape(-1, 1)
+    height = case.thicknesses[free]
+    x = np.broadcast_to(dx, free.shape)[free]
+    y = np.broadcast_to(dy, free.shape)[free]
+    resistance = (.5*x/(y*height*case.kx[free]), .5*y/(x*height*case.ky[free]),
+                  .5*height/(x*y*case.kz[free]))
+    return resistance, *_directions(free, request["log_direction"], request["observations"])
+
+
+def _derivatives(plan, free, reports):
+    def full(values):
+        field = np.zeros(free.shape)
+        field[free] = values
+        return field
+
+    result = dict(log_gradient=full(plan.log_gradient()), reports=reports,
+                  loss=sum(r["loss"] for r in reports if r["direction"] == "vjp"),
+                  seconds=sum(r["seconds"] for r in reports))
+    if not plan.settings["gradient_only"]:
+        endpoints = [plan.endpoint_derivatives(i) for i in range(plan.settings["steps"])]
+        result.update(tangent=np.stack([full(t) for t, _ in endpoints]),
+                      source_gradient=np.stack([full(g) for _, g in endpoints]))
+    return result
+
+
+def differentiate(model, log_direction, observations):
+    """Reseed the last accepted calibration trajectory without repeating the forward solve."""
+    session = model._session
+    cached = session._npf662_workspace_holder.get("vulkan_calibration")
+    if cached is None or cached[0] != session.revision:
+        raise ValueError("Run a direct Vulkan calibration with the current physical inputs first")
+    _, plan, free = cached
+    reports = plan.differentiate(*_directions(free, log_direction, observations))
+    return _derivatives(plan, free, reports)

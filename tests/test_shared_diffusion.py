@@ -83,3 +83,31 @@ def test_real_shared_replay():
         updated, info = model.solve(transient=True, dt=1., head_prev=head, ss=.1, sy=0.)
         assert info["workspace_reused"]
         assert np.all(updated[:, :, 1:-1] > head[:, :, 1:-1])
+
+
+@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+def test_trajectory_reseed_and_gradient():
+    model, expected = model_for_test()
+    k = np.broadcast_to(np.linspace(.5, 1., 5), expected.shape).copy()
+    direction = np.sin(k)
+    direction[:, :, (0, -1)] = 0.
+    observations = [(0., 9., 1.), (0., 10., 1.)]
+    options = dict(head_prev=np.full_like(k, 10.), ss=.05, sy=0., dt=[1., .5])
+    with model:
+        model.update_K_fields(kx_field=k, ky_field=k, kz_field=k)
+        heads, info = model.solve_transient_npf(**options, npf_vulkan_calibration=dict(
+            log_direction=direction, observations=observations))
+        result = info["calibration"]
+        replay = model.differentiate_vulkan(log_direction=2.*direction, observations=observations)
+        np.testing.assert_allclose(replay["tangent"], 2.*result["tangent"], atol=1.e-9)
+        values = []
+        for eps in (1.e-4, -1.e-4):
+            field = k * np.exp(direction * eps)
+            model.update_K_fields(kx_field=field, ky_field=field, kz_field=field)
+            with pytest.raises(ValueError, match="current physical"):
+                model.differentiate_vulkan(log_direction=direction, observations=observations)
+            values.append(model.solve_transient_npf(**options)[0])
+        fd = (values[0] - values[1]) / 2.e-4
+        np.testing.assert_allclose(result["tangent"], fd, atol=1.e-7)
+        derivative = np.sum((heads - np.array([9., 10.])[:, None, None, None])*fd)
+        assert np.sum(result["log_gradient"]*direction) == pytest.approx(derivative, abs=1.e-7)
