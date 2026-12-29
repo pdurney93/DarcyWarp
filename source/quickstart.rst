@@ -7,8 +7,8 @@ Install from the fork
 Use CPython 3.10 or newer with a wheel available for ``warp-lang==1.17.0``.
 Python 3.12 is a good starting point. Install current stable Rust,
 Cargo and a system linker before pip. Cargo downloads the locked crate
-dependencies during the build. Keep ``rustc`` on PATH for the 2D CPU check
-and other kernels compiled on first use.
+dependencies during the build. Keep ``rustc`` on PATH for CPU kernels
+compiled on first use, including the general 2D Python interface.
 
 The following commands use a POSIX shell. On Windows, activate the environment
 with ``.venv\Scripts\Activate.ps1`` in PowerShell. If you already have the
@@ -25,8 +25,8 @@ checkout, start in its root and skip the first two lines.
    darcywarp --version
    darcywarp check
 
-The check runs on the CPU from any writable directory. The first run compiles
-and caches kernels. A Warp warning about an unavailable CUDA driver is normal
+The check runs on the CPU from any writable directory. It uses the compiled
+Rust engine in the wheel with one unit-thickness layer. A Warp warning about an unavailable CUDA driver is normal
 on a CPU host. No external model data or MODFLOW executable is needed.
 
 Read the result

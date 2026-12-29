@@ -32,7 +32,8 @@ python -m pip install .
 darcywarp check
 ```
 
-The check runs from any writable directory. It compares a confined aquifer
+The CPU check uses the compiled Rust extension in the wheel and runs
+from any writable directory without a Rust compiler. It compares a confined aquifer
 with an analytical solution and checks water balance. Expect a maximum head
 of **11.250000 m**. The archive `outputs/steady_recharge/steady_recharge.npz`
 contains the inputs, simulated heads and reference profile.

@@ -143,30 +143,35 @@ def main(
     boundary_heads = np.full(shape, boundary_head_m, dtype=np.float64)
     recharge[boundary_mask != 0] = 0.0
 
-    # The analytical check is symmetric. Keep its qualified PCG controls
-    # on CPU and CUDA. Direct Vulkan owns the packed FGMRES controls.
-    direct = str(device).startswith("vulkan:")
-    controls = {} if direct else dict(max_iter=1000, rel_tol=1.e-10, abs_tol_min=1.e-12)
-    model = create_solver(
-        dim=2,
-        solver="kcycle" if direct else "confined_pcg",
-        nx=nx,
-        ny=ny,
-        dx=dx_m,
-        device=device,
-    )
-    try:
-        model.build_from_fields(
-            T_field=transmissivity,
-            R_field=recharge,
-            active=active,
-            bc_mask=boundary_mask,
-            bc_values=boundary_heads,
-        )
-        head, info = model.solve(initial_head=boundary_heads, **controls)
-        head = head.copy()
-    finally:
-        model.close()
+    if device == "cpu":
+        # Unit thickness gives K = T. The layered Rust engine is already
+        # compiled in the wheel, even when rustc is absent at runtime.
+        conductivity = transmissivity[None]
+        with create_solver(dim=3, nx=nx, ny=ny, nz=1, dx=dx_m, dz=1.,
+                           device=device, backend="rust") as model:
+            model.build_from_K_fields(
+                kx_field=conductivity, ky_field=conductivity, kz_field=conductivity,
+                active=active[None], bc_mask=boundary_mask[None],
+                bc_values=boundary_heads[None], initial_head=boundary_heads[None],
+                rhs=recharge[None] * dx_m**2,
+            )
+            layers, info = model.solve()
+            head = layers[0].copy()
+        backend = "rust"
+        iterations = info["krylov_iterations"]
+    else:
+        direct = str(device).startswith("vulkan:")
+        controls = {} if direct else dict(max_iter=1000, rel_tol=1.e-10, abs_tol_min=1.e-12)
+        with create_solver(dim=2, solver="kcycle" if direct else "confined_pcg",
+                           nx=nx, ny=ny, dx=dx_m, device=device) as model:
+            model.build_from_fields(
+                T_field=transmissivity, R_field=recharge, active=active,
+                bc_mask=boundary_mask, bc_values=boundary_heads,
+            )
+            head, info = model.solve(initial_head=boundary_heads, **controls)
+            head = head.copy()
+        backend = info["solver_backend"]
+        iterations = info["n_iter_used"]
     if not info["converged"] or not np.all(np.isfinite(head)):
         raise RuntimeError(f"The example did not converge to finite heads: {info}")
 
@@ -207,7 +212,7 @@ def main(
         recharge_in_m3_s=recharge_in_m3_s,
         boundary_out_m3_s=boundary_out_m3_s,
         relative_imbalance=relative_imbalance,
-        solver_backend=info["solver_backend"],
+        solver_backend=backend,
         device=device,
     )
     if make_plot:
@@ -215,7 +220,7 @@ def main(
 
     summary = {
         "converged": bool(info["converged"]),
-        "iterations": int(info["n_iter_used"]),
+        "iterations": int(iterations),
         "max_head_m": float(np.max(head)),
         "max_error_m": max_error_m,
         "relative_imbalance": relative_imbalance,
