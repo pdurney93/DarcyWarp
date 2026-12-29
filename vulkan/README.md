@@ -750,3 +750,28 @@ python vulkan/benchmark_load.py vulkan/results/residency/main.json \
 Build flags and compiler versions affect binary hashes. When rebuilding
 both versions locally, generate the original receipt with the matching
 original executable and `benchmark.py --order auto --reference /tmp/cuda.npy`.
+
+### Exporting a matched operator probe
+
+The optional Rust test replays the first confined V-cycle at restart
+24, reads the first V and Z columns and records the exact Jacobian
+output and its first Arnoldi dot. It times only the two recorded
+operator and reduction dispatches. The replay loop has one fence per
+sample and no readback until the loop finishes. Select a new output
+path in a private directory. Run from the repository root.
+
+```sh
+DW_PROBE_INPUT=/tmp/dw.input DW_PROBE_OUTPUT=/tmp/first.ell \
+  cargo test --release --locked --manifest-path vulkan/Cargo.toml \
+  --bin dw-vulkan first_product -- --ignored --nocapture
+```
+
+Use a static confined export with default FP64 Z. The JSON lines in
+`/tmp/first.ell.jsonl` include one warmup and 20 timed replays. Wall
+time covers queue submission and fence completion. Separate fields
+record host submission and device timestamp duration. The fixture
+uses the portable FP64ELL1 format described in the GPU Execution
+Rust GPU guide. It orders columns by positive then negative face
+on each axis, maps every prescribed link to -2, and carries the
+actual first preconditioned vector. The general Rust and CUDA probes
+can verify both outputs without reading any model file.

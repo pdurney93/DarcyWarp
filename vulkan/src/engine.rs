@@ -336,6 +336,19 @@ impl Engine {
         Ok(())
     }
     pub unsafe fn read(&self, offset: usize, count: usize) -> Result<Vec<f64>> {
+        self.read_plane(0, offset, count)
+    }
+    // Only fully committed FP64 ranges may be read. The first Arnoldi
+    // probe also reads V, Z and the device-resident dot before projection.
+    pub(super) unsafe fn read_plane(
+        &self,
+        slot: usize,
+        offset: usize,
+        count: usize,
+    ) -> Result<Vec<f64>> {
+        if offset.checked_add(count).ok_or("invalid read size")? > self.buffer_bytes[slot] / 8 {
+            return Err("read exceeds buffer length".into());
+        }
         let c = &self.c;
         let mut output = vec![0.; count];
         for (i, chunk) in output.chunks_mut(CHUNK / 8).enumerate() {
@@ -344,7 +357,7 @@ impl Engine {
             c.barrier(c.transfer, COMPUTE | Stage::TRANSFER, Stage::TRANSFER);
             c.device.cmd_copy_buffer(
                 c.transfer,
-                self.buffers[0],
+                self.buffers[slot],
                 self.staging,
                 &[vk::BufferCopy::default()
                     .src_offset((offset * 8 + i * CHUNK) as u64)

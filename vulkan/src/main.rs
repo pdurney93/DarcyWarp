@@ -2,6 +2,8 @@
 mod context;
 mod engine;
 mod model;
+#[cfg(test)]
+mod packed_product;
 mod schedule;
 mod sensitivity;
 mod streams;
