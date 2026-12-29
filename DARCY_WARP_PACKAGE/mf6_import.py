@@ -2046,9 +2046,10 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
     started = perf_counter()
     requested = backend
     backend, device = resolve_backend(backend, device, threads=threads)
+    direct = str(device).startswith("vulkan:") and (solver_options or {}).get("npf_vulkan") != "importer"
     automatic_precision = precision is None
     if automatic_precision:
-        precision = "float64" if str(device) == "cpu" else "mixed_fast"
+        precision = "float64" if direct or str(device) == "cpu" else "mixed_fast"
     progress = _ImportProgress(enabled=verbose)
     progress("Initialising groundwater model", device=device)
     from DARCY_WARP_PACKAGE.mf6_checkpoint import RunCheckpoint
@@ -2159,15 +2160,21 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
             backend = "warp"
             progress("Using Warp", reason=reason)
     native = backend == "rust"
-    fresh_steady = native and not has_transient and total_steps == 1 and not resume and existing_heads is None
+    fresh_steady = (native or direct) and not has_transient and total_steps == 1 and not resume and existing_heads is None
     allow_compensated_retry = (fresh_steady and model.shape[0] == 1 and model.cell_type.any()
                                and any(p.package_type == "drn" for p in model.packages))
     if options.get("npf_compensated_head"):
         if not fresh_steady:
-            raise ValueError("Compensated heads require a fresh, single steady Rust solve")
+            raise ValueError("Compensated heads require a fresh, single steady Rust or direct Vulkan solve")
         if acceptance_mode != "independent":
             raise ValueError("Compensated heads require independent acceptance")
-    if native:
+    if direct:
+        if precision != "float64" or closure != "qualified" or sfr_routing_backend != "device":
+            raise ValueError("Direct Vulkan requires float64, qualified closure and device routing")
+        profile = "direct_vulkan"
+        leading_steady = 0
+        use_cuda_graphs = False
+    elif native:
         options.pop("npf_cycle_kind", None)
         options["npf_layout"] = "packed"
         profile = "rust_" + str(options.get("npf_profile", "auto"))
@@ -2208,10 +2215,10 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
     if closure == "mf6":
         resolved["authored_outer_dvclose"] = authored_outer_dvclose
     resolved["authored_newton_under_relaxation"] = model.newton_under_relaxation
-    resolved["mf6_newton_under_relaxation"] = not native and model.newton_under_relaxation
+    resolved["mf6_newton_under_relaxation"] = not (native or direct) and model.newton_under_relaxation
     progress("Benchmark profile", file=profile, precision=precision)
-    if native:
-        progress("Resolved solver controls", backend=backend, layout="packed", cycle="v")
+    if native or direct:
+        progress("Resolved solver controls", backend=profile, layout="packed", cycle="v")
     else:
         progress("Resolved solver controls", krylov=options.get("npf_krylov_method"),
                  preconditioner=options.get("npf_preconditioner"),
@@ -2432,7 +2439,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                         setup_seconds = step_assembly + state_update_seconds
                         timing = dict(operator_assembly_seconds=step_assembly,
                             numerical_setup_seconds=setup_seconds + info["numerical_setup_seconds"],
-                            numerical_solution_seconds=setup_seconds + info["numerical_solution_seconds"],
+                            numerical_solution_seconds=(0. if direct else setup_seconds) + info["numerical_solution_seconds"],
                             solution_retrieval_seconds=info["solution_retrieval_seconds"],
                             production_acceptance_seconds=info["production_acceptance_seconds"],
                             independent_acceptance_seconds=info["independent_acceptance_seconds"])
@@ -2450,7 +2457,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                         timing['compact_krylov_solves'] = info['compact_krylov_solves']
                     if 'nonlinear_residual_evaluations' in info:
                         timing['nonlinear_residual_evaluations'] = info['nonlinear_residual_evaluations']
-                    if native:
+                    if native or direct:
                         if "head_low" in info:
                             timing["compensated_head"] = dict(
                                 remainder="darcywarp_checkpoint.npz:head_low",
@@ -2466,7 +2473,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                     if has_transient:
                         multigrid = info.get("multigrid", {})
                         timing.update(state_update_seconds=state_update_seconds,
-                                      steady_continuation_shift=None if native else controls["npf_newton_controls"].steady_initial_shift,
+                                      steady_continuation_shift=None if native or direct else controls["npf_newton_controls"].steady_initial_shift,
                                       workspace_reused=info.get("workspace_reused"),
                                       hierarchy_reused=multigrid.get("hierarchy_reused"),
                                       hierarchy_setup_seconds=multigrid.get("construction_seconds"),
@@ -2541,7 +2548,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                                       (np.abs(head[model.active]) < 1e20)):
                             raise RuntimeError("Solver returned invalid active heads")
                         if write_head:
-                            exported = info.get("hds_head", head) if native else head
+                            exported = info.get("hds_head", head)
                             _write_heads(stream, exported, model.active, kstp + 1, kper + 1, pertim, elapsed)
                         output_seconds += perf_counter() - output_started
                     else:
@@ -2559,7 +2566,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                                           info.get("physical_acceptance")),
                                       balanced_nullspace_datum=_serialisable_controls(
                                           info.get("balanced_nullspace_datum", [])),
-                                      backend=backend, threads=info.get("threads"),
+                                      backend=profile if direct else backend, threads=info.get("threads"),
                                       preconditioner=info.get("preconditioner"),
                                       krylov_method=info.get("krylov_method"),
                                       npf_layout=info.get("npf_layout"),
@@ -2630,7 +2637,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
         if stream_history is not None:
             stream_history.publish(steps=steps)
     report = dict(model=model.name, shape=list(model.shape), device=device, use_cuda_graphs=use_cuda_graphs,
-                  backend=backend, backend_reason=reason, threads=solver.threads if native else None,
+                  backend=profile if direct else backend, backend_reason=reason, threads=solver.threads if native else None,
                   sfr_topology=_sfr_output_topology(schedules=schedules),
                   active_cells=int(model.active.sum()), import_seconds=import_seconds,
                   model_construction_seconds=import_seconds + model_assignment_seconds,

@@ -547,6 +547,9 @@ class ThreeDOperatorSession:
         self._fast_workspace_holder.clear()
         workspace=self._npf662_workspace_holder.get('workspace')
         if workspace is not None:workspace.close()
+        if "diffusion" in self._npf662_workspace_holder:
+            from .shared_diffusion import release_plan
+            release_plan(self)
         self._npf662_workspace_holder.clear()
         if hasattr(self, '_accepted_equations'):
             self._accepted_equations.clear()

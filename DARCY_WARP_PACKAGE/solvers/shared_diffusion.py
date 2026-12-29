@@ -1,0 +1,278 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Translate validated DarcyWarp equations to GPU Execution's direct Vulkan plans."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import perf_counter
+
+import numpy as np
+
+from ..grid import cell_area
+from ..validation.npf662_metrics import final_tolerances
+
+
+def release_plan(session):
+    cached = session._npf662_workspace_holder.pop("diffusion", None)
+    if cached is not None:
+        cached[1].close()
+
+
+def _channels(case, rows):
+    """Group disjoint chains while retaining the original package/reach order."""
+    records = []
+    order = []
+    for pkg in case.sfr_packages:
+        net = pkg.network
+        if (net.diversions or pkg.storage_weight is not None or np.any(pkg.reach_status != 1)
+                or np.any(pkg.evaporation) or np.any(pkg.connection_weights() != 1.)):
+            raise ValueError("Direct SFR requires active, rectangular chains without channel storage or evaporation")
+        cells = net.groundwater_mapping(active=case.active, fixed=case.fixed)
+        downstream = dict(zip(net.connection_sources, net.connection_targets, strict=True))
+        if len(downstream) != len(net.connection_sources) or any(len(p) > 1 for p in net.predecessors):
+            raise ValueError("Direct SFR requires disjoint chains")
+        offset = len(order)
+        for root, parents in enumerate(net.predecessors):
+            if parents:
+                continue
+            i = root
+            while i is not None:
+                reach = pkg.hydraulic_reach(index=i)
+                if reach.cross_section or cells[i] < 0 or rows[cells[i]] < 0:
+                    raise ValueError("Direct SFR requires a rectangular reach on a free cell")
+                bed = reach.bed_k * reach.length * reach.width / reach.bed_thickness
+                manning = pkg.unit_conversion * reach.width * np.sqrt(reach.slope) / reach.manning_n
+                records.append((rows[cells[i]], int(i == root), reach.bed_top, reach.bed_thickness,
+                                bed, manning, pkg.inflow[i], pkg.lateral[i] + pkg.rainfall[i],
+                                pkg.depth_tolerance, pkg.max_iterations))
+                order.append(offset + i)
+                i = downstream.get(i)
+    return records, np.argsort(order)
+
+
+def _exchanges(drain, river, rows):
+    blocks = []
+    for kind, entries in enumerate((drain, river)):
+        if entries is None:
+            continue
+        cells = entries.flat_cells
+        zeros = np.zeros(len(cells))
+        blocks.append(np.column_stack((rows[cells], entries.conductance,
+                      entries.second_level if kind else entries.first_level,
+                      entries.third_level if kind else zeros, zeros + kind)))
+    data = np.concatenate(blocks)
+    if len(blocks) > 1:
+        data = data[np.argsort(data[:, 0], kind="stable")]
+    return data
+
+
+def period(reference):
+    case = reference.case
+    free = reference.free
+    if case.reducing_wel_entries is not None or case.evt_entries is not None:
+        raise ValueError("Direct Vulkan does not yet support reducing WEL or EVT")
+    if getattr(case, "pass_through", None) is not None and np.any(case.pass_through):
+        raise ValueError("Direct Vulkan requires nearest-neighbour faces")
+    step = dict(source=case.source[free], prescribed=case.values[case.fixed != 0])
+    if case.source_gross is not None:
+        step["gross"] = case.source_gross[free]
+    if case.ghb_conductance is not None:
+        step.update(transfer=reference.ghb_conductance[free], ambient=reference.ghb_head[free])
+    if hasattr(reference, "dt"):
+        scale = case.thicknesses * (cell_area(case.dx, case.dy, free.shape) / reference.dt)
+        step.update(transient=True, storage=(reference.ss * scale)[free])
+        if np.any(case.cell_types):
+            step["yield_rates"] = np.where(case.cell_types != 0, reference.sy * scale, 0.)[free]
+    drain = getattr(reference, "drn_csr", getattr(reference, "drn", None))
+    river = getattr(reference, "riv_csr", getattr(reference, "riv", None))
+    order = None
+    if drain is not None or river is not None or case.sfr_packages:
+        rows = np.full(free.size, -1, dtype=np.int32)
+        rows[free.ravel()] = np.arange(free.sum())
+        if drain is not None or river is not None:
+            step["exchanges"] = _exchanges(drain, river, rows)
+        if case.sfr_packages:
+            step["channels"], order = _channels(case, rows)
+    return step, order
+
+
+def grid(model, case, free, initial, directed):
+    fixed = case.fixed != 0
+    state = np.where(case.active, 1 + fixed.astype(np.uint8), 0)
+    faces = model._session.faces
+    inputs = dict(state=state, initial=np.where(fixed, case.values, np.where(free, initial, 0.)),
+                  faces=faces[::2])
+    if np.any(case.cell_types) or case.sfr_packages:
+        thickness = case.thicknesses
+        signed = np.where(case.cell_types != 0, thickness, -thickness)
+        inputs["mobility"] = tuple(np.concatenate((field[free], field[fixed]))
+                                   for field in (case.bottoms, signed))
+    if directed:
+        principal = sum(faces)[free]
+        ratio = np.asarray(case.dy).reshape(-1, 1) / np.asarray(case.dx)
+        sample = (.5 * case.kx * ratio + .5 * case.ky / ratio) * thickness
+        inputs["drain"] = (.08 * np.median(sample[free]), np.median(principal[principal > 0.]),
+                           5. * np.median(thickness[free]))
+    return inputs
+
+
+def directed_plane(case, transient):
+    if (transient or case.active.shape[0] != 1 or case.geometry != "structured_dis_layered"
+            or case.sfr_packages or case.riv_entries is not None or case.riv_conductance is not None
+            or case.evt_entries is not None or case.reducing_wel_entries is not None):
+        return False
+    free = (case.active != 0) & (case.fixed == 0)
+    if not np.all(case.cell_types[free]) or np.any(case.initial[free] <= case.bottoms[free]):
+        return False
+    if case.drn_entries is not None:
+        drains = case.drn_entries
+        cells = drains.flat_cells
+        return (np.array_equal(case.initial.ravel()[cells], drains.first_level)
+                and np.any((drains.conductance > 0.) & (case.source.ravel()[cells] > 0.)))
+    if case.drn_conductance is None:
+        return False
+    mask = case.drn_conductance > 0.
+    return np.array_equal(case.initial[mask], case.drn_elevation[mask]) and np.any(case.source[mask] > 0.)
+
+
+def _prepare(model, inputs, restart, lines, pair, gradient_only=False):
+    from gpu_execution.finite_volume import Session, executable, write_input
+
+    if str(model.device) != "vulkan:0":
+        raise ValueError("Use vulkan:0 and select the physical adapter with DW_VK_PCI")
+    binary = executable()
+    if binary is None:
+        raise RuntimeError("Install the GPU Execution direct release wheel or set FINITE_VOLUME_BIN")
+    key = (binary, restart, lines, pair, gradient_only, "calibration" in inputs)
+    holder = model._session._npf662_workspace_holder
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "flow"
+        write_input(path, **inputs)
+        cached = holder.get("diffusion")
+        if cached is not None and cached[0] == key:
+            try:
+                cached[1].rebind(path)
+            except RuntimeError as error:
+                if not any(word in str(error) for word in ("layout", "new plan", "topology", "incompatible", "changed", "split")):
+                    raise
+            else:
+                return cached[1], True
+        release_plan(model._session)
+        plan = Session(binary, path, restart, lines=lines, head_pair=pair, gradient_only=gradient_only,
+                       tight_derivatives=True if "calibration" in inputs else None,
+                       plane_limit=2000 if pair else None)
+    holder["diffusion"] = (key, plan)
+    return plan, False
+
+
+def _endpoint(plan, i, report, reference, order, tolerances):
+    from ..mf6_rust import _stream_report
+    from ..physics.drn_riv_3d import drain_preserving_heads
+
+    start = perf_counter()
+    case = reference.case
+    head = np.where(case.fixed, case.values, case.initial).astype(np.float64)
+    head[reference.free] = plan.field(i)
+    data = {}
+    if plan.settings["head_pair"]:
+        low = np.zeros_like(head)
+        low[reference.free] = plan.low_field()
+        if not np.all(np.isfinite(low)) or np.any(np.abs(low) > .5 * np.abs(np.spacing(head))):
+            raise RuntimeError("Invalid compensated head remainder")
+        data["head_low"] = low
+    if order is not None:
+        routed = np.asarray(plan.channel_state(i)).reshape(-1, 5)[order]
+        streams = np.zeros((len(order), 6))
+        streams[:, :4] = routed[:, [1, 3, 2, 0]]
+        data["streams"] = streams
+    audit = perf_counter()
+    if "head_low" in data:
+        data["rounded_head_audit"] = reference.evaluate(head=head, **tolerances)[0]
+        exported, count = drain_preserving_heads(head=head, low=low, entries=reference.drn)
+        data["hds_open_drain_cells"] = count
+        if count:
+            data["hds_head"] = exported
+            data["hds_audit"] = reference.evaluate(head=exported, **tolerances)[0]
+        tolerances = dict(tolerances, head_low=low)
+    checks, fields = reference.evaluate(head=head, **tolerances)
+    if not checks["independent_accepted"] or not checks["local_balance_valid"]:
+        raise RuntimeError(f"Direct Vulkan failed independent physical acceptance: {checks}")
+    data.update(physical_acceptance=dict(checks, production_accepted=True, accepted=True),
+                independent_acceptance=checks, independent_audit_performed=True)
+    if order is not None:
+        _stream_report(case, head, data, (), False)
+        for pkg, output in zip(case.sfr_packages, data["sfr_results"], strict=True):
+            expected = pkg.evaluate(head=head, active=case.active, fixed=case.fixed)
+            for name in ("depth", "upstream", "exchange", "outflow"):
+                if not np.allclose(getattr(output, name), getattr(expected, name), rtol=1.e-8, atol=1.e-8):
+                    raise RuntimeError(f"Direct Vulkan failed independent stream {name} check")
+    for package in ("ghb", "chd", "drn", "riv"):
+        inflow = checks[package + "_inflow"]
+        outflow = checks[package + "_outflow"]
+        data[package + "_budget"] = dict(inflow=inflow, outflow=outflow, net=inflow-outflow)
+    if "storage_rate" in fields:
+        from ..mf6_rust import signed_rate_budget
+        data["storage_budget"] = signed_rate_budget(rates=-fields["storage_rate"][reference.free])
+    for block in report["linear"]:
+        if not 0 <= block["residuals"][-1] <= block["target"] < np.inf:
+            raise RuntimeError("Direct Vulkan failed a true linear residual check")
+    data.update(solution_retrieval_seconds=audit-start, independent_acceptance_seconds=perf_counter()-audit,
+                production_acceptance_seconds=0., device_final_metrics=dict(
+                    head_residual_rms=report["head_rms"], physical_rms=report["physical_rms"],
+                    relative_cell_imbalance=report["relative"]))
+    return head, data
+
+
+def solve(model, case, reference, restart, acceptance_mode, directed, pair, lines, relative):
+    """Run one step. The worker always restores the supplied initial field."""
+    start = perf_counter()
+    if pair and not directed:
+        raise ValueError("Compensated heads require a steady directed drain plane")
+    if hasattr(reference, "previous") and not np.array_equal(
+            case.initial[reference.free], reference.previous[reference.free]):
+        raise ValueError("Direct transient steps require the previous head as the initial iterate")
+    step, order = period(reference)
+    inputs = grid(model, case, reference.free, case.initial, directed)
+    inputs["periods"] = [step]
+    if lines is None:
+        lines = case.active.shape[0] > 1 and (hasattr(reference, "previous") or "mobility" in inputs)
+    elif not isinstance(lines, bool):
+        raise ValueError("npf_vulkan_lines must be Boolean")
+    limits = dict(physical_tolerance=1.e-12, relative_tolerance=min(relative, 1.e-10 if directed else 1.e-11),
+                  head_tolerance_m=1.e-8 if directed else 1.e-6)
+    retry = None
+    try:
+        plan, reused = _prepare(model, inputs, restart, lines, bool(pair))
+        setup = perf_counter() - start
+        report, = plan.run()
+        head, info = _endpoint(plan, 0, report, reference, order, limits)
+    except RuntimeError as error:
+        if not directed or pair is not None:
+            raise
+        retry = dict(reason=str(error), elapsed_seconds=perf_counter()-start)
+        start = perf_counter()
+        plan, reused = _prepare(model, inputs, restart, lines, True)
+        setup = perf_counter() - start
+        report, = plan.run()
+        head, info = _endpoint(plan, 0, report, reference, order, limits)
+    settings = plan.settings
+    seconds = report["solve_s"]
+    thresholds = final_tolerances(**limits)
+    if retry:
+        info["compensated_retry"] = retry
+    info.update(
+        converged=True, stop_reason="converged", implementation="shared_rust_vulkan",
+        session_backend="gpu_execution", krylov_method="fgmres", preconditioner="vcycle",
+        npf_layout="packed", layout_reason="direct Vulkan finite volumes",
+        outer_iterations=report["newton"], linear_history=report["linear"],
+        krylov_iterations=report["krylov"], krylov_restarts=report["restarts"],
+        nonlinear_backtracks=sum(step["backtracks"] for step in report["linear"]),
+        sparse_recovery_solves=0, fallback_count=0, workspace_reused=reused,
+        multigrid=dict(cycle_kind="v", precision="float64", unknowns=settings["levels"],
+                       hierarchy_reused=reused, smoother="vertical_lines" if lines else "red_black"),
+        adapter=settings["device"], dispatches=report["dispatches"], peak_device_bytes=settings["allocated_bytes"],
+        seconds=seconds, numerical_solution_seconds=seconds, setup_seconds=setup,
+        numerical_setup_seconds=setup + report["restore_s"], acceptance_mode=acceptance_mode,
+        final_acceptance_thresholds=thresholds, effective_solver_settings=dict(
+            backend="shared_rust_vulkan", restart=restart, lines=lines, reduction=settings["reduction"],
+            z_bits=settings["z_bits"], max_outer=80 if directed else 2000, convergence=thresholds,
+            krylov_budget_per_outer=400 if directed and not settings["head_pair"] else 2000))
+    return head, info

@@ -76,9 +76,8 @@ def incompatibility(*, precision, closure, options, schedules, prepared):
     return _stream_limit(schedules, prepared)
 
 
-def _stream_report(solver, head, info, previous, transient):
+def _stream_report(case, head, info, previous, transient):
     """Use actual native endpoint flows, conserving their original reach order."""
-    case = solver._case
     parts = []
     offset = 0
     for i, pkg in enumerate(case.sfr_packages):
@@ -193,7 +192,7 @@ def solve_step(solver, controls, *, rebuilt, progress, allow_compensated_retry=F
     info["physical_acceptance"].update(production_accepted=True, accepted=True)
     if info["independent_audit_performed"]:
         info["physical_acceptance"]["independent_accepted"] = True
-    _stream_report(solver, head, info, previous, options["transient"])
+    _stream_report(solver._case, head, info, previous, options["transient"])
     _budget(solver, info)
     end = perf_counter()
     info["multigrid"].update(

@@ -233,6 +233,8 @@ class NPF662MatrixFreeReference:
             physical_max=float(np.max(np.abs(residual))), residual_l1=l1, relative_cell_imbalance=relative,
             gross_throughput=throughput, signed_imbalance=stable_sum(values=residual[self.free]),
             boundary_inflow=inflow, boundary_outflow=outflow,
+            chd_inflow=stable_sum(values=np.maximum(-flux[boundary],0.))+stable_sum(values=np.maximum(flux[reverse],0.)),
+            chd_outflow=stable_sum(values=np.maximum(flux[boundary],0.))+stable_sum(values=np.maximum(-flux[reverse],0.)),
             ghb_inflow=stable_sum(values=np.maximum(-ghb_exchange[self.free],0.)),
             ghb_outflow=stable_sum(values=np.maximum(ghb_exchange[self.free],0.)),
             drn_inflow=stable_sum(values=np.maximum(-drain_rates,0.)),

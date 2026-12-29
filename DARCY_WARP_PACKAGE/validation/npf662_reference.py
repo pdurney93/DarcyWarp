@@ -1269,7 +1269,7 @@ class NPF662Reference:
             free_boundary_inflow=free_in,free_boundary_outflow=free_out,
             ghb_inflow=ghb_in,ghb_outflow=ghb_out,drn_inflow=drn_in,drn_outflow=drn_out,
             drn_net=drn_in-drn_out,riv_inflow=riv_in,riv_outflow=riv_out,riv_net=riv_in-riv_out,
-            chd_inflow=chd_in,chd_outflow=chd_out,
+            chd_inflow=chd_in,chd_outflow=chd_out,sfr_inflow=sfr_in,sfr_outflow=sfr_out,
             fixed_cell_source_total=stable_sum(values=c.source[c.fixed!=0]),free_cells=int(self.free.sum()),
             fixed_reservoir_required_inflow=stable_sum(values=(divergence-c.source)[c.fixed!=0]),
             ungrounded_current_components=ungrounded,

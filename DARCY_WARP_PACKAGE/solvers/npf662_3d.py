@@ -144,7 +144,7 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     transient=False,dt=None,head_prev=None,ss=None,sy=None,npf_final_relative_tolerance=None,
     npf_device_native=None,npf_roundoff_acceptance=False,progress_callback=None,
     acceptance_mode='device',acceptance_interval=None,acceptance_step=1,
-    _resident_head=False, _initial_head_device=None, **unsupported):
+    npf_vulkan="auto", npf_compensated_head=None, npf_vulkan_lines=None, _resident_head=False, _initial_head_device=None, **unsupported):
     """Solve the pinned 3D NPF and optional STO equations.
 
     :param model: Built 3D NPF groundwater model.
@@ -161,6 +161,9 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     :param max_outer: Maximum nonlinear iterations.
     :param krylov_restart: Restart size for GMRES or FGMRES.
     :param npf_newton_controls: Nonlinear recovery and line-search controls.
+    :param npf_vulkan: Select auto, shared direct finite volumes or the explicit importer on Vulkan.
+    :param npf_vulkan_lines: Override automatic vertical line relaxation on Vulkan.
+    :param npf_compensated_head: Use high/low heads on a steady directed Vulkan drain plane.
     :param npf_layout: 'dense', 'packed' free-row V-cycle or 'auto'. CPU multigrid defaults to auto.
     :param npf_preconditioner: K-cycle or diagonal preconditioner.
     :param npf_kcycle_controls: Controls for the NPF K-cycle hierarchy.
@@ -195,7 +198,11 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     # signature default (e.g. max_levels=6 with a two-level NPF hierarchy).
     legacy_overrides = any(value is not None for value in (rel_tol, max_levels, min_coarse_n))
     iteration_overrides = max_outer is not None or krylov_restart is not None
+    default_restart = krylov_restart is None
+    if npf_vulkan not in ("auto", "shared", "importer"):
+        raise ValueError("npf_vulkan must be auto, shared or importer")
     choose_layout = npf_layout in (None, "auto")
+    shared_layout = choose_layout or npf_layout == "packed"
     if npf_layout is None:
         # Preserve explicit line and Krylov controls, imports with saved
         # profiles and the existing GPU selection.
@@ -284,6 +291,41 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
         raise ValueError('Flow-reducing WEL entries require convertible cells; use ordinary WEL for confined pumping')
     if progress_callback is not None:
         progress_callback("Preparing NPF reference/state", device_native=npf_device_native)
+    direct = str(model.device).startswith("vulkan:") and npf_vulkan != "importer"
+    if direct:
+        from . import shared_diffusion
+        if (not shared_layout or legacy_overrides or model.implementation != "fast" or model.solver != "kcycle"
+                or npf_preconditioner != "kcycle" or npf_krylov_method not in (None, "fgmres")
+                or npf_kcycle_controls is not None or npf_newton_controls is not None
+                or npf_roundoff_acceptance or npf_device_native or max_cycles != 2000 or max_outer != 2000
+                or abs_tol_min != 1.e-12):
+            raise ValueError("Shared Vulkan requires packed FP64 FGMRES with the direct solver controls")
+        case.validate()
+        if default_restart and case.sfr_packages:
+            krylov_restart = 8
+        directed = shared_diffusion.directed_plane(case, transient)
+        if directed:
+            from ..validation.npf662_matrix_free import NPF662MatrixFreeReference
+            reference = NPF662MatrixFreeReference(case=case)
+            reference_reused = False
+        else:
+            storage = dict(previous=head_prev, dt=dt, ss=ss, sy=sy) if transient else None
+            reference, reference_reused = independent_reference(model=model, case=case, storage=storage)
+            reference.check_components()
+        reference_seconds = perf_counter()-started
+        try:
+            head, info = shared_diffusion.solve(model, case, reference, krylov_restart, acceptance_mode,
+                                               directed, npf_compensated_head, npf_vulkan_lines, relative_tolerance)
+        except Exception:
+            shared_diffusion.release_plan(model._session)
+            raise
+        info.update(device=model.device, formulation=model.formulation, geometry=case.geometry,
+                    precision="float64", source_budgets=model.physical_source_budgets(),
+                    reference_reused=reference_reused, reference_setup_seconds=reference_seconds,
+                    public_total_seconds=perf_counter()-started)
+        return accepted_head_result(head=head, info=info, return_info=return_info)
+    if npf_vulkan == "shared" or npf_vulkan_lines is not None or npf_compensated_head is not None:
+        raise ValueError("Direct Vulkan controls require a Vulkan device and the shared solver")
     if transient:
         if npf_device_native:
             from .npf662_state import NPF662TransientState

@@ -1,0 +1,85 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Direct Vulkan selection, independent rejection and physical worker coverage."""
+import os
+import sys
+from types import ModuleType
+
+import numpy as np
+import pytest
+
+from DARCY_WARP_PACKAGE import create_solver
+
+
+def model_for_test():
+    shape = (1, 3, 5)
+    fixed = np.zeros(shape, dtype=int)
+    fixed[:, :, (0, -1)] = 1
+    values = np.broadcast_to(np.linspace(12., 8., 5), shape).copy()
+    model = create_solver(dim=3, nx=5, ny=3, nz=1, dx=2., dz=1., device="vulkan:0")
+    model.build_from_K_fields(kx_field=np.ones(shape), ky_field=np.ones(shape), kz_field=np.ones(shape),
+                              active=np.ones(shape), bc_mask=fixed, bc_values=values,
+                              rhs=np.zeros(shape), initial_head=np.full(shape, 12.))
+    return model, values
+
+
+def test_shared_rejects_bad_heads_and_unsupported_controls(monkeypatch):
+    created = []
+
+    class Plan:
+        def __init__(self, binary, inputs, restart, **settings):
+            assert restart == 24
+            self.closed = False
+            self.settings = dict(head_pair=False)
+            created.append(self)
+
+        def run(self):
+            return [{}]
+
+        def field(self, step):
+            return np.full(9, 12.)
+
+        def close(self):
+            self.closed = True
+
+    def worker():
+        return "test"
+
+    def write(path, **inputs):
+        assert len(inputs["periods"]) == 1
+
+    module = ModuleType("gpu_execution.finite_volume")
+    module.Session = Plan
+    module.executable = worker
+    module.write_input = write
+    monkeypatch.setitem(sys.modules, "gpu_execution", ModuleType("gpu_execution"))
+    monkeypatch.setitem(sys.modules, "gpu_execution.finite_volume", module)
+    model, _ = model_for_test()
+    with model:
+        with pytest.raises(RuntimeError, match="independent physical"):
+            model.solve()
+        assert created[0].closed
+        with pytest.raises(ValueError, match="Shared Vulkan"):
+            model.solve(npf_layout="dense")
+        with pytest.raises(ValueError, match="Shared Vulkan"):
+            model.solve(max_cycles=5)
+        assert len(created) == 1
+
+
+@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+def test_real_shared_replay():
+    model, expected = model_for_test()
+    with model:
+        for run in range(2):
+            head, info = model.solve()
+            np.testing.assert_allclose(head, expected, atol=1.e-8, rtol=0.)
+            assert info["implementation"] == "shared_rust_vulkan"
+            assert info["independent_acceptance"]["local_balance_valid"]
+            assert info["workspace_reused"] == bool(run)
+        model.update_initial_head(head)
+        transient, info = model.solve(transient=True, dt=1., head_prev=head, ss=.1, sy=0.)
+        np.testing.assert_allclose(transient, expected, atol=1.e-8, rtol=0.)
+        assert not info["workspace_reused"]
+        model.update_rhs(np.full_like(head, .1))
+        updated, info = model.solve(transient=True, dt=1., head_prev=head, ss=.1, sy=0.)
+        assert info["workspace_reused"]
+        assert np.all(updated[:, :, 1:-1] > head[:, :, 1:-1])
