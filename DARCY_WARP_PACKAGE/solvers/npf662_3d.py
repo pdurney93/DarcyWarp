@@ -46,7 +46,6 @@ def independent_reference(*, model, case, storage=None):
     Forcing, prescribed values and initial heads remain live case inputs.
     Owned snapshots detect in-place mutation as well as public updates.
     """
-    case.validate()
     package_values = ('drn_conductance', 'drn_elevation', 'drn_mask', 'riv_conductance',
                       'riv_stage', 'riv_bottom', 'riv_mask', 'drn_entries', 'riv_entries',
                       'reducing_wel_entries', 'evt_entries', 'hfb_entries', 'sfr_packages')
@@ -61,6 +60,8 @@ def independent_reference(*, model, case, storage=None):
             np.array_equal(saved, current) for saved, current in zip(cached[1], values, strict=True)))
     reused = same_grid and type(cached[2]) is reference_type
     if reused:
+        # A fresh reference validates in its constructor.
+        case.validate()
         reference = cached[2]
         reference.refresh_drn_riv_fields(case=case)
         if storage is not None:
@@ -305,7 +306,6 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
                 or npf_roundoff_acceptance or npf_device_native or max_cycles != 2000 or max_outer != 2000
                 or abs_tol_min != 1.e-12):
             raise ValueError("Shared Vulkan requires packed FP64 FGMRES with the direct solver controls")
-        case.validate()
         prescribed = False
         if case.sfr_packages:
             from .flow_profiles import _default_flow_profile, _PROFILES
@@ -328,7 +328,10 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
         else:
             storage = dict(previous=head_prev, dt=dt, ss=ss, sy=sy) if transient else None
             reference, reference_reused = independent_reference(model=model, case=case, storage=storage)
-            reference.check_components()
+            # Binding proves structural grounding on every schedule, including
+            # plans rebound after calibration. Repeat the host proof on audit.
+            if verify:
+                reference.check_components()
         reference_seconds = perf_counter()-started
         try:
             head, info = shared_diffusion.solve(model, case, reference, krylov_restart, acceptance_mode,

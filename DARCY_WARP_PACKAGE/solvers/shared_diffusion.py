@@ -223,9 +223,12 @@ def _device_budgets(reference, head, report, limits):
     if np.any(fixed):
         # The reservoir budget includes fixed-to-fixed connections. Only
         # evaluate face flow if a prescribed-head reservoir actually exists.
-        conductance = reference.face_terms(head=head)[0]
-        flux = conductance*(head.ravel()[reference.left]-head.ravel()[reference.right])
-        rates = (reference.incidence[fixed.ravel()] @ flux)-case.source[fixed]
+        edges = np.flatnonzero(fixed.ravel()[reference.left] | fixed.ravel()[reference.right])
+        flux = reference._face_flux_subset(head=head, face_indices=edges)
+        divergence = np.zeros(head.size)
+        np.add.at(divergence, reference.left[edges], flux)
+        np.add.at(divergence, reference.right[edges], -flux)
+        rates = divergence[fixed.ravel()]-case.source[fixed]
     record("chd", rates)
     if (case.drn_entries is not None or case.drn_conductance is not None
             or case.riv_entries is not None or case.riv_conductance is not None):
