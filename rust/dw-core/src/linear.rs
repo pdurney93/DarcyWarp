@@ -217,6 +217,7 @@ impl LineRow {
 }
 struct Lines {
     rows: Vec<LineRow>,
+    work: Vec<f64>,
     red: usize,
 }
 impl Lines {
@@ -255,7 +256,11 @@ impl Lines {
             let p = ids[v.i as usize] % plane;
             (p % nx + p / nx) % 2 == 0
         });
-        Self { rows, red }
+        Self {
+            rows,
+            red,
+            work: vec![],
+        }
     }
     fn factor(&mut self, rows: &[Stencil<6>]) -> Result<()> {
         // Thomas factorization. A zero upward weight resets the recurrence
@@ -279,23 +284,84 @@ impl Lines {
             + r.w[3] * x[base + r.nb[3] as usize]
             + r.w[4] * x[base + r.nb[4] as usize]
     }
-    fn sweep(&self, rows: &[Stencil<6>], x: &mut [f64], b: &[f64], red: bool, zero: bool) {
+    #[inline]
+    fn eliminate(
+        u: &LineRow,
+        rows: &[Stencil<6>],
+        x: &[f64],
+        b: &[f64],
+        zero: bool,
+        last: f64,
+    ) -> f64 {
+        let i = u.i as usize;
+        // The first red sweep needs no reads from the 6-face stencil.
+        let extra = if zero {
+            0.
+        } else {
+            Self::horizontal(x, &rows[i], u.base as usize)
+        };
+        (b[i] + extra + u.above * last) * u.inv
+    }
+    // Split only at an uncoupled pair. Forward elimination and back
+    // substitution inside a vertical segment remain strictly sequential.
+    fn batch(
+        line: &[LineRow],
+        rows: &[Stencil<6>],
+        x: &[f64],
+        b: &[f64],
+        zero: bool,
+        work: &mut [f64],
+    ) {
+        if line.len() > 4096 {
+            let mut mid = line.len() / 2;
+            while mid < line.len() && line[mid].above != 0. {
+                mid += 1;
+            }
+            if mid < line.len() {
+                let (left, right) = work.split_at_mut(mid);
+                rayon::join(
+                    || Self::batch(&line[..mid], rows, x, b, zero, left),
+                    || Self::batch(&line[mid..], rows, x, b, zero, right),
+                );
+                return;
+            }
+        }
+        let mut last = 0.;
+        for (u, v) in line.iter().zip(work.iter_mut()) {
+            last = Self::eliminate(u, rows, x, b, zero, last);
+            *v = last;
+        }
+        last = 0.;
+        for (u, v) in line.iter().zip(work.iter_mut()).rev() {
+            last = *v + last * u.below;
+            *v = last;
+        }
+    }
+    fn sweep(&mut self, rows: &[Stencil<6>], x: &mut [f64], b: &[f64], red: bool, zero: bool) {
         let line = if red {
             &self.rows[..self.red]
         } else {
             &self.rows[self.red..]
         };
+        // Small teams cannot reliably amortize the extra scatter.
+        if line.len() >= 16384 && rayon::current_num_threads() >= 4 {
+            // Horizontal neighbours have the other column colour. Read x
+            // throughout the batch, then publish this colour before the next.
+            if self.work.is_empty() {
+                self.work
+                    .resize(self.red.max(self.rows.len() - self.red), 0.);
+            }
+            let work = &mut self.work[..line.len()];
+            Self::batch(line, rows, x, b, zero, work);
+            for (u, &value) in line.iter().zip(work.iter()) {
+                x[u.i as usize] = value;
+            }
+            return;
+        }
         let mut last = 0.;
         for u in line {
-            let i = u.i as usize;
-            // The first red sweep needs no reads from the 6-face stencil.
-            let extra = if zero {
-                0.
-            } else {
-                Self::horizontal(x, &rows[i], u.base as usize)
-            };
-            last = (b[i] + extra + u.above * last) * u.inv;
-            x[i] = last;
+            last = Self::eliminate(u, rows, x, b, zero, last);
+            x[u.i as usize] = last;
         }
         last = 0.;
         for u in line.iter().rev() {
@@ -401,7 +467,7 @@ impl Level {
     }
     fn line_v(levels: &mut [Self], b: &[f64]) {
         let (lev, rest) = levels.split_first_mut().unwrap();
-        let lines = lev.lines.as_ref().unwrap();
+        let lines = lev.lines.as_mut().unwrap();
         let Ops::Volume(rows) = &lev.ops else {
             unreachable!()
         };
@@ -985,7 +1051,8 @@ mod tests {
     #[test]
     fn masked_galerkin_and_symmetric_positive_cycle() {
         for (nz, lines) in [(1, false), (3, false), (3, true)] {
-            let (nx, ny) = (25, 27);
+            // Cross the parallel line threshold with odd, interrupted columns.
+            let (nx, ny) = if lines { (131, 109) } else { (25, 27) };
             let n = nx * ny * nz;
             let mut ids: Vec<_> = (0..n).filter(|&i| i % 13 != 2 && i % nx != 6).collect();
             ids.sort_by_key(|&i| colour(i, nx, ny));
@@ -1042,8 +1109,18 @@ mod tests {
                     assert!((a - b).abs() < 1e-11);
                 }
             }
-            u.copy_from_slice(mg.apply(&x));
-            v.copy_from_slice(mg.apply(&y));
+            crate::worker_pool(1)
+                .unwrap()
+                .install(|| u.copy_from_slice(mg.apply(&x)));
+            crate::worker_pool(4).unwrap().install(|| {
+                for (a, b) in u.iter().zip(mg.apply(&x)) {
+                    assert_eq!(a.to_bits(), b.to_bits());
+                }
+                v.copy_from_slice(mg.apply(&y));
+            });
+            if lines {
+                assert!(!mg.levels[0].lines.as_ref().unwrap().work.is_empty());
+            }
             assert!(dot(&x, &u) > 0. && dot(&y, &v) > 0.);
             assert!((dot(&y, &u) - dot(&x, &v)).abs() < 1e-11);
         }
