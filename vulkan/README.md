@@ -526,6 +526,13 @@ audit. It preserves the original solver revision and timings alongside
 the audit revision. Keep the folder private. Only the final report with
 successful checks establishes qualification.
 
+To check the physical equations before MF6 finishes, supply both
+`--checkpoint` and `--defer-comparison`. This runs the independent balance
+checks, including the extended precision check for paired heads. The
+intermediate report records `mf6_comparison="pending"` and `qualified=false`.
+Omit `--defer-comparison` on the subsequent invocation. It verifies the
+original checkpoint from scratch and does not read the intermediate report.
+
 For a perched cell, a very small saturated thickness can depend on bits
 lost when adding a correction to a large absolute head. The optional
 `DW_VK_HEAD_PAIR=1` variant retains the FP64 rounding remainder using

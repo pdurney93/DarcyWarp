@@ -42,7 +42,7 @@ def check_balance(case, head):
             'final_acceptance_thresholds')}
 
 
-def verify(work, archive, model, heads, scratch, case, paired):
+def verify(work, archive, model, heads, scratch, case, paired, *, defer_comparison=False):
     output = scratch / archive.name
     output.mkdir()
     values = np.fromfile(heads, dtype='<f8')
@@ -77,6 +77,8 @@ def verify(work, archive, model, heads, scratch, case, paired):
         strict = check_balance(case, head)
     if not strict['independent_accepted'] or not strict['local_balance_valid']:
         return dict(**results, strict=strict, rejection='Failed strict matrix-free balance check')
+    if defer_comparison:
+        return dict(**results, strict=strict)
     dt = float(model.periods[0][1][0])
     with (output / 'darcywarp.hds').open('wb') as stream:
         _write_heads(stream, head, model.active, 1, 1, dt, dt)
@@ -157,10 +159,15 @@ def run(args, scratch):
         with (args.checkpoint / 'unverified.json').open('x') as stream:
             json.dump(report, stream, separators=(',', ':'), allow_nan=False)
         print('Saved numerical trial. Independent verification pending.', flush=True)
-    if args.checkpoint and not (args.work / 'native' / archive.name / 'native_run.json').is_file():
+    if (args.checkpoint and not args.defer_comparison and
+            not (args.work / 'native' / archive.name / 'native_run.json').is_file()):
         raise RuntimeError('Original MF6 run incomplete. Repeat this command after MF6 finishes.')
     start = perf_counter()
-    checks = verify(args.work, archive, model, heads, scratch, case, settings["head_pair"])
+    checks = verify(args.work, archive, model, heads, scratch, case, settings["head_pair"],
+                    defer_comparison=args.defer_comparison)
+    if args.defer_comparison:
+        report.update(mf6_comparison='pending', qualified=False)
+        print('MF6 comparison deferred. This receipt cannot establish qualification.', flush=True)
     report.update(verification_s=perf_counter()-start, checks=checks, resumed=resumed)
     args.output.write_text(json.dumps(report, separators=(',', ':'), allow_nan=False)+'\n')
     if 'rejection' in checks:
@@ -177,7 +184,11 @@ if __name__ == '__main__':
     parser.add_argument('--repeat', type=int, default=1)
     parser.add_argument('--checkpoint', type=Path,
                         help='save or resume the numerical trial in this private directory')
+    parser.add_argument('--defer-comparison', action='store_true',
+                        help='verify physical balance now and compare the checkpoint against MF6 later')
     options = parser.parse_args()
+    if options.defer_comparison and not options.checkpoint:
+        parser.error('--defer-comparison requires --checkpoint')
     if options.repeat < 1:
         parser.error('at least one warm run is required')
     options.binary = options.binary.resolve(strict=True)
