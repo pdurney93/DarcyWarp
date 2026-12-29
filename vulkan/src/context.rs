@@ -22,6 +22,10 @@ pub struct Context {
     period: f64,
     buffers: Vec<(vk::Buffer, vk::DeviceMemory, u64)>,
     pub peak: u64,
+    // Per-heap snapshot taken before allocating persistent solver buffers.
+    remaining: [u64; vk::MAX_MEMORY_HEAPS],
+    pub initial_local_bytes: u64,
+    pub budget_ext: bool,
     pub range: u32,
     pub shuffle32: bool,
     pub name: String,
@@ -144,11 +148,42 @@ impl Context {
         };
         let memory = instance.get_physical_device_memory_properties(adapter);
         let queue = device.get_device_queue(family, 0);
+        let budget_ext = instance
+            .enumerate_device_extension_properties(adapter)?
+            .iter()
+            .any(|e| CStr::from_ptr(e.extension_name.as_ptr()) == ash::ext::memory_budget::NAME);
+        let mut budget = vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
+        if budget_ext {
+            let mut info = vk::PhysicalDeviceMemoryProperties2::default().push_next(&mut budget);
+            instance.get_physical_device_memory_properties2(adapter, &mut info);
+        }
+        let mut remaining = [0; vk::MAX_MEMORY_HEAPS];
+        let mut initial_local_bytes = 0;
+        for (i, free) in remaining
+            .iter_mut()
+            .enumerate()
+            .take(memory.memory_heap_count as usize)
+        {
+            let heap = memory.memory_heaps[i];
+            *free = if budget_ext {
+                budget.heap_budget[i]
+                    .saturating_sub(budget.heap_usage[i])
+                    .min(heap.size)
+            } else {
+                heap.size
+            };
+            if heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL) {
+                initial_local_bytes = initial_local_bytes.max(*free);
+            }
+        }
         let mut c = Self {
             _loader: loader,
             instance,
             device,
             memory,
+            remaining,
+            initial_local_bytes,
+            budget_ext,
             queue,
             shuffle32,
             name: CStr::from_ptr(p.device_name.as_ptr())
@@ -245,12 +280,20 @@ impl Context {
                         .contains(flags)
             })
             .ok_or("no compatible memory type")?;
+        let heap = self.memory.memory_types[idx as usize].heap_index as usize;
+        if req.size > self.remaining[heap] {
+            return Err(format!(
+                "buffer requires {} bytes, heap {heap} has {} bytes remaining in the initial Vulkan budget",
+                req.size, self.remaining[heap]
+            ).into());
+        }
         let info = vk::MemoryAllocateInfo::default()
             .allocation_size(req.size)
             .memory_type_index(idx);
         let mem = d.allocate_memory(&info, None)?;
         self.buffers.last_mut().unwrap().1 = mem;
         self.peak += req.size;
+        self.remaining[heap] -= req.size;
         d.bind_buffer_memory(b, mem, 0)?;
         Ok(b)
     }

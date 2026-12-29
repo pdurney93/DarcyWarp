@@ -19,7 +19,7 @@ from fixture import export, problem, verify
 ROOT = Path(__file__).resolve().parents[1]
 CASES = {'small': ((15, 23), 1, 3), 'primary': ((385, 513), 1, 24),
          'restart': ((161, 257), 2, 16), 'million': ((513, 641), 1, 24),
-         'large': ((961, 1025), 1, 24)}
+         'large': ((961, 1025), 1, 24), 'capacity': ((1361, 1441), 1, 24)}
 GPU_FIELDS = ('timestamp,temperature.gpu,clocks.current.graphics,clocks.current.memory,memory.used,'
               'clocks_event_reasons.hw_thermal_slowdown,clocks_event_reasons.sw_thermal_slowdown')
 
@@ -85,9 +85,11 @@ def run(args, directory):
                   environment={k: v for k, v in os.environ.items() if k.startswith('DW_VK_')},
                   trials=[])
     reference = args.reference or directory / 'heads.npy'
+    if args.independent_only:
+        reference = None
     heads = directory / 'packed'
     log = directory / 'log'
-    if not args.reference and args.order[0] != 'cuda':
+    if reference and not args.reference and args.order[0] != 'cuda':
         raise ValueError('Start with cuda or provide --reference')
     variants = {
         'direct': {'DW_VK_BATCH': '1'},
@@ -125,7 +127,7 @@ def run(args, directory):
             raw = dict(settings=settings, runs=runs)
         if len(times) != args.repeat:
             raise RuntimeError('incomplete measurements')
-        report['reference_sha256'] = digest(reference)
+        report['reference_sha256'] = digest(reference) if reference else None
         median = statistics.median(times)
         report['trials'].append(dict(name=name, median_s=median, **trial, raw=raw))
         args.output.write_text(json.dumps(report, allow_nan=False, separators=(',', ':')) + '\n')
@@ -139,8 +141,12 @@ if __name__ == '__main__':
     parser.add_argument('--case', choices=CASES, default='primary')
     parser.add_argument('--order', nargs='+', default=['cuda', 'auto', 'auto', 'cuda'])
     parser.add_argument('--reference', type=Path)
+    parser.add_argument('--independent-only', action='store_true',
+                        help='Audit physical residuals and balance without a CUDA head comparison')
     parser.add_argument('--repeat', type=int, default=2)
     options = parser.parse_args()
+    if options.independent_only and (options.reference or 'cuda' in options.order):
+        parser.error('independent-only requires native runs with no reference')
     if options.repeat < 1:
         parser.error('at least one warm solve is required')
     options.binary = options.binary.resolve(strict=True)

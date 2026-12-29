@@ -279,3 +279,24 @@ relative residual of 1e-11 and cap the iteration count at 500. A zero
 right-hand side clears the correction and skips Arnoldi. This path
 does not implement derivatives of schedules, barriers or convertible
 cells.
+
+### Testing capacity
+
+The native benchmark can run above CUDA pool capacity using a separate
+CPU physical and water balance audit. In this mode there is no CUDA
+reference or head difference. Choose a problem that fits the device and
+leave room for the display, driver, pipelines and other processes.
+
+```sh
+python vulkan/benchmark.py capacity.json --binary vulkan/target/release/dw-vulkan \
+  --case capacity --order compact --independent-only --repeat 2
+```
+
+The device reports the largest local heap's initial available bytes using
+VK_EXT_memory_budget when advertised, otherwise the raw heap size. Each
+allocation is checked against the remaining snapshot of its own heap.
+Availability can change during a solve. The six logical buffer sizes in
+order are FP64 fields and scratch, indices, V, Z plus coarse vectors,
+scalar state and indirect commands. The allocated byte count also
+includes the coherent staging buffer and Vulkan allocation padding. It
+excludes driver-managed pipeline and command-buffer allocations.
