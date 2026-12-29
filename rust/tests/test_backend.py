@@ -763,7 +763,7 @@ def test_low_courant_storage_derivative():
         s.restore_sfr_state(states=(st,))
         h, info = s.solve(transient=True, dt=0.1, head_prev=8.5, ss=0.001)
         assert 0.0 < info["streams"][0, 5] < 1.0
-        _stream_report(s, h, info, (st,), transient=True)
+        _stream_report(s._case, h, info, (st,), transient=True)
         metrics = info["physical_acceptance"]["sfr_physical_acceptance"]
         assert metrics["continuity_max"] < 1e-8
         return s, h, info["streams"][:, :4]
