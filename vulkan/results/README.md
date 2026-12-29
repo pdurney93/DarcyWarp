@@ -90,3 +90,33 @@ The small sample sizes preclude ranking close results. The split gather,
 pre-recorded commands and ordered subgroup partials remain in use.
 Reproduce with `--reference` set to the saved CUDA head file and
 `--order auto encode direct persistent restart_block gather separate shared tree shuffle auto`.
+
+## Correction storage experiment
+
+At be069ac only the preconditioned basis and coarse corrections use
+32-bit storage in the compact variant. Coefficients, physical rows,
+V basis, reductions, scalar decisions and correction accumulation
+stay FP64. Each additional restart column costs 12 bytes per free row
+in this variant. All comparisons below used the same initial heads
+and the same full-precision convergence tests.
+
+| Case | Warm per mode | FP64 s | Compact s | Explicit MB FP64 / compact | Newton / Krylov |
+|---|---:|---:|---:|---:|---:|
+| [592,515](zprimary.json) | 6 | 0.496 | 0.473 | 348 / 291 | 7 / 71 |
+| [124,131 high contrast](zrestart.json) | 6 | 0.287 | 0.279 | 64 / 56 | 8 / 145 |
+| [986,499](zmillion.json) | 2 | 0.916 | 0.855 | 575 / 479 | 7 / 77 |
+| [2,955,075](zlarge.json) | 2 | 2.685 | 2.606 | 1706 / 1421 | 7 / 79 |
+
+Run the first two with the saved CUDA reference heads and
+`--order auto compact compact auto --repeat 3`. The million case used
+`--case million --order cuda auto compact --repeat 2` with graph CUDA
+at 1.224 s and 789 MB. Large used `--case large --order compact auto
+--repeat 2` and saved CUDA heads. The CPU was also compiling the
+portable runtime. No sampled thermal slowdown flags were active. These
+short runs show consistent memory savings (481 bytes per total cell
+on large) and suggest a small time saving. Compact remains opt-in.
+
+All endpoints passed the independent checks within 1.78e-15 m of CUDA.
+Both high contrast variants took six restarts. The [small restart
+control](pairsmall.json) at a09db97 used restart three, exercised
+eleven restarts and matched CUDA heads exactly in 7 / 42 iterations.
