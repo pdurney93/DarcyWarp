@@ -180,3 +180,22 @@ the host chain rule, which is outside the timer. Native buffers held
 428 MB including all inputs and output history. The CUDA pool peaked
 at 871 MB across the forward and derivative calls. Telemetry in these
 two files covers the native process only.
+
+## Capacity above the largest paired case
+
+[5,883,603 cells](capacity.json) used 5,875,434 free rows and nine levels
+on b4f35f8. The two warm solves took 5.666 and 5.680 seconds, including
+5.407 and 5.414 seconds of linear solves. Each completed 7 Newton steps
+and 85 Krylov iterations with zero restarts and 41 submissions. Explicit
+allocations totalled 2,821,564,704 bytes (480 per free row) including
+1,128 MB of FP64 V and 569 MB of FP32 Z and coarse vectors. The process
+took 20.92 s including topology, pipelines, a cold solve, both warm solves
+and output. Peak sampled temperature was 90 °C without a reported
+thermal slowdown.
+
+The final independent audit took a separate 9.72 s. It measured physical
+RMS 4.78e-15 and net imbalance 6.28e-12 against throughput 20.96. The
+absolute acceptance test passed, while the relative imbalance of
+8.44e-10 alone would miss the relative target. There is no cross-backend
+head comparison at this size. The capacity example in the
+[driver guide](../README.md) reproduces the run.
