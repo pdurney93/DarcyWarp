@@ -936,7 +936,8 @@ def test_prescribed_stage_defaults_and_overrides():
         assert strict["npf_profile"] == "strict"
         assert strict["npf_final_relative_tolerance"] == 1e-10
         assert strict["npf_final_head_tolerance_m"] == 1e-8
-        assert strict["linear_tolerance"] == 1e-10
+        assert strict["linear_tolerance"] == 1e-6
+        assert strict["sensitivity_linear_tolerance"] == 1e-10
 
         s.update_ghb(ghb_conductance=data["ghb_conductance"] * 1e10, ghb_head=8.5)
         head, info = s.solve(unconfined=True)
@@ -967,6 +968,7 @@ def test_prescribed_stage_defaults_and_overrides():
         assert manual["effective_solver_settings"] == {
             **fast,
             "linear_tolerance": 1e-9,
+            "sensitivity_linear_tolerance": 1e-9,
             "npf_final_relative_tolerance": 1e-11,
             "krylov_restart": 30,
         }
@@ -1144,3 +1146,16 @@ def test_native_checks_by_default_for_layered_rust(monkeypatch):
             assert trace["accepted_steps"] == len(times)
             assert all(step["acceptance_mode"] == "native" for step in trace["periods"])
             assert np.isfinite(a).all()
+
+
+@pytest.mark.parametrize("method, default", [("auto", 1e-8), ("fgmres", 1e-6)])
+def test_actual_forward_tolerance_and_override(method, default):
+    shape = (2, 8, 12)
+    with model(shape) as solver:
+        solver.build_from_layers(**setup(shape))
+        _, info = solver.solve(npf_krylov_method=method)
+        assert info["effective_solver_settings"]["linear_tolerance"] == default
+        _, info = solver.solve(npf_krylov_method=method, linear_tolerance=1e-11)
+        assert info["effective_solver_settings"]["linear_tolerance"] == 1e-11
+        assert info["krylov_iterations"] > 0
+        assert info["true_linear_relative"] <= 1e-11

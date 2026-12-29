@@ -106,6 +106,7 @@ fn diagnostics(
     dict.set_item("datum_corrections", result.datum_corrections)?;
     dict.set_item("dry_zero_rows", result.dry_zero_rows)?;
     dict.set_item("true_linear_relative", result.relative)?;
+    dict.set_item("forward_linear_tolerance", result.forward_tol)?;
     dict.set_item("krylov_method", if result.pcg { "PCG" } else { "FGMRES" })?;
     dict.set_item(
         "preconditioner",
@@ -372,7 +373,7 @@ impl Engine {
             .map_err(runtime)
     }
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature=(raw,types,dt,forcing,channels,limits,tolerances,gmres,audit,schedule,compensated=false))]
+    #[pyo3(signature=(raw,types,dt,forcing,channels,limits,tolerances,gmres,audit,schedule,compensated=false,forward_tol=None))]
     fn solve<'py>(
         &mut self,
         py: Python<'py>,
@@ -387,6 +388,7 @@ impl Engine {
         audit: bool,
         schedule: Option<ScheduleData<'py>>,
         compensated: bool,
+        forward_tol: Option<f64>,
     ) -> PyResult<Bound<'py, PyDict>> {
         if compensated && schedule.is_some() {
             return Err(value("compensated heads do not support schedules".into()));
@@ -421,6 +423,7 @@ impl Engine {
             absolute,
             head_tol,
             linear_tol,
+            forward_tol,
             force_gmres: gmres,
             polish_fraction,
         };

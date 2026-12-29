@@ -126,7 +126,10 @@ pub struct Controls {
     pub relative: f64,
     pub absolute: f64,
     pub head_tol: f64,
+    /// Relative tolerance for sensitivity solves.
     pub linear_tol: f64,
+    /// Explicit forward tolerance. None selects the inexact Newton target.
+    pub forward_tol: Option<f64>,
     pub force_gmres: bool,
     /// After acceptance, try to improve relative balance to this fraction
     /// of the threshold. Retain the accepted iterate on roundoff stagnation.
@@ -142,6 +145,7 @@ impl Default for Controls {
             absolute: 1e-12,
             head_tol: 1e-8,
             linear_tol: 1e-10,
+            forward_tol: None,
             force_gmres: false,
             polish_fraction: 0.9,
         }
@@ -281,6 +285,7 @@ pub struct Report {
     pub iterations: usize,
     pub relative: f64,
     pub pcg: bool,
+    pub forward_tol: f64,
     /// The packed V-cycle used vertical tridiagonal blocks for smoothing.
     pub vertical_lines: bool,
     pub trials: usize,
@@ -559,6 +564,7 @@ impl Model {
                     .iter()
                     .all(|v| *v > 0. && v.is_finite())
                 && o.linear_tol < 1.
+                && o.forward_tol.is_none_or(|tol| tol > 0. && tol < 1.)
                 && o.polish_fraction > 0.
                 && o.polish_fraction <= 1.,
             "invalid tolerances or iteration limits"
@@ -1318,6 +1324,12 @@ impl Model {
             iterations: 0,
             relative: 0.,
             pcg: self.symmetric,
+            forward_tol: opts
+                .forward_tol
+                .unwrap_or(
+                    opts.linear_tol
+                        .max(if self.symmetric { 1e-8 } else { 1e-6 }),
+                ),
             vertical_lines: self.mg.lines(),
             trials: 0,
             dry_source_cells: 0,
@@ -1389,15 +1401,10 @@ impl Model {
                 }
             }
             let b: Field = self.ids.iter().map(|&i| -a.residual[i]).collect();
-            let tol = if self.symmetric {
-                opts.linear_tol.max(1e-8)
-            } else {
-                opts.linear_tol.max(1e-6)
-            };
             if done {
                 shifted = false;
             }
-            let mut dx = self.linear(&a, &b, false, tol)?;
+            let mut dx = self.linear(&a, &b, false, report.forward_tol)?;
             for &i in &a.dry_rows {
                 // A coarse correction may choose an arbitrary component of
                 // the nullspace. This projection cannot change J dx.

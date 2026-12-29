@@ -619,8 +619,9 @@ class RustDarcySolver3D:
         ]
         old = self._native.checkpoint() if self._valid and independent else None
         clock = perf_counter()
-        # Keep the ordinary call compatible with existing extensions.
         extra = {"compensated": True} if npf_compensated_head else {}
+        if linear_tolerance is not None:
+            extra["forward_tol"] = linear_tolerance
         result = self._native.solve(
             [(empty if x is None else x).ravel() for x in args],
             types.ravel(),
@@ -751,7 +752,11 @@ class RustDarcySolver3D:
             period.update(
                 backend="rust",
                 threads=self.threads,
-                effective_solver_settings=settings.copy(),
+                effective_solver_settings={
+                    **settings,
+                    "linear_tolerance": period["forward_linear_tolerance"],
+                    "sensitivity_linear_tolerance": settings["linear_tolerance"],
+                },
                 acceptance_mode=acceptance_mode,
                 independent_audit_performed=independent,
                 npf_layout="packed",
