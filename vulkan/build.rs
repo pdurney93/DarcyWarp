@@ -33,9 +33,11 @@ fn main() {
                 };
                 for &width in widths {
                     let variants = match name {
-                        "stage" | "physical" | "metrics" => &[0, 1, 2, 3][..],
+                        "stage" | "metrics" => &[0, 1, 2, 3][..],
+                        "physical" => &[0, 1, 2, 3, 4][..],
+                        "trial" => &[0, 2, 4][..],
                         "jacobian" | "verify" => &[0, 1, 2][..],
-                        "trial" | "prolong" | "correction" | "relax" | "residual" | "restrict_grid" | "gather" => &[0, 2][..],
+                        "prolong" | "correction" | "relax" | "residual" | "restrict_grid" | "gather" => &[0, 2][..],
                         _ => &[0][..],
                     };
                     for &variant in variants {
@@ -66,10 +68,11 @@ fn compile(out: &std::path::Path, group: &str, name: &str, mode: &str, width: u3
         .arg(format!("-DMODE_{}=1", mode.to_uppercase()))
         .arg(format!("-DZ_WIDTH={width}"))
         .arg(format!("-DSTREAMS={}", u8::from(variant == 3)))
+        .arg(format!("-DHEAD_PAIR={}", u8::from(variant == 4)))
         .arg(format!("-DCONVERTIBLE={}", u8::from(variant != 0)))
         .arg(format!(
             "-DDIRECTED={}",
-            u8::from(variant == 2 || matches!(group, "plane" | "sweeps"))
+            u8::from(matches!(variant, 2 | 4) || matches!(group, "plane" | "sweeps"))
         ))
         .arg(format!("shaders/{group}.comp"))
         .arg("-o")

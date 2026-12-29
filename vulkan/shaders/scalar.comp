@@ -8,6 +8,15 @@ layout(local_size_x=1) in;
 layout(local_size_x=256) in;
 #endif
 shared double limits[256];
+#if HEAD_PAIR
+void twoSum(double x,double y,out double hi,out double lo) {
+    precise double sum=x+y;
+    precise double applied=sum-x;
+    precise double error=(x-(sum-applied))+(y-applied);
+    hi=sum;
+    lo=error;
+}
+#endif
 void main() {
     int i=id;
 #if defined(ROTATE)
@@ -109,14 +118,37 @@ void main() {
         // The first Z column is dead after back substitution. A rejected
         // trial must never become the starting point for a shorter step.
         if (p.option==1) z[i]=d[p.head+i];
+#if HEAD_PAIR
+        // Knuth TwoSum. Preserve the discarded part of the addition
+        // until the next subtraction of the large vertical datum.
+        if(p.option==1) z[p.n+i]=d[p.h0+i];
+        precise double update=fma(alpha,d[p.delta+i],z[p.n+i]);
+        double trial,lo;
+        twoSum(z[i],update,trial,lo);
+#else
         double trial=z[i]+alpha*d[p.delta+i];
+#endif
 #if DIRECTED
         int r=indices[p.colour+i];
         double bottom=d[p.h0+3*p.n+r];
-        if (d[p.src+i]>0.0LF && d[int(s[19])+3*p.n+r]==0.0LF && trial<=bottom && z[i]>bottom) {
-            trial=bottom+0.1LF*(z[i]-bottom);
+#if HEAD_PAIR
+        double depth=(trial-bottom)+lo;
+        double oldDepth=(z[i]-bottom)+z[p.n+i];
+#else
+        double depth=trial-bottom;
+        double oldDepth=z[i]-bottom;
+#endif
+        if (d[p.src+i]>0.0LF && d[int(s[19])+3*p.n+r]==0.0LF && depth<=0.0LF && oldDepth>0.0LF) {
+#if HEAD_PAIR
+            twoSum(bottom,0.1LF*oldDepth,trial,lo);
+#else
+            trial=bottom+0.1LF*oldDepth;
             if(trial==bottom) trial=z[i];
+#endif
         }
+#if HEAD_PAIR
+        d[p.h0+i]=lo;
+#endif
 #endif
         d[p.head+i]=trial;
     }

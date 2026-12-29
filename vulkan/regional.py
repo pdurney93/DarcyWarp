@@ -33,23 +33,43 @@ def summary(path):
                 thresholds=result['physical_acceptance_thresholds'])
 
 
-def verify(work, archive, model, heads, scratch, case):
+def check_balance(case, head):
+    strict, _ = NPF662MatrixFreeReference(case=case).evaluate(
+        head=head, physical_tolerance=1.e-12, relative_tolerance=1.e-10, head_tolerance_m=1.e-8)
+    return {k: strict[k] for k in ('physical_rms', 'relative_cell_imbalance', 'signed_imbalance',
+            'acceptance_head_residual_rms', 'independent_accepted', 'local_balance_valid',
+            'final_acceptance_thresholds')}
+
+
+def verify(work, archive, model, heads, scratch, case, paired):
     output = scratch / archive.name
     output.mkdir()
     values = np.fromfile(heads, dtype='<f8')
     free = model.active & ~case.fixed
-    if values.size != np.count_nonzero(free) or not np.all(np.isfinite(values)):
+    if values.size != (2 if paired else 1)*np.count_nonzero(free) or not np.all(np.isfinite(values)):
         raise ValueError('Invalid native output')
     head = np.where(case.fixed, case.values, model.initial)
-    head[free] = values
-    strict, fields = NPF662MatrixFreeReference(case=case).evaluate(
-        head=head, physical_tolerance=1.e-12, relative_tolerance=1.e-10, head_tolerance_m=1.e-8)
-    del fields
+    raw = values.reshape(2 if paired else 1, -1)
+    head[free] = raw[0]
+    results = {}
+    if paired:
+        if np.finfo(np.longdouble).nmant <= 52:
+            raise RuntimeError('Independent paired-head check needs extended precision')
+        if np.any(np.abs(raw[1]) > 0.5*np.abs(np.spacing(raw[0]))):
+            raise ValueError('Unnormalised compensated heads')
+        # Evaluate both the HDS projection and the actual solver iterate.
+        # The unmodified MF6 comparison below always reads FP64 HDS.
+        results['rounded_strict'] = check_balance(case, head)
+        precise = head.astype(np.longdouble)
+        precise[free] += raw[1]
+        strict = check_balance(case, precise)
+        results['max_tail_m'] = float(np.abs(raw[1]).max())
+        results['audit_mantissa_bits'] = np.finfo(np.longdouble).nmant + 1
+        del precise
+    else:
+        strict = check_balance(case, head)
     if not strict['independent_accepted'] or not strict['local_balance_valid']:
         raise RuntimeError(f'Failed strict matrix-free balance check: {strict}')
-    strict = {k: strict[k] for k in ('physical_rms', 'relative_cell_imbalance', 'signed_imbalance',
-              'acceptance_head_residual_rms', 'independent_accepted', 'local_balance_valid',
-              'final_acceptance_thresholds')}
     dt = float(model.periods[0][1][0])
     with (output / 'darcywarp.hds').open('wb') as stream:
         _write_heads(stream, head, model.active, 1, 1, dt, dt)
@@ -61,8 +81,8 @@ def verify(work, archive, model, heads, scratch, case):
         # can admit a comparison with a previously run, tight reference.
         if compare_tight(archive=archive, output=output, references=[work/'tight'], tolerances={}) != 'passed':
             raise
-        return dict(strict=strict, original=summary(output), tight=summary(scratch/'tight_references'/archive.name/'solution'))
-    return dict(strict=strict, original=summary(output))
+        return dict(**results, strict=strict, original=summary(output), tight=summary(scratch/'tight_references'/archive.name/'solution'))
+    return dict(**results, strict=strict, original=summary(output))
 
 
 def run(args, scratch):
@@ -97,7 +117,7 @@ def run(args, scratch):
             raise RuntimeError('A correction missed the true residual target')
         print(row['run'], row['solve_s'], row['newton'], row['krylov'], row['restarts'], flush=True)
     start = perf_counter()
-    checks = verify(args.work, archive, model, heads, scratch, case)
+    checks = verify(args.work, archive, model, heads, scratch, case, settings["head_pair"])
     verification_s = perf_counter()-start
     report.update(model=archive.name, prescribed_cells=int(np.count_nonzero(case.fixed)),
                   chd_suppressed=suppressed,

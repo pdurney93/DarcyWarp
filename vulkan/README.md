@@ -376,6 +376,25 @@ the last native heads to the original MF6 reference. Only the existing
 head-only exception permits a second audit against a tight MF6 run.
 Both comparisons stay in the receipt.
 
+For a perched cell, a very small saturated thickness can depend on bits
+lost when adding a correction to a large absolute head. The optional
+`DW_VK_HEAD_PAIR=1` variant retains the FP64 rounding remainder using
+TwoSum. It uses the previous-head buffer, idle in steady flow. Backtracking
+backs up both parts in Z after the correction. Even restart one reserves
+two vectors in this mode. Only the steady directed plane accepts this
+option. Each replay resets the remainder.
+
+The binary then writes two complete free-row arrays in DIS order. Keep
+both. Evaluate depth as `(high - bottom) + low`. The face law subtracts
+the two high and two low parts before combining the differences.
+GHB and DRN use the same convention. The host independently checks the
+combined iterate in extended precision and records a separate strict
+audit of the rounded high part. A host where NumPy long double has only
+53 bits of precision cannot verify this option. The standard regional
+MF6 comparison always uses the rounded FP64 HDS. A passing comparison
+does not certify strict local closure of the rounded field. CPU reference
+evaluation and HDS writing are outside the numerical timer.
+
 At a drain switch only the first correction uses the open derivative
 for positive source and local inflow deficit. Initial grounding is
 checked before shifting. The correction uses the scaled diagonal shift

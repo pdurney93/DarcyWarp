@@ -293,3 +293,53 @@ fn a_chd_component_cannot_average_away_a_weak_cell() {
     let last = f64::from_le_bytes(data[8..].try_into().unwrap());
     assert!((last - first - 5e-11).abs() <= 1e-12);
 }
+
+#[test]
+#[ignore = "requires a Vulkan device with shaderFloat64"]
+fn perched_cell_retains_a_sub_ulp_depth_on_replay() {
+    // The rounded head cannot represent this row's water balance. A
+    // one-column restart exercises the two-vector line search backup.
+    let mut bytes = b"DWVK0006".to_vec();
+    for n in [2u32, 1, 1] {
+        bytes.extend(n.to_le_bytes());
+    }
+    bytes.extend([2, 1]);
+    doubles(
+        &mut bytes,
+        &[0., 840., 0., 0.125, 1000., 1000., 1000., 0., 0., 0., 0., 0.],
+    );
+    bytes.extend(1u32.to_le_bytes());
+    doubles(&mut bytes, &[740., -1., 100., 1., 80., 1000., 500.]);
+    bytes.extend(0u32.to_le_bytes());
+    bytes.extend(1u32.to_le_bytes());
+    doubles(
+        &mut bytes,
+        &[0.125, 0.125, 0., 0., 0., 0., 1., 1., 840., 0., 0., 0., 0.],
+    );
+    let path = std::env::temp_dir().join(format!("dwvk-depth-{}", std::process::id()));
+    let heads = path.with_extension("heads");
+    std::fs::write(&path, bytes).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_dw-vulkan"))
+        .arg(&path)
+        .arg(&heads)
+        .args(["1", "1"])
+        .env("DW_VK_HEAD_PAIR", "1")
+        .output()
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let data = std::fs::read(&heads).unwrap();
+    std::fs::remove_file(heads).unwrap();
+    let high = f64::from_le_bytes(data[..8].try_into().unwrap());
+    let low = f64::from_le_bytes(data[8..].try_into().unwrap());
+    let depth = high - 740.;
+    let factor = 1000. * high / (2. * 1e-6 * 0.999999 * 10000.);
+    assert!((0.0..1e-4).contains(&depth));
+    assert!((factor * depth * depth - 0.125).abs() > 1e-10);
+    assert!(low.abs() <= 0.5 * (high.next_up() - high));
+    assert!((factor * (depth + low).powi(2) - 0.125).abs() < 1e-13);
+}

@@ -86,7 +86,8 @@ class NPF662MatrixFreeReference:
 
     def boundary_terms(self, *, head):
         """Evaluate sparse DRN/RIV entries without assembling a flow matrix."""
-        flat = np.asarray(head, dtype=np.float64).ravel()
+        # Preserve compensated submissions through DRN level subtraction.
+        flat = np.asarray(head, dtype=np.result_type(np.asarray(head), np.float64)).ravel()
         shape = self.shape
         if self.drn is None:
             drn_entries = None
@@ -124,6 +125,12 @@ class NPF662MatrixFreeReference:
         dl = conductance+np.where(choose_left, extra, 0.)
         dr = -conductance+np.where(~choose_left, extra, 0.)
         flux = conductance*(h[self.left]-h[self.right])
+        # A compensated iterate may arrive in long double. Keep its extra
+        # bits through depth and face subtraction. NumPy's weighted
+        # bincount takes double inputs, including for the local audit.
+        if flux.dtype.itemsize > 8:
+            conductance = conductance.astype(np.float64)
+            flux = flux.astype(np.float64)
         divergence = self.divergence(flux=flux)
         ghb_exchange = np.zeros(self.shape)
         selected = self.ghb_conductance > 0.

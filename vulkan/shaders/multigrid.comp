@@ -132,7 +132,9 @@ void main() {
     if(i<p.n) {
         int r=indices[p.colour+i];
         double previous=d[p.head+i];
-        d[p.h0+i]=previous;
+        // Directed planes are steady. Reuse the old storage head for
+        // the optional low part of the iterate and reset it on replay.
+        d[p.h0+i]=DIRECTED==1 ? 0.0LF : previous;
         d[p.src+i]=d[start+r];
         double storage=d[start+2*p.n+r];
 #if CONVERTIBLE

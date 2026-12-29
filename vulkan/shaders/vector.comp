@@ -249,8 +249,12 @@ void main() {
             double c=weight(i,dir);
 #endif
             double other=d[p.head+(j>=0?j:p.n-1-j)];
+            precise double diff=h-other;
+#if HEAD_PAIR
+            diff+=d[p.h0+i]-(j>=0?d[p.h0+j]:0.0LF);
+#endif
 #if CONVERTIBLE
-            if(dir%3!=2) c=linearizeFace(i,j,dir,h,other,c,fixedSlope);
+            if(dir%3!=2) c=linearizeFace(i,j,dir,h,other,diff,c,fixedSlope);
 #if !DIRECTED
             if (live) {
                 // Packed Newton line smoother uses current symmetric
@@ -261,7 +265,7 @@ void main() {
 #endif
             wetDiagonal+=c;
 #endif
-            precise double flux=c*(h-other);
+            precise double flux=c*diff;
             div+=flux;
             through+=abs(flux);
             if (j<0) {gross+=abs(flux);anchor+=c;}

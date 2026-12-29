@@ -31,7 +31,7 @@ double restraint(int i) {
 bool dryDatum(int i) {
     int r=indices[p.colour+i];
     if(s[18]!=0.0LF || d[p.src+i]!=0.0LF || d[p.rhs+r]!=0.0LF ||
-       d[p.h0+p.n+i]!=0.0LF || d[p.head+i]>d[p.h0+3*p.n+r]) return false;
+       d[p.h0+p.n+i]!=0.0LF || (d[p.head+i]-d[p.h0+3*p.n+r])+d[p.h0+i]>0.0LF) return false;
     for(int k=0;k<4;++k) {
         int j=link(i,side(k));
         if(weight(i,side(k))!=0.0LF || (j>=0 && weight(j,side(k^1))!=0.0LF)) return false;
@@ -75,6 +75,7 @@ void main() {
     if(i>=p.n) return;
     if(dryDatum(i)) {
         d[p.head+i]=d[p.h0+3*p.n+indices[p.colour+i]];
+        d[p.h0+i]=0.0LF;
         atomicAdd(control[2],1u);
     }
     root[i]=uint(i);

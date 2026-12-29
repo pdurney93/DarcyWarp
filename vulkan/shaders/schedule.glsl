@@ -12,7 +12,11 @@ struct Boundary {
 };
 Boundary boundary(int start,int row,double h) {
     double c=d[start+3*p.n+row];
-    double ghb=c*(h-d[start+4*p.n+row]);
+    double lo=0.0LF;
+#if HEAD_PAIR
+    lo=d[p.h0+indices[p.dis+row]];
+#endif
+    double ghb=c*((h-d[start+4*p.n+row])+lo);
     Boundary value=Boundary(ghb,0.0LF,0.0LF,0.0LF,c,abs(ghb));
     int offsets=start+5*p.n;
     int first=int(d[offsets+row]);
@@ -23,8 +27,9 @@ Boundary boundary(int start,int row,double h) {
         double level=d[entry+1];
         double bottom=d[entry+2];
         if (d[entry+3]==0.0LF) {
-            if (h>level) {
-                double q=c*(h-level);
+            double rise=(h-level)+lo;
+            if (rise>0.0LF) {
+                double q=c*rise;
                 value.drain+=q;
                 value.tangent+=c;
                 value.gross+=abs(q);
@@ -57,10 +62,10 @@ double bottomAt(int r) {return d[p.h0+3*p.n+r];}
 double heightAt(int r) {return d[p.h0+3*p.n+geometryCount()+r];}
 
 // The 1e-6 quadratic end caps match saturation_pair in npf662_kernels.
-dvec2 saturation(int r,double h) {
+dvec2 saturation(int r,double h,double lo) {
     double dz=heightAt(r);
     if (dz<0.0LF) return dvec2(1.0LF,0.0LF);
-    double t=clamp((h-bottomAt(r))/dz,0.0LF,1.0LF);
+    double t=clamp(((h-bottomAt(r))+lo)/dz,0.0LF,1.0LF);
     const double eps=1.e-6LF;
     const double a=1.0LF/(1.0LF-eps);
     if(t<eps) return dvec2(a*0.5LF*t*t/eps,a*t/eps/dz);
@@ -74,8 +79,8 @@ dvec2 saturation(int r,double h) {
 // across every Newton trial, including shortened steps.
 dvec2 storagePair(int r,double h,double old,double elastic,double yieldRate) {
     if(heightAt(r)<0.0LF) return dvec2(elastic*(h-old),elastic);
-    dvec2 now=saturation(r,h);
-    double before=saturation(r,old).x;
+    dvec2 now=saturation(r,h,0.0LF);
+    double before=saturation(r,old,0.0LF).x;
     double change=now.x-before;
     double dz=heightAt(r);
     double rate=elastic*(now.x*(h-old)+change*(old-bottomAt(r)-0.5LF*dz*(now.x+before)))
@@ -90,13 +95,18 @@ int slopeBase(int t,int dir) {
     return p.h0-8*p.n+2*side*p.n+t;
 }
 
-double linearizeFace(int t,int j,int dir,double h,double other,double full,inout double fixedSlope) {
+double linearizeFace(int t,int j,int dir,double h,double other,double diff,double full,inout double fixedSlope) {
     double c=0.0LF, extra=0.0LF;
-    bool centre=h>other || (h==other && (dir==1 || dir==3));
+    bool centre=diff>0.0LF || (diff==0.0LF && (dir==1 || dir==3));
     if(full>0.0LF && j!=-1) {
-        dvec2 pair=saturation(geometryRow(centre?t:j),centre?h:other);
+        int donor=centre?t:j;
+        double lo=0.0LF;
+#if HEAD_PAIR
+        if(donor>=0) lo=d[p.h0+donor];
+#endif
+        dvec2 pair=saturation(geometryRow(donor),centre?h:other,lo);
         c=full*pair.x;
-        extra=full*pair.y*(h-other);
+        extra=full*pair.y*diff;
     }
 #if DIRECTED
     // The reverse row uses the same donor and opposite head difference.

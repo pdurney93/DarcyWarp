@@ -33,6 +33,7 @@ pub struct Engine {
     pub column: bool,
     pub coarse: bool,
     pub directed: bool,
+    pub head_pair: bool,
     pub planes: bool,
     pub reencode: bool,
     pub reuse: bool,
@@ -104,7 +105,12 @@ impl Engine {
         }
         // Trial commands see the same buffer as FP64. They run after
         // correction, when no Z column is live, even for restart one.
-        let z_bytes = (model.z_size * (z_width as usize / 8)).max(8 * model.rows.len());
+        let head_pair = std::env::var("DW_VK_HEAD_PAIR").as_deref() == Ok("1");
+        if head_pair && !model.directed() {
+            return Err("compensated heads require a steady directed plane".into());
+        }
+        let backup = if head_pair { 16 } else { 8 };
+        let z_bytes = (model.z_size * (z_width as usize / 8)).max(backup * model.rows.len());
         let sizes = [
             8 * model.doubles,
             4 * model.indices.len(),
@@ -189,6 +195,7 @@ impl Engine {
                 "column" if !column => continue,
                 "route" | "slope" if !streams => continue,
                 "physical" | "stage" | "metrics" if streams => 3,
+                "physical" | "trial" if head_pair => 4,
                 "roots" | "join" | "labels" | "grounded" | "local_plane" | "confirm_plane"
                 | "install_plane" | "diagonal_plane" | "interpolate" | "assemble_plane"
                 | "scaled_rhs" | "scaled_norm" | "local_sweeps" | "local_interpolate"
@@ -261,6 +268,7 @@ impl Engine {
             mode: mode.into(),
             z_width,
             directed,
+            head_pair,
             buffer_bytes: sizes,
             pipeline_s,
             batch,

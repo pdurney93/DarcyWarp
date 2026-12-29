@@ -544,10 +544,11 @@ fn main() -> Result<()> {
         let record = now.elapsed().as_secs_f64();
         let levels: Vec<_> = model.levels.iter().map(|p| p[0]).collect();
         println!(
-            r#"{{"reaches":{},"pairs":{},"directed":{},"convertible":{},"lines":{lines},"planes":{},"z_bits":{},"reencode":{},"reuse":{},"steps":{},"split":{},"column":{},"coarse":{},"batch":{},"projection_block":{},"device":{:?},"driver":{},"reduction":{:?},"cells":{},"levels":{:?},"restart":{},"allocated_bytes":{},"buffer_bytes":{:?},"max_storage_range":{},"budget_ext":{},"initial_local_bytes":{},"topology_s":{topology},"pipelines_s":{},"record_s":{record},"setup_s":{}}}"#,
+            r#"{{"reaches":{},"pairs":{},"directed":{},"head_pair":{},"convertible":{},"lines":{lines},"planes":{},"z_bits":{},"reencode":{},"reuse":{},"steps":{},"split":{},"column":{},"coarse":{},"batch":{},"projection_block":{},"device":{:?},"driver":{},"reduction":{:?},"cells":{},"levels":{:?},"restart":{},"allocated_bytes":{},"buffer_bytes":{:?},"max_storage_range":{},"budget_ext":{},"initial_local_bytes":{},"topology_s":{topology},"pipelines_s":{},"record_s":{record},"setup_s":{}}}"#,
             model.schedule.as_ref().map_or(0, |s| s.reaches),
             graph.pairs.len(),
             model.directed(),
+            e.head_pair,
             model.schedule.as_ref().is_some_and(|s| s.convertible),
             e.planes,
             e.z_width,
@@ -590,6 +591,13 @@ fn main() -> Result<()> {
         for step in heads.chunks_exact(model.rows.len()) {
             for &t in &model.rows {
                 output.write_all(&step[t].to_le_bytes())?;
+            }
+        }
+        if e.head_pair {
+            // A second free-row plane is part of the numerical result.
+            let low = e.read(model.levels[0][19] as usize, model.rows.len())?;
+            for &t in &model.rows {
+                output.write_all(&low[t].to_le_bytes())?;
             }
         }
         if let Some(data) = model.schedule.as_ref().filter(|s| s.reaches > 0) {
