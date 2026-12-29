@@ -1,5 +1,7 @@
 # Direct Vulkan on GTX 1050
 
+[Combined assessment](../ASSESSMENT.md) covers the CUDA, Rust, native and shared Vulkan trials.
+
 Revisions and executable fingerprints are embedded in each JSON file.
 The measured checkout was [879092b](https://github.com/pdurney93/DarcyWarp/commit/879092b1e8e2392be447d392671858330741722e)
 for both the Warp CUDA driver and the independent Rust executable.
@@ -631,3 +633,37 @@ bits once and reuses the fine index map when writing the result.
 The GPU commands and allocation are unchanged. Regional CPU work was
 active and temperatures reached 93 °C. The improvement is in setup,
 with substantial variation between individual process launches.
+
+### Regional 1503 and 1504
+
+Both single-step archived DEM starts used the direct executable at
+`09d6bbf` and independent checkpoint checks. Warm times are single
+observations on the loaded laptop. Both processes reached 94 °C and
+flagged software thermal slowdown. Neither establishes a backend speed
+ratio. The machine records include the cold run, timing scopes, input
+hashes, thermal samples, all linear residual histories and audit results.
+
+| Model | Active | Newton / Krylov / restarts | Solve s | Linear s | MB | Independent relative cell imbalance |
+|---|---:|---:|---:|---:|---:|---:|
+| [1503](regional/1503.json) | 1,337,370 | 52 / 1,966 / 54 | 59.946 | 52.620 | 965 | 3.45e-12 |
+| [1504](regional/1504.json) | 1,536,322 | 54 / 3,676 / 121 | 127.592 | 117.491 | 1,107 | 1.26e-14 |
+
+Use the regional driver with restart 24, one warm replay and a checkpoint.
+For 1503 set `DW_VK_HEAD_PAIR=0`. The supplied reference missed only
+the head gates at 32.874289 mm maximum and 1.497546 mm RMS. The same
+checkpoint passed 30/30 gates against IMS DVCLOSE 1e-6 at 0.003351 mm
+maximum and 0.000284 mm RMS.
+
+For 1504 use `DW_VK_HEAD_PAIR=1 DW_VK_PLANE_MAX_LINEAR=2000`. Both
+the compensated checkpoint and single-field HDS passed independent
+balance. There were no drain switch adjustments.
+
+The original MF6 comparison on 1504 passed 29 of 30 gates with 4.182150
+mm maximum and 0.202008 mm RMS head difference. The datum-aligned RMS
+exceeded 0.1 mm. The tighter MF6 run was incomplete. **1504 remains
+unqualified**.
+
+Leading heads matched the [Rust HDS](../../benchmark_results/rust_cpu/regional_recovery.json)
+to within 4.55e-10 and 2.44e-8 mm respectively. Both comparisons use
+the original active rows in linear order. Agreement across implementations
+is a separate check from MF6 acceptance.
