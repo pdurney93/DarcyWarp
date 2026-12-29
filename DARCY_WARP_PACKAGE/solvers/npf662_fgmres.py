@@ -290,6 +290,65 @@ def masked_axpy_device_scalar(y: wp.array(dtype=wp.float64), x: wp.array(dtype=w
         column[row] += scalar[0]
 
 
+@wp.func
+def _plane_slopes(i: int, axis: int, mode: int, dl: wp.array2d(dtype=wp.float64),
+                  dr: wp.array2d(dtype=wp.float64), c: wp.array2d(dtype=wp.float64),
+                  c0: wp.array2d(dtype=wp.float64)):
+    if mode == 0:
+        return wp.vec2d(c[i, axis], -c[i, axis])
+    if mode == 2:
+        return wp.vec2d(c0[i, axis], -c0[i, axis])
+    return wp.vec2d(dl[i, axis], dr[i, axis])
+
+
+@wp.kernel(enable_backward=False)
+def _plane_product(grid: wp.array(dtype=wp.float32), saved: wp.array(dtype=wp.float32),
+                   out: wp.array(dtype=wp.float64), v: wp.array(dtype=wp.float64),
+                   partials: wp.array(dtype=wp.float64), free: wp.array(dtype=wp.int32),
+                   left: wp.array2d(dtype=wp.int32), right: wp.array2d(dtype=wp.int32),
+                   dl: wp.array2d(dtype=wp.float64), dr: wp.array2d(dtype=wp.float64),
+                   c: wp.array2d(dtype=wp.float64), c0: wp.array2d(dtype=wp.float64),
+                   scale: wp.array(dtype=wp.float64), mode: wp.array(dtype=wp.int32),
+                   counter: wp.array(dtype=wp.int64), tangent: wp.array(dtype=wp.float64),
+                   rows: wp.array(dtype=wp.int32), compact: bool):
+    """Save Z and apply jacobian_action directly to a single-layer K-cycle result.
+
+    Read neighbours in grid order, widening each before arithmetic. Use
+    the original right/left accumulation order and first FP64 dot tree.
+    """
+    slot = wp.tid()
+    product = wp.float64(0.)
+    if slot < out.shape[0]:
+        i = slot
+        if compact:
+            i = rows[slot]
+        kind = mode[0]
+        if slot == 0 and kind == 1:
+            wp.atomic_add(counter, 0, wp.int64(1))
+        saved[slot] = grid[i]
+        centre = wp.float64(grid[i])
+        value = centre
+        if free[i] != 0:
+            value = wp.float64(0.)
+            for axis in range(2):
+                j = right[i, axis]
+                if j >= 0:
+                    pair = _plane_slopes(i, axis, kind, dl, dr, c, c0)
+                    value += pair[0] * centre
+                    if free[j] != 0:
+                        value += pair[1] * wp.float64(grid[j])
+                j = left[i, axis]
+                if j >= 0:
+                    pair = _plane_slopes(j, axis, kind, dl, dr, c, c0)
+                    value -= pair[1] * centre
+                    if free[j] != 0:
+                        value -= pair[0] * wp.float64(grid[j])
+            value = (value + tangent[i] * centre) / scale[i]
+            product = value * v[slot]
+        out[slot] = value
+    wp.tile_store(partials, wp.tile_sum(wp.tile(product)), offset=slot // BLOCK_SIZE_3D)
+
+
 @wp.kernel(enable_backward=False)
 def _project_tiles(w: wp.array(dtype=wp.float64), basis: wp.array(dtype=wp.float64),
                    following: wp.array(dtype=wp.float64), scalar: wp.array(dtype=wp.float64),
@@ -750,7 +809,9 @@ class RestartedFGMRES3D:
         # invalidate captures in _bind_faces. Keep the original residual path.
         confined = (not self.cpu and fused and self.packed_forward and not cached
                     and self.owner.confined and self.shape[0] > 1 and not self.owner.has_vertical_links)
-        tiled = (cached and not self.cpu) or confined
+        plane = (not self.cpu and self.packed_forward and self.mixed_corrections
+                 and self.shape[0] == 1 and (self.compact or self.owner.device_tiled))
+        tiled = (cached and not self.cpu) or confined or plane
         if not fused:
             self._normalize(column)
         if fused:
@@ -765,6 +826,15 @@ class RestartedFGMRES3D:
             else:
                 preconditioner.enqueue_normalized(src=self.w if column else self.r, norm=norm, index=index,
                                                   vector=vector, out=out, diagonal=None if cached and not self.cpu else self.owner.scale)
+        elif plane:
+            owner = self.owner
+            grid = preconditioner.enqueue_inverse(vector=vector, diagonal=owner.scale, free=owner.free,
+                rows=self.rows if self.compact else None, slots=self.slots if self.compact else None)
+            _launch_kernel(_plane_product, dim=self.partials.size * BLOCK_SIZE_3D, block_dim=BLOCK_SIZE_3D,
+                inputs=[grid, out, self.w, self.V[0], self.partials, owner.free, owner.left, owner.right,
+                        owner.dl, owner.dr, owner.c, owner.c0, owner.scale, owner.mode, owner.jv_counter,
+                        owner.linear_operator_tangent, self.rows if self.compact else owner.free, self.compact],
+                device=self.device)
         elif self.mixed_corrections:
             # Ax is otherwise unused between true residual checks.
             out = self.Ax
@@ -785,7 +855,8 @@ class RestartedFGMRES3D:
             preconditioner.enqueue_apply(vector=vector, out=out,
                                          diagonal=self.owner.scale, free=self.owner.free)
         if tiled:
-            preconditioner.arnoldi_product(self.owner, out, self.w, self.V[0], self.partials)
+            if not plane:
+                preconditioner.arnoldi_product(self.owner, out, self.w, self.V[0], self.partials)
             self._combine_partials(tiled=True)
         else:
             self._matvec(x=out, out=self.r if striped else self.w, arnoldi=True)

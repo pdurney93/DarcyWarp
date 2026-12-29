@@ -148,3 +148,55 @@ def test_direction_major_arnoldi(device):
     pk.PackedHierarchy.enqueue_normalized(mg, src=v, norm=value, index=0, vector=ref, out=x,
                                           diagonal=data(coeffs[13, ::-1]))
     assert first.tobytes() == level.b.numpy().tobytes()
+
+
+@pytest.mark.skipif(not wp.is_cuda_available(), reason="CUDA unavailable")
+def test_plane_product_matches_separate_correction_jacobian_and_first_dot():
+    """Exercise both layouts, fixed neighbours, all three modes and a partial tile."""
+    from DARCY_WARP_PACKAGE.solvers import npf662_kernels as physical
+
+    device = "cuda:0"
+    block = gm.BLOCK_SIZE_3D
+    n = 2 * block + 17
+    rng = np.random.default_rng(938)
+
+    def data(values):
+        return wp.array(np.ascontiguousarray(values), device=device)
+
+    def launch(kernel, size, *args):
+        gm._launch_kernel(kernel, dim=size, block_dim=block, inputs=list(args), device=device)
+
+    free = rng.integers(0, 2, size=n, dtype=np.int32)
+    ids = np.flatnonzero(free).astype(np.int32)
+    slots = np.full(n, -1, dtype=np.int32)
+    slots[ids] = np.arange(ids.size)
+    left = rng.integers(-1, n, size=(n, 3), dtype=np.int32)
+    right = rng.integers(-1, n, size=(n, 3), dtype=np.int32)
+    left[:, 2] = right[:, 2] = -1
+    fields = [data(free), data(left), data(right)]
+    fields.extend(data(rng.normal(size=(n, 3))) for _ in range(4))
+    fields.append(data(rng.uniform(.2, 5., n)))
+    tangent = data(rng.normal(size=n))
+    grid = rng.normal(size=n).astype(np.float32)
+    source = data(grid)
+    rows, mapping = data(ids), data(slots)
+    for compact in (True, False):
+        mask = data(np.empty(0, np.int32)) if compact else fields[0]
+        correction = grid[ids] if compact else grid
+        x = data(correction.astype(np.float64))
+        saved = data(np.zeros_like(correction))
+        v = data(rng.normal(size=x.size))
+        expected, actual = wp.empty_like(x), wp.empty_like(x)
+        partials = data(np.zeros((x.size + block - 1) // block))
+        reference = wp.empty_like(partials)
+        for kind in (0, 1, 2):
+            mode, counter = data(np.array([kind], np.int32)), data(np.zeros(1, np.int64))
+            launch(physical.jacobian_action, x.size, x, expected, expected, *fields, mode,
+                   counter, 1., 0., tangent, rows, mapping, compact)
+            launch(gm.masked_dot_tiles, x.size, expected, v, mask, reference, block)
+            launch(gm._plane_product, partials.size * block, source, saved, actual, v, partials,
+                   *fields, mode, counter, tangent, rows, compact)
+            np.testing.assert_array_equal(saved.numpy(), correction)
+            np.testing.assert_array_equal(actual.numpy(), expected.numpy())
+            np.testing.assert_array_equal(partials.numpy(), reference.numpy())
+            assert counter.numpy()[0] == (2 if kind == 1 else 0)

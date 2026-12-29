@@ -45,6 +45,30 @@ def cast_level(xp: wp.array(dtype=wp.float64), xm: wp.array(dtype=wp.float64),
     upper32[i] = checked_cast(upper[i], invalid)
 
 
+@wp.kernel(enable_backward=False)
+def cast_plane(xp: wp.array(dtype=wp.float64), xm: wp.array(dtype=wp.float64),
+               yp: wp.array(dtype=wp.float64), ym: wp.array(dtype=wp.float64),
+               storage: wp.array(dtype=wp.float64), diag: wp.array(dtype=wp.float64),
+               active: wp.array(dtype=wp.int32), fixed: wp.array(dtype=wp.int32),
+               xp32: wp.array(dtype=wp.float32), xm32: wp.array(dtype=wp.float32),
+               yp32: wp.array(dtype=wp.float32), ym32: wp.array(dtype=wp.float32),
+               storage32: wp.array(dtype=wp.float32), diag32: wp.array(dtype=wp.float32),
+               inverse32: wp.array(dtype=wp.float32), invalid: wp.array(dtype=wp.int32), faces: bool):
+    """Single-layer equivalent of factor_lines followed by cast_level."""
+    i = wp.tid()
+    if faces:
+        xp32[i] = checked_cast(xp[i], invalid)
+        xm32[i] = checked_cast(xm[i], invalid)
+        yp32[i] = checked_cast(yp[i], invalid)
+        ym32[i] = checked_cast(ym[i], invalid)
+    storage32[i] = checked_cast(storage[i], invalid)
+    diag32[i] = checked_cast(diag[i], invalid)
+    inverse = wp.float64(0.)
+    if active[i] != 0 and fixed[i] == 0 and diag[i] != wp.float64(0.):
+        inverse = wp.float64(1.) / diag[i]
+    inverse32[i] = checked_cast(inverse, invalid)
+
+
 @wp.kernel
 def scaled_rhs(vector: wp.array(dtype=wp.float64), diagonal: wp.array(dtype=wp.float64),
     free: wp.array(dtype=wp.int32), out: wp.array(dtype=wp.float32),
@@ -102,7 +126,10 @@ def _short_sweep(nz):
                     value += yp[i] * old[i + nx]
                 if ym[i] != wp.float32(0.):
                     value += ym[i] * old[i - nx]
-            last = value * inverse[i] + lower[i] * last
+            if wp.static(nz == 1):
+                last = value * inverse[i]
+            else:
+                last = value * inverse[i] + lower[i] * last
             if not start_zero and diagonal[i] == wp.float32(0.):
                 last = old[i]
             forward[k] = last
@@ -110,7 +137,10 @@ def _short_sweep(nz):
         for back in range(wp.static(nz)):
             layer = wp.static(nz) - back - 1
             row = col + layer * plane
-            following = forward[layer] - upper[row] * following
+            if wp.static(nz == 1):
+                following = forward[layer]
+            else:
+                following = forward[layer] - upper[row] * following
             if start_zero:
                 out[row] = omega * following
             else:
@@ -195,10 +225,11 @@ def row_residual(i: int, x: wp.array(ndim=1), rhs: wp.array(ndim=1),
         value += yp[i] * (centre - x[i + nx])
     if ym[i] > zero:
         value += ym[i] * (centre - x[i - nx])
-    if zp[i] > zero:
-        value += zp[i] * (centre - x[i + plane])
-    if zm[i] > zero:
-        value += zm[i] * (centre - x[i - plane])
+    if plane < x.shape[0]:
+        if zp[i] > zero:
+            value += zp[i] * (centre - x[i + plane])
+        if zm[i] > zero:
+            value += zm[i] * (centre - x[i - plane])
     return rhs[i] - value
 
 
@@ -279,10 +310,11 @@ def energy_partials(x: wp.array(ndim=1), rhs: wp.array(ndim=1),
                 value -= yp[i] * x[i + nx]
             if ym[i] > zero:
                 value -= ym[i] * x[i - nx]
-            if zp[i] > zero:
-                value -= zp[i] * x[i + plane]
-            if zm[i] > zero:
-                value -= zm[i] * x[i - plane]
+            if plane < x.shape[0]:
+                if zp[i] > zero:
+                    value -= zp[i] * x[i + plane]
+                if zm[i] > zero:
+                    value -= zm[i] * x[i - plane]
             num += wp.float64(rhs[i]) * wp.float64(x[i])
             den += wp.float64(x[i]) * wp.float64(value)
     if lanes == 1:

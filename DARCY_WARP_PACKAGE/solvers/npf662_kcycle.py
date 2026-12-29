@@ -343,6 +343,13 @@ class NPF662KCycleWorkspace:
         for level, host_level in zip(self.levels, host):
             level['boundary_springs'] = wp.array(data=host_level.get('boundary_springs',
                 np.zeros(shape=level['dim'])), dtype=wp.float64, device=self.device)
+            # With a single layer, the Jacobi line solve reduces to a
+            # reciprocal. Form it in FP64 when casting the level and keep
+            # only the checked FP32 result. No vertical factors are used.
+            level['point'] = (self.mixed and level['nz'] == 1
+                              and controls.line_smoother == 'jacobi' and 'long_links' not in level)
+            if level['point']:
+                continue
             level['c_prime'] = wp.zeros(shape=level['dim'], dtype=wp.float64, device=self.device)
             if not self.mixed:
                 level['d_prime'] = wp.zeros(shape=level['dim'], dtype=wp.float64, device=self.device)
@@ -356,24 +363,32 @@ class NPF662KCycleWorkspace:
             self.work_levels = []
             for index, level in enumerate(self.levels):
                 work = dict(level)
-                work['faces'] = tuple(wp.zeros(shape=level['dim'], dtype=wp.float32, device=self.device) for unused in level['faces'])
+                vertical = (0,) if level['point'] else level['dim']
+                work['faces'] = tuple(wp.zeros(shape=shape, dtype=wp.float32, device=self.device)
+                                      for shape in (level['dim'],) * 4 + (vertical,) * 2)
                 if controls.line_smoother == 'jacobi' and 'long_links' not in level:
                     work['short_sweep'] = mixed.SHORT_SWEEPS.get(level['nz'])
                 if not work.get('short_sweep'):
                     work['d_prime'] = wp.empty(shape=level['dim'], dtype=wp.float32, device=self.device)
-                for name in ('storage', 'diag', 'rhs', 'x', 'work', 'residual',
-                             'line_inverse', 'line_lower', 'c_prime'):
+                for name in ('storage', 'diag', 'rhs', 'x', 'work', 'line_inverse'):
                     work[name] = wp.zeros(shape=level['dim'], dtype=wp.float32, device=self.device)
+                # Each smoother returns its result in x. Between pre- and
+                # post-sweeps the ping-pong buffer is free for the residual,
+                # including the projected K-cycle's final energy product.
+                work['residual'] = work['work']
+                for name in ('line_lower', 'c_prime'):
+                    work[name] = wp.zeros(shape=vertical, dtype=wp.float32, device=self.device)
                 if controls.cycle_kind == 'k':
                     if index:
                         work['z1'] = wp.empty_like(work['x'])
                     if level['project_correction'] and index + 1 < len(self.levels):
                         work['correction'] = wp.empty_like(work['x'])
                 self.work_levels.append(work)
-            if not controls.device_hierarchy_build:self._refresh_mixed()
         for level in self.work_levels:
             level['flat_faces'] = tuple(face.flatten() for face in level['faces'])
             level['flat_masks'] = (level['active'].flatten(), level['bc_mask'].flatten())
+        if self.mixed and not controls.device_hierarchy_build:
+            self._refresh_mixed()
         self.graph = None
         self.refresh_graphs = {}
         self.refresh_graph_failed = False
@@ -473,7 +488,7 @@ class NPF662KCycleWorkspace:
                     fine['coarsen_y'], fine['coarsen_x']], device=self.device)
             _launch_kernel(kernel=refresh_storage_diagonal, dim=level['dim'], inputs=[
                 level['storage'], *level['faces'], level['active'], level['diag']], device=self.device)
-            if self.controls.cached_line_factors:
+            if self.controls.cached_line_factors and not level['point']:
                 self._factor_lines(level=level)
         if self.mixed:
             self._enqueue_mixed_refresh(refresh_faces=refresh_faces)
@@ -486,6 +501,13 @@ class NPF662KCycleWorkspace:
         self.mixed_invalid.zero_()
         names = ('storage', 'diag', 'line_inverse', 'line_lower', 'c_prime')
         for source, target in zip(self.levels, self.work_levels, strict=True):
+            if source['point']:
+                _launch_kernel(kernel=mixed.cast_plane, dim=source['n_cells'], device=self.device,
+                    inputs=[*(face.flatten() for face in source['faces'][:4]),
+                            source['storage'].flatten(), source['diag'].flatten(), *target['flat_masks'],
+                            *target['flat_faces'][:4], target['storage'].flatten(), target['diag'].flatten(),
+                            target['line_inverse'].flatten(), self.mixed_invalid, refresh_faces])
+                continue
             inputs = []
             for level in (source, target):
                 inputs.extend(face.flatten() for face in level['faces'])
@@ -677,6 +699,19 @@ class NPF662KCycleWorkspace:
         for cycle in range(self.controls.cycles):
             self._cycle(index=0, start_zero=cycle == 0)
 
+    def enqueue_inverse(self, *, vector, diagonal, free, rows, slots, enclosing_graph=True):
+        """Return the grid correction in its native precision until the next cycle."""
+        fine = self.work_levels[0]
+        compact = rows is not None
+        _launch_kernel(kernel=mixed.scaled_rhs if self.mixed else scaled_rhs, dim=free.size,
+                  inputs=[vector, diagonal, free, fine['rhs'].flatten(),
+                          slots if compact else free, compact], device=self.device)
+        if self.graph is not None and not enclosing_graph:
+            _replay_graph(graph=self.graph)
+        else:
+            self._enqueue()
+        return fine['x'].flatten()
+
     def enqueue_apply(self, *, vector, out, diagonal, free, enclosing_graph=True,
                       rows=None, slots=None, saved=None):
         """Enqueue one preconditioner application for an enclosing CUDA graph.
@@ -691,25 +726,18 @@ class NPF662KCycleWorkspace:
         :param saved: Optional FP32 copy for mixed flexible GMRES correction columns.
         :return: None.
         """
-        fine = self.work_levels[0]
+        source = self.enqueue_inverse(vector=vector, diagonal=diagonal, free=free, rows=rows,
+                                      slots=slots, enclosing_graph=enclosing_graph)
         compact = rows is not None
-        _launch_kernel(kernel=mixed.scaled_rhs if self.mixed else scaled_rhs, dim=free.size,
-                  inputs=[vector, diagonal, free, fine['rhs'].flatten(),
-                          slots if compact else free, compact], device=self.device)
-        if self.graph is not None and not enclosing_graph:
-            _replay_graph(graph=self.graph)
-        else:
-            self._enqueue()
         if self.mixed:
-            source = fine['x'].flatten()
             _launch_kernel(kernel=mixed.cast_correction, dim=out.size,
                       inputs=[source, out, rows if compact else free, compact,
                               saved if saved is not None else source, saved is not None], device=self.device)
         elif compact:
-            _launch_kernel(kernel=gather_correction, dim=out.size, inputs=[fine['x'].flatten(), out, rows],
+            _launch_kernel(kernel=gather_correction, dim=out.size, inputs=[source, out, rows],
                       device=self.device)
         else:
-            wp.copy(dest=out, src=fine['x'].flatten())
+            wp.copy(dest=out, src=source)
 
     def record_applications(self, *, count, enclosing_graph=True):
         self.applications += count
