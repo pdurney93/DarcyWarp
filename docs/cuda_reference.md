@@ -149,3 +149,8 @@ python working_tests/probe_cuda_hierarchy.py "$work" 1408
 On 1809 the first visible difference between b4f4db03 and the rejected 76858e7 is at Newton step 22. The 50-column residual was 191.459 versus 191.466 against a target of 192.671. Step 23 then took 99 versus 100 columns. At step 34 both the Newton and saturated directions stalled in the rejected run. A diagonal retry produced a 0.691 mm correction and physical acceptance, still outside the independent head criterion. The restored DIS run at b1bc3e4 first differs in the printed linear residual on step 26. Printed precision cannot identify the first differing bit or isolate atomic ordering. The rejected run remains a failure.
 
 An instrumented Rust 1601 run at edfc474 reduced relative imbalance from 34.075 to 0.876 in two updates. The head-equivalent RMS then reached 4.34e24 m. Restarted FGMRES reached 400 iterations with true scaled relative residual 0.00959 against 1e−6. The stall is visible before acceptance, independent of audit overhead. No direct correction was substituted. A future investigation should trace the smallest current saturated conductances and their local head scales on that accepted second step. No new Rust qualification is claimed.
+
+The [Rust follow-up](../benchmark_results/rust_cpu/README.md#steady-regional-drain-switches)
+resolved all six historical `rustref` failures on dev using correction-only
+continuation and a directed plane hierarchy. The CUDA packed restrictions
+and the rejection of the 11.495 mm candidate on 1809 remain in force.
