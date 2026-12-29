@@ -18,6 +18,7 @@ pub struct Context {
     fence: vk::Fence,
     pub queries: vk::QueryPool,
     valid: u32,
+    pub profile: bool,
     period: f64,
     buffers: Vec<(vk::Buffer, vk::DeviceMemory, u64)>,
     pub peak: u64,
@@ -37,6 +38,7 @@ pub struct Timing {
     pub submit: u128,
     pub wall: u128,
     pub gpu: Option<f64>,
+    pub start: u64,
 }
 
 impl Context {
@@ -159,6 +161,7 @@ impl Context {
             fence: vk::Fence::null(),
             queries: vk::QueryPool::null(),
             valid,
+            profile: valid > 0 && std::env::var_os("DW_VK_PROFILE").is_some(),
             period: l.timestamp_period as f64,
             buffers: Vec::new(),
             peak: 0,
@@ -189,7 +192,7 @@ impl Context {
             c.queries = d.create_query_pool(
                 &vk::QueryPoolCreateInfo::default()
                     .query_type(vk::QueryType::TIMESTAMP)
-                    .query_count(2),
+                    .query_count(if c.profile { 16386 } else { 2 }),
                 None,
             )?;
         }
@@ -315,6 +318,7 @@ impl Context {
             .wait_for_fences(&[self.fence], true, 60_000_000_000)?;
         let wall = start.elapsed().as_nanos();
         let mut gpu = None;
+        let mut first = 0;
         if command != self.transfer && self.valid > 0 {
             let mut pair = [0u64; 2];
             self.device.get_query_pool_results(
@@ -323,10 +327,33 @@ impl Context {
                 &mut pair,
                 vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
             )?;
+            first = pair[0];
             let ticks = pair[1].wrapping_sub(pair[0]) & (u64::MAX >> (64 - self.valid));
             gpu = Some(ticks as f64 * self.period);
         }
-        Ok(Timing { submit, wall, gpu })
+        Ok(Timing {
+            submit,
+            wall,
+            gpu,
+            start: first,
+        })
+    }
+    pub unsafe fn times(&self, start: u64, count: usize) -> Result<Vec<f64>> {
+        let mut samples = vec![0u64; count];
+        self.device.get_query_pool_results(
+            self.queries,
+            2,
+            &mut samples,
+            vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
+        )?;
+        let mut previous = start;
+        let mut ns = Vec::with_capacity(count);
+        for sample in samples {
+            let ticks = sample.wrapping_sub(previous) & (u64::MAX >> (64 - self.valid));
+            ns.push(ticks as f64 * self.period);
+            previous = sample;
+        }
+        Ok(ns)
     }
     pub unsafe fn barrier(
         &self,

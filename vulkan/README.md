@@ -82,3 +82,25 @@ The context adapts AGPL-3.0-only code from
 [pdurney93/Gpu-execution at f98bbdf](https://github.com/pdurney93/Gpu-execution/blob/f98bbdf/native/rust/vulkan-probe/src/context.rs).
 The solver follows DarcyWarp dev 0d0dec2, especially npf662_packed.py,
 npf662_fgmres.py and npf662_kernels.py.
+
+## Replay and measurement
+
+`DW_VK_BATCH=4` records four columns per decision interval. Set it to the
+restart length to record the entire block. Each batch resets a small table
+of indirect dispatch sizes. Givens rotation zeros those sizes on exit.
+The first column uses direct dispatch. The remaining columns read the table,
+including barriers from compute writes to indirect reads. Dispatch counts
+include zero-group commands. The default of one uses direct dispatch only.
+
+`DW_VK_PROFILE=1` adds per-dispatch timestamps where supported. Each
+kernels_ns entry gives count and cumulative nanoseconds up to that dispatch,
+including its synchronization and timestamp overhead. Use separate runs
+without profiling for numerical comparisons.
+
+Use `python vulkan/benchmark.py /tmp/results.json --binary vulkan/target/release/dw-vulkan`
+for sequential CUDA, Vulkan, Vulkan, CUDA trials. Set `--case restart` or
+`--case large` for the other matched cases. To test Vulkan against saved
+active heads use `--reference /tmp/cuda.npy --order auto shared auto`.
+The receipt records executable and fixture hashes, revision, raw timings,
+temperature and clock samples where available, solver controls and the final
+independent verification per process.

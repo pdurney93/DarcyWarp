@@ -70,26 +70,33 @@ impl Graph {
             physical.push(cmd.finish(true)?);
         }
         let mut columns = Vec::new();
-        for j in 0..m.restart as i32 {
+        for first in (0..m.restart).step_by(e.batch) {
             let mut cmd = e.record()?;
-            let mut p = f;
-            p[26] = j;
-            p[8] = j * p[0];
-            cmd.launch("normalize", p, p[0]);
-            cycle(&mut cmd, &m.levels, j);
-            cmd.launch("jacobian", p, p[0]);
-            cmd.launch("combine", p, 256);
-            for pass in 0..2 {
-                p[28] = pass;
-                for row in 0..=j {
-                    p[27] = row;
-                    p[30] = if row < j { row + 1 } else { 0 };
-                    p[31] = i32::from(pass == 1 && row == j);
-                    cmd.launch("project", p, p[0]);
-                    cmd.launch("combine", p, 256);
-                }
+            if e.batch > 1 {
+                cmd.begin_batch();
             }
-            cmd.launch("rotate", p, 1);
+            for j in first as i32..(first + e.batch).min(m.restart) as i32 {
+                cmd.indirect = j as usize != first;
+                let mut p = f;
+                p[26] = j;
+                p[8] = j * p[0];
+                cmd.launch("normalize", p, p[0]);
+                cycle(&mut cmd, &m.levels, j);
+                cmd.launch("jacobian", p, p[0]);
+                cmd.launch("combine", p, 256);
+                for pass in 0..2 {
+                    p[28] = pass;
+                    for row in 0..=j {
+                        p[27] = row;
+                        p[30] = if row < j { row + 1 } else { 0 };
+                        p[31] = i32::from(pass == 1 && row == j);
+                        cmd.launch("project", p, p[0]);
+                        cmd.launch("combine", p, 256);
+                    }
+                }
+                p[31] = 0;
+                cmd.launch("rotate", p, 1);
+            }
             columns.push(cmd.finish(true)?);
         }
         let mut cmd = e.record()?;
@@ -110,6 +117,7 @@ impl Graph {
 }
 #[derive(Default)]
 struct Stats {
+    kernels: std::collections::BTreeMap<&'static str, (usize, f64)>,
     gpu_ns: f64,
     submit_ns: u128,
     wait_ns: u128,
@@ -121,6 +129,13 @@ struct Stats {
 impl Stats {
     unsafe fn run(&mut self, e: &Engine, r: &Replay) -> Result<()> {
         let t = e.run(r, &mut self.report)?;
+        if !r.labels.is_empty() {
+            for (&label, ns) in r.labels.iter().zip(e.c.times(t.start, r.labels.len())?) {
+                let entry = self.kernels.entry(label).or_default();
+                entry.0 += 1;
+                entry.1 += ns;
+            }
+        }
         self.gpu_ns += t.gpu.unwrap_or_default();
         self.submit_ns += t.submit;
         self.wait_ns += t.wall - t.submit;
@@ -187,8 +202,14 @@ unsafe fn solve(e: &Engine, g: &Graph, index: usize) -> Result<()> {
     }
     let elapsed = start.elapsed().as_secs_f64();
     let r = stats.report;
+    let kernels = stats
+        .kernels
+        .iter()
+        .map(|(name, (count, ns))| format!(r#""{name}":[{count},{ns}]"#))
+        .collect::<Vec<_>>()
+        .join(",");
     println!(
-        r#"{{"run":{index},"restore_s":{restore},"solve_s":{elapsed},"linear_s":{linear},"gpu_ns":{},"submit_ns":{},"wait_ns":{},"dispatches":{},"submissions":{},"downloads":{},"download_bytes":{},"newton":{},"krylov":{krylov},"restarts":{restarts},"physical_rms":{},"head_rms":{},"relative":{},"signed":{},"linear":[{}]}}"#,
+        r#"{{"run":{index},"kernels_ns":{{{kernels}}},"restore_s":{restore},"solve_s":{elapsed},"linear_s":{linear},"gpu_ns":{},"submit_ns":{},"wait_ns":{},"dispatches":{},"submissions":{},"downloads":{},"download_bytes":{},"newton":{},"krylov":{krylov},"restarts":{restarts},"physical_rms":{},"head_rms":{},"relative":{},"signed":{},"linear":[{}]}}"#,
         stats.gpu_ns,
         stats.submit_ns,
         stats.wait_ns,
@@ -225,7 +246,8 @@ fn main() -> Result<()> {
         let record = now.elapsed().as_secs_f64();
         let levels: Vec<_> = model.levels.iter().map(|p| p[0]).collect();
         println!(
-            r#"{{"device":{:?},"driver":{},"reduction":{:?},"cells":{},"levels":{:?},"restart":{},"allocated_bytes":{},"topology_s":{topology},"pipelines_s":{},"record_s":{record},"setup_s":{}}}"#,
+            r#"{{"batch":{},"device":{:?},"driver":{},"reduction":{:?},"cells":{},"levels":{:?},"restart":{},"allocated_bytes":{},"topology_s":{topology},"pipelines_s":{},"record_s":{record},"setup_s":{}}}"#,
+            e.batch,
             e.c.name,
             e.c.driver,
             e.mode,

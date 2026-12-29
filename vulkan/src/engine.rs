@@ -22,15 +22,20 @@ pub struct Engine {
     pipelines: HashMap<&'static str, vk::Pipeline>,
     pub mode: String,
     pub pipeline_s: f64,
+    pub batch: usize,
+    sizes: Vec<u32>,
 }
 pub struct Commands<'a> {
     e: &'a Engine,
     pub cmd: vk::CommandBuffer,
     count: u32,
+    pub indirect: bool,
+    labels: Vec<&'static str>,
 }
 pub struct Replay {
     cmd: vk::CommandBuffer,
     pub count: u32,
+    pub labels: Vec<&'static str>,
     pub download: bool,
 }
 
@@ -44,6 +49,26 @@ impl Engine {
             return Err("little endian host required".into());
         }
         let mut c = Context::open(pci)?;
+        let batch = std::env::var("DW_VK_BATCH")
+            .unwrap_or_else(|_| "1".into())
+            .parse::<usize>()?;
+        if !(1..=model.restart).contains(&batch) {
+            return Err("invalid column batch".into());
+        }
+        let mut groups = vec![1];
+        for p in &model.levels {
+            for count in [p[0], p[1], p[0] - p[1]] {
+                let width = (count as u32).div_ceil(256);
+                if width != 0 && !groups.contains(&width) {
+                    groups.push(width);
+                }
+            }
+        }
+        let mut table = Vec::new();
+        for width in groups {
+            table.extend([width, 1, 1]);
+        }
+
         let mode = match mode {
             "auto" if c.shuffle32 => "shuffle",
             "auto" | "shared" => "shared",
@@ -148,6 +173,8 @@ impl Engine {
             pipelines,
             mode: mode.into(),
             pipeline_s,
+            batch,
+            sizes: table,
         };
         e.upload(0, bytes(&model.input))?;
         e.upload(1, bytes(&model.indices))?;
@@ -215,6 +242,8 @@ impl Engine {
             e: self,
             cmd,
             count: 0,
+            indirect: false,
+            labels: Vec::new(),
         })
     }
     pub unsafe fn run(&self, replay: &Replay, out: &mut [f64; REPORT]) -> Result<Timing> {
@@ -247,7 +276,18 @@ impl Commands<'_> {
         );
         c.barrier(self.cmd, Stage::TRANSFER, COMPUTE);
     }
-    pub unsafe fn launch(&mut self, name: &str, p: Params, threads: i32) {
+    pub unsafe fn begin_batch(&self) {
+        let c = &self.e.c;
+        c.barrier(
+            self.cmd,
+            Stage::DRAW_INDIRECT | COMPUTE | Stage::TRANSFER,
+            Stage::TRANSFER,
+        );
+        c.device
+            .cmd_update_buffer(self.cmd, self.e.buffers[5], 16, bytes(&self.e.sizes));
+        c.barrier(self.cmd, Stage::TRANSFER, Stage::DRAW_INDIRECT | COMPUTE);
+    }
+    pub unsafe fn launch(&mut self, name: &'static str, mut p: Params, threads: i32) {
         if threads <= 0 {
             return;
         }
@@ -262,6 +302,12 @@ impl Commands<'_> {
             vk::PipelineBindPoint::COMPUTE,
             self.e.pipelines[name],
         );
+        let gate = name == "rotate" && self.e.batch > 1;
+        if gate {
+            p[31] = self.e.sizes.len() as i32;
+            // No previous indirect read may race with the rotation disabling a batch.
+            c.barrier(self.cmd, Stage::DRAW_INDIRECT, COMPUTE);
+        }
         c.device.cmd_push_constants(
             self.cmd,
             self.e.layout,
@@ -269,8 +315,35 @@ impl Commands<'_> {
             0,
             bytes(&p),
         );
-        c.device.cmd_dispatch(self.cmd, groups, 1, 1);
-        c.barrier(self.cmd, COMPUTE, COMPUTE);
+        if self.indirect {
+            let i = self
+                .e
+                .sizes
+                .chunks(3)
+                .position(|row| row[0] == groups)
+                .unwrap();
+            c.device
+                .cmd_dispatch_indirect(self.cmd, self.e.buffers[5], 16 + 12 * i as u64);
+        } else {
+            c.device.cmd_dispatch(self.cmd, groups, 1, 1);
+        }
+        c.barrier(
+            self.cmd,
+            COMPUTE,
+            if gate {
+                COMPUTE | Stage::DRAW_INDIRECT
+            } else {
+                COMPUTE
+            },
+        );
+        if c.profile {
+            assert!(self.count < 16384);
+            let query = 2 + self.count;
+            c.device.cmd_reset_query_pool(self.cmd, c.queries, query, 1);
+            c.device
+                .cmd_write_timestamp(self.cmd, Stage::COMPUTE_SHADER, c.queries, query);
+            self.labels.push(name);
+        }
         self.count += 1;
     }
     pub unsafe fn finish(self, download: bool) -> Result<Replay> {
@@ -289,6 +362,7 @@ impl Commands<'_> {
         Ok(Replay {
             cmd: self.cmd,
             count: self.count,
+            labels: self.labels,
             download,
         })
     }
