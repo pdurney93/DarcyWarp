@@ -796,3 +796,21 @@ i32 links, matching FP64 weights, one diagonal per row and i32
 children in corner-major order. A missing link or child is -1.
 Restriction reads only red residuals. The final two FP64 vectors
 are the packed fine RHS and expected fine correction.
+
+Set `DW_PROBE_LINEAR=/tmp/first.fs` to isolate the first complete
+linear solve from that same initial state. Before each sample the
+test restores heads, assembles the operator and computes the physical
+right hand side. Timing includes all FGMRES columns, restarts and
+fresh residual checks. It excludes setup and independent readback
+of the correction. Seven runs must agree bitwise on correction and
+terminal norm, with identical iteration and restart counts. The first
+run is a warmup. This is one Newton equation with the original forcing
+target, not the full physical solve or its final tolerance.
+
+The little-endian stream starts with `FP64FS01`, then three u32 values
+(rows, restart, column budget), FP64 initial norm and absolute linear
+target, and the FP64 right hand side in logical order. Two u32 values
+(columns and restarts), the final FP64 true residual norm and the
+packed FP64 correction follow. The companion `.jsonl` records residual
+history, timings and submission counts. Use the stencil and cycle
+probes from the same command for portable replay.

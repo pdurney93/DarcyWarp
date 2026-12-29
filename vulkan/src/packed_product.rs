@@ -101,6 +101,9 @@ fn first_product() -> Result<()> {
         }
         writer.write_all(&dot.to_le_bytes())?;
         writer.flush()?;
+        if let Ok(file) = env::var("DW_PROBE_LINEAR") {
+            frozen_linear(&e, &m, &g, &file)?;
+        }
         println!("rows {n} product {dot} mode {}", e.mode);
     }
     Ok(())
@@ -176,4 +179,80 @@ unsafe fn frozen_cycle(e: &Engine, m: &Model, state: &mut [f64; REPORT], file: &
     }
     target.flush()?;
     Ok(())
+}
+
+// Benchmark just the first Newton equation. Rebuild the operator and
+// restore the initial residual outside each measured interval. Export a
+// logical RHS and a packed correction, never the converged heads.
+unsafe fn frozen_linear(e: &Engine, m: &Model, g: &Graph, file: &str) -> Result<()> {
+    let n = m.rows;
+    let p = m.levels[0];
+    let mut target = BufWriter::new(std::fs::File::create(file)?);
+    let mut log = BufWriter::new(std::fs::File::create(format!("{file}.jsonl"))?);
+    let mut expected = Vec::new();
+    let mut signature = None;
+    for sample in 0..=6 {
+        let mut stats = Stats::default();
+        for cmd in [&g.restore, &g.assembly[0], &g.physical[0]] {
+            e.run(cmd, &mut stats.report)?;
+        }
+        if sample == 0 {
+            target.write_all(b"FP64FS01")?;
+            for count in [n, m.restart, 2000] {
+                target.write_all(&(count as u32).to_le_bytes())?;
+            }
+            for x in [stats.report[1], stats.report[2]]
+                .into_iter()
+                .chain(e.read(p[24] as usize, n)?)
+            {
+                if !x.is_finite() {
+                    return Err("invalid right hand side".into());
+                }
+                target.write_all(&x.to_le_bytes())?;
+            }
+        }
+        let start = Instant::now();
+        let residuals = stats.linear(e, g, m, 2000)?;
+        let elapsed = start.elapsed().as_nanos();
+        let key = (
+            stats.report[7] as usize,
+            residuals.len() - 2,
+            stats.report[1].to_bits(),
+        );
+        let delta = e.read(p[23] as usize, n)?;
+        if sample == 0 {
+            for count in [key.0, key.1] {
+                target.write_all(&(count as u32).to_le_bytes())?;
+            }
+            target.write_all(&stats.report[1].to_le_bytes())?;
+            for &x in &delta {
+                if !x.is_finite() {
+                    return Err("invalid correction".into());
+                }
+                target.write_all(&x.to_le_bytes())?;
+            }
+            signature = Some(key);
+            expected = delta;
+        } else if signature != Some(key) || !expected.iter().zip(delta).all(same_bits) {
+            return Err("linear replay changed the result".into());
+        }
+        writeln!(
+            log,
+            r#"{{"round":{sample},"iterations":{},"restarts":{},"true_norms":{residuals:?},"target":{},"dispatches":{},"submits":{},"downloads":{},"wall_ns":{elapsed},"submit_ns":{},"gpu_ns":{}}}"#,
+            key.0,
+            key.1,
+            stats.report[2],
+            stats.dispatches,
+            stats.submits,
+            stats.downloads,
+            stats.submit_ns,
+            stats.gpu_ns
+        )?;
+    }
+    target.flush()?;
+    log.flush()?;
+    Ok(())
+}
+fn same_bits((&x, y): (&f64, f64)) -> bool {
+    x.to_bits() == y.to_bits()
 }
