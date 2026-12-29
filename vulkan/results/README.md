@@ -338,3 +338,49 @@ The paired run used the same kernel driver and GPU, with no thermal slowdown fla
 and a maximum sampled GPU temperature of 84 °C. A separate CPU MF6
 reference was running. Reproduce with `routed.py` as described in the
 [solver guide](../README.md), adding `--repeat 3 --cuda`.
+
+## Additional regional drain planes
+
+One warm replay after one cold run from the archived DEM in each case,
+full FP64 V and Z, restart 24. The last row requires
+`DW_VK_HEAD_PAIR=1` to retain the low part in the numerical solution.
+The maximum differences are against MF6 with its original settings and
+with the existing tight IMS control. They use the ordinary leading
+FP64 output. Follow the [regional commands](../README.md#steady-drain-planes)
+and set `--repeat 1`. Each receipt includes the input and binary hashes.
+
+| Model | Free / CHD | Newton / Krylov / restarts | Warm s | Linear s | MB | Original max mm | Tight max mm | Tight gates |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| [1606](regional/1606.json) | 1,977,683 / 0 | 33 / 860 / 22 | 38.339 | 32.053 | 1,423 | 10.044 | 0.005053 | 30/30 |
+| [1805](regional/1805.json) | 642,712 / 3,562 | 30 / 502 / 0 | 8.066 | 6.097 | 468 | 22.442 | 0.0000156 | 31/31 |
+| [1807](regional/1807.json) | 1,119,702 / 1,308 | 26 / 513 / 7 | 12.978 | 10.449 | 809 | 12.162 | 0.006786 | 31/31 |
+
+All three missed the original maximum and RMS head gates only. The
+independent tight comparison passed every gate. The 1606 process was
+interrupted during its second audit. The saved solver output and heads
+were retained, and the tight comparison completed separately. Its
+verification timer includes only that comparison. Software thermal
+slowdown was active in 118 of 309 samples, reaching 94 °C. No thermal
+slowdown appeared for 1805 or 1807 (92 and 86 °C peaks). All three
+used the process-local 580.196.07 libraries. Each solve count matched
+the corresponding Rust control. These are qualification runs under load.
+
+On 1805 the earlier global stopping test left one free cell at
+(0, 1428, 545) with absolute residual 8.2140e-10 against a local
+allowance of 8.1393e-10. The prescribed-head component check required
+one more unshifted correction. The strict independent audit passed.
+
+Ordinary 1807 stalled during line search. At an independently checked
+iterate 163 free cells missed local closure. With adjacent heads frozen,
+the signed residuals for the immediately lower, current and immediately
+higher FP64 heads at (0, 604, 1368) were +2.0462e-9, −1.5593e-9 and
+−5.1648e-9 against an allowance of 2.7571e-10. Saturated depth was
+6.3467e-5 m at 743.863 m elevation. This diagnoses local sensitivity
+to rounding. It does not rule out all possible neighbouring states.
+
+The paired endpoint passed the strict independent local checks at
+1.116e-13 physical RMS. Its maximum head remainder was 2.274e-13 m.
+Discarding that remainder failed strict local acceptance at 1.820e-10
+physical RMS, despite passing the separate tight MF6 comparison.
+Keep both planes for flow and budget work. Two exact dry rows were
+retained. This is an opt-in result, with no wider qualification claim.
