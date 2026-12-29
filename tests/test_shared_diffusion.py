@@ -142,3 +142,21 @@ def test_prepared_resident_restart(tmp_path, monkeypatch):
     assert report["accepted_steps"] == 4
     assert report["steps"][-1]["resident_steps"] == 2
     assert all(row["physical_acceptance"]["local_balance_valid"] for row in report["steps"])
+
+
+@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+def test_2d_storage_and_updates():
+    expected = np.tile(np.linspace(12., 8., 5), (3, 1))
+    mask = np.zeros_like(expected, dtype=int)
+    mask[:, (0, -1)] = 1
+    with create_solver(dim=2, nx=5, ny=3, dx=2., device="vulkan:0") as model:
+        model.build_from_fields(T_field=np.ones_like(expected), R_field=0.,
+                                active=np.ones_like(mask), bc_mask=mask, bc_values=expected)
+        head, info = model.solve()
+        np.testing.assert_allclose(head, expected, atol=1.e-8)
+        model.update_T_in_place(2.)
+        model.update_uniform_recharge_in_place(.1)
+        model.update_wel_in_place([((1, 2), .01)])
+        transient, info = model.solve(transient=True, dt=1., storage_coeff=.1, head_prev=head)
+        assert info["physical_acceptance"]["local_balance_valid"]
+        assert np.all(transient[:, 1:-1] > head[:, 1:-1])

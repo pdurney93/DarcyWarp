@@ -369,3 +369,57 @@ def differentiate(model, log_direction, observations):
     _, plan, free = cached
     reports = plan.differentiate(*_directions(free, log_direction, observations))
     return _derivatives(plan.trajectory(derivatives_only=True), free, reports)
+
+
+def build_plane(owner):
+    """A confined 2D transmissivity is exactly a unit-thickness NPF layer."""
+    from ..factory import create_solver
+
+    if owner.sfr_packages:
+        raise ValueError("Direct SFR requires a layered model with layer, row, column reach coordinates")
+    if owner.solver_type != "kcycle":
+        raise ValueError("Direct Vulkan uses packed FGMRES. Select solver='kcycle'.")
+    fields = {}
+    if owner.use_ghb:
+        fields.update(ghb_conductance=(owner.T_field_host*owner.ghb_factor_host)[None],
+                      ghb_head=owner.gh_head_host[None], ghb_mask=owner.gh_mask_host[None])
+    if owner.use_drn:
+        fields.update(drn_conductance=owner.drn_cond_host[None], drn_elevation=owner.drn_elev_host[None],
+                      drn_mask=owner.drn_mask_host[None])
+    if owner.use_riv:
+        fields.update(riv_conductance=owner.riv_cond_host[None], riv_stage=owner.riv_stage_host[None],
+                      riv_bottom=owner.riv_rbot_host[None], riv_mask=owner.riv_mask_host[None])
+    k = owner.T_field_host[None]
+    model = create_solver(dim=3, nx=owner.nx, ny=owner.ny, nz=1, dx=owner.dx, dz=1., device=owner.device_str)
+    model.build_from_K_fields(kx_field=k, ky_field=k, kz_field=k, active=owner.active_host[None],
+                              bc_mask=owner.bc_mask_host[None], bc_values=owner.bc_values_host[None],
+                              R_field=owner._recharge_input_host, wel_entries=plane_wells(owner), **fields)
+    if getattr(owner, "_vulkan_plane", None) is not None:
+        owner._vulkan_plane.close()
+    owner._vulkan_plane = model
+
+
+def plane_wells(owner):
+    entries = owner.wel_entries
+    if entries is None:
+        return None
+    return [((0, int(row), int(col)), rate)
+            for (row, col), rate in zip(entries.cells, entries.rates, strict=True)]
+
+
+def solve_plane(owner, initial, previous, storage, dt, transient, options):
+    if transient:
+        if previous is None:
+            previous = initial
+        if previous is None or storage is None or dt is None:
+            raise ValueError("Transient flow requires previous heads, storage_coeff and dt")
+        options.update(transient=True, head_prev=np.asarray(previous)[None], dt=dt, ss=storage, sy=0.)
+        if initial is None:
+            initial = previous
+    elif any(field is not None for field in (previous, storage, dt)):
+        raise ValueError("Storage inputs require transient=True")
+    model = owner._vulkan_plane
+    model.update_initial_head(None if initial is None else np.asarray(initial)[None])
+    head, info = model.solve(**options)
+    info["formulation"] = "confined"
+    return head[0], info

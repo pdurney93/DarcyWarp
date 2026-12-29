@@ -4170,6 +4170,7 @@ class WarpDarcySolver(NativeTransportMethods):
         self.ny = int(ny)
         self.dx = float(dx)
         self.device_str = str(device)
+        self._vulkan_plane = None
         # The model is the sole owner of Warp arrays, the hierarchy, and graph
         # cache. Backends only receive borrowed references through SolverContext.
         self._resource_owner = SolverResourceOwner(device=self.device_str)
@@ -5495,6 +5496,9 @@ class WarpDarcySolver(NativeTransportMethods):
         self.storage_diag_c_wp = None
 
         self.n_active = int(np.count_nonzero(self.active_host))
+        if self.device_str.startswith("vulkan:"):
+            from .solvers.shared_diffusion import build_plane
+            return build_plane(self)
 
         device = self.device_str
 
@@ -6356,6 +6360,15 @@ class WarpDarcySolver(NativeTransportMethods):
         :param T_truth: transmissivity field, shape (ny, nx) or broadcastable scalar
         :return: None
         """
+        if self._vulkan_plane is not None:
+            values = np.broadcast_to(np.asarray(T_truth, dtype=float), self.T_field_host.shape)
+            k = values[None]
+            self._vulkan_plane.update_K_fields(kx_field=k, ky_field=k, kz_field=k)
+            np.copyto(self.T_field_host, values)
+            if self.use_ghb:
+                self._vulkan_plane.update_ghb(ghb_conductance=(values*self.ghb_factor_host)[None],
+                    ghb_head=self.gh_head_host[None], ghb_mask=self.gh_mask_host[None])
+            return
         if self.T_field_host is None or self.T_wp is None:
             raise RuntimeError("Call build_from_truth_inputs() once before update_T_in_place().")
 
@@ -7074,6 +7087,8 @@ class WarpDarcySolver(NativeTransportMethods):
             # Split the shared buffer so the pure recharge input keeps its own
             # values once wells are combined into ``R_field_host``.
             self._recharge_input_host = self.R_field_host.copy()
+        if self.device_str.startswith("vulkan:"):
+            return
         if self.wel_depth_wp is None:
             self.wel_depth_wp = wp.zeros((int(self.ny), int(self.nx)), dtype=WP_FLOAT, device=self.device_str)
             self._stage_wel = wp.zeros((int(self.ny), int(self.nx)), dtype=WP_FLOAT, device="cpu")
@@ -7085,6 +7100,11 @@ class WarpDarcySolver(NativeTransportMethods):
         np.copyto(self.R_field_host, self._recharge_input_host)
         if self.wel_depth_rate_host is not None:
             self.R_field_host += self.wel_depth_rate_host
+        if self._vulkan_plane is not None:
+            from .solvers.shared_diffusion import plane_wells
+            self._vulkan_plane.update_R_in_place(self._recharge_input_host)
+            self._vulkan_plane.update_wel(plane_wells(self))
+            return
         ny0 = int(self.ny)
         nx0 = int(self.nx)
         if self._stage_R0 is None or tuple(self._stage_R0.shape) != (ny0, nx0):
@@ -7130,7 +7150,7 @@ class WarpDarcySolver(NativeTransportMethods):
         :raises RuntimeError: If the model has not been built.
         :raises ValueError: If an entry is invalid for this grid.
         """
-        if self.R_field_host is None or self.R_wp is None or self._recharge_input_host is None:
+        if self.R_field_host is None or (self.R_wp is None and self._vulkan_plane is None) or self._recharge_input_host is None:
             raise RuntimeError("Call build_from_truth_inputs() once before update_wel_in_place().")
         validated = validate_well_entries(
             entries=wel_entries, shape=(int(self.ny), int(self.nx)), active=self.active_host,
@@ -7154,7 +7174,7 @@ class WarpDarcySolver(NativeTransportMethods):
             R_field = R_truth
         if R_field is None:
             raise TypeError("Supply a recharge rate or field.")
-        if self.R_field_host is None or self.R_wp is None or self._recharge_input_host is None:
+        if self.R_field_host is None or (self.R_wp is None and self._vulkan_plane is None) or self._recharge_input_host is None:
             raise RuntimeError("Call build_from_truth_inputs() once before update_R_in_place().")
 
         from DARCY_WARP_PACKAGE.physics.inputs_3d import floating_field
@@ -7184,6 +7204,8 @@ class WarpDarcySolver(NativeTransportMethods):
 
         :param recharge_rate: Uniform recharge rate for active cells.
         """
+        if self._vulkan_plane is not None:
+            return self.update_R_in_place(recharge_rate)
         if self.R_field_host is None or self.R_wp is None or self.active_wp is None:
             raise RuntimeError("Call build_from_truth_inputs() once before update_uniform_recharge_in_place().")
         from DARCY_WARP_PACKAGE.physics.inputs_3d import floating_field
@@ -7236,7 +7258,7 @@ class WarpDarcySolver(NativeTransportMethods):
         array.  Experimental nonlinear backends read the host mirror fresh at
         every solve.
         """
-        if self.bc_values_host is None or self.bc_values_wp is None:
+        if self.bc_values_host is None or (self.bc_values_wp is None and self._vulkan_plane is None):
             raise RuntimeError("Call build_from_fields() once before update_bc_in_place().")
 
         bc_arr = np.asarray(bc_values, dtype=NP_FLOAT, order="C")
@@ -7245,6 +7267,8 @@ class WarpDarcySolver(NativeTransportMethods):
         self._validate_prescribed_heads(active=self.active_host, mask=self.bc_mask_host, values=bc_arr)
         np.copyto(self.bc_values_host, bc_arr)
 
+        if self._vulkan_plane is not None:
+            return self._vulkan_plane.update_boundary_values(bc_arr[None])
         if self._stage_bc_values is None or tuple(self._stage_bc_values.shape) != tuple(self.bc_values_host.shape):
             self._stage_bc_values = wp.zeros(tuple(self.bc_values_host.shape), dtype=WP_FLOAT, device="cpu")
 
@@ -7655,6 +7679,17 @@ class WarpDarcySolver(NativeTransportMethods):
             K_field=K_field, zbot_field=zbot_field, ztop_field=ztop_field)
         receipt_context = prepare_water_receipt_2d(model=self, options=receipt_options)
 
+        if self._vulkan_plane is not None:
+            if form_mode != "confined" or solver not in (None, "kcycle", "mg", "multigrid", "confined_kcycle"):
+                raise ValueError("Direct 2D Vulkan supports confined kcycle. Use layered NPF for convertible flow.")
+            from .solvers.shared_diffusion import solve_plane
+            head, info = solve_plane(self, initial_head, head_prev, storage_coeff, dt, transient, kwargs)
+            if not defer_water_receipt:
+                attach_water_receipt(model=self, context=receipt_context, head=head, info=info)
+            if getattr(self, "_track_well_sources", False):
+                from .physics.wel import attach_accepted_well_state
+                attach_accepted_well_state(model=self, head=head, info=info, dt=dt)
+            return (head, info) if return_info else head
         if self.sfr_packages and solver is None and form_mode == "unconfined":
             solver = "unconfined_semismooth_newton_kcycle"
         backend_name = canonical_solver_name(
@@ -7751,6 +7786,9 @@ class WarpDarcySolver(NativeTransportMethods):
         reuse the memory for later allocations. Warp distinguishes pool "used" memory from
         "reserved" memory. :contentReference[oaicite:2]{index=2}
         """
+        if self._vulkan_plane is not None:
+            self._vulkan_plane.close()
+            self._vulkan_plane = None
         self._steady_grounding = None
         if hasattr(self, '_accepted_water_receipts'):
             self._accepted_water_receipts.clear()
