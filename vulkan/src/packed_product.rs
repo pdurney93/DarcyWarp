@@ -35,6 +35,9 @@ fn first_product() -> Result<()> {
         let mut pre = e.record()?;
         cycle(&mut pre, &m.levels, 0, 0);
         e.run(&pre.finish(false)?, &mut state)?;
+        if let Ok(file) = env::var("DW_PROBE_CYCLE") {
+            frozen_cycle(&e, &m, &mut state, &file)?;
+        }
         let mut product = e.record()?;
         product.launch("jacobian", p, p[0]);
         product.launch("combine", p, 256);
@@ -100,5 +103,77 @@ fn first_product() -> Result<()> {
         writer.flush()?;
         println!("rows {n} product {dot} mode {}", e.mode);
     }
+    Ok(())
+}
+
+// Hold the assembled hierarchy and unscaled RHS fixed. The first column
+// has already filled b. A nonzero Z offset enters the same red sweep as
+// the coarser levels, without renormalizing the Arnoldi vector.
+unsafe fn frozen_cycle(e: &Engine, m: &Model, state: &mut [f64; REPORT], file: &str) -> Result<()> {
+    let mut levels = m.levels.clone();
+    let n = m.rows;
+    if levels.len() < 2 {
+        return Err("multilevel probe requires a coarsened input".into());
+    }
+    e.c.ensure_columns(2)?;
+    levels[0][8] = n as i32;
+    let mut cmd = e.record()?;
+    cycle(&mut cmd, &levels, 0, 0);
+    let replay = cmd.finish(false)?;
+    let mut log = BufWriter::new(std::fs::File::create(format!("{file}.jsonl"))?);
+    for sample in 0..=20 {
+        let t = e.run(&replay, state)?;
+        writeln!(
+            log,
+            r#"{{"round":{sample},"dispatches":{},"wall_ns":{},"submit_ns":{},"gpu_ns":{}}}"#,
+            replay.count,
+            t.wall,
+            t.submit,
+            t.gpu.ok_or("timestamps required")?
+        )?;
+    }
+    log.flush()?;
+    let reference = e.read_plane(3, 0, n)?;
+    let fresh = e.read_plane(3, n, n)?;
+    for (&a, b) in reference.iter().zip(fresh) {
+        if !a.is_finite() || a.to_bits() != b.to_bits() {
+            return Err("standalone cycle differs from the first Arnoldi correction".into());
+        }
+    }
+    let mut target = BufWriter::new(std::fs::File::create(file)?);
+    target.write_all(b"FP64RB01")?;
+    target.write_all(&(levels.len() as u32).to_le_bytes())?;
+    target.write_all(&7u32.to_le_bytes())?;
+    for p in &levels {
+        let count = p[0] as usize;
+        let nc = p[11] as usize;
+        for value in [p[0], p[1], 6, 4 * p[11]] {
+            target.write_all(&value.to_le_bytes())?;
+        }
+        target.write_all(&1.7f64.to_le_bytes())?;
+        let start = p[2] as usize;
+        for &j in &m.indices[start..start + 6 * count] {
+            target.write_all(&j.max(-1).to_le_bytes())?;
+        }
+        for (field, length) in [(3, 6 * count), (4, count)] {
+            for x in e.read(p[field] as usize, length)? {
+                target.write_all(&x.to_le_bytes())?;
+            }
+        }
+        for corner in [0, 3, 5, 6] {
+            let first = p[10] as usize + corner * nc;
+            for t in &m.indices[first..first + nc] {
+                target.write_all(&t.to_le_bytes())?;
+            }
+        }
+    }
+    for x in e
+        .read(levels[0][7] as usize, n)?
+        .into_iter()
+        .chain(reference)
+    {
+        target.write_all(&x.to_le_bytes())?;
+    }
+    target.flush()?;
     Ok(())
 }

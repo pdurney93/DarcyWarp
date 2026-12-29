@@ -775,3 +775,24 @@ Rust GPU guide. It orders columns by positive then negative face
 on each axis, maps every prescribed link to -2, and carries the
 actual first preconditioned vector. The general Rust and CUDA probes
 can verify both outputs without reading any model file.
+
+To isolate the assembled red-black V-cycle, set
+`DW_PROBE_CYCLE=/tmp/first.rb` on that same test with a multilevel
+fixture. A second Z column receives repeated corrections starting
+from the first unscaled packed RHS. The probe confirms that this
+produces exactly the first Z vector obtained during the Arnoldi
+setup. It measures only the cycle from a supplied RHS. Time for
+normalizing V, forming the RHS and assembling the Galerkin hierarchy
+is excluded. Read the corresponding JSON lines at
+`/tmp/first.rb.jsonl`. Run without per-kernel instrumentation or
+validation layers for performance measurements.
+
+FP64RB01 carries all levels from fine to coarse in little-endian
+order. The eight-byte magic is followed by the number of levels and
+the bottom black/red sweep-pair count as u32. Each level starts with
+four u32 fields for row count, red row count, directions and total
+child entries. Next come the FP64 prolongation gain, direction-major
+i32 links, matching FP64 weights, one diagonal per row and i32
+children in corner-major order. A missing link or child is -1.
+Restriction reads only red residuals. The final two FP64 vectors
+are the packed fine RHS and expected fine correction.
