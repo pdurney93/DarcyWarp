@@ -713,3 +713,30 @@ production importer and reports its solver loop, numerical and wall
 timers separately. Vulkan times the solve loop including hierarchy
 assembly. Explicit Vulkan allocations and CUDA pool high water cover
 different resources.
+
+### Measuring cold process setup
+
+The loader streams one dense field at a time, retaining a single input
+plane while packing both orientations of each axis. It computes boundary
+bits during stable two-colour ordering. The first free-row map in the
+index buffer also restores output order. All free rows still receive the
+same diagonal and masked-face checks. Confined topology checks every
+component for an active hydraulic anchor. Directed schedules must prove
+restraint using the current coefficients on the device.
+
+On Linux, compare a build from `5454d14` with the current executable
+using GNU time. Save the corresponding exported input first. The script
+requires the control binary and input hashes from a prior independent
+benchmark. It compares complete free-head bytes and iteration counts
+after every solve. Each process starts fresh and executes one solve.
+The timings exclude independent validation and input export. The
+process RSS includes driver allocations.
+
+```sh
+python vulkan/benchmark_load.py vulkan/results/residency/main.json \
+  /tmp/dw.input /tmp/dw-original vulkan/target/release/dw-vulkan load.json
+```
+
+Build flags and compiler versions affect binary hashes. When rebuilding
+both versions locally, generate the original receipt with the matching
+original executable and `benchmark.py --order auto --reference /tmp/cuda.npy`.

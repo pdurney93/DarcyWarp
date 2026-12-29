@@ -69,7 +69,7 @@ impl Engine {
         if !matches!(block, 32 | 64 | 128 | 256) || (block != 256 && mode != "lanes") {
             return Err("select lanes for projection blocks of 32, 64 or 128".into());
         }
-        let projection = (model.rows.len() as u32).div_ceil(256) * (256 / block);
+        let projection = (model.rows as u32).div_ceil(256) * (256 / block);
         if projection > c.limit {
             return Err("projection block count exceeds device limit".into());
         }
@@ -94,7 +94,7 @@ impl Engine {
             "tree" => "tree",
             _ => return Err("unsupported reduction mode".into()),
         };
-        if model.rows.len().div_ceil(256) > c.limit as usize {
+        if model.rows.div_ceil(256) > c.limit as usize {
             return Err("dispatch exceeds limit".into());
         }
         let z_width = std::env::var("DW_VK_Z_BITS")
@@ -110,11 +110,11 @@ impl Engine {
             return Err("compensated heads require a steady directed plane".into());
         }
         let backup = if head_pair { 16 } else { 8 };
-        let z_bytes = (model.z_size * (z_width as usize / 8)).max(backup * model.rows.len());
+        let z_bytes = (model.z_size * (z_width as usize / 8)).max(backup * model.rows);
         let sizes = [
             8 * model.doubles,
             4 * model.indices.len(),
-            8 * model.rows.len() * model.restart,
+            8 * model.rows * model.restart,
             z_bytes,
             8 * 4608,
             4096,
@@ -123,7 +123,7 @@ impl Engine {
             return Err("directed planes require FP64 basis storage".into());
         }
         let mut buffers = Vec::new();
-        let n = model.rows.len() as u64;
+        let n = model.rows as u64;
         for (slot, &size) in sizes.iter().enumerate() {
             // V doubles as component labels, Z backs up heads during
             // trials. Coarse corrections follow the last virtual Z row.
@@ -187,8 +187,7 @@ impl Engine {
         }
         let lines = model.levels[0][27] != 0;
         let planes = model.planes && std::env::var("DW_VK_PLANES").as_deref() != Ok("0");
-        let column =
-            c.group_size >= 1024 && mode == "lanes" && block == 256 && model.rows.len() <= 4096;
+        let column = c.group_size >= 1024 && mode == "lanes" && block == 256 && model.rows <= 4096;
         let default_batch = if column && model.restart <= 8 {
             model.restart
         } else {
@@ -610,7 +609,7 @@ mod tests {
             doubles: n + 9 * n.div_ceil(256),
             z_size: n,
             cells: n,
-            rows: (0..n).collect(),
+            rows: n,
             restart: 4,
             schedule: None,
             sensitivity: None,
@@ -680,7 +679,7 @@ mod tests {
             doubles: n + 9 * n.div_ceil(256),
             z_size: n,
             cells: n,
-            rows: (0..n).collect(),
+            rows: n,
             restart: 3,
             schedule: None,
             sensitivity: None,

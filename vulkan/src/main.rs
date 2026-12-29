@@ -235,7 +235,7 @@ impl Graph {
         if reaches > 0 {
             // Staging, stream routing and physical rows use the two
             // line smoother slots. Never pass them to the V-cycle.
-            physical_params[27] = (m.indices.len() - m.rows.len()) as i32;
+            physical_params[27] = (m.indices.len() - m.rows) as i32;
             physical_params[28] = reaches;
         }
         let refresh = m.schedule.is_some() && f[27] != 0;
@@ -261,7 +261,7 @@ impl Graph {
 
                 if count > 1 {
                     let archive = e.record()?;
-                    archive.save_heads(f, schedule.history + step * m.rows.len());
+                    archive.save_heads(f, schedule.history + step * m.rows);
                     save.push(archive.finish(false)?);
                 }
             }
@@ -590,18 +590,18 @@ fn main() -> Result<()> {
             .schedule
             .as_ref()
             .map_or(model.levels[0][18] as usize, |s| s.history);
-        let heads = e.read(first, model.rows.len() * graph.assembly.len())?;
+        let heads = e.read(first, model.rows * graph.assembly.len())?;
         let mut output = std::io::BufWriter::new(std::fs::File::create(&args[2])?);
-        for step in heads.chunks_exact(model.rows.len()) {
-            for &t in &model.rows {
-                output.write_all(&step[t].to_le_bytes())?;
+        for step in heads.chunks_exact(model.rows) {
+            for &t in &model.indices[..model.rows] {
+                output.write_all(&step[t as usize].to_le_bytes())?;
             }
         }
         if e.head_pair {
             // A second free-row plane is part of the numerical result.
-            let low = e.read(model.levels[0][19] as usize, model.rows.len())?;
-            for &t in &model.rows {
-                output.write_all(&low[t].to_le_bytes())?;
+            let low = e.read(model.levels[0][19] as usize, model.rows)?;
+            for &t in &model.indices[..model.rows] {
+                output.write_all(&low[t as usize].to_le_bytes())?;
             }
         }
         if let Some(data) = model.schedule.as_ref().filter(|s| s.reaches > 0) {

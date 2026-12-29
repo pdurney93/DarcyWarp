@@ -12,7 +12,10 @@ pub(crate) fn append_f64(
 ) -> Result<()> {
     let start = values.len();
     values.resize(start + count, 0.);
-    let tail = &mut values[start..];
+    read_field(file, &mut values[start..])
+}
+
+fn read_field(file: &mut std::fs::File, tail: &mut [f64]) -> Result<()> {
     // SAFETY: a mutable f64 slice is initialized, contiguous with no
     // padding, and all possible byte sequences are valid f64 values.
     let bytes = unsafe {
@@ -35,7 +38,7 @@ pub struct Model {
     pub input: Vec<f64>,
     pub doubles: usize,
     pub z_size: usize,
-    pub rows: Vec<usize>,
+    pub rows: usize,
     pub cells: usize,
     pub restart: usize,
     pub schedule: Option<Schedule>,
@@ -48,14 +51,48 @@ fn offset(size: &mut usize, count: usize) -> i32 {
     start as i32
 }
 
-fn neighbour(i: usize, axis: usize, positive: bool, shape: [usize; 3]) -> Option<usize> {
-    let stride = [1, shape[0], shape[0] * shape[1]][axis];
-    let coord = (i / stride) % shape[axis];
-    if positive {
-        (coord + 1 < shape[axis]).then_some(i + stride)
-    } else {
-        (coord > 0).then_some(i.wrapping_sub(stride))
+// Host-only geometry. The loader caps the lattice at 16 million cells.
+// Precompute boundary bits once to avoid a division on every face.
+#[derive(Clone, Copy, Default)]
+struct Site {
+    id: u32,
+    edges: u8,
+}
+
+fn order_sites(slots: &[i32], count: usize, shape: [usize; 3], lines: bool) -> (Vec<Site>, usize) {
+    let mut order = vec![Site::default(); count];
+    let mut red = 0;
+    let mut black = count;
+    for (id, &slot) in slots.iter().enumerate() {
+        if slot < 0 {
+            continue;
+        }
+        let [x, y, z] = coords(id, shape);
+        let mut edges = 0u8;
+        for (axis, q) in [x, y, z].into_iter().enumerate() {
+            if q + 1 < shape[axis] {
+                edges |= 1 << axis;
+            }
+            if q > 0 {
+                edges |= 1 << (axis + 3);
+            }
+        }
+        let site = Site {
+            id: id as u32,
+            edges,
+        };
+        if (x + y + if lines { 0 } else { z }) % 2 == 0 {
+            order[red] = site;
+            red += 1;
+        } else {
+            black -= 1;
+            order[black] = site;
+        }
     }
+    debug_assert_eq!(red, black);
+    // Preserve ascending DIS order within each colour and child corner.
+    order[red..].reverse();
+    (order, red)
 }
 
 fn coords(i: usize, shape: [usize; 3]) -> [usize; 3] {
@@ -128,35 +165,37 @@ impl Model {
                     .zip(&state)
                     .all(|(&a, &b)| (a == 1) == (b == 1))
             });
-        let mut data = vec![0u8; cells * 8 * 6];
-        file.read_exact(&mut data)?;
-        let field = |plane: usize, i: usize| {
-            let start = 8 * (plane * cells + i);
-            f64::from_le_bytes(data[start..start + 8].try_into().unwrap())
-        };
+        // Stream one plane at a time. The six packed face arrays use
+        // both orientations of the same canonical positive conductance.
+        let mut data = vec![0.; cells];
+        read_field(&mut file, &mut data)?;
         let mut fixed = vec![0.];
         let mut slots = vec![-1; cells];
-        let mut ids = Vec::new();
+        let mut n = 0usize;
         for (i, &kind) in state.iter().enumerate() {
-            if !field(0, i).is_finite() || field(0, i).abs() >= 1e20 || !field(1, i).is_finite() {
+            if !data[i].is_finite() || data[i].abs() >= 1e20 {
                 return Err("invalid initial or source data".into());
             }
             match kind {
                 0 => (),
-                1 => ids.push(i),
+                1 => {
+                    slots[i] = n as i32;
+                    n += 1;
+                }
                 2 => {
                     slots[i] = -1 - fixed.len() as i32;
-                    fixed.push(field(0, i));
+                    fixed.push(data[i]);
                 }
                 _ => return Err("invalid cell state".into()),
             }
         }
-        let n = ids.len();
+        drop(state);
         if n == 0 || (fixed.len() == 1 && !directed && !routed) {
             return Err("requires free rows and prescribed heads".into());
         }
-        let mut indices = vec![0; 2 * n];
-        let mut rows = Vec::new();
+        // Two maps, six faces, parent and child tables, and coarse links.
+        let mut indices = Vec::with_capacity(12 * n);
+        indices.resize(2 * n, 0i32);
         let mut input = vec![0.; 3 * n + fixed.len()];
         input[n..n + fixed.len()].copy_from_slice(&fixed);
         let source = n + fixed.len();
@@ -179,68 +218,89 @@ impl Model {
         let partials = offset(&mut doubles, n.div_ceil(256) * 9);
         let mut z_size = restart * n;
         let mut levels: Vec<Params> = Vec::new();
-        let mut previous = Vec::new();
+        let mut previous: Vec<(u32, u8)> = Vec::new();
+        let mut count = n;
+        let base = scale + n;
+        input.resize(base + 6 * n, 0.);
         loop {
             let fine = levels.is_empty();
-            let count = ids.len();
-            let mut order = Vec::with_capacity(count);
-            let mut red = 0;
-            for parity in 0..2 {
-                for (dis, &id) in ids.iter().enumerate() {
-                    let [x, y, z] = coords(id, shape);
-                    if (x + y + if lines { 0 } else { z }) % 2 == parity {
-                        let t = order.len();
-                        order.push(id);
-                        slots[id] = t as i32;
-                        if fine {
-                            indices[dis] = t as i32;
-                            indices[n + t] = dis as i32;
-                            input[t] = field(0, id);
-                            input[source + t] = field(1, id);
-                            input[scale + t] = field(2, id);
-                            if !field(2, id).is_finite()
-                                || field(2, id) < 0.
-                                || (!directed && field(2, id) == 0.)
-                            {
-                                return Err("nonpositive principal diagonal".into());
-                            }
-                        }
+            let (order, red) = order_sites(&slots, count, shape, lines);
+            for (t, site) in order.iter().enumerate() {
+                let id = site.id as usize;
+                if fine {
+                    let dis = slots[id] as usize;
+                    indices[dis] = t as i32;
+                    indices[n + t] = dis as i32;
+                    input[t] = data[id];
+                }
+                slots[id] = t as i32;
+            }
+            if fine {
+                read_field(&mut file, &mut data)?;
+                for &value in &data {
+                    if !value.is_finite() {
+                        return Err("invalid initial or source data".into());
                     }
                 }
-                if parity == 0 {
-                    red = order.len();
+                for (t, site) in order.iter().enumerate() {
+                    input[source + t] = data[site.id as usize];
+                }
+                read_field(&mut file, &mut data)?;
+                for (t, site) in order.iter().enumerate() {
+                    let diagonal = data[site.id as usize];
+                    if !diagonal.is_finite() || diagonal < 0. || (!directed && diagonal == 0.) {
+                        return Err("nonpositive principal diagonal".into());
+                    }
+                    input[scale + t] = diagonal;
                 }
             }
             let adj = indices.len() as i32;
-            for direction in 0..6 {
-                let axis = direction % 3;
-                for &id in &order {
-                    let next = neighbour(id, axis, direction < 3, shape);
-                    let link = next.map_or(-1, |j| slots[j]);
-                    indices.push(link);
+            indices.resize(indices.len() + 6 * count, -1);
+            for (axis, stride) in [1, shape[0], shape[0] * shape[1]].into_iter().enumerate() {
+                if fine {
+                    read_field(&mut file, &mut data)?;
+                }
+                let plus = axis * count;
+                let minus = (axis + 3) * count;
+                for (t, site) in order.iter().enumerate() {
+                    let id = site.id as usize;
+                    let has_next = site.edges & (1 << axis) != 0;
+                    let has_prev = site.edges & (1 << (axis + 3)) != 0;
+                    let a = if has_next { slots[id + stride] } else { -1 };
+                    let b = if has_prev { slots[id - stride] } else { -1 };
+                    indices[adj as usize + plus + t] = a;
+                    indices[adj as usize + minus + t] = b;
                     if fine {
-                        let owner = if direction < 3 { Some(id) } else { next };
-                        let c = owner.map_or(0., |j| field(3 + axis, j));
-                        if !c.is_finite() || c < 0. || (link == -1 && c != 0.) {
+                        let ca = data[id];
+                        let cb = if has_prev { data[id - stride] } else { 0. };
+                        if !ca.is_finite()
+                            || ca < 0.
+                            || (a == -1 && ca != 0.)
+                            || !cb.is_finite()
+                            || cb < 0.
+                            || (b == -1 && cb != 0.)
+                        {
                             return Err("invalid or masked face conductance".into());
                         }
-                        input.push(c);
+                        input[base + plus + t] = ca;
+                        input[base + minus + t] = cb;
                     }
                 }
             }
             if fine {
+                data = Vec::new();
                 // Follow only positive faces. A prescribed cell in a different
                 // connected component is not a hydraulic restraint.
-                let mut grounded = vec![false; count];
+                let check_ground = !directed && !routed;
+                let mut grounded = vec![false; if check_ground { count } else { 0 }];
                 let mut frontier = Vec::new();
-                let base = scale + n;
                 for t in 0..count {
                     let mut diagonal = 0.;
                     for k in [0, 3, 1, 4, 2, 5] {
                         let slot = k * count + t;
                         let c = input[base + slot];
                         diagonal += c;
-                        if c > 0. && indices[adj as usize + slot] < -1 {
+                        if check_ground && c > 0. && indices[adj as usize + slot] < -1 {
                             grounded[t] = true;
                         }
                     }
@@ -250,7 +310,7 @@ impl Model {
                     {
                         return Err("inconsistent principal diagonal".into());
                     }
-                    if grounded[t] {
+                    if check_ground && grounded[t] {
                         frontier.push(t);
                     }
                 }
@@ -267,7 +327,7 @@ impl Model {
                 // A drain plane must prove current positive-conductance
                 // connectivity to a physical anchor on device. Its ground
                 // can switch with head, so C0 alone cannot certify the graph.
-                if !directed && !routed && grounded.contains(&false) {
+                if check_ground && grounded.contains(&false) {
                     return Err("ungrounded free component".into());
                 }
             }
@@ -319,12 +379,13 @@ impl Model {
             if let Some(prev) = levels.last_mut() {
                 prev[9] = indices.len() as i32;
                 for &(parent, _) in &previous {
-                    indices.push(slots[parent]);
+                    indices.push(slots[parent as usize]);
                 }
                 let kids = indices.len();
                 indices.resize(kids + if lines || directed { 4 } else { 8 } * count, -1);
                 for (child, &(parent, slot)) in previous.iter().enumerate() {
-                    indices[kids + slot * count + slots[parent] as usize] = child as i32;
+                    indices[kids + slot as usize * count + slots[parent as usize] as usize] =
+                        child as i32;
                 }
                 prev[10..16].copy_from_slice(&[kids as i32, count as i32, x, b, anchor, weight]);
             }
@@ -378,9 +439,6 @@ impl Model {
                 nlines,
                 0,
             ]);
-            if fine {
-                rows = indices[..n].iter().map(|&i| i as usize).collect();
-            }
             if count < 128
                 || levels.len() == if directed { 8 } else { 9 }
                 || (lines && shape[..2] == [1, 1])
@@ -394,15 +452,17 @@ impl Model {
             let total = coarse.iter().product();
             slots = vec![-1; total];
             previous.clear();
-            for &id in &order {
-                let [x, y, z] = coords(id, shape);
+            previous.reserve(count);
+            count = 0;
+            for site in &order {
+                let [x, y, z] = coords(site.id as usize, shape);
                 let layer = if lines { z } else { z / 2 };
                 let parent = x / 2 + coarse[0] * (y / 2 + coarse[1] * layer);
                 let slot = (x & 1) + 2 * (y & 1) + if lines { 0 } else { 4 * (z & 1) };
-                previous.push((parent, slot));
+                previous.push((parent as u32, slot as u8));
+                count += usize::from(slots[parent] < 0);
                 slots[parent] = 0;
             }
-            ids = (0..total).filter(|&i| slots[i] >= 0).collect();
             shape = coarse;
         }
         if lines && convertible {
@@ -480,7 +540,7 @@ impl Model {
             input,
             doubles,
             z_size,
-            rows,
+            rows: n,
             cells,
             restart,
         })
@@ -490,6 +550,45 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn masked_layer_colours_and_face_boundaries() {
+        // Keep an entire row empty, one CHD and irregular axis lengths.
+        let mut slots = [0; 30];
+        slots[5..10].fill(-1);
+        slots[4] = -2;
+        for lines in [false, true] {
+            let (order, red) = order_sites(&slots, 24, [5, 3, 2], lines);
+            let mut expected = Vec::new();
+            for colour in 0..2 {
+                if colour == 1 {
+                    assert_eq!(expected.len(), red);
+                }
+                for z in 0..2 {
+                    for y in 0..3 {
+                        for x in 0..5 {
+                            let id = x + 5 * y + 15 * z;
+                            if slots[id] < 0 || (x + y + usize::from(!lines) * z) % 2 != colour {
+                                continue;
+                            }
+                            expected.push(id as u32);
+                            let site = order[expected.len() - 1];
+                            assert_eq!(site.id, id as u32);
+                            let mut mask = 0;
+                            for (dir, exists) in [x < 4, y < 2, z < 1, x > 0, y > 0, z > 0]
+                                .into_iter()
+                                .enumerate()
+                            {
+                                mask |= u8::from(exists) << dir;
+                            }
+                            assert_eq!(site.edges, mask);
+                        }
+                    }
+                }
+            }
+            assert_eq!(expected.len(), order.len());
+        }
+    }
 
     #[test]
     fn colour_map_and_component_checks() -> Result<()> {
@@ -520,7 +619,7 @@ mod tests {
             let result = Model::load(path, 24, false);
             if connected {
                 let m = result?;
-                assert_eq!(m.rows, [1, 0, 2]);
+                assert_eq!(m.indices[..m.rows], [1, 0, 2]);
                 assert_eq!(m.levels[0][1], 1);
                 assert_eq!(&m.indices[6..9], &[2, 0, -1]);
             } else {
