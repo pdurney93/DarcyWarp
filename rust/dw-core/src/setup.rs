@@ -364,7 +364,7 @@ impl Model {
                 e.chd[i] = a.residual[i];
             } else if self.grid.status[i] == 1 {
                 e.residual[i] = -a.residual[i];
-                e.ghb[i] = s.ghb[i] * (a.head[i] - s.ghb_head[i]);
+                e.ghb[i] = s.ghb[i] * ((a.head[i] - s.ghb_head[i]) + a.tail(i));
             }
         }
         Ok(e)

@@ -1977,3 +1977,36 @@ def test_regional_dem_preserves_archived_fixed_heads(tmp_path):
     (folder / f'{name}.startheads').write_text('7 6 0 4')
     with pytest.raises(ValueError, match='receipt mismatch'):
         check_start(folder, record)
+
+
+def test_compensated_steady_drain_checkpoint(tmp_path):
+    """An absolute FP64 head alone rounds away the required flow correction."""
+    pytest.importorskip('darcywarp_rust')
+    if np.finfo(np.longdouble).nmant <= 52:
+        pytest.skip('independent extended-precision check unavailable')
+    folder = tmp_path / 'source'
+    sim = flopy.mf6.MFSimulation(sim_name='depth', sim_ws=str(folder))
+    flopy.mf6.ModflowTdis(sim, time_units='DAYS', perioddata=[(1., 1, 1.)])
+    gwf = flopy.mf6.ModflowGwf(sim, modelname='depth', newtonoptions='NEWTON')
+    flopy.mf6.ModflowIms(sim, linear_acceleration='BICGSTAB')
+    flopy.mf6.ModflowGwfdis(gwf, nlay=1, nrow=1, ncol=2, length_units='METERS',
+                            top=[[0., 840.]], botm=[[[-1., 740.]]])
+    flopy.mf6.ModflowGwfic(gwf, strt=[[[0., 840.]]])
+    flopy.mf6.ModflowGwfnpf(gwf, icelltype=1, k=[[[1000., 10.]]])
+    flopy.mf6.ModflowGwfchd(gwf, stress_period_data=[((0, 0, 0), 0.)])
+    flopy.mf6.ModflowGwfdrn(gwf, stress_period_data=[((0, 0, 1), 840., 1.)])
+    flopy.mf6.ModflowGwfrcha(gwf, recharge=[[0., 0.125]])
+    sim.write_simulation(silent=True)
+    out = tmp_path / 'result'
+    report = run_mf6_model(folder, out, backend='rust', threads=1, verbose=False,
+        solver_options={'npf_compensated_head': True}, acceptance_mode='independent')
+    receipt = report['steps'][0]['compensated_head']
+    assert receipt['audit']['local_balance_valid']
+    assert not receipt['rounded_head_audit']['local_balance_valid']
+    with np.load(out / 'darcywarp_checkpoint.npz') as saved:
+        hi, low = (saved[key][0, 0, 1] for key in ('head', 'head_low'))
+    with flopy.utils.HeadFile(out / 'darcywarp.hds', precision='double') as reader:
+        assert reader.get_data()[0, 0, 1] == hi
+    factor = 1000. * hi / (2. * 1.e-6 * 0.999999 * 10000.)
+    assert abs(factor * (hi - 740.)**2 - 0.125) > 1.e-10
+    assert abs(factor * ((hi - 740.) + low)**2 - 0.125) < 1.e-13

@@ -143,6 +143,10 @@ impl Model {
     ) -> Result<Action> {
         let n = self.size();
         ensure!(
+            a.head_low.is_empty(),
+            "compensated head derivatives are unsupported"
+        );
+        ensure!(
             a.dry_rows.is_empty(),
             "no unique derivative at an exact dry zero equation"
         );

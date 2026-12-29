@@ -9,6 +9,7 @@ from .physics.wel import signed_rate_budget
 
 _NATIVE_OPTIONS = {
     "npf_profile",
+    "npf_compensated_head",
     "npf_krylov_method",
     "linear_tolerance",
     "krylov_restart",

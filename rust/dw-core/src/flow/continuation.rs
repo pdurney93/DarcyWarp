@@ -10,6 +10,15 @@ pub(super) struct Continuation {
     pub(super) cap: f64,
 }
 
+/// Knuth TwoSum retains the part lost on adding a small correction
+/// to a large absolute head. Keep the two terms separate until the
+/// subtraction of the cell bottom, boundary level or neighbouring head.
+pub(super) fn two_sum(x: f64, y: f64) -> (f64, f64) {
+    let h = x + y;
+    let applied = h - x;
+    (h, (x - (h - applied)) + (y - applied))
+}
+
 fn median(mut values: Field) -> f64 {
     let n = values.len();
     if n == 0 {
@@ -117,7 +126,7 @@ impl Model {
         for &i in self.ids.iter() {
             let bottom = self.grid.interfaces[n + i];
             if s.initial[i] > bottom
-                && a.head[i] <= bottom
+                && (a.head[i] - bottom) + a.tail(i) <= 0.
                 && s.source[i] == 0.
                 && a.diag[i] == 0.
                 && a.residual[i] == 0.
@@ -143,13 +152,17 @@ impl Model {
         }
         if possible
             .iter()
-            .any(|&i| a.head[i] != self.grid.interfaces[n + i])
+            .any(|&i| a.head[i] != self.grid.interfaces[n + i] || a.tail(i) != 0.)
         {
             let mut heads = a.head.clone();
+            let mut low = a.head_low.clone();
             for &i in &possible {
                 heads[i] = self.grid.interfaces[n + i];
+                if !low.is_empty() {
+                    low[i] = 0.;
+                }
             }
-            let trial = self.evaluate(s, heads)?;
+            let trial = self.evaluate_parts(s, heads, low)?;
             ensure!(
                 trial.flux == a.flux
                     && trial.stress == a.stress
@@ -166,5 +179,61 @@ impl Model {
         }
         a.dry_rows = possible;
         Ok(())
+    }
+}
+
+impl Model {
+    /// Components touching a prescribed head cannot share a component
+    /// average restraint. Check the individual flow scales used by the
+    /// independent audit before leaving an otherwise converged plane.
+    pub(super) fn chd_balance_valid(&self, s: &Step, a: &State) -> bool {
+        if !self.grid.status.contains(&2) || a.worst == 0. {
+            return true;
+        }
+        // Zero external anchors isolate the rows that cannot reach CHD
+        // through current positive faces. Exact dry datums have zero residual.
+        let mut connected = vec![true; self.size()];
+        for i in self.ungrounded_cells(a, &vec![0.; self.rows()]) {
+            connected[i] = false;
+        }
+        let mut flow = vec![0.; self.size()];
+        let mut roundoff = vec![0.; self.size()];
+        let mut anchor = a.diag.clone();
+        for &i in self.ids.iter() {
+            flow[i] =
+                s.source[i].abs() + (s.ghb[i] * ((a.head[i] - s.ghb_head[i]) + a.tail(i))).abs();
+        }
+        for (t, rate) in s.stresses.iter().zip(&a.stress) {
+            flow[t.cell] += rate.abs();
+        }
+        for (e, link) in self.links.iter().enumerate() {
+            let (i, j, _) = link.indices();
+            let [left, right] = a.linear_faces[e].slope;
+            // The smaller slope is C. The donor alone has the extra
+            // saturation derivative, which is not a head allowance.
+            let c = left.min(-right);
+            let q = a.flux[e].abs();
+            if q != 0. {
+                let loss = f64::EPSILON * (a.head[i].abs() + a.head[j].abs()) * c;
+                roundoff[i] += loss;
+                roundoff[j] += loss;
+                flow[i] += q;
+                flow[j] += q;
+            }
+            if self.grid.status[i] == 2 {
+                anchor[j] += c;
+            }
+            if self.grid.status[j] == 2 {
+                anchor[i] += c;
+            }
+        }
+        self.ids.iter().all(|&i| {
+            let bound = if anchor[i] > 0. {
+                anchor[i] * self.opts.head_tol
+            } else {
+                self.opts.absolute.max(flow[i] * self.opts.relative)
+            } + roundoff[i];
+            !connected[i] || (bound.is_finite() && a.residual[i].abs() <= bound)
+        })
     }
 }

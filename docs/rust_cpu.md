@@ -652,6 +652,15 @@ closure, including for checkpoint replay, polishing and sensitivities.
 `shifted_corrections` counts the shifted systems. The strict profile,
 Krylov limits and independent acceptance criteria are unchanged.
 
+On components connected to a prescribed head through current positive
+faces, a cell cannot borrow the average restraint of other cells. Before
+returning a globally converged drain plane, Rust checks each such cell
+against its own physical flow or boundary scale and the independent
+face roundoff allowance. A miss requires further unshifted polishing
+within the same Newton budget. The independent audit still runs.
+This matters on 1805, where the RMS head residual fell below 5e-12 m
+while a single interior cell still missed its local flow tolerance.
+
 The packed V-cycle keeps both directed Newton face slopes. Each slope
 contributes to the donor diagonal and to the opposite row with reversed
 sign. The coarse matrix is `R A P`, where R sums child residuals and
@@ -671,6 +680,31 @@ physical equations unchanged, and holds its correction at zero.
 `dry_zero_rows` reports the count. Such an endpoint has no unique
 implicit derivative. Sensitivities return an error. A small positive
 connection or an unrestrained wet component cannot use this exception.
+
+### Optional two-part heads for shallow saturated cells
+
+At large absolute elevation, rounding the water level to FP64 can
+change saturated thickness enough to fail a local flow test. For one
+fresh steady drain plane, use the rebuilt Rust extension and pass
+`solver_options={"npf_compensated_head": True}` to `run_mf6_model`
+with `backend="rust"` and `acceptance_mode="independent"`. The regional
+driver exposes this as `--profile rust-pair`. This is experimental.
+It excludes transient runs, resume, adjoints and platforms where
+NumPy long double has no more precision than double.
+
+Newton updates retain the addition remainder using TwoSum. The
+solver applies it after subtracting the bottom, boundary level or
+adjacent head. The independent evaluator checks the resulting
+depths and head differences in extended precision before accumulating
+flows in double. Both the paired and rounded audits are recorded in
+`steps[0]["compensated_head"]`. Neither tolerance changes.
+
+Keep both `head` and `head_low` in `darcywarp_checkpoint.npz`.
+For example, evaluate depth as `(head - bottom) + head_low`.
+The ordinary HDS export stores only the leading term. It can fail
+strict closure even on a successful paired solve. Direct Python users
+must request `return_info=True` and retain `info["head_low"]`.
+The Rust API is `Model::solve_compensated` followed by `Model::state`.
 
 ### Layered solver defaults
 

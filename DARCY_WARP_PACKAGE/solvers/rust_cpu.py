@@ -516,6 +516,7 @@ class RustDarcySolver3D:
         unconfined=False,
         npf_cell_type=None,
         npf_profile="auto",
+        npf_compensated_head=False,
         npf_final_relative_tolerance=None,
         npf_final_physical_tolerance=_STRICT_RMS,
         npf_final_head_tolerance_m=None,
@@ -537,6 +538,9 @@ class RustDarcySolver3D:
 
         Explicit numerical keywords override the selected profile. Independent
         acceptance rechecks the same thresholds. A failure never changes them.
+        For an experimental compensated steady plane, request
+        npf_compensated_head=True and retain info["head_low"] with the
+        returned head. The independent audit uses both parts.
         """
         if self._native is None:
             raise RuntimeError("Build the model first")
@@ -569,6 +573,11 @@ class RustDarcySolver3D:
         rhs, recharge, wells, packages, initial = _forcing
         duration = float(dt) if transient else 0.0
         independent = acceptance_mode == "independent"
+        if npf_compensated_head:
+            if transient or _schedule is not None or not independent or not return_info:
+                raise ValueError("Compensated heads require one steady solve with independent acceptance and return_info")
+            if np.finfo(np.longdouble).nmant <= 52:
+                raise RuntimeError("Compensated head verification requires extended precision")
         records, packages = _channels(packages, self._history, duration, independent)
         types = _parameter(
             int(unconfined) if npf_cell_type is None else npf_cell_type,
@@ -612,6 +621,8 @@ class RustDarcySolver3D:
         ]
         old = self._native.checkpoint() if self._valid and independent else None
         clock = perf_counter()
+        # Keep the ordinary call compatible with existing extensions.
+        extra = {"compensated": True} if npf_compensated_head else {}
         result = self._native.solve(
             [(empty if x is None else x).ravel() for x in args],
             types.ravel(),
@@ -633,6 +644,7 @@ class RustDarcySolver3D:
             settings["npf_krylov_method"] == "fgmres",
             independent,
             None if _schedule is None else _schedule[0],
+            **extra,
         )
         audit = perf_counter()
         head = result.pop("head").reshape(
@@ -678,12 +690,24 @@ class RustDarcySolver3D:
                     if transient
                     else NPF662MatrixFreeReference(case=case)
                 )
-                checks, _fields = ref.evaluate(
-                    head=head,
+                checked_head = head
+                if npf_compensated_head:
+                    low = result["head_low"].reshape(self.shape)
+                    if not np.all(np.isfinite(low)) or np.any(np.abs(low) > 0.5 * np.abs(np.spacing(head))):
+                        raise RuntimeError("Invalid compensated head remainder")
+                    result["head_low"] = low
+                    settings["npf_compensated_head"] = True
+                    checked_head = head.astype(np.longdouble) + low
+                thresholds = dict(
                     relative_tolerance=settings["npf_final_relative_tolerance"],
                     physical_tolerance=npf_final_physical_tolerance,
                     head_tolerance_m=settings["npf_final_head_tolerance_m"],
                 )
+                if npf_compensated_head:
+                    rounded, fields = ref.evaluate(head=head, **thresholds)
+                    del fields
+                    result["rounded_head_audit"] = rounded
+                checks, _fields = ref.evaluate(head=checked_head, **thresholds)
                 if not checks["independent_accepted"]:
                     raise RuntimeError(
                         f"Independent residual failed, RMS {checks['physical_rms']:.5g}, relative {checks['relative_cell_imbalance']:.5g}"
