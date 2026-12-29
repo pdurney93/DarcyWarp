@@ -10,6 +10,15 @@ pub(super) struct Continuation {
     pub(super) cap: f64,
 }
 
+/// Knuth TwoSum retains the part lost on adding a small correction
+/// to a large absolute head. Keep the two terms separate until the
+/// subtraction of the cell bottom, boundary level or neighbouring head.
+pub(super) fn two_sum(x: f64, y: f64) -> (f64, f64) {
+    let h = x + y;
+    let applied = h - x;
+    (h, (x - (h - applied)) + (y - applied))
+}
+
 fn median(mut values: Field) -> f64 {
     let n = values.len();
     if n == 0 {
@@ -117,7 +126,7 @@ impl Model {
         for &i in self.ids.iter() {
             let bottom = self.grid.interfaces[n + i];
             if s.initial[i] > bottom
-                && a.head[i] <= bottom
+                && (a.head[i] - bottom) + a.tail(i) <= 0.
                 && s.source[i] == 0.
                 && a.diag[i] == 0.
                 && a.residual[i] == 0.
@@ -143,13 +152,17 @@ impl Model {
         }
         if possible
             .iter()
-            .any(|&i| a.head[i] != self.grid.interfaces[n + i])
+            .any(|&i| a.head[i] != self.grid.interfaces[n + i] || a.tail(i) != 0.)
         {
             let mut heads = a.head.clone();
+            let mut low = a.head_low.clone();
             for &i in &possible {
                 heads[i] = self.grid.interfaces[n + i];
+                if !low.is_empty() {
+                    low[i] = 0.;
+                }
             }
-            let trial = self.evaluate(s, heads)?;
+            let trial = self.evaluate_parts(s, heads, low)?;
             ensure!(
                 trial.flux == a.flux
                     && trial.stress == a.stress
@@ -187,7 +200,8 @@ impl Model {
         let mut roundoff = vec![0.; self.size()];
         let mut anchor = a.diag.clone();
         for &i in self.ids.iter() {
-            flow[i] = s.source[i].abs() + (s.ghb[i] * (a.head[i] - s.ghb_head[i])).abs();
+            flow[i] =
+                s.source[i].abs() + (s.ghb[i] * ((a.head[i] - s.ghb_head[i]) + a.tail(i))).abs();
         }
         for (t, rate) in s.stresses.iter().zip(&a.stress) {
             flow[t.cell] += rate.abs();

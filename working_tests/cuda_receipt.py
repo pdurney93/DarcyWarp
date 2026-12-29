@@ -58,6 +58,6 @@ def receipt(wp, *, archive_revision=None, rust=False):
 
 def save_receipt(wp, directory, args):
     config = vars(args)
-    metadata = receipt(wp, archive_revision=args.archive_revision, rust=config.get('profile') == 'rust')
+    metadata = receipt(wp, archive_revision=args.archive_revision, rust=config.get('profile') in ('rust', 'rust-pair'))
     metadata['arguments'] = config
     (directory / 'benchmark_environment.json').write_text(json.dumps(metadata, indent=2, default=str) + '\n')

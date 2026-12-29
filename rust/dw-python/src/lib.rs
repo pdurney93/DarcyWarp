@@ -371,6 +371,7 @@ impl Engine {
             .map_err(runtime)
     }
     #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature=(raw,types,dt,forcing,channels,limits,tolerances,gmres,audit,schedule,compensated=false))]
     fn solve<'py>(
         &mut self,
         py: Python<'py>,
@@ -384,7 +385,11 @@ impl Engine {
         gmres: bool,
         audit: bool,
         schedule: Option<ScheduleData<'py>>,
+        compensated: bool,
     ) -> PyResult<Bound<'py, PyDict>> {
+        if compensated && schedule.is_some() {
+            return Err(value("compensated heads do not support schedules".into()));
+        }
         let [initial, fixed, rhs, ghb, ghb_head, previous, ss, sy] = arrays::<8>(raw)?;
         let (factor, r, entries) = forcing;
         let (wells, rates) = well_data(entries)?;
@@ -454,10 +459,21 @@ impl Engine {
         let s = prepared.step;
         let order = prepared.order;
         let checked = audit.then(|| s.source.clone());
-        let result = py.detach(|| self.model.solve(s, opts)).map_err(runtime)?;
+        let result = py
+            .detach(|| {
+                if compensated {
+                    self.model.solve_compensated(s, opts)
+                } else {
+                    self.model.solve(s, opts)
+                }
+            })
+            .map_err(runtime)?;
         let a = self.model.state().map_err(runtime)?;
         let dict = PyDict::new(py);
         dict.set_item("head", a.head.clone().into_pyarray(py))?;
+        if compensated {
+            dict.set_item("head_low", a.head_low.clone().into_pyarray(py))?;
+        }
         dict.set_item("recharge", prepared.recharge.into_pyarray(py))?;
         if let Some(source) = checked {
             dict.set_item("source", source.into_pyarray(py))?;

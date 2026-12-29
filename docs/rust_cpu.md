@@ -681,6 +681,31 @@ physical equations unchanged, and holds its correction at zero.
 implicit derivative. Sensitivities return an error. A small positive
 connection or an unrestrained wet component cannot use this exception.
 
+### Optional two-part heads for shallow saturated cells
+
+At large absolute elevation, rounding the water level to FP64 can
+change saturated thickness enough to fail a local flow test. For one
+fresh steady drain plane, use the rebuilt Rust extension and pass
+`solver_options={"npf_compensated_head": True}` to `run_mf6_model`
+with `backend="rust"` and `acceptance_mode="independent"`. The regional
+driver exposes this as `--profile rust-pair`. This is experimental.
+It excludes transient runs, resume, adjoints and platforms where
+NumPy long double has no more precision than double.
+
+Newton updates retain the addition remainder using TwoSum. The
+solver applies it after subtracting the bottom, boundary level or
+adjacent head. The independent evaluator checks the resulting
+depths and head differences in extended precision before accumulating
+flows in double. Both the paired and rounded audits are recorded in
+`steps[0]["compensated_head"]`. Neither tolerance changes.
+
+Keep both `head` and `head_low` in `darcywarp_checkpoint.npz`.
+For example, evaluate depth as `(head - bottom) + head_low`.
+The ordinary HDS export stores only the leading term. It can fail
+strict closure even on a successful paired solve. Direct Python users
+must request `return_info=True` and retain `info["head_low"]`.
+The Rust API is `Model::solve_compensated` followed by `Model::state`.
+
 ### Layered solver defaults
 
 For areal recharge (`R_field`), the top active cell owns the column.

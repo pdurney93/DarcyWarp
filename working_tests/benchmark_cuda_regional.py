@@ -100,7 +100,7 @@ def run(args, record):
         from DARCY_WARP_PACKAGE.mf6_import import run_mf6_model
         if output.exists():
             raise FileExistsError(output)
-        rust = args.profile == 'rust'
+        rust = args.profile in ('rust', 'rust-pair')
         packed = args.profile == 'packed'
         guard = nullcontext()
         if not (args.allow_sparse or rust):
@@ -114,11 +114,14 @@ def run(args, record):
             # Record the ineligible case before timing a different algorithm.
             hierarchy = patch('DARCY_WARP_PACKAGE.solvers.npf662_kcycle.NPF662KCycleWorkspace.__init__',
                               side_effect=AssertionError('Dense hierarchy requested on packed-only run'))
+        options = {'npf_layout': 'packed'} if packed else None
+        if args.profile == 'rust-pair':
+            options = {'npf_compensated_head': True}
         with guard, hierarchy:
             report = run_mf6_model(folder, output, device='cpu' if rust else 'cuda:0',
                                    backend='rust' if rust else 'warp', threads=1 if rust else None,
                                    precision='mixed_fast' if args.profile == 'mixed' else 'float64',
-                                   solver_options={'npf_layout': 'packed'} if packed else None,
+                                   solver_options=options,
                                    verbose=True, reference_head_file=next(native.glob('*.hds')),
                                    acceptance_mode='independent')
         save_receipt(wp, output, args)
@@ -155,7 +158,7 @@ if __name__ == '__main__':
     parser.add_argument('models', nargs='+', help='Four-digit model identifiers')
     parser.add_argument('--archives', type=Path, default=Path.cwd())
     parser.add_argument('--mf6', default='mf6')
-    parser.add_argument('--profile', choices=('rust', 'packed', 'mixed'), default='packed')
+    parser.add_argument('--profile', choices=('rust', 'rust-pair', 'packed', 'mixed'), default='packed')
     parser.add_argument('--allow-sparse', action='store_true', help='Separate production recovery control')
     parser.add_argument('--label', default='candidate')
     parser.add_argument('--forward-only', action='store_true', help='Pascal control for the original revision')

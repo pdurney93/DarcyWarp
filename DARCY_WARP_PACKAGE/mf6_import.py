@@ -2084,6 +2084,11 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
             backend = "warp"
             progress("Using Warp", reason=reason)
     native = backend == "rust"
+    if options.get("npf_compensated_head"):
+        if not native or has_transient or total_steps != 1 or resume or existing_heads is not None:
+            raise ValueError("Compensated heads require a fresh, single steady Rust solve")
+        if acceptance_mode != "independent":
+            raise ValueError("Compensated heads require independent acceptance")
     if native:
         options.pop("npf_cycle_kind", None)
         options["npf_layout"] = "packed"
@@ -2346,6 +2351,13 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                     if 'nonlinear_residual_evaluations' in info:
                         timing['nonlinear_residual_evaluations'] = info['nonlinear_residual_evaluations']
                     if native:
+                        if "head_low" in info:
+                            timing["compensated_head"] = dict(
+                                remainder="darcywarp_checkpoint.npz:head_low",
+                                max_abs_m=float(np.max(np.abs(info["head_low"]))),
+                                audit_mantissa_bits=int(np.finfo(np.longdouble).nmant)+1,
+                                rounded_head_audit=info["rounded_head_audit"],
+                                audit=info["independent_acceptance"])
                         for name in ("dry_source_cells", "seeded_cells", "stalled_seeds",
                                      "shifted_corrections", "dry_zero_rows"):
                             timing[name] = info.get(name)
@@ -2507,7 +2519,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                         previous = head.copy()
                     checkpoint.save(stream=stream, journal=journal,
                                     record=_serialisable_controls(steps[-1]), head=previous,
-                                    channel_states=solver.sfr_state())
+                                    channel_states=solver.sfr_state(), head_low=info.get("head_low"))
         if history is not None:
             history.flush()
             output_seconds += history.output_seconds

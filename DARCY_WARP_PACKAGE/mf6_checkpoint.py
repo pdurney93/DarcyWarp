@@ -123,26 +123,28 @@ class RunCheckpoint:
             self.identity.pop("workspace")
             self.identity["setup_id"] = setup_id
 
-    def save(self, *, stream, journal, record, head, channel_states):
+    def save(self, *, stream, journal, record, head, channel_states, head_low=None):
         """Commit one accepted timestep after both output streams are durable.
 
         :param stream: Binary head-history stream.
         :param journal: Open JSON-lines step-report stream.
         :param record: JSON-compatible accepted timestep diagnostics.
         :param head: Complete accepted groundwater head and storage input.
+        :param head_low: Optional remainder of a compensated single steady solve.
         :param channel_states: Accepted channel states in package order.
         :return: None.
         """
         self.save_batch(stream=stream, journal=journal, records=(record,),
-                        head=head, channel_states=channel_states)
+                        head=head, channel_states=channel_states, head_low=head_low)
 
-    def save_batch(self, *, stream, journal, records, head, channel_states):
+    def save_batch(self, *, stream, journal, records, head, channel_states, head_low=None):
         """Commit consecutive records together using the last accepted state.
 
         :param stream: Binary head-history stream flushed through the batch.
         :param journal: Open JSON-lines step-report stream.
         :param records: JSON-compatible step records since the last checkpoint.
         :param head: Complete accepted groundwater head of the last step.
+        :param head_low: Optional remainder of a compensated single steady solve.
         :param channel_states: Corresponding accepted channel states.
         :return: None.
         """
@@ -156,6 +158,8 @@ class RunCheckpoint:
                         channels=[state.network_id if state is not None else None
                                   for state in channel_states])
         payload = dict(metadata=json.dumps(metadata), head=head)
+        if head_low is not None:
+            payload["head_low"] = head_low
         for index, state in enumerate(channel_states):
             if state is not None:
                 payload[f"upstream_{index}"] = state.upstream

@@ -243,6 +243,8 @@ impl Incident {
 }
 pub struct State {
     pub head: Field,
+    /// Remainder of an opt-in compensated steady solve. Empty otherwise.
+    pub head_low: Field,
     pub residual: Field,
     pub storage: Field,
     pub flux: Field,
@@ -259,6 +261,11 @@ pub struct State {
     pub(crate) dry_rows: Vec<usize>,
 }
 impl State {
+    #[inline]
+    pub(crate) fn tail(&self, i: usize) -> f64 {
+        self.head_low.get(i).copied().unwrap_or_default()
+    }
+
     #[inline]
     pub(crate) fn face_slope(&self, e: usize, full: f64) -> [f64; 2] {
         if self.linear_faces.is_empty() {
@@ -666,6 +673,10 @@ impl Model {
     }
 
     fn evaluate(&self, s: &Step, h: Field) -> Result<State> {
+        self.evaluate_parts(s, h, Vec::new())
+    }
+
+    fn evaluate_parts(&self, s: &Step, h: Field, low: Field) -> Result<State> {
         let n = self.size();
         ensure!(
             h.iter().all(|v| v.is_finite() && v.abs() < 1e20),
@@ -676,6 +687,7 @@ impl Model {
         // Keep the full physical residual and flux on every trial.
         let mut a = State {
             head: h,
+            head_low: low,
             residual: vec![0.; n],
             storage: vec![0.; n],
             flux: vec![0.; self.faces.len()],
@@ -708,13 +720,14 @@ impl Model {
             let h = a.head[i];
             if convertible {
                 let bot = self.grid.interfaces[i + self.grid.shape[1] * self.grid.shape[2]];
-                a.sat[i] = sat(self.height[i], bot, h, s.convertible[i] != 0);
+                let depth = (h - bot) + a.tail(i);
+                a.sat[i] = sat(self.height[i], 0., depth, s.convertible[i] != 0);
             }
             a.residual[i] = -s.source[i];
             if status == 2 {
                 continue;
             }
-            let q = s.ghb[i] * (h - s.ghb_head[i]);
+            let q = s.ghb[i] * ((h - s.ghb_head[i]) + a.tail(i));
             a.diag[i] = s.ghb[i];
             a.residual[i] += q;
             throughput += s.source[i].abs() + q.abs();
@@ -728,7 +741,19 @@ impl Model {
         }
         for t in &s.stresses {
             let i = t.cell;
-            let (q, d, _) = t.eval(a.head[i]);
+            let (q, d) = if a.head_low.is_empty() {
+                let (q, d, _) = t.eval(a.head[i]);
+                (q, d)
+            } else {
+                // Only steady drain switches support compensated heads.
+                debug_assert_eq!(t.kind, 0);
+                let rise = (a.head[i] - t.values[1]) + a.head_low[i];
+                if rise > 0. {
+                    (t.values[0] * rise, t.values[0])
+                } else {
+                    (0., 0.)
+                }
+            };
             a.stress.push(q);
             a.residual[i] += q;
             a.diag[i] += d;
@@ -749,7 +774,10 @@ impl Model {
         }
         for (e, (link, f)) in self.links.iter().zip(self.faces.iter()).enumerate() {
             let (i, j, axis) = link.indices();
-            let diff = a.head[i] - a.head[j];
+            let mut diff = a.head[i] - a.head[j];
+            if !a.head_low.is_empty() {
+                diff += a.head_low[i] - a.head_low[j];
+            }
             let c = if !convertible {
                 f.c
             } else {
@@ -1158,23 +1186,36 @@ impl Model {
         }
         for _ in 0..28 {
             let mut trial = a.head.clone();
+            let mut low = a.head_low.clone();
             for (&i, &x) in self.ids.iter().zip(direction) {
-                trial[i] += length * x;
+                if low.is_empty() {
+                    trial[i] += length * x;
+                } else {
+                    (trial[i], low[i]) =
+                        continuation::two_sum(a.head[i], length.mul_add(x, low[i]));
+                }
                 // A dry plane cell under positive recharge cannot discharge
                 // through a dry upstream face or an above-bottom drain.
                 // Dampen just this trial, then evaluate the full equations.
                 if continuation.is_some() && s.source[i] > 0. && s.ghb[i] == 0. {
                     let bottom = self.grid.interfaces[self.size() + i];
-                    if trial[i] <= bottom && a.head[i] > bottom {
-                        trial[i] = bottom + 0.1 * (a.head[i] - bottom);
-                        if trial[i] == bottom {
-                            trial[i] = a.head[i];
+                    if low.is_empty() {
+                        if trial[i] <= bottom && a.head[i] > bottom {
+                            trial[i] = bottom + 0.1 * (a.head[i] - bottom);
+                            if trial[i] == bottom {
+                                trial[i] = a.head[i];
+                            }
+                        }
+                    } else {
+                        let old = (a.head[i] - bottom) + a.head_low[i];
+                        if (trial[i] - bottom) + low[i] <= 0. && old > 0. {
+                            (trial[i], low[i]) = continuation::two_sum(bottom, 0.1 * old);
                         }
                     }
                 }
             }
             report.trials += 1;
-            if let Ok(candidate) = self.evaluate(s, trial) {
+            if let Ok(candidate) = self.evaluate_parts(s, trial, low) {
                 if candidate.physical < a.physical && (!polishing || self.accepted_step(&candidate))
                 {
                     return Some(candidate);
@@ -1215,7 +1256,7 @@ impl Model {
         report.seeded_cells += count;
         Some(candidate)
     }
-    fn trial(&mut self, s: &Step) -> Result<(State, Report)> {
+    fn trial(&mut self, s: &Step, paired: bool) -> Result<(State, Report)> {
         let opts = self.opts;
         let mut report = Report {
             outer: 0,
@@ -1232,7 +1273,14 @@ impl Model {
             revision: self.revision + 1,
         };
         let continuation = Continuation::new(self, s);
+        ensure!(
+            !paired || continuation.is_some(),
+            "compensated heads require a steady drain plane"
+        );
         let mut a = self.initial_state(s, &mut report, continuation.is_some())?;
+        if paired {
+            a.head_low = vec![0.; self.size()];
+        }
         let initial = a.physical;
         let mut shifted = false;
         for outer in 0..=opts.max_outer {
@@ -1317,6 +1365,15 @@ impl Model {
         ))
     }
     pub fn solve(&mut self, s: Step, opts: Controls) -> Result<Report> {
+        self.solve_parts(s, opts, false)
+    }
+
+    /// Experimental steady plane solve. Read both head and head_low.
+    pub fn solve_compensated(&mut self, s: Step, opts: Controls) -> Result<Report> {
+        self.solve_parts(s, opts, true)
+    }
+
+    fn solve_parts(&mut self, s: Step, opts: Controls, paired: bool) -> Result<Report> {
         self.validate(&s, opts)?;
         let old = (self.opts, self.symmetric);
         self.opts = opts;
@@ -1325,7 +1382,7 @@ impl Model {
             && !self.has_long
             && s.streams.reaches.is_empty()
             && s.stresses.is_empty();
-        match self.trial(&s) {
+        match self.trial(&s, paired) {
             Ok((a, report)) => {
                 self.accepted = Some(a);
                 self.step = Some(Arc::new(s));
@@ -1358,12 +1415,14 @@ pub struct Snapshot {
     operator: Weak<Field>,
     step: Arc<Step>,
     head: Field,
+    head_low: Field,
     opts: Controls,
     symmetric: bool,
 }
 impl Snapshot {
     pub fn memory_bytes(&self) -> usize {
         self.head.len() * (9 * 8 + 4)
+            + self.head_low.len() * 8
             + self.step.stresses.len() * std::mem::size_of::<Stress>()
             + self.step.streams.reaches.len() * std::mem::size_of::<crate::routing::Reach>()
     }
@@ -1373,6 +1432,7 @@ impl Model {
         Ok(Snapshot {
             operator: Arc::downgrade(&self.k),
             head: self.state()?.head.clone(),
+            head_low: self.state()?.head_low.clone(),
             step: self.step.clone().unwrap(),
             opts: self.opts,
             symmetric: self.symmetric,
@@ -1386,7 +1446,7 @@ impl Model {
         // Both the immutable step and the operator were validated on solve.
         // Recompute the residual and preconditioner for the restored heads.
         ensure!(s.head.len() == self.size(), "checkpoint mismatch");
-        let mut a = self.evaluate(&s.step, s.head.clone())?;
+        let mut a = self.evaluate_parts(&s.step, s.head.clone(), s.head_low.clone())?;
         let current_plane = Continuation::eligible(self, &s.step);
         if current_plane {
             self.dry_datum(&s.step, &mut a)?;
