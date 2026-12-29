@@ -97,6 +97,17 @@ def verify(work, archive, model, heads, scratch, case, paired):
     return dict(**results, strict=strict, original=summary(output))
 
 
+def restore(folder, expected):
+    """Reuse a completed numerical trial only for byte-identical inputs."""
+    result = json.loads((folder / 'unverified.json').read_text())
+    for key in ('model', 'binary_sha256', 'input_sha256', 'initial_head_sha256', 'environment'):
+        if result[key] != expected[key]:
+            raise ValueError(f'Regional checkpoint mismatch for {key}')
+    if digest(folder / 'heads') != result['heads_sha256']:
+        raise ValueError('Regional checkpoint heads changed')
+    return result
+
+
 def run(args, scratch):
     report = metadata(args.binary)
     with (SUITE / 'dem_qualification.csv').open() as stream:
@@ -119,23 +130,38 @@ def run(args, scratch):
     case, suppressed = write_schedule(setup, inputs, directed=True)
     export_s = perf_counter()-start
     log = scratch / 'native'
-    heads = scratch / 'heads'
-    trial = timed([args.binary, inputs, heads, '24', str(args.repeat)], log)
-    settings, *runs = [json.loads(line) for line in log.read_text().splitlines()]
+    heads = (args.checkpoint or scratch) / 'heads'
+    report.update(model=archive.name, prescribed_cells=int(np.count_nonzero(case.fixed)),
+                  chd_suppressed=suppressed, initial_head_sha256=initial_sha,
+                  input_sha256=digest(inputs), prepared=bool(args.setup), export_s=export_s)
+    resumed = args.checkpoint is not None and args.checkpoint.exists()
+    if resumed:
+        original = restore(args.checkpoint, report)
+        original['audit_revision'] = report['revision']
+        original['audit_changes'] = report['changes']
+        report = original
+    else:
+        if args.checkpoint:
+            args.checkpoint.mkdir()
+        trial = timed([args.binary, inputs, heads, '24', str(args.repeat)], log)
+        settings, *runs = [json.loads(line) for line in log.read_text().splitlines()]
+        report.update(heads_sha256=digest(heads), settings=settings, runs=runs, **trial)
+    settings, runs = report['settings'], report['runs']
     if len(runs) != args.repeat+1 or not settings['directed'] or settings['steps'] != 1:
         raise RuntimeError('Unexpected native run count or configuration')
     for row in runs:
         if any(block['residuals'][-1] > block['target'] for block in row['linear']):
             raise RuntimeError('A correction missed the true residual target')
         print(row['run'], row['solve_s'], row['newton'], row['krylov'], row['restarts'], flush=True)
+    if args.checkpoint and not resumed:
+        with (args.checkpoint / 'unverified.json').open('x') as stream:
+            json.dump(report, stream, separators=(',', ':'), allow_nan=False)
+        print('Saved numerical trial. Independent verification pending.', flush=True)
+    if args.checkpoint and not (args.work / 'native' / archive.name / 'native_run.json').is_file():
+        raise RuntimeError('Original MF6 run incomplete. Repeat this command after MF6 finishes.')
     start = perf_counter()
     checks = verify(args.work, archive, model, heads, scratch, case, settings["head_pair"])
-    verification_s = perf_counter()-start
-    report.update(model=archive.name, prescribed_cells=int(np.count_nonzero(case.fixed)),
-                  chd_suppressed=suppressed,
-                  initial_head_sha256=initial_sha, input_sha256=digest(inputs), heads_sha256=digest(heads),
-                  prepared=bool(args.setup), export_s=export_s,
-                  verification_s=verification_s, checks=checks, settings=settings, runs=runs, **trial)
+    report.update(verification_s=perf_counter()-start, checks=checks, resumed=resumed)
     args.output.write_text(json.dumps(report, separators=(',', ':'), allow_nan=False)+'\n')
     if 'rejection' in checks:
         raise RuntimeError(f"Regional verification failed, see {args.output}. {checks['rejection']}")
@@ -149,10 +175,16 @@ if __name__ == '__main__':
     parser.add_argument('--binary', type=Path, required=True)
     parser.add_argument('--setup', type=Path, help='optional prepared setup for this same archive')
     parser.add_argument('--repeat', type=int, default=1)
+    parser.add_argument('--checkpoint', type=Path,
+                        help='save or resume the numerical trial in this private directory')
     options = parser.parse_args()
     if options.repeat < 1:
         parser.error('at least one warm run is required')
     options.binary = options.binary.resolve(strict=True)
     options.work = options.work.resolve(strict=True)
+    if options.checkpoint:
+        options.checkpoint = options.checkpoint.resolve()
+        if options.output.resolve() in {options.checkpoint / 'heads', options.checkpoint / 'unverified.json'}:
+            parser.error('Keep the audit output separate from the checkpoint files')
     with tempfile.TemporaryDirectory() as folder:
         run(options, Path(folder))

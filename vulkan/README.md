@@ -516,6 +516,16 @@ the last native heads to the original MF6 reference. Only the existing
 head-only exception permits a second audit against a tight MF6 run.
 Both comparisons stay in the receipt.
 
+When the reference is still running, add `--checkpoint /path/to/new-folder`.
+The first invocation saves raw heads and `unverified.json` after the
+true-residual checks. It exits with an error if the original MF6 receipt
+is unavailable. Rerun the identical command after reference completion.
+The driver rebuilds the input, verifies the model, DEM, fixture, executable,
+Vulkan environment and head hashes and reruns the entire independent
+audit. It preserves the original solver revision and timings alongside
+the audit revision. Keep the folder private. Only the final report with
+successful checks establishes qualification.
+
 For a perched cell, a very small saturated thickness can depend on bits
 lost when adding a correction to a large absolute head. The optional
 `DW_VK_HEAD_PAIR=1` variant retains the FP64 rounding remainder using
