@@ -104,26 +104,38 @@ fn segmented_lines_with_interior_ground_and_replay() {
     for layers in [3, 7] {
         let exact = fixture(&input, layers);
         for width in ["64", "32"] {
-            let result = Command::new(env!("CARGO_BIN_EXE_dw-vulkan"))
-                .env("DW_VK_LINES", "1")
-                .env("DW_VK_PLANES", "1")
-                .env("DW_VK_Z_BITS", width)
-                .arg(&input)
-                .arg(&heads)
-                .args(["12", "1"])
-                .output()
-                .unwrap();
-            assert!(
-                result.status.success(),
-                "{}",
-                String::from_utf8_lossy(&result.stderr)
-            );
-            assert!(String::from_utf8_lossy(&result.stdout)
-                .contains(&format!("\"planes\":{}", layers == 3)));
-            let values = std::fs::read(&heads).unwrap();
-            assert_eq!(values.len(), exact.len() * 8);
-            for (&bytes, &expected) in values.as_chunks::<8>().0.iter().zip(&exact) {
-                assert!((f64::from_le_bytes(bytes) - expected).abs() < 1e-10);
+            let mut reference = None;
+            for coarse in if layers == 3 {
+                &["0", "1"][..]
+            } else {
+                &["0"][..]
+            } {
+                let result = Command::new(env!("CARGO_BIN_EXE_dw-vulkan"))
+                    .env("DW_VK_LINES", "1")
+                    .env("DW_VK_PLANES", "1")
+                    .env("DW_VK_COARSE", coarse)
+                    .env("DW_VK_Z_BITS", width)
+                    .arg(&input)
+                    .arg(&heads)
+                    .args(["12", "1"])
+                    .output()
+                    .unwrap();
+                assert!(
+                    result.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&result.stderr)
+                );
+                assert!(String::from_utf8_lossy(&result.stdout)
+                    .contains(&format!("\"planes\":{}", layers == 3)));
+                let values = std::fs::read(&heads).unwrap();
+                assert_eq!(values.len(), exact.len() * 8);
+                for (&bytes, &expected) in values.as_chunks::<8>().0.iter().zip(&exact) {
+                    assert!((f64::from_le_bytes(bytes) - expected).abs() < 1e-10);
+                }
+                if let Some(bytes) = reference.as_ref() {
+                    assert_eq!(&values, bytes);
+                }
+                reference = Some(values);
             }
         }
     }

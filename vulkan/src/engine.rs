@@ -200,7 +200,7 @@ impl Engine {
                 && matches!(name, "seed" | "seed_norm" | "gradient" | "check_gradient"))
                 || (!reduction.is_empty() && reduction != mode)
                 || (!lines && name.ends_with("_lines"))
-                || (name == "solve_triplet" && !planes)
+                || (matches!(name, "solve_triplet" | "short_triplets") && !planes)
                 || (name == "solve_lines" && planes)
                 || (width != 0 && width != z_width)
             {
@@ -253,7 +253,7 @@ impl Engine {
             batch,
             block,
             split: !lines && std::env::var("DW_VK_SPLIT").as_deref() != Ok("0"),
-            coarse: !lines && std::env::var("DW_VK_COARSE").as_deref() != Ok("0"),
+            coarse: (!lines || planes) && std::env::var("DW_VK_COARSE").as_deref() != Ok("0"),
             reencode: std::env::var("DW_VK_REENCODE").as_deref() == Ok("1"),
             reuse: model.schedule.is_none() && std::env::var("DW_VK_REUSE").as_deref() == Ok("1"),
             sizes: table,
@@ -371,6 +371,9 @@ impl Commands<'_> {
         } else {
             "solve_lines"
         }
+    }
+    pub fn short_lines(&self, p: &Params) -> bool {
+        self.e.planes && self.coarse() && p[30] <= 256
     }
     pub fn coarse(&self) -> bool {
         self.e.coarse

@@ -491,3 +491,10 @@ starts from the previous endpoint and uses unshifted corrections. Its
 iteration counts can differ from the production predictor and steady
 continuation path. The native timing excludes input preparation, restoring
 initial heads, saving history, output and independent verification.
+
+When the three free masks agree and a whole level fits in 256 columns,
+one workgroup now smooths the three-layer segments. The workgroup shares
+horizontal neighbours between colours, including all 15 half sweeps at
+the bottom. This retains FP64 elimination and the optional rounding at
+each Z write. `DW_VK_COARSE=0` selects the separate dispatches. The line
+test compares both output files byte for byte with both Z widths.

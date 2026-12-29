@@ -8,7 +8,7 @@ fn main() {
     for (group, kernels) in [
         (
             "multigrid",
-            "stage diagonal aggregate initialize relax restrict_grid prolong residual gather coarse factor_lines solve_lines solve_triplet restrict_lines",
+            "stage diagonal aggregate initialize relax restrict_grid prolong residual gather coarse factor_lines solve_lines solve_triplet short_triplets restrict_lines",
         ),
         ("vector", "physical jacobian verify project combine metrics seed seed_norm scaled_rhs scaled_norm"),
         ("sweeps", "local_sweeps local_interpolate"),
@@ -27,7 +27,7 @@ fn main() {
                 // heads in the dead Z allocation.
                 let widths: &[u32] = match name {
                     "initialize" | "relax" | "coarse" | "residual" | "restrict_grid"
-                    | "solve_lines" | "solve_triplet" | "restrict_lines" | "prolong" | "jacobian" | "correction" => &[32, 64],
+                    | "solve_lines" | "solve_triplet" | "short_triplets" | "restrict_lines" | "prolong" | "jacobian" | "correction" => &[32, 64],
                     _ => &[0],
                 };
                 for &width in widths {

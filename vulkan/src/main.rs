@@ -36,7 +36,13 @@ unsafe fn cycle(cmd: &mut Commands<'_>, levels: &[Params], col: i32, depth: usiz
     } else {
         0
     };
-    if !cmd.directed() && levels.len() == 1 && p[0] <= 256 && p[8] != 0 && cmd.coarse() {
+    if !cmd.directed()
+        && p[27] == 0
+        && levels.len() == 1
+        && p[0] <= 256
+        && p[8] != 0
+        && cmd.coarse()
+    {
         cmd.launch("coarse", p, 256);
         return;
     }
@@ -48,6 +54,17 @@ unsafe fn cycle(cmd: &mut Commands<'_>, levels: &[Params], col: i32, depth: usiz
         p[28] = 1 + extra;
         p[31] = if levels.len() == 1 { 2 } else { 0 };
         cmd.launch("local_sweeps", p, 256);
+        if levels.len() == 1 {
+            return;
+        }
+    } else if cmd.short_lines(&p) {
+        if p[8] == 0 {
+            p[26] = col;
+            p[8] = p[0] * col;
+            cmd.launch("initialize", p, p[0]);
+        }
+        p[31] = if levels.len() == 1 { 2 } else { 0 };
+        cmd.launch("short_triplets", p, 256);
         if levels.len() == 1 {
             return;
         }
@@ -81,6 +98,11 @@ unsafe fn cycle(cmd: &mut Commands<'_>, levels: &[Params], col: i32, depth: usiz
         }
         cycle(cmd, &levels[1..], col, depth + 1);
         cmd.launch("prolong", p, p[1]);
+        if cmd.short_lines(&p) {
+            p[31] = 1;
+            cmd.launch("short_triplets", p, 256);
+            return;
+        }
         if local {
             p[31] = 1;
             cmd.launch("local_sweeps", p, 256);
