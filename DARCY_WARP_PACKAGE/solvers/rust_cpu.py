@@ -13,7 +13,7 @@ from time import perf_counter
 import numpy as np
 
 from .._rust.executor import width
-from ..physics.drn_riv_3d import _entry_records
+from ..physics.drn_riv_3d import _entry_records, drain_preserving_heads
 from ..physics.evt_3d import validate_evt_entries
 from ..physics.hfb_3d import validate_hfb_entries
 from ..physics.sfr import ChannelState
@@ -707,6 +707,13 @@ class RustDarcySolver3D:
                     rounded, fields = ref.evaluate(head=head, **thresholds)
                     del fields
                     result["rounded_head_audit"] = rounded
+                    exported, count = drain_preserving_heads(head=head, low=low, entries=ref.drn)
+                    result["hds_open_drain_cells"] = count
+                    if count:
+                        result["hds_head"] = exported
+                        projected, fields = ref.evaluate(head=exported, **thresholds)
+                        del fields
+                        result["hds_audit"] = projected
                 checks, _fields = ref.evaluate(head=checked_head, **thresholds)
                 if not checks["independent_accepted"]:
                     raise RuntimeError(

@@ -711,8 +711,19 @@ a dry datum. Pumping, recharge and GHB rows retain their own controls.
 
 Keep both `head` and `head_low` in `darcywarp_checkpoint.npz`.
 For example, evaluate depth as `(head - bottom) + head_low`.
-The ordinary HDS export stores only the leading term. It can fail
-strict closure even on a successful paired solve. Direct Python users
+HDS stores one FP64 head. If rounding a flowing drain to its exact
+elevation would close it, HDS uses the closest representable head
+above the elevation. This is at most one FP64 step above the leading
+term. All other cells retain the leading term. This projection depends
+only on the computed pair and the drain law. The checkpoint and solver
+state remain unchanged. Never combine HDS with the checkpoint remainder.
+
+The receipt distinguishes the strict paired audit, the nearest FP64
+audit, the HDS audit and the number of adjusted cells. Either one-term
+representation can fail strict local closure on a successful paired
+solve. Only the full pair defines the accepted solution. The separate
+regional comparison checks the exported HDS with all its usual gates.
+Direct Python users
 must request `return_info=True` and retain `info["head_low"]`.
 The Rust API is `Model::solve_compensated` followed by `Model::state`.
 

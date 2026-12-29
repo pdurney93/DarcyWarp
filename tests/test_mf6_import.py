@@ -1979,6 +1979,27 @@ def test_regional_dem_preserves_archived_fixed_heads(tmp_path):
         check_start(folder, record)
 
 
+def test_compensated_output_preserves_drain_switches():
+    from DARCY_WARP_PACKAGE.physics.drn_riv_3d import (
+        drain_preserving_heads, validate_boundary_entries,
+    )
+    h = np.full((1, 1, 5), 1024.)
+    high = h.copy()
+    tail = np.spacing(high) * np.array([0.25, -0.125, 0., 0.125, 0.25])
+    higher = np.nextafter(1024., np.inf)
+    entries = validate_boundary_entries(
+        entries=[((0, 0, i), 1., 1024.) for i in range(3)]
+                + [((0, 0, 0), 2., 1024.), ((0, 0, 0), 4., higher),
+                   ((0, 0, 3), 0., 1024.), ((0, 0, 4), 1., higher)],
+        package='DRN', shape=h.shape, active=np.ones_like(h), fixed=np.zeros_like(h))
+    exported, count = drain_preserving_heads(head=h, low=tail, entries=entries)
+    assert count == 1
+    np.testing.assert_array_equal(h, high)
+    high[0, 0, 0] = higher
+    np.testing.assert_array_equal(exported, high)
+    assert not exported[0, 0, 0] > higher
+
+
 def test_compensated_steady_drain_checkpoint(tmp_path):
     """An absolute FP64 head alone rounds away the required flow correction."""
     pytest.importorskip('darcywarp_rust')
@@ -2010,3 +2031,35 @@ def test_compensated_steady_drain_checkpoint(tmp_path):
     factor = 1000. * hi / (2. * 1.e-6 * 0.999999 * 10000.)
     assert abs(factor * (hi - 740.)**2 - 0.125) > 1.e-10
     assert abs(factor * ((hi - 740.) + low)**2 - 0.125) < 1.e-13
+
+
+def test_open_drain_smaller_than_half_a_head_increment(tmp_path):
+    """A one-term export must keep the open side of a drain threshold."""
+    pytest.importorskip('darcywarp_rust')
+    if np.finfo(np.longdouble).nmant <= 52:
+        pytest.skip('independent extended-precision check unavailable')
+    folder = tmp_path / 'source'
+    sim = flopy.mf6.MFSimulation(sim_name='open', sim_ws=str(folder))
+    flopy.mf6.ModflowTdis(sim, time_units='DAYS', perioddata=[(1., 1, 1.)])
+    gwf = flopy.mf6.ModflowGwf(sim, modelname='open', newtonoptions='NEWTON')
+    flopy.mf6.ModflowIms(sim, linear_acceleration='BICGSTAB')
+    flopy.mf6.ModflowGwfdis(gwf, nlay=1, nrow=1, ncol=1, length_units='METERS',
+                            top=1024., botm=1023.)
+    flopy.mf6.ModflowGwfic(gwf, strt=1024.)
+    flopy.mf6.ModflowGwfnpf(gwf, icelltype=1, k=1.)
+    flopy.mf6.ModflowGwfdrn(gwf, stress_period_data=[((0, 0, 0), 1024., 2.**18)])
+    flopy.mf6.ModflowGwfrcha(gwf, recharge=2.**-28)
+    sim.write_simulation(silent=True)
+    out = tmp_path / 'result'
+    report = run_mf6_model(folder, out, backend='rust', threads=1, verbose=False,
+        solver_options={'npf_compensated_head': True}, acceptance_mode='independent')
+    receipt = report['steps'][0]['compensated_head']
+    assert receipt['audit']['independent_accepted']
+    assert receipt['hds_open_drain_cells'] == 1
+    assert not receipt['rounded_head_audit']['independent_accepted']
+    assert not receipt['hds_audit']['independent_accepted']
+    with np.load(out / 'darcywarp_checkpoint.npz') as saved:
+        assert saved['head'].item() == 1024.
+        assert saved['head_low'].item() == pytest.approx(2.**-46, abs=1.e-18)
+    with flopy.utils.HeadFile(out / 'darcywarp.hds', precision='double') as reader:
+        assert reader.get_data().item() == np.nextafter(1024., np.inf)
