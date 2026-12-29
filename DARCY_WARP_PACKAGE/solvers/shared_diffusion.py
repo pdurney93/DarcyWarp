@@ -49,9 +49,9 @@ def _channels(case, rows):
     return records, np.argsort(order)
 
 
-def _exchanges(drain, river, rows):
+def _exchanges(drain, river, well, evt, rows):
     blocks = []
-    for kind, entries in enumerate((drain, river)):
+    for kind, entries in enumerate((drain, river, well)):
         if entries is None:
             continue
         cells = entries.flat_cells
@@ -59,6 +59,20 @@ def _exchanges(drain, river, rows):
         blocks.append(np.column_stack((rows[cells], entries.conductance,
                       entries.second_level if kind else entries.first_level,
                       entries.third_level if kind else zeros, zeros + kind)))
+    if evt is not None:
+        counts = np.diff(evt.knot_offsets)
+        starts = 2*np.arange(len(evt)) + evt.knot_offsets[:-1]
+        records = np.zeros((2*len(evt) + len(evt.knots), 5))
+        records[:, 0] = np.repeat(rows[evt.cells], counts+2)
+        records[starts, 1:4] = evt.parameters[:, :3]
+        records[starts, 4] = 3
+        records[starts+1, 1] = evt.parameters[:, 3]
+        records[starts+1, 2] = counts
+        records[starts+1, 4] = 4
+        knots = records[:, 4] == 0
+        records[knots, 1:3] = evt.knots
+        records[knots, 4] = 5
+        blocks.append(records)
     data = np.concatenate(blocks)
     if len(blocks) > 1:
         data = data[np.argsort(data[:, 0], kind="stable")]
@@ -68,8 +82,6 @@ def _exchanges(drain, river, rows):
 def period(reference):
     case = reference.case
     free = reference.free
-    if case.reducing_wel_entries is not None or case.evt_entries is not None:
-        raise ValueError("Direct Vulkan does not yet support reducing WEL or EVT")
     if getattr(case, "pass_through", None) is not None and np.any(case.pass_through):
         raise ValueError("Direct Vulkan requires nearest-neighbour faces")
     step = dict(source=case.source[free], prescribed=case.values[case.fixed != 0])
@@ -85,11 +97,13 @@ def period(reference):
     drain = getattr(reference, "drn_csr", getattr(reference, "drn", None))
     river = getattr(reference, "riv_csr", getattr(reference, "riv", None))
     order = None
-    if drain is not None or river is not None or case.sfr_packages:
+    boundaries = (drain, river, case.reducing_wel_entries, case.evt_entries)
+    has_entries = any(entries is not None for entries in boundaries)
+    if has_entries or case.sfr_packages:
         rows = np.full(free.size, -1, dtype=np.int32)
         rows[free.ravel()] = np.arange(free.sum())
-        if drain is not None or river is not None:
-            step["exchanges"] = _exchanges(drain, river, rows)
+        if has_entries:
+            step["exchanges"] = _exchanges(*boundaries, rows)
         if case.sfr_packages:
             step["channels"], order = _channels(case, rows)
     return step, order
@@ -101,7 +115,7 @@ def grid(model, case, free, initial, directed):
     faces = model._session.faces
     inputs = dict(state=state, initial=np.where(fixed, case.values, np.where(free, initial, 0.)),
                   faces=faces[::2])
-    if np.any(case.cell_types) or case.sfr_packages:
+    if np.any(case.cell_types) or case.sfr_packages or case.evt_entries is not None:
         thickness = case.thicknesses
         signed = np.where(case.cell_types != 0, thickness, -thickness)
         inputs["mobility"] = tuple(np.concatenate((field[free], field[fixed]))
@@ -208,6 +222,13 @@ def _endpoint(plan, i, report, reference, order, tolerances, bulk=None):
         inflow = checks[package + "_inflow"]
         outflow = checks[package + "_outflow"]
         data[package + "_budget"] = dict(inflow=inflow, outflow=outflow, net=inflow-outflow)
+    if case.reducing_wel_entries is not None:
+        rate = checks["reducing_wel_outflow"]
+        data["reducing_wel_budget"] = dict(inflow=0., outflow=rate, net=-rate,
+                                           requested_outflow=checks["reducing_wel_requested_outflow"])
+    if case.evt_entries is not None:
+        inflow, outflow = checks["evt_inflow"], checks["evt_outflow"]
+        data["evt_budget"] = dict(inflow=inflow, outflow=outflow, net=inflow-outflow)
     if "storage_rate" in fields:
         from ..mf6_rust import signed_rate_budget
         data["storage_budget"] = signed_rate_budget(rates=-fields["storage_rate"][reference.free])

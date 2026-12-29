@@ -160,3 +160,24 @@ def test_2d_storage_and_updates():
         transient, info = model.solve(transient=True, dt=1., storage_coeff=.1, head_prev=head)
         assert info["physical_acceptance"]["local_balance_valid"]
         assert np.all(transient[:, 1:-1] > head[:, 1:-1])
+
+
+@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+def test_shared_withdrawal_and_segmented_evt():
+    fixed = np.zeros((1, 3, 5), dtype=int)
+    fixed[:, :, (0, -1)] = 1
+    ones = np.ones(fixed.shape)
+    cell = (0, 1, 2)
+    with create_solver(dim=3, nx=5, ny=3, nz=1, dx=2., dz=1., device="vulkan:0") as model:
+        model.build_from_layers(z_interfaces=np.concatenate((10.*ones, 0.*ones)),
+                                kx_field=ones, ky_field=ones, kz_field=ones, active=ones,
+                                bc_mask=fixed, bc_values=6.*ones, initial_head=6.*ones,
+                                reducing_wel_entries=[(cell, .1, 9., 3.)],
+                                evt_entries=[(cell, .2, 7.9, 3., [.6], [.45], .8),
+                                             (cell, .1, 7., 2., [], [], 1.)])
+        head, info = model.solve(unconfined=True, npf_cell_type=1)
+        t = (head[cell]-3.)/6.
+        assert info["reducing_wel_budget"]["outflow"] == pytest.approx(.1*t*t*(3.-2.*t))
+        rate = .2*.45*(head[cell]-4.9)/1.2 + .1*(head[cell]-5.)/2.
+        assert info["evt_budget"]["outflow"] == pytest.approx(rate)
+        assert info["independent_acceptance"]["local_balance_valid"]
