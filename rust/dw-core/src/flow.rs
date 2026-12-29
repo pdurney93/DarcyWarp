@@ -292,6 +292,7 @@ pub struct Report {
     pub stalled_seeds: usize,
     /// Correction solves with a steady continuation shift.
     pub shifted_corrections: usize,
+    pub datum_corrections: usize,
     /// Exact, unforced dry zero equations at the accepted bottom datum.
     pub dry_zero_rows: usize,
     pub revision: u64,
@@ -816,7 +817,7 @@ impl Model {
             a.physical += r * r;
             a.worst = a.worst.max(r.abs());
             if r != 0. {
-                a.head_rms += (r / scale[i].max(1e-25)).powi(2);
+                a.head_rms += (r / scale[i]).powi(2);
             }
         }
         a.physical = (a.physical / count).sqrt();
@@ -910,9 +911,31 @@ impl Model {
         if anchors.iter().all(|&v| v > 0.) {
             return Vec::new();
         }
+        let (labels, mut ok) = self.components(a);
+        for (i, &v) in anchors.iter().enumerate() {
+            if v > 0. {
+                ok[labels[i]] = true;
+            }
+        }
+        for &i in &a.dry_rows {
+            ok[labels[self.slots[i]]] = true;
+        }
+        let mut floating = Vec::new();
+        for (i, group) in labels.into_iter().enumerate() {
+            if !ok[group] {
+                floating.push(self.ids[i]);
+            }
+        }
+        floating
+    }
+
+    // Label the current positive-conductance graph in packed free-row order.
+    // A saturated neighbour can connect a dry cell, while two dry cells
+    // need not share a datum. Only positive links to CHD fix a component.
+    fn components(&self, a: &State) -> (Vec<usize>, Vec<bool>) {
         let n = self.rows();
         let mut labels: Vec<usize> = (0..n).collect();
-        let mut grounded: Vec<bool> = anchors.iter().map(|&v| v > 0.).collect();
+        let mut fixed = vec![false; n];
         fn root(p: &mut [usize], mut i: usize) -> usize {
             while i != p[i] {
                 p[i] = p[p[i]];
@@ -929,24 +952,17 @@ impl Model {
                     let r = root(&mut labels, j);
                     labels[l] = r;
                 } else if i.min(j) < n {
-                    grounded[i.min(j)] = true;
+                    fixed[i.min(j)] = true;
                 }
             }
         }
-        let mut ok = vec![false; n];
-        for (i, &v) in grounded.iter().enumerate() {
-            if v {
-                ok[root(&mut labels, i)] = true;
-            }
+        let mut prescribed = vec![false; n];
+        for (i, touches_chd) in fixed.into_iter().enumerate() {
+            let group = root(&mut labels, i);
+            labels[i] = group;
+            prescribed[group] |= touches_chd;
         }
-        for &i in &a.dry_rows {
-            // dry_datum proved zero incident derivatives, hence a singleton.
-            ok[self.slots[i]] = true;
-        }
-        (0..n)
-            .filter(|&i| !ok[root(&mut labels, i)])
-            .map(|i| self.ids[i])
-            .collect()
+        (labels, prescribed)
     }
     pub(crate) fn linear(
         &mut self,
@@ -1303,6 +1319,7 @@ impl Model {
             seeded_cells: 0,
             stalled_seeds: 0,
             shifted_corrections: 0,
+            datum_corrections: 0,
             dry_zero_rows: 0,
             revision: self.revision + 1,
         };
@@ -1341,7 +1358,7 @@ impl Model {
             }
             // A global RMS can hide a locally unbalanced row. Polish before
             // the independent audit, unless floating point has stalled.
-            let locally_balanced = !done || continuation.is_none() || self.chd_balance_valid(s, &a);
+            let locally_balanced = !done || self.local_balance_valid(s, &a, opts);
             if done
                 && locally_balanced
                 && (!shifted || a.worst <= opts.absolute || outer == opts.max_outer)
@@ -1353,6 +1370,18 @@ impl Model {
             }
             if outer == opts.max_outer {
                 break;
+            }
+            if !locally_balanced && s.streams.reaches.is_empty() {
+                if let Some(direction) = self.datum_correction(&a) {
+                    if let Some(candidate) =
+                        self.line_search(s, &a, &direction, &mut report, continuation.as_ref())
+                    {
+                        report.outer += 1;
+                        report.datum_corrections += 1;
+                        a = candidate;
+                        continue;
+                    }
+                }
             }
             let b: Field = self.ids.iter().map(|&i| -a.residual[i]).collect();
             let tol = if self.symmetric {
@@ -1487,7 +1516,8 @@ impl Model {
         }
         ensure!(
             (a.physical <= s.opts.absolute || a.relative <= s.opts.relative)
-                && a.head_rms <= s.opts.head_tol,
+                && a.head_rms <= s.opts.head_tol
+                && self.local_balance_valid(&s.step, &a, s.opts),
             "invalid checkpoint residual"
         );
         self.prepare(&a, true, current_plane)?;
@@ -1573,6 +1603,106 @@ impl Model {
             reference_k: Arc::clone(&self.k),
             pool: Arc::clone(&self.pool),
             revision: 1,
+        })
+    }
+}
+
+// Match the independent control-volume audit at the endpoint only.
+// Internal faces cannot restrain a common shift of the whole component.
+// In the absence of CHD, share its external tangent across the free rows.
+impl Model {
+    // Sum the equations within a component. Internal faces cancel and
+    // only the external tangent restrains a uniform shift. Solve this
+    // scalar mode before asking Krylov to resolve a near-null direction.
+    // The ordinary line search re-evaluates all nonlinear physical terms.
+    fn datum_correction(&self, a: &State) -> Option<Field> {
+        let (labels, fixed) = self.components(a);
+        let mut net = vec![0.; self.rows()];
+        let mut slope = vec![0.; self.rows()];
+        for (slot, &i) in self.ids.iter().enumerate() {
+            let group = labels[slot];
+            net[group] += a.residual[i];
+            slope[group] += a.diag[i];
+        }
+        let mut direction = vec![0.; self.rows()];
+        let mut changed = false;
+        for (slot, group) in labels.into_iter().enumerate() {
+            if !fixed[group] && slope[group] > 0. {
+                let delta = -net[group] / slope[group];
+                if delta.is_finite() && delta.abs() > self.opts.head_tol {
+                    direction[slot] = delta;
+                    changed = true;
+                }
+            }
+        }
+        changed.then_some(direction)
+    }
+
+    fn local_balance_valid(&self, s: &Step, a: &State, opts: Controls) -> bool {
+        if a.worst == 0. {
+            return true;
+        }
+        let (labels, prescribed) = self.components(a);
+        let mut flow = vec![0.; self.size()];
+        let mut roundoff = vec![0.; self.size()];
+        let mut anchor = a.diag.clone();
+        let mut count = vec![0usize; self.rows()];
+        let mut shared = vec![0.; self.rows()];
+        for &group in &labels {
+            count[group] += 1;
+        }
+        for r in &a.route.reaches {
+            if let Some(i) = r.cell {
+                anchor[i] += r.dgain[0];
+                flow[i] += r.gain.abs();
+            }
+        }
+        for (slot, &i) in self.ids.iter().enumerate() {
+            let group = labels[slot];
+            if !prescribed[group] {
+                shared[group] += anchor[i] / count[group] as f64;
+            }
+            flow[i] += a.storage[i].abs()
+                + s.source[i].abs()
+                + (s.ghb[i] * ((a.head[i] - s.ghb_head[i]) + a.tail(i))).abs();
+        }
+        for (t, rate) in s.stresses.iter().zip(&a.stress) {
+            flow[t.cell] += rate.abs();
+        }
+        for (e, link) in self.links.iter().enumerate() {
+            let (i, j, _) = link.indices();
+            let [left, right] = a.face_slope(e, self.faces[e].c);
+            // The smaller slope is C. The donor alone has the extra
+            // saturation derivative, which is not a head allowance.
+            let c = left.min(-right);
+            let q = a.flux[e].abs();
+            if q != 0. {
+                let loss = f64::EPSILON * (a.head[i].abs() + a.head[j].abs()) * c;
+                roundoff[i] += loss;
+                roundoff[j] += loss;
+                flow[i] += q;
+                flow[j] += q;
+            }
+            if self.grid.status[i] == 2 {
+                anchor[j] += c;
+            }
+            if self.grid.status[j] == 2 {
+                anchor[i] += c;
+            }
+        }
+        self.ids.iter().all(|&i| {
+            let group = labels[self.slots[i]];
+            let restraint = if prescribed[group] {
+                anchor[i]
+            } else {
+                shared[group]
+            };
+            let bound = if restraint > 0. {
+                restraint * opts.head_tol
+            } else {
+                opts.absolute.max(flow[i] * opts.relative)
+            } + roundoff[i];
+            bound.is_finite() && a.residual[i].abs() <= bound
         })
     }
 }

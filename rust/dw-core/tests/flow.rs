@@ -703,3 +703,48 @@ fn compensated_drain_keeps_depth_and_snapshot() {
     assert!(m.solve_compensated(s, Controls::default()).is_err());
     assert_eq!(m.state().unwrap().head_low[1], lo);
 }
+
+#[test]
+fn disconnected_weak_component_must_move_from_nine_to_eight() {
+    for force_gmres in [false, true] {
+        let (mut m, mut s) = system(vec![2, 1, 0, 1, 1], 1);
+        s.initial.fill(9.);
+        s.fixed[0] = 9.;
+        s.ghb[3] = 1e-12;
+        s.ghb_head[3] = 8.;
+        let report = m
+            .solve(
+                s,
+                Controls {
+                    force_gmres,
+                    ..Controls::default()
+                },
+            )
+            .unwrap();
+        let state = m.state().unwrap();
+        assert!((state.head[3] - 8.).abs() < 1e-7, "{:?}", state.head);
+        assert!((state.head[4] - 8.).abs() < 1e-7);
+        assert!(report.outer > 0);
+        assert_eq!(state.head[1], 9.);
+        assert_eq!(report.datum_corrections, 1);
+        assert!(state.residual[3].abs() < 1e-20);
+    }
+}
+
+#[test]
+fn weak_storage_after_steady_uses_the_previous_head() {
+    let (mut m, mut s) = system(vec![1, 1], 1);
+    s.initial.fill(8.);
+    s.ghb[0] = 1.;
+    s.ghb_head[0] = 8.;
+    m.solve(s.clone(), Controls::default()).unwrap();
+    s.previous = m.state().unwrap().head.clone();
+    s.ghb[0] = 0.;
+    s.initial.fill(9.);
+    s.ss.fill(1e-13);
+    s.dt = 1.;
+    m.solve(s, Controls::default()).unwrap();
+    for &h in &m.state().unwrap().head {
+        assert!((h - 8.).abs() < 1e-7);
+    }
+}

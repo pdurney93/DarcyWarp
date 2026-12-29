@@ -103,6 +103,7 @@ fn diagnostics(
     dict.set_item("seeded_cells", result.seeded_cells)?;
     dict.set_item("stalled_seeds", result.stalled_seeds)?;
     dict.set_item("shifted_corrections", result.shifted_corrections)?;
+    dict.set_item("datum_corrections", result.datum_corrections)?;
     dict.set_item("dry_zero_rows", result.dry_zero_rows)?;
     dict.set_item("true_linear_relative", result.relative)?;
     dict.set_item("krylov_method", if result.pcg { "PCG" } else { "FGMRES" })?;
