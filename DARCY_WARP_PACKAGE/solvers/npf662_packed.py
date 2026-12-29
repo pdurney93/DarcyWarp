@@ -239,11 +239,11 @@ def _fine(rows: I, slots: I, left: Links, right: Links, c: Weights, restraint: F
         # original axis order. Every slot above is written on every refresh.
         for a in range(axes):
             value += weights[t, a] + weights[t, a + axes]
-        diag[p] = value
+        diag[t] = value
         if value <= wp.float64(0.) or not wp.isfinite(value):
             wp.atomic_add(invalid, 0, 1)
         else:
-            inv[p] = wp.float64(1.) / value
+            inv[t] = wp.float64(1.) / value
 
 
 @wp.kernel(enable_backward=False)
@@ -294,16 +294,17 @@ def _neighbours(i: int, x: F, adj: Links, w: Weights):
 
 
 @wp.kernel(enable_backward=False)
-def _start(x: F, inv: F, b: F, ids: I):
+def _start(x: F, inv: F, b: F, ids: I, ordered: bool):
     i = ids[wp.tid()]
-    x[i] = b[i]*inv[i]
+    t = wp.tid() if ordered else i
+    x[i] = b[t]*inv[t]
 
 
 @wp.kernel(enable_backward=False)
 def _relax(x: F, adj: Links, w: Weights, inv: F, b: F, ids: I, offset: int):
     i = ids[wp.tid()]
     t = wp.tid() + offset if offset >= 0 else i
-    x[i] = (b[i] + _neighbours(t, x, adj, w))*inv[i]
+    x[i] = (b[t] + _neighbours(t, x, adj, w))*inv[t]
 
 
 @wp.kernel(enable_backward=False)
@@ -311,7 +312,7 @@ def _restrict(x: F, adj: Links, w: Weights, diag: F, b: F, ids: I, parent: I, ou
     # The most recently relaxed colour has zero residual in exact arithmetic.
     i = ids[wp.tid()]
     t = wp.tid() if ordered else i
-    wp.atomic_add(out, parent[i], b[i] + _neighbours(t, x, adj, w) - diag[i]*x[i])
+    wp.atomic_add(out, parent[i], b[t] + _neighbours(t, x, adj, w) - diag[t]*x[i])
 
 
 @wp.func
@@ -344,9 +345,10 @@ def _prolong(x: F, parent: I, correction: F, gain: wp.float64, red: I, span: int
 
 
 @wp.kernel(enable_backward=False)
-def _unscale(vector: F, rows: I, diagonal: F, b: F, out: F, clear: bool):
+def _unscale(vector: F, rows: I, diagonal: F, b: F, out: F, clear: bool, stencil: I):
     i = wp.tid()
-    b[i] = vector[i]*diagonal[rows[i]]
+    t = stencil[i] if stencil.shape[0] else i
+    b[t] = vector[i]*diagonal[rows[i]]
     # Clear self links before reading a fresh Krylov vector. The column
     # cache owns its scratch and writes out only after the final sweep.
     if clear:
@@ -364,8 +366,9 @@ def _normalize_point(src: F, norm: F, index: int, vector: F, rows: I, diagonal: 
     vector[i] = value
     j = i if compact_scale else rows[i]
     rhs = value * diagonal[j]
-    b[i] = rhs
-    out[i] = rhs * inv[i] if stencil[i] < red else wp.float64(0.)
+    t = stencil[i]
+    b[t] = rhs
+    out[i] = rhs * inv[t] if t < red else wp.float64(0.)
 
 
 @wp.kernel(enable_backward=False)
@@ -633,7 +636,7 @@ def _level(shape, rows, slots, device, direction_major, lines=False, *, prepared
 
         red, red_starts = segments(red)
         black, black_starts = segments(black)
-    # Only the fine stencil moves to sweep order. The neighbour IDs,
+    # Fine stencils, diagonals and RHS move to sweep order. The neighbour IDs,
     # Krylov vectors, reduction blocks and parent maps retain DIS order.
     stencil = np.empty(0, dtype=np.int32)
     if ordered:
@@ -947,7 +950,7 @@ class PackedHierarchy:
             self._smooth(level, level.red, x, zero=True)
         elif level.red.size and not started:
             _launch_kernel(_start, dim=level.red.size, device=self.device, record_tape=False,
-                      inputs=[x, level.inv, level.b, level.red])
+                      inputs=[x, level.inv, level.b, level.red, bool(level.stencil.size)])
         self._smooth(level, level.black, x)
         if level.parent is not None:
             coarse = self.levels[depth+1]
@@ -1011,7 +1014,7 @@ class PackedHierarchy:
     def enqueue_apply(self, *, vector, out, diagonal, free, rows, slots):
         level = self.levels[0]
         _launch_kernel(_unscale, dim=level.n, device=self.device, record_tape=False,
-                  inputs=[vector, self.rows, diagonal, level.b, out, level.column_x is None])
+                  inputs=[vector, self.rows, diagonal, level.b, out, level.column_x is None, level.stencil])
         # As in the Rust V-cycle, the fine solve owns this Krylov column.
         self._cycle(0, out=out)
 

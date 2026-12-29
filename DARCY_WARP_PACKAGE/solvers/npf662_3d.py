@@ -348,6 +348,11 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
                 # An unordered stream trial still needs an ordered endpoint.
                 controls = NPF662NewtonControls(inner_forcing=1e-8 if transient else 1e-5,
                                                  reuse_trial_state=True)
+            elif (not unconfined and not has_head_dependent_boundary and npf_layout == 'packed'
+                  and str(model.device).startswith('cuda')):
+                # The accepted trial already has the exact confined faces,
+                # storage and boundary tangent. Retain the checked state.
+                controls = NPF662NewtonControls(reuse_trial_state=True)
             else:
                 controls = NPF662NewtonControls()
         if not isinstance(controls,NPF662NewtonControls):raise ValueError('npf_newton_controls must be NPF662NewtonControls')

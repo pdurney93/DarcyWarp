@@ -107,8 +107,7 @@ class NPF662Workspace:
                        else np.empty(0, dtype=np.int32))
         self.active_rows = wp.array(data=active_rows, dtype=wp.int32, device=self.device)
         for name in ('head','prescribed','trial','source','bottom','thickness','scale','rhs','trial_rhs','residual','trial_residual','delta',
-            'storage_previous','storage_rate','storage_tangent','trial_storage_rate','trial_storage_tangent',
-            'principal','previous_storage_tangent'):
+            'storage_previous','principal'):
             setattr(self,name,wp.zeros(shape=self.n,dtype=wp.float64,device=self.device))
         # A steady adjoint still binds the storage arguments, but the zero
         # storage factor guards all reads. Allocate fields on first transient.
@@ -195,9 +194,13 @@ class NPF662Workspace:
         self.source_gross_correction = wp.zeros(1, dtype=wp.float64, device=self.device)
         self.gross_source_adjustment = None
         self.zero = wp.zeros(shape=self.n, dtype=wp.float64, device=self.device)
+        # Until the first transient step all five storage terms are read-only
+        # zeros. Keep the CPU layout and give transient fields stable addresses.
+        for name in self._storage_terms:
+            setattr(self, name, wp.zeros_like(self.zero) if self.cpu else self.zero)
         # Combined previous-state restraint diagonal shared by GHB-only and
         # DRN/RIV workspaces; singular boundary-dominated rows stay nonsingular.
-        self.previous_ghb_operator = wp.zeros(shape=self.n, dtype=wp.float64, device=self.device)
+        self.previous_ghb_operator = None
         self.package_totals = None
         self.boundary_operator = self.trial_boundary_operator = None
         self.boundary_throughput = self.trial_boundary_throughput = None
@@ -240,8 +243,8 @@ class NPF662Workspace:
         self._static_component_weights = weights.ravel().copy()
         self.component_labels = wp.array(labels.ravel(), dtype=wp.int32, device=self.device)
         self.component_weight = wp.array(weights.ravel(), dtype=wp.float64, device=self.device)
-        self.component_sums = wp.zeros(self.n + 1, dtype=wp.float64, device=self.device)
-        self.active_component_anchor = wp.zeros(self.n, dtype=wp.float64, device=self.device)
+        self.component_sums = None
+        self.active_component_anchor = None
         self.component_face_mask = None
         self.device_components = None
         self._component_layout_static = self._wet_partition_fixed = None
@@ -260,6 +263,9 @@ class NPF662Workspace:
         self.load(model=model,case=case,reference=reference,initial_head_device=initial_head_device)
         if evaluate_initial:
             self.evaluate(trial=False,linearize=True)
+
+    _storage_terms = ('storage_rate', 'storage_tangent', 'trial_storage_rate',
+                      'trial_storage_tangent', 'previous_storage_tangent')
 
     def _bind_faces(self, *, confined):
         """Bind invariant confined coefficients or separate nonlinear trial arrays."""
@@ -292,6 +298,11 @@ class NPF662Workspace:
             fixed = permanent_face_partition(
                 left=cell, right=self._right_host[cell, axis], vertical=axis == 2,
                 conductance=coefficients[cell, axis], types=case.cell_types)
+        # Static labels are dense component IDs. When a wet partition
+        # becomes dynamic its roots may use any row index, including n.
+        if self.component_sums is None or (not fixed and self.component_sums.size < self.n + 1):
+            size = int(self._static_component_labels.max()) + 1 if fixed else self.n + 1
+            self.component_sums = wp.empty(size, dtype=wp.float64, device=self.device)
         if fixed and self._wet_partition_fixed is not True:
             self.component_labels.assign(self._static_component_labels)
             self.component_weight.assign(self._static_component_weights)
@@ -458,6 +469,14 @@ class NPF662Workspace:
         self.storage_factor=0.
         if self.transient:
             if not self.storage_ss.size:
+                if self.storage_rate is self.zero:
+                    for name in self._storage_terms:
+                        setattr(self, name, wp.zeros_like(self.zero))
+                    # Matvec and trial commit graphs can bind the old
+                    # storage diagonal and rates. The topology is unchanged.
+                    self.krylov = self.commit_graph = None
+                    if self.flexible is not None:
+                        self.flexible.invalidate_graphs()
                 self.storage_ss = wp.empty_like(self.storage_previous)
                 self.storage_sy = wp.empty_like(self.storage_previous)
             if same_resident_head:
@@ -493,9 +512,9 @@ class NPF662Workspace:
             else:
                 self.previous_storage_tangent.assign(reference.preconditioner_storage.ravel())
         else:
-            for name in ('storage_rate','storage_tangent','trial_storage_rate','trial_storage_tangent'):
-                getattr(self,name).zero_()
-            self.previous_storage_tangent.zero_()
+            if self.storage_rate is not self.zero:
+                for name in self._storage_terms:
+                    getattr(self, name).zero_()
             # Steady solves test boundary activation at the initial guess.
             wp.copy(dest=self.storage_previous, src=self.head)
         # Storage always uses the physical previous state. Boundary restraint
@@ -891,6 +910,8 @@ class NPF662Workspace:
         :return: None.
         """
         if self.transient or self.ghb_conductance is not None or self.has_head_dependent_boundary:
+            if self.previous_ghb_operator is None:
+                self.previous_ghb_operator = wp.zeros_like(self.zero)
             head = self.storage_previous if activation_head is None else activation_head
             activation_tangent = self.previous_storage_tangent
             if self.transient and activation_head is not None:
@@ -1096,14 +1117,21 @@ class NPF662Workspace:
             # Share actual active external derivatives across unprescribed
             # components. An allocated but inactive package supplies no restraint.
             self._refresh_component_layout(conductance=c)
-            self.component_sums.zero_()
-            _launch_kernel(kernel=kernels.sum_component_restraint, dim=self.active_rows.size or self.n,
-                inputs=[self.component_labels, self.component_weight, tangent,
-                    (self.trial_boundary_tangent if trial else self.boundary_tangent)
-                    if self.has_head_dependent_boundary else (self.ghb_conductance if self.ghb_conductance is not None else self.zero),
-                    self.component_sums, self.active_rows], device=self.device)
-            _launch_kernel(kernel=kernels.share_component_restraint, dim=self.active_rows.size or self.n,
-                inputs=[self.component_labels, self.component_sums, self.active_component_anchor, self.active_rows], device=self.device)
+            # With no storage or external tangents every contribution is
+            # exactly zero. Keep the local checks and final grounding proof.
+            anchor = self.zero
+            if self.transient or self.ghb_conductance is not None or self.has_head_dependent_boundary:
+                if self.active_component_anchor is None:
+                    self.active_component_anchor = wp.zeros_like(self.zero)
+                anchor = self.active_component_anchor
+                self.component_sums.zero_()
+                _launch_kernel(kernel=kernels.sum_component_restraint, dim=self.active_rows.size or self.n,
+                    inputs=[self.component_labels, self.component_weight, tangent,
+                        (self.trial_boundary_tangent if trial else self.boundary_tangent)
+                        if self.has_head_dependent_boundary else (self.ghb_conductance if self.ghb_conductance is not None else self.zero),
+                        self.component_sums, self.active_rows], device=self.device)
+                _launch_kernel(kernel=kernels.share_component_restraint, dim=self.active_rows.size or self.n,
+                    inputs=[self.component_labels, self.component_sums, anchor, self.active_rows], device=self.device)
             self.maximum.zero_()
             if self.has_head_dependent_boundary:
                 _launch_kernel(kernel=kernels.check_local_balance_drn_riv, dim=self.active_rows.size or self.n,
@@ -1112,7 +1140,7 @@ class NPF662Workspace:
                         storage, tangent, r,
                         self.trial_boundary_throughput if trial else self.boundary_throughput,
                         self.trial_boundary_tangent if trial else self.boundary_tangent,
-                        self.active_component_anchor,
+                        anchor,
                         self.physical_tolerance, self.relative_tolerance,
                         self.anchored_head_tolerance_m, self.maximum, self.active_rows], device=self.device)
             else:
@@ -1120,7 +1148,7 @@ class NPF662Workspace:
                     inputs=[head, self.free, self.fixed,
                         self.source, self.left, self.right, q, c,
                             storage, tangent, r, int(self.ghb_conductance is not None),
-                            self.ghb_conductance, self.ghb_head, self.active_component_anchor, 1,
+                            self.ghb_conductance, self.ghb_head, anchor, 1,
                             self.physical_tolerance, self.relative_tolerance,
                             self.anchored_head_tolerance_m, self.maximum], device=self.device)
             result['local_balance_valid'] = bool(self.maximum.numpy()[0] == 0.0)
