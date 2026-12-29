@@ -610,3 +610,24 @@ and passed independent physical and local conservation checks.
 0.667 mm RMS. The tight comparison used the same computed heads.
 Relative cell imbalance was 1.13e-11 for 1602 and 1.33e-12 for 1404.
 Both runs reached 94 °C and reported software thermal slowdown.
+
+### Streaming the input fields
+
+The [cold process comparison](../README.md#measuring-cold-process-setup)
+ran the original 5454d14 binary, then e2e92fe twice and then the
+original again on each verified fixture. Each invocation read the
+same file and did one complete numerical solve. All runs reproduced
+the original free-head bytes, iteration counts and true-residual
+acceptance. Times are means of the two process observations, in seconds.
+RSS is the larger process peak in decimal MB.
+
+| Cells | Topology | Setup including topology | Numerical | Process | RSS |
+|---|---:|---:|---:|---:|---:|
+| [592,515](residency/load-main.json) | 0.708 → 0.337 | 1.061 → 0.582 | 0.482 → 0.495 | 1.651 → 1.170 | 236 → 232 |
+| [2,955,075](residency/load-large.json) | 2.965 → 2.255 | 3.384 → 2.625 | 2.669 → 2.721 | 6.376 → 5.717 | 591 → 535 |
+
+The new loader reads one plane at a time, computes the six boundary
+bits once and reuses the fine index map when writing the result.
+The GPU commands and allocation are unchanged. Regional CPU work was
+active and temperatures reached 93 °C. The improvement is in setup,
+with substantial variation between individual process launches.
