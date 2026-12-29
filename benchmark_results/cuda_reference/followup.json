@@ -1,0 +1,970 @@
+{
+  "start_utc": "2026-12-29T07:42:22Z",
+  "deadline_utc": "2026-12-29T19:42:22Z",
+  "benchmark": {
+    "environment": {
+      "solver": {
+        "revision": "edfc474d86c58a856acc156d8c1f7f2697593393",
+        "dirty": false,
+        "python_sha256": "1679fda8b62887a700f241eb26fb20b85769fd56b2a4d406598bd913d0555083"
+      },
+      "driver": {
+        "revision": "edfc474d86c58a856acc156d8c1f7f2697593393",
+        "dirty": false
+      },
+      "python": "3.12.1",
+      "numpy": "2.3.5",
+      "warp": "1.17.0",
+      "gpu": "NVIDIA GeForce GTX 1050",
+      "arch": 61,
+      "cuda_driver": [
+        13,
+        0
+      ],
+      "cuda_toolkit": [
+        12,
+        9
+      ],
+      "memory_bytes": 4227727360
+    },
+    "schema": 2,
+    "seed": 561,
+    "fp64": true,
+    "free": 590202,
+    "levels": 9,
+    "final_relative_tolerance": 1e-11,
+    "device": "NVIDIA GeForce GTX 1050",
+    "warp": "1.17.0",
+    "shape": [
+      3,
+      385,
+      513
+    ],
+    "active": 592512,
+    "restart": 24,
+    "contrast": 1.0,
+    "graph": true,
+    "tiled": false,
+    "module_load_s": 0.0885576000000583,
+    "inputs_s": 0.026872158006881364,
+    "runs": [
+      {
+        "seconds": 0.7494446810014779,
+        "production_acceptance_seconds": 0.0017136460082838312,
+        "numerical_solution_seconds": 1.0292301809968194,
+        "numerical_setup_seconds": 0.27865129501151387,
+        "independent_acceptance_seconds": 0.5880128709977726,
+        "solution_retrieval_seconds": 0.001134204983827658,
+        "outer_iterations": 7,
+        "krylov_iterations": 71,
+        "krylov_restarts": 0,
+        "fallback_count": 0,
+        "sparse_recovery_solves": 0,
+        "nonlinear_backtracks": 0,
+        "fgmres_graph_solves": 7,
+        "krylov_scalar_readbacks": 7,
+        "krylov_synchronization_seconds": 0.5799553050019313,
+        "workspace_reused": false,
+        "jacobian_vector_products": 78,
+        "reuse_trial": true,
+        "physical_evaluations": 8,
+        "wall_s": 1.6457616359984968,
+        "restore_s": 0.0,
+        "comparison_s": 0.006665273001999594,
+        "captures": 2,
+        "replays": 14,
+        "peak_bytes": 473877752,
+        "live_bytes": 473877736,
+        "max_delta": 1.7763568394002505e-15,
+        "checks": {
+          "physical_rms": 4.750966970325522e-15,
+          "physical_max": 5.216351439338296e-14,
+          "relative_cell_imbalance": 1.054508295124608e-10,
+          "signed_imbalance": -1.6412037545351397e-12,
+          "head_residual_rms": 5.872367446260816e-16,
+          "independent_accepted": true
+        },
+        "mg": {
+          "unknowns": [
+            590202,
+            98816,
+            12416,
+            3136,
+            800,
+            208,
+            56
+          ],
+          "smoother": "red_black",
+          "cycle_kind": "v",
+          "precision": "float64",
+          "allocated_device_bytes": 81002064,
+          "hierarchy_reused": false,
+          "packed_jacobian": false,
+          "applications": 71,
+          "cycles": 497
+        },
+        "linear": [
+          {
+            "iterations": 4,
+            "true_residual": 0.31480326672359243,
+            "target": 0.33791806554745835
+          },
+          {
+            "iterations": 11,
+            "true_residual": 0.00267537400566774,
+            "target": 0.0031480326672359157
+          },
+          {
+            "iterations": 11,
+            "true_residual": 2.3212550837229095e-05,
+            "target": 2.6753740056691523e-05
+          },
+          {
+            "iterations": 12,
+            "true_residual": 1.4263053968459368e-07,
+            "target": 2.3212550836806966e-07
+          },
+          {
+            "iterations": 11,
+            "true_residual": 1.1548968793614837e-09,
+            "target": 1.426305404527445e-09
+          },
+          {
+            "iterations": 12,
+            "true_residual": 5.65822252601752e-12,
+            "target": 1.1548960061168039e-11
+          },
+          {
+            "iterations": 10,
+            "true_residual": 4.883042831168295e-14,
+            "target": 5.6762187456293423e-14
+          }
+        ]
+      },
+      {
+        "seconds": 0.606333003990585,
+        "production_acceptance_seconds": 0.0017593170050531626,
+        "numerical_solution_seconds": 0.6453545580006903,
+        "numerical_setup_seconds": 0.03790212800959125,
+        "independent_acceptance_seconds": 0.6419478390016593,
+        "solution_retrieval_seconds": 0.0011194260005140677,
+        "outer_iterations": 7,
+        "krylov_iterations": 71,
+        "krylov_restarts": 0,
+        "fallback_count": 0,
+        "sparse_recovery_solves": 0,
+        "nonlinear_backtracks": 0,
+        "fgmres_graph_solves": 7,
+        "krylov_scalar_readbacks": 7,
+        "krylov_synchronization_seconds": 0.5426294780045282,
+        "workspace_reused": true,
+        "jacobian_vector_products": 78,
+        "reuse_trial": true,
+        "physical_evaluations": 8,
+        "wall_s": 1.3044561050046468,
+        "restore_s": 0.0019392860122025013,
+        "comparison_s": 0.008804163007880561,
+        "captures": 1,
+        "replays": 15,
+        "peak_bytes": 473877752,
+        "live_bytes": 473877736,
+        "max_delta": 1.7763568394002505e-15,
+        "checks": {
+          "physical_rms": 4.750757427593373e-15,
+          "physical_max": 5.216351439338296e-14,
+          "relative_cell_imbalance": 1.0545160866877046e-10,
+          "signed_imbalance": -1.6412065395794703e-12,
+          "head_residual_rms": 5.872543860745762e-16,
+          "independent_accepted": true
+        },
+        "mg": {
+          "unknowns": [
+            590202,
+            98816,
+            12416,
+            3136,
+            800,
+            208,
+            56
+          ],
+          "smoother": "red_black",
+          "cycle_kind": "v",
+          "precision": "float64",
+          "allocated_device_bytes": 81002064,
+          "hierarchy_reused": true,
+          "packed_jacobian": false,
+          "applications": 71,
+          "cycles": 497
+        },
+        "linear": [
+          {
+            "iterations": 4,
+            "true_residual": 0.3148032667235925,
+            "target": 0.33791806554745835
+          },
+          {
+            "iterations": 11,
+            "true_residual": 0.0026753740056678155,
+            "target": 0.0031480326672359174
+          },
+          {
+            "iterations": 11,
+            "true_residual": 2.32125508372441e-05,
+            "target": 2.675374005668826e-05
+          },
+          {
+            "iterations": 12,
+            "true_residual": 1.4263053968543115e-07,
+            "target": 2.3212550836745047e-07
+          },
+          {
+            "iterations": 11,
+            "true_residual": 1.15489687997313e-09,
+            "target": 1.4263054031462263e-09
+          },
+          {
+            "iterations": 12,
+            "true_residual": 5.658221961913511e-12,
+            "target": 1.1548960173316077e-11
+          },
+          {
+            "iterations": 10,
+            "true_residual": 4.8830803536309907e-14,
+            "target": 5.6762034045768273e-14
+          }
+        ]
+      },
+      {
+        "seconds": 0.6626413650083123,
+        "production_acceptance_seconds": 0.0020185160101391375,
+        "numerical_solution_seconds": 0.7139486789965304,
+        "numerical_setup_seconds": 0.0502571499964688,
+        "independent_acceptance_seconds": 0.5272981220041402,
+        "solution_retrieval_seconds": 0.0010501639917492867,
+        "outer_iterations": 7,
+        "krylov_iterations": 71,
+        "krylov_restarts": 0,
+        "fallback_count": 0,
+        "sparse_recovery_solves": 0,
+        "nonlinear_backtracks": 0,
+        "fgmres_graph_solves": 7,
+        "krylov_scalar_readbacks": 7,
+        "krylov_synchronization_seconds": 0.5948046549892752,
+        "workspace_reused": true,
+        "jacobian_vector_products": 78,
+        "reuse_trial": true,
+        "physical_evaluations": 8,
+        "wall_s": 1.2575391580030555,
+        "restore_s": 0.0027700740029104054,
+        "comparison_s": 0.006829814999946393,
+        "captures": 0,
+        "replays": 15,
+        "peak_bytes": 473877752,
+        "live_bytes": 473877736,
+        "max_delta": 1.7763568394002505e-15,
+        "checks": {
+          "physical_rms": 4.750556898376583e-15,
+          "physical_max": 5.216351439338296e-14,
+          "relative_cell_imbalance": 1.0544613278905154e-10,
+          "signed_imbalance": -1.6412145626755467e-12,
+          "head_residual_rms": 5.872616666445517e-16,
+          "independent_accepted": true
+        },
+        "mg": {
+          "unknowns": [
+            590202,
+            98816,
+            12416,
+            3136,
+            800,
+            208,
+            56
+          ],
+          "smoother": "red_black",
+          "cycle_kind": "v",
+          "precision": "float64",
+          "allocated_device_bytes": 81002064,
+          "hierarchy_reused": true,
+          "packed_jacobian": false,
+          "applications": 71,
+          "cycles": 497
+        },
+        "linear": [
+          {
+            "iterations": 4,
+            "true_residual": 0.31480326672359327,
+            "target": 0.33791806554745835
+          },
+          {
+            "iterations": 11,
+            "true_residual": 0.0026753740056677613,
+            "target": 0.0031480326672359317
+          },
+          {
+            "iterations": 11,
+            "true_residual": 2.3212550837225832e-05,
+            "target": 2.6753740056668768e-05
+          },
+          {
+            "iterations": 12,
+            "true_residual": 1.426305396844536e-07,
+            "target": 2.3212550836765728e-07
+          },
+          {
+            "iterations": 11,
+            "true_residual": 1.154896880081468e-09,
+            "target": 1.4263054019165717e-09
+          },
+          {
+            "iterations": 12,
+            "true_residual": 5.65822134474905e-12,
+            "target": 1.1548960116733607e-11
+          },
+          {
+            "iterations": 10,
+            "true_residual": 4.8829728162740525e-14,
+            "target": 5.676266957838012e-14
+          }
+        ]
+      }
+    ],
+    "build_s": 0.17465087299933657,
+    "model_bytes": 0
+  },
+  "telemetry": [
+    "2026/12/29 20:51:12.547, 70, 683, 810, 456, Not Active, Not Active",
+    "2026/12/29 20:51:12.798, 70, 683, 810, 466, Not Active, Not Active",
+    "2026/12/29 20:51:13.049, 70, 1354, 3504, 478, Not Active, Not Active",
+    "2026/12/29 20:51:13.307, 71, 1354, 3504, 458, Not Active, Not Active",
+    "2026/12/29 20:51:13.558, 71, 1354, 3504, 458, Not Active, Not Active",
+    "2026/12/29 20:51:13.808, 71, 1354, 3504, 458, Not Active, Not Active",
+    "2026/12/29 20:51:14.059, 72, 1354, 3504, 468, Not Active, Not Active",
+    "2026/12/29 20:51:14.310, 71, 1354, 3504, 512, Not Active, Not Active",
+    "2026/12/29 20:51:14.560, 72, 1354, 3504, 672, Not Active, Not Active",
+    "2026/12/29 20:51:14.811, 73, 1354, 3504, 1014, Not Active, Not Active",
+    "2026/12/29 20:51:15.062, 76, 1645, 3504, 1014, Not Active, Not Active",
+    "2026/12/29 20:51:15.312, 77, 1683, 3504, 1014, Not Active, Not Active",
+    "2026/12/29 20:51:15.563, 74, 1683, 3504, 1014, Not Active, Not Active",
+    "2026/12/29 20:51:15.813, 74, 1683, 3504, 1014, Not Active, Not Active",
+    "2026/12/29 20:51:16.064, 75, 1683, 3504, 1014, Not Active, Not Active",
+    "2026/12/29 20:51:16.315, 78, 1683, 3504, 1004, Not Active, Not Active",
+    "2026/12/29 20:51:16.565, 78, 1683, 3504, 1014, Not Active, Not Active",
+    "2026/12/29 20:51:16.816, 75, 1683, 3504, 1014, Not Active, Not Active",
+    "2026/12/29 20:51:17.066, 74, 1683, 3504, 1004, Not Active, Not Active",
+    "2026/12/29 20:51:17.317, 74, 1683, 3504, 1014, Not Active, Not Active",
+    "2026/12/29 20:51:17.567, 78, 1683, 3504, 1014, Not Active, Not Active",
+    "2026/12/29 20:51:17.818, 79, 1683, 3504, 1014, Not Active, Not Active",
+    "2026/12/29 20:51:18.069, 77, 1683, 3504, 1004, Not Active, Not Active",
+    "2026/12/29 20:51:18.319, 75, 1683, 3504, 1014, Not Active, Not Active",
+    "2026/12/29 20:51:18.570, 74, 1683, 3504, 1014, Not Active, Not Active",
+    "2026/12/29 20:51:18.820, 74, 1683, 3504, 1014, Not Active, Not Active"
+  ],
+  "audit": {
+    "revisions": [
+      "4c4cc8a7028dbaf26248be4e8c6158acee1d508e",
+      "edfc474d86c58a856acc156d8c1f7f2697593393"
+    ],
+    "seconds": [
+      [
+        0.8909129050007323,
+        0.7406033980078064,
+        0.7606064029969275,
+        0.7560952119965805
+      ],
+      [
+        0.615845720996731,
+        0.5468463279976277,
+        0.5207201880111825,
+        0.5498003239918035
+      ]
+    ],
+    "order": [
+      0,
+      1,
+      1,
+      0,
+      0,
+      1,
+      1,
+      0
+    ]
+  },
+  "packed_probe": {
+    "1401": {
+      "environment": {
+        "solver": {
+          "revision": "4c4cc8a7028dbaf26248be4e8c6158acee1d508e",
+          "dirty": false,
+          "python_sha256": "d538570f4226eb77f364319ed0e1e144c603d1fa45c1abe55b4a0bfee2f4192a"
+        },
+        "driver": {
+          "revision": "4c4cc8a7028dbaf26248be4e8c6158acee1d508e",
+          "dirty": false
+        },
+        "python": "3.12.1",
+        "numpy": "2.3.5",
+        "warp": "1.17.0",
+        "gpu": "NVIDIA GeForce GTX 1050",
+        "arch": 61,
+        "cuda_driver": [
+          13,
+          0
+        ],
+        "cuda_toolkit": [
+          12,
+          9
+        ],
+        "memory_bytes": 4227727360
+      },
+      "invalid": 1,
+      "shape": [
+        1,
+        1122,
+        1229
+      ],
+      "levels": [
+        {
+          "shape": [
+            1,
+            1122,
+            1229
+          ],
+          "count": 740326,
+          "nonpositive": 1,
+          "nonfinite": 0,
+          "minimum_positive": 4.8498505
+        },
+        {
+          "shape": [
+            1,
+            561,
+            615
+          ],
+          "count": 186048,
+          "nonpositive": 0,
+          "nonfinite": 0,
+          "minimum_positive": 4.8498505
+        },
+        {
+          "shape": [
+            1,
+            281,
+            308
+          ],
+          "count": 46972,
+          "nonpositive": 0,
+          "nonfinite": 0,
+          "minimum_positive": 4.8498505
+        },
+        {
+          "shape": [
+            1,
+            141,
+            154
+          ],
+          "count": 11952,
+          "nonpositive": 0,
+          "nonfinite": 0,
+          "minimum_positive": 4.8498505
+        },
+        {
+          "shape": [
+            1,
+            71,
+            77
+          ],
+          "count": 3093,
+          "nonpositive": 0,
+          "nonfinite": 0,
+          "minimum_positive": 4.8498505
+        },
+        {
+          "shape": [
+            1,
+            36,
+            39
+          ],
+          "count": 824,
+          "nonpositive": 0,
+          "nonfinite": 0,
+          "minimum_positive": 5.353416904
+        },
+        {
+          "shape": [
+            1,
+            18,
+            20
+          ],
+          "count": 227,
+          "nonpositive": 0,
+          "nonfinite": 0,
+          "minimum_positive": 100.23084
+        },
+        {
+          "shape": [
+            1,
+            9,
+            10
+          ],
+          "count": 66,
+          "nonpositive": 0,
+          "nonfinite": 0,
+          "minimum_positive": 192.82171486154152
+        }
+      ],
+      "rows": [
+        {
+          "cell": [
+            1,
+            928,
+            331
+          ],
+          "head": 2839.51953,
+          "source": 16.16369625,
+          "principal": 0.0,
+          "restraint": 0.0,
+          "drain_level": [
+            2839.51953
+          ],
+          "drain_conductance": [
+            303.11565625
+          ]
+        }
+      ]
+    },
+    "1408": {
+      "environment": {
+        "solver": {
+          "revision": "4c4cc8a7028dbaf26248be4e8c6158acee1d508e",
+          "dirty": false,
+          "python_sha256": "d538570f4226eb77f364319ed0e1e144c603d1fa45c1abe55b4a0bfee2f4192a"
+        },
+        "driver": {
+          "revision": "4c4cc8a7028dbaf26248be4e8c6158acee1d508e",
+          "dirty": false
+        },
+        "python": "3.12.1",
+        "numpy": "2.3.5",
+        "warp": "1.17.0",
+        "gpu": "NVIDIA GeForce GTX 1050",
+        "arch": 61,
+        "cuda_driver": [
+          13,
+          0
+        ],
+        "cuda_toolkit": [
+          12,
+          9
+        ],
+        "memory_bytes": 4227727360
+      },
+      "invalid": 9,
+      "shape": [
+        1,
+        1139,
+        1512
+      ],
+      "levels": [
+        {
+          "shape": [
+            1,
+            1139,
+            1512
+          ],
+          "count": 1033146,
+          "nonpositive": 3,
+          "nonfinite": 0,
+          "minimum_positive": 3.481201
+        },
+        {
+          "shape": [
+            1,
+            570,
+            756
+          ],
+          "count": 259377,
+          "nonpositive": 2,
+          "nonfinite": 0,
+          "minimum_positive": 4.507034299999995
+        },
+        {
+          "shape": [
+            1,
+            285,
+            378
+          ],
+          "count": 65347,
+          "nonpositive": 1,
+          "nonfinite": 0,
+          "minimum_positive": 4.507034299999995
+        },
+        {
+          "shape": [
+            1,
+            143,
+            189
+          ],
+          "count": 16573,
+          "nonpositive": 1,
+          "nonfinite": 0,
+          "minimum_positive": 4.507034299999995
+        },
+        {
+          "shape": [
+            1,
+            72,
+            95
+          ],
+          "count": 4267,
+          "nonpositive": 1,
+          "nonfinite": 0,
+          "minimum_positive": 4.507034299999995
+        },
+        {
+          "shape": [
+            1,
+            36,
+            48
+          ],
+          "count": 1117,
+          "nonpositive": 1,
+          "nonfinite": 0,
+          "minimum_positive": 9.0140686
+        },
+        {
+          "shape": [
+            1,
+            18,
+            24
+          ],
+          "count": 302,
+          "nonpositive": 0,
+          "nonfinite": 0,
+          "minimum_positive": 33.802757249999985
+        },
+        {
+          "shape": [
+            1,
+            9,
+            12
+          ],
+          "count": 85,
+          "nonpositive": 0,
+          "nonfinite": 0,
+          "minimum_positive": 33.802757249999985
+        }
+      ],
+      "rows": [
+        {
+          "cell": [
+            1,
+            162,
+            1217
+          ],
+          "head": 3920.40552,
+          "source": 154.063789375,
+          "principal": 0.0,
+          "restraint": 0.0,
+          "drain_level": [
+            3920.40552
+          ],
+          "drain_conductance": [
+            961.3776562500001
+          ]
+        },
+        {
+          "cell": [
+            1,
+            330,
+            1454
+          ],
+          "head": 3570.2915,
+          "source": 142.430639375,
+          "principal": 0.0,
+          "restraint": 0.0,
+          "drain_level": [
+            3570.2915
+          ],
+          "drain_conductance": [
+            961.3776562500001
+          ]
+        },
+        {
+          "cell": [
+            1,
+            897,
+            647
+          ],
+          "head": 2757.13745,
+          "source": 23.73374625,
+          "principal": 0.0,
+          "restraint": 0.0,
+          "drain_level": [
+            2757.13745
+          ],
+          "drain_conductance": [
+            281.68964375
+          ]
+        }
+      ]
+    }
+  },
+  "logged_1809": {
+    "b4f4db0393fc4b847b04e5c81717aed11db744b0": {
+      "newton": [
+        "outer=1 accepted=True krylov_total=4 head_rms=9.17968 relative_imbalance=1.03348",
+        "outer=2 accepted=True krylov_total=8 head_rms=8.39051 relative_imbalance=1.07856",
+        "outer=3 accepted=True krylov_total=12 head_rms=7.08597 relative_imbalance=1.18054",
+        "outer=4 accepted=True krylov_total=18 head_rms=6.1036 relative_imbalance=1.16484",
+        "outer=5 accepted=True krylov_total=25 head_rms=6.10248 relative_imbalance=1.15069",
+        "outer=6 accepted=True krylov_total=33 head_rms=91.69 relative_imbalance=1.12841",
+        "outer=7 accepted=True krylov_total=42 head_rms=6.03456 relative_imbalance=1.09656",
+        "outer=8 accepted=True krylov_total=53 head_rms=23.2772 relative_imbalance=1.06402",
+        "outer=9 accepted=True krylov_total=66 head_rms=13.9541 relative_imbalance=1.00322",
+        "outer=10 accepted=True krylov_total=82 head_rms=69.9319 relative_imbalance=0.918074",
+        "outer=11 accepted=True krylov_total=104 head_rms=65.0657 relative_imbalance=0.830814",
+        "outer=12 accepted=True krylov_total=128 head_rms=5.00807 relative_imbalance=0.737258",
+        "outer=13 accepted=True krylov_total=147 head_rms=5.43692 relative_imbalance=0.56964",
+        "outer=14 accepted=True krylov_total=171 head_rms=6.73005 relative_imbalance=0.458847",
+        "outer=15 accepted=True krylov_total=194 head_rms=2.55904 relative_imbalance=0.311745",
+        "outer=16 accepted=True krylov_total=215 head_rms=4.95474 relative_imbalance=0.228516",
+        "outer=17 accepted=True krylov_total=248 head_rms=1.23963 relative_imbalance=0.191586",
+        "outer=18 accepted=True krylov_total=276 head_rms=0.416456 relative_imbalance=0.160574",
+        "outer=19 accepted=True krylov_total=307 head_rms=1.45096 relative_imbalance=0.0956112",
+        "outer=20 accepted=True krylov_total=339 head_rms=6.93868 relative_imbalance=0.0618863",
+        "outer=21 accepted=True krylov_total=369 head_rms=0.943968 relative_imbalance=0.0277238",
+        "outer=22 accepted=True krylov_total=419 head_rms=0.286225 relative_imbalance=0.0122123",
+        "outer=23 accepted=True krylov_total=518 head_rms=0.0874626 relative_imbalance=0.00380057",
+        "outer=24 accepted=True krylov_total=719 head_rms=0.0831565 relative_imbalance=0.00103408",
+        "outer=25 accepted=True krylov_total=896 head_rms=0.0203738 relative_imbalance=0.000508769",
+        "outer=26 accepted=True krylov_total=1038 head_rms=0.0127022 relative_imbalance=0.000110306",
+        "outer=27 accepted=True krylov_total=1399 head_rms=0.0186126 relative_imbalance=6.8228e-05",
+        "outer=28 accepted=True krylov_total=1774 head_rms=0.00414242 relative_imbalance=8.85921e-06",
+        "outer=29 accepted=True krylov_total=1918 head_rms=0.00250286 relative_imbalance=4.514e-06",
+        "outer=30 accepted=True krylov_total=2170 head_rms=0.00137968 relative_imbalance=8.00864e-07",
+        "outer=31 accepted=True krylov_total=2298 head_rms=5.578e-05 relative_imbalance=8.04578e-08",
+        "outer=32 accepted=True krylov_total=2798 head_rms=1.3585e-07 relative_imbalance=3.47864e-09",
+        "outer=33 accepted=True krylov_total=3298 head_rms=3.34453e-09 relative_imbalance=8.95998e-10",
+        "outer=34 accepted=True krylov_total=3798 head_rms=8.24994e-10 relative_imbalance=8.78189e-11"
+      ],
+      "linear": [
+        "krylov=4 residual=492216 target=706326 stopping=target relative_reduction=0.993031",
+        "krylov=4 residual=225673 target=533451 stopping=target relative_reduction=0.99577",
+        "krylov=4 residual=186082 target=200581 stopping=target relative_reduction=0.990723",
+        "krylov=6 residual=45702.5 target=92532.6 stopping=target relative_reduction=0.995061",
+        "krylov=7 residual=36576.7 target=59128.1 stopping=target relative_reduction=0.993814",
+        "krylov=8 residual=34195.6 target=43202.7 stopping=target relative_reduction=0.992085",
+        "krylov=9 residual=31031.3 target=31140.6 stopping=target relative_reduction=0.990035",
+        "krylov=11 residual=20309.2 target=21891 stopping=target relative_reduction=0.990723",
+        "krylov=13 residual=14371.1 target=15258.6 stopping=target relative_reduction=0.990582",
+        "krylov=16 residual=10014.4 target=11756.3 stopping=target relative_reduction=0.991482",
+        "krylov=22 residual=8558.64 target=9099.41 stopping=target relative_reduction=0.990594",
+        "krylov=24 residual=5707 target=5958.65 stopping=target relative_reduction=0.990422",
+        "krylov=19 residual=5290.56 target=5293.26 stopping=target relative_reduction=0.990005",
+        "krylov=24 residual=2974.77 target=2983 stopping=target relative_reduction=0.990028",
+        "krylov=23 residual=2296.39 target=2502.66 stopping=target relative_reduction=0.990824",
+        "krylov=21 residual=1782.05 target=1809.81 stopping=target relative_reduction=0.990153",
+        "krylov=33 residual=1447.27 target=1467.64 stopping=target relative_reduction=0.990139",
+        "krylov=28 residual=1370.44 target=1380.57 stopping=target relative_reduction=0.990073",
+        "krylov=31 residual=1252.1 target=1315.52 stopping=target relative_reduction=0.990482",
+        "krylov=32 residual=541.294 target=565.172 stopping=target relative_reduction=0.990422",
+        "krylov=30 residual=345.297 target=368.278 stopping=target relative_reduction=0.990624",
+        "krylov=50 residual=191.459 target=192.671 stopping=target relative_reduction=0.990063",
+        "krylov=99 residual=93.5813 target=94.1571 stopping=target relative_reduction=0.990061",
+        "krylov=201 residual=42.8438 target=42.9233 stopping=target relative_reduction=0.990019",
+        "krylov=177 residual=23.2339 target=25.2635 stopping=target relative_reduction=0.990803",
+        "krylov=142 residual=20.0431 target=20.1313 stopping=target relative_reduction=0.990044",
+        "krylov=361 residual=2.65816 target=2.66073 stopping=target relative_reduction=0.99001",
+        "krylov=375 residual=7.04913 target=1.57375 stopping=budget relative_reduction=0.955208",
+        "krylov=144 residual=3.75577 target=0.286724 stopping=stagnation relative_reduction=0.869011",
+        "krylov=252 residual=0.153534 target=0.156084 stopping=target relative_reduction=0.990163",
+        "krylov=128 residual=0.0665554 target=0.054047 stopping=stagnation relative_reduction=0.987686",
+        "krylov=500 residual=0.0120232 target=0.00261138 stopping=budget relative_reduction=0.953958",
+        "krylov=500 residual=0.00397182 target=0.000120166 stopping=budget relative_reduction=0.669473",
+        "krylov=500 residual=0.000362966 target=3.96955e-05 stopping=budget relative_reduction=0.908562"
+      ]
+    },
+    "76858e7fab0662f996e982dd2ac26d8dcdbb688a": {
+      "newton": [
+        "outer=1 accepted=True krylov_total=4 head_rms=9.17968 relative_imbalance=1.03348",
+        "outer=2 accepted=True krylov_total=8 head_rms=8.39051 relative_imbalance=1.07856",
+        "outer=3 accepted=True krylov_total=12 head_rms=7.08597 relative_imbalance=1.18054",
+        "outer=4 accepted=True krylov_total=18 head_rms=6.1036 relative_imbalance=1.16484",
+        "outer=5 accepted=True krylov_total=25 head_rms=6.10248 relative_imbalance=1.15069",
+        "outer=6 accepted=True krylov_total=33 head_rms=91.69 relative_imbalance=1.12841",
+        "outer=7 accepted=True krylov_total=42 head_rms=6.03456 relative_imbalance=1.09656",
+        "outer=8 accepted=True krylov_total=53 head_rms=23.2772 relative_imbalance=1.06402",
+        "outer=9 accepted=True krylov_total=66 head_rms=13.9541 relative_imbalance=1.00322",
+        "outer=10 accepted=True krylov_total=82 head_rms=69.9319 relative_imbalance=0.918074",
+        "outer=11 accepted=True krylov_total=104 head_rms=65.0657 relative_imbalance=0.830814",
+        "outer=12 accepted=True krylov_total=128 head_rms=5.00807 relative_imbalance=0.737258",
+        "outer=13 accepted=True krylov_total=147 head_rms=5.43692 relative_imbalance=0.56964",
+        "outer=14 accepted=True krylov_total=171 head_rms=6.73005 relative_imbalance=0.458847",
+        "outer=15 accepted=True krylov_total=194 head_rms=2.55904 relative_imbalance=0.311745",
+        "outer=16 accepted=True krylov_total=215 head_rms=4.95474 relative_imbalance=0.228516",
+        "outer=17 accepted=True krylov_total=248 head_rms=1.23963 relative_imbalance=0.191586",
+        "outer=18 accepted=True krylov_total=276 head_rms=0.416456 relative_imbalance=0.160574",
+        "outer=19 accepted=True krylov_total=307 head_rms=1.45096 relative_imbalance=0.0956112",
+        "outer=20 accepted=True krylov_total=339 head_rms=6.93868 relative_imbalance=0.0618863",
+        "outer=21 accepted=True krylov_total=369 head_rms=0.943968 relative_imbalance=0.0277238",
+        "outer=22 accepted=True krylov_total=419 head_rms=0.286243 relative_imbalance=0.0122192",
+        "outer=23 accepted=True krylov_total=519 head_rms=0.0872476 relative_imbalance=0.00378025",
+        "outer=24 accepted=True krylov_total=719 head_rms=0.0738439 relative_imbalance=0.0010342",
+        "outer=25 accepted=True krylov_total=890 head_rms=0.0182519 relative_imbalance=0.000468484",
+        "outer=26 accepted=True krylov_total=1064 head_rms=0.0230813 relative_imbalance=0.000115988",
+        "outer=27 accepted=True krylov_total=1439 head_rms=0.0109357 relative_imbalance=6.70978e-05",
+        "outer=28 accepted=True krylov_total=1814 head_rms=0.00318303 relative_imbalance=1.58123e-05",
+        "outer=29 accepted=True krylov_total=1942 head_rms=0.00186461 relative_imbalance=2.92213e-06",
+        "outer=30 accepted=True krylov_total=2239 head_rms=0.0036928 relative_imbalance=1.33178e-06",
+        "outer=31 accepted=True krylov_total=2383 head_rms=0.000186573 relative_imbalance=3.08677e-07",
+        "outer=32 accepted=True krylov_total=2883 head_rms=9.97642e-07 relative_imbalance=7.44414e-09",
+        "outer=33 accepted=True krylov_total=3011 head_rms=9.39173e-07 relative_imbalance=2.9943e-08",
+        "outer=34 accepted=True krylov_total=3235 head_rms=5.70902e-07 relative_imbalance=2.3895e-08"
+      ],
+      "linear": [
+        "krylov=4 residual=492216 target=706326 stopping=target relative_reduction=0.993031",
+        "krylov=4 residual=225673 target=533451 stopping=target relative_reduction=0.99577",
+        "krylov=4 residual=186082 target=200581 stopping=target relative_reduction=0.990723",
+        "krylov=6 residual=45702.5 target=92532.6 stopping=target relative_reduction=0.995061",
+        "krylov=7 residual=36576.7 target=59128.1 stopping=target relative_reduction=0.993814",
+        "krylov=8 residual=34195.6 target=43202.7 stopping=target relative_reduction=0.992085",
+        "krylov=9 residual=31031.3 target=31140.6 stopping=target relative_reduction=0.990035",
+        "krylov=11 residual=20309.2 target=21891 stopping=target relative_reduction=0.990723",
+        "krylov=13 residual=14371.1 target=15258.6 stopping=target relative_reduction=0.990582",
+        "krylov=16 residual=10014.4 target=11756.3 stopping=target relative_reduction=0.991482",
+        "krylov=22 residual=8558.64 target=9099.41 stopping=target relative_reduction=0.990594",
+        "krylov=24 residual=5707 target=5958.65 stopping=target relative_reduction=0.990422",
+        "krylov=19 residual=5290.56 target=5293.26 stopping=target relative_reduction=0.990005",
+        "krylov=24 residual=2974.77 target=2983 stopping=target relative_reduction=0.990028",
+        "krylov=23 residual=2296.39 target=2502.66 stopping=target relative_reduction=0.990824",
+        "krylov=21 residual=1782.05 target=1809.81 stopping=target relative_reduction=0.990153",
+        "krylov=33 residual=1447.27 target=1467.64 stopping=target relative_reduction=0.990139",
+        "krylov=28 residual=1370.44 target=1380.57 stopping=target relative_reduction=0.990073",
+        "krylov=31 residual=1252.1 target=1315.52 stopping=target relative_reduction=0.990482",
+        "krylov=32 residual=541.294 target=565.172 stopping=target relative_reduction=0.990422",
+        "krylov=30 residual=345.297 target=368.278 stopping=target relative_reduction=0.990624",
+        "krylov=50 residual=191.466 target=192.671 stopping=target relative_reduction=0.990063",
+        "krylov=100 residual=93.8585 target=94.1641 stopping=target relative_reduction=0.990032",
+        "krylov=200 residual=42.7305 target=42.805 stopping=target relative_reduction=0.990017",
+        "krylov=171 residual=25.0207 target=25.4337 stopping=target relative_reduction=0.990162",
+        "krylov=174 residual=19.163 target=19.4173 stopping=target relative_reduction=0.990131",
+        "krylov=375 residual=4.37613 target=2.75131 stopping=budget relative_reduction=0.984094",
+        "krylov=375 residual=4.52466 target=1.47559 stopping=budget relative_reduction=0.969337",
+        "krylov=128 residual=2.58478 target=0.92602 stopping=stagnation relative_reduction=0.972087",
+        "krylov=297 residual=0.148584 target=0.148749 stopping=target relative_reduction=0.990011",
+        "krylov=144 residual=0.194663 target=0.109649 stopping=stagnation relative_reduction=0.982247",
+        "krylov=500 residual=0.0231911 target=0.00882512 stopping=budget relative_reduction=0.973721",
+        "krylov=128 residual=0.018463 target=0.00023578 stopping=stagnation relative_reduction=0.21694",
+        "krylov=64 residual=0.0184629 target=0.000184629 stopping=stagnation relative_reduction=8.75845e-08",
+        "krylov=80 residual=0.0183015 target=0.000184629 stopping=stagnation relative_reduction=0.00874358",
+        "krylov=80 residual=0.0129938 target=0.000184629 stopping=stagnation relative_reduction=0.296225"
+      ]
+    },
+    "b1bc3e40c2023832b8215adafedbd9bd43eea93c": {
+      "newton": [
+        "outer=1 accepted=True krylov_total=4 head_rms=9.17968 relative_imbalance=1.03348",
+        "outer=2 accepted=True krylov_total=8 head_rms=8.39051 relative_imbalance=1.07856",
+        "outer=3 accepted=True krylov_total=12 head_rms=7.08597 relative_imbalance=1.18054",
+        "outer=4 accepted=True krylov_total=18 head_rms=6.1036 relative_imbalance=1.16484",
+        "outer=5 accepted=True krylov_total=25 head_rms=6.10248 relative_imbalance=1.15069",
+        "outer=6 accepted=True krylov_total=33 head_rms=91.69 relative_imbalance=1.12841",
+        "outer=7 accepted=True krylov_total=42 head_rms=6.03456 relative_imbalance=1.09656",
+        "outer=8 accepted=True krylov_total=53 head_rms=23.2772 relative_imbalance=1.06402",
+        "outer=9 accepted=True krylov_total=66 head_rms=13.9541 relative_imbalance=1.00322",
+        "outer=10 accepted=True krylov_total=82 head_rms=69.9319 relative_imbalance=0.918074",
+        "outer=11 accepted=True krylov_total=104 head_rms=65.0657 relative_imbalance=0.830814",
+        "outer=12 accepted=True krylov_total=128 head_rms=5.00807 relative_imbalance=0.737258",
+        "outer=13 accepted=True krylov_total=147 head_rms=5.43692 relative_imbalance=0.56964",
+        "outer=14 accepted=True krylov_total=171 head_rms=6.73005 relative_imbalance=0.458847",
+        "outer=15 accepted=True krylov_total=194 head_rms=2.55904 relative_imbalance=0.311745",
+        "outer=16 accepted=True krylov_total=215 head_rms=4.95474 relative_imbalance=0.228516",
+        "outer=17 accepted=True krylov_total=248 head_rms=1.23963 relative_imbalance=0.191586",
+        "outer=18 accepted=True krylov_total=276 head_rms=0.416456 relative_imbalance=0.160574",
+        "outer=19 accepted=True krylov_total=307 head_rms=1.45096 relative_imbalance=0.0956112",
+        "outer=20 accepted=True krylov_total=339 head_rms=6.93868 relative_imbalance=0.0618863",
+        "outer=21 accepted=True krylov_total=369 head_rms=0.943968 relative_imbalance=0.0277238",
+        "outer=22 accepted=True krylov_total=419 head_rms=0.286225 relative_imbalance=0.0122123",
+        "outer=23 accepted=True krylov_total=518 head_rms=0.0874626 relative_imbalance=0.00380057",
+        "outer=24 accepted=True krylov_total=719 head_rms=0.0831565 relative_imbalance=0.00103408",
+        "outer=25 accepted=True krylov_total=896 head_rms=0.0203738 relative_imbalance=0.000508769",
+        "outer=26 accepted=True krylov_total=1038 head_rms=0.0127022 relative_imbalance=0.000110306",
+        "outer=27 accepted=True krylov_total=1403 head_rms=0.0198101 relative_imbalance=6.82524e-05",
+        "outer=28 accepted=True krylov_total=1778 head_rms=0.00413333 relative_imbalance=8.81781e-06",
+        "outer=29 accepted=True krylov_total=1922 head_rms=0.00250738 relative_imbalance=4.5303e-06",
+        "outer=30 accepted=True krylov_total=2189 head_rms=0.00138032 relative_imbalance=7.58574e-07",
+        "outer=31 accepted=True krylov_total=2317 head_rms=5.52049e-05 relative_imbalance=7.30294e-08",
+        "outer=32 accepted=True krylov_total=2817 head_rms=1.46042e-07 relative_imbalance=3.16165e-09",
+        "outer=33 accepted=True krylov_total=3317 head_rms=2.7291e-09 relative_imbalance=5.58243e-10"
+      ],
+      "linear": [
+        "krylov=4 residual=492216 target=706326 stopping=target relative_reduction=0.993031",
+        "krylov=4 residual=225673 target=533451 stopping=target relative_reduction=0.99577",
+        "krylov=4 residual=186082 target=200581 stopping=target relative_reduction=0.990723",
+        "krylov=6 residual=45702.5 target=92532.6 stopping=target relative_reduction=0.995061",
+        "krylov=7 residual=36576.7 target=59128.1 stopping=target relative_reduction=0.993814",
+        "krylov=8 residual=34195.6 target=43202.7 stopping=target relative_reduction=0.992085",
+        "krylov=9 residual=31031.3 target=31140.6 stopping=target relative_reduction=0.990035",
+        "krylov=11 residual=20309.2 target=21891 stopping=target relative_reduction=0.990723",
+        "krylov=13 residual=14371.1 target=15258.6 stopping=target relative_reduction=0.990582",
+        "krylov=16 residual=10014.4 target=11756.3 stopping=target relative_reduction=0.991482",
+        "krylov=22 residual=8558.64 target=9099.41 stopping=target relative_reduction=0.990594",
+        "krylov=24 residual=5707 target=5958.65 stopping=target relative_reduction=0.990422",
+        "krylov=19 residual=5290.56 target=5293.26 stopping=target relative_reduction=0.990005",
+        "krylov=24 residual=2974.77 target=2983 stopping=target relative_reduction=0.990028",
+        "krylov=23 residual=2296.39 target=2502.66 stopping=target relative_reduction=0.990824",
+        "krylov=21 residual=1782.05 target=1809.81 stopping=target relative_reduction=0.990153",
+        "krylov=33 residual=1447.27 target=1467.64 stopping=target relative_reduction=0.990139",
+        "krylov=28 residual=1370.44 target=1380.57 stopping=target relative_reduction=0.990073",
+        "krylov=31 residual=1252.1 target=1315.52 stopping=target relative_reduction=0.990482",
+        "krylov=32 residual=541.294 target=565.172 stopping=target relative_reduction=0.990422",
+        "krylov=30 residual=345.297 target=368.278 stopping=target relative_reduction=0.990624",
+        "krylov=50 residual=191.459 target=192.671 stopping=target relative_reduction=0.990063",
+        "krylov=99 residual=93.5813 target=94.1571 stopping=target relative_reduction=0.990061",
+        "krylov=201 residual=42.8438 target=42.9233 stopping=target relative_reduction=0.990019",
+        "krylov=177 residual=23.2339 target=25.2635 stopping=target relative_reduction=0.990803",
+        "krylov=142 residual=20.0432 target=20.1313 stopping=target relative_reduction=0.990044",
+        "krylov=365 residual=2.65961 target=2.66073 stopping=target relative_reduction=0.990004",
+        "krylov=375 residual=7.05999 target=1.57391 stopping=budget relative_reduction=0.955143",
+        "krylov=144 residual=3.76714 target=0.284949 stopping=stagnation relative_reduction=0.867796",
+        "krylov=267 residual=0.155617 target=0.156251 stopping=target relative_reduction=0.990041",
+        "krylov=128 residual=0.0688368 target=0.0540918 stopping=stagnation relative_reduction=0.987274",
+        "krylov=500 residual=0.00754353 target=0.00260214 stopping=budget relative_reduction=0.97101",
+        "krylov=500 residual=0.00251094 target=7.5559e-05 stopping=budget relative_reduction=0.667684"
+      ]
+    }
+  },
+  "rust_1601": {
+    "revision": "edfc474d86c58a856acc156d8c1f7f2697593393",
+    "instrumented": true,
+    "records": [
+      "DW OUTER 0 relative=34.07513890304538 head=13.52438572018284 max=400 tol=0.000001 restart=24",
+      "DW BLOCK 24 estimate=31.707517973663588 target=1.3475620143183722 true_scaled_relative=0.00004994713143438834 tol=0.000001",
+      "DW BLOCK 34 estimate=1.2413628879637189 target=1.3475620143183722 true_scaled_relative=0.000002170246010499535 tol=0.000001",
+      "DW BLOCK 38 estimate=0.4413637854821689 target=0.5719917845674717 true_scaled_relative=0.0000006084215145826413 tol=0.000001",
+      "DW OUTER 1 relative=10.025837324816187 head=2.734219091795735 max=400 tol=0.000001 restart=24",
+      "DW BLOCK 24 estimate=1255.5460249346525 target=1.3468669299751992 true_scaled_relative=0.0069392961891118704 tol=0.000001",
+      "DW BLOCK 48 estimate=10.757703783151577 target=1.3468669299751992 true_scaled_relative=0.00008857160719192333 tol=0.000001",
+      "DW BLOCK 61 estimate=1.1671110214563662 target=1.3468669299751992 true_scaled_relative=0.0000107865275415758 tol=0.000001",
+      "DW BLOCK 76 estimate=0.09105489731539232 target=0.10820081040517619 true_scaled_relative=0.0000009118313750472585 tol=0.000001",
+      "DW OUTER 2 relative=0.8758504744311553 head=4335148637313363500000000 max=400 tol=0.000001 restart=24",
+      "DW BLOCK 24 estimate=3864.250496611085 target=0.683812503444362 true_scaled_relative=0.01144891437931666 tol=0.000001",
+      "DW BLOCK 48 estimate=3236.1639462978587 target=0.683812503444362 true_scaled_relative=0.01027547307022254 tol=0.000001",
+      "DW BLOCK 72 estimate=2941.0139050208986 target=0.683812503444362 true_scaled_relative=0.009604884344916832 tol=0.000001",
+      "DW BLOCK 96 estimate=2901.9385560073138 target=0.683812503444362 true_scaled_relative=0.009560522637091536 tol=0.000001",
+      "DW BLOCK 120 estimate=2896.0301714478537 target=0.683812503444362 true_scaled_relative=0.009588924550995788 tol=0.000001",
+      "DW BLOCK 144 estimate=2895.081549185173 target=0.683812503444362 true_scaled_relative=0.009587395807930055 tol=0.000001",
+      "DW BLOCK 168 estimate=2894.905621024477 target=0.683812503444362 true_scaled_relative=0.009589328335825192 tol=0.000001",
+      "DW BLOCK 192 estimate=2894.7662675062065 target=0.683812503444362 true_scaled_relative=0.009589239988525086 tol=0.000001",
+      "DW BLOCK 216 estimate=2894.592187182388 target=0.683812503444362 true_scaled_relative=0.009589914297187856 tol=0.000001",
+      "DW BLOCK 240 estimate=2894.357607660739 target=0.683812503444362 true_scaled_relative=0.009590659611683865 tol=0.000001",
+      "DW BLOCK 264 estimate=2894.2457142992257 target=0.683812503444362 true_scaled_relative=0.00958993076166736 tol=0.000001",
+      "DW BLOCK 288 estimate=2893.966034466459 target=0.683812503444362 true_scaled_relative=0.0095918679185618 tol=0.000001",
+      "DW BLOCK 312 estimate=2893.71906521886 target=0.683812503444362 true_scaled_relative=0.009592132493220789 tol=0.000001",
+      "DW BLOCK 336 estimate=2893.6430335016726 target=0.683812503444362 true_scaled_relative=0.009590231714808082 tol=0.000001",
+      "DW BLOCK 360 estimate=2893.603621461715 target=0.683812503444362 true_scaled_relative=0.009590571651485769 tol=0.000001",
+      "DW BLOCK 384 estimate=2893.580751211211 target=0.683812503444362 true_scaled_relative=0.009590035144095795 tol=0.000001",
+      "DW BLOCK 400 estimate=2893.5735159849496 target=0.683812503444362 true_scaled_relative=0.00959001701901458 tol=0.000001",
+      "[DarcyWarp MF6 +   19.44s] Step FAILED: reason=FGMRES failed true scaled residual outer=None krylov=None head_rms=None relative_imbalance=None setup_seconds=None solve_seconds=11.291 total_seconds=None"
+    ]
+  }
+}

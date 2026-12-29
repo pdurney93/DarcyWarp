@@ -134,3 +134,18 @@ python working_tests/benchmark_cuda_transient.py "$work/series-packed" --freyber
 ```
 
 Run one model per process for the reported regional memory scope. Use a unique label for each solve and keep the same input and reference directories. For the Pascal baseline prefix the forward command with the baseline PYTHONPATH and pass `--archive-revision "$(git rev-parse b4f4db03)" --forward-only`. For the derivative baseline use `--legacy-pascal` instead. The stream derivative case is separately selectable with `--cases streams`.
+
+## Matched reference and regional diagnostics after the Rust transfers
+
+[Follow-up data](../benchmark_results/cuda_reference/followup.json) includes exact revisions and the unrounded timings. At edfc474 the 592,515-cell CUDA case took 0.645 and 0.714 s warm numerical, with 71 iterations and a maximum head delta of 1.78e−15 m. Warm solve wall times were 1.304 and 1.258 s including independent verification. The two measured head resets were separate. The packed four-step transition passed both copies with a maximum discrepancy of 1.21e−9 m. The graph binding policy is unchanged. The independent NumPy checker reuses the current connected components for local balance and specializes confined faces. Alternating evaluations on saved 592k heads returned identical checks and field arrays. After one cold pair, the three warm medians were 0.756 → 0.547 s. No budget sum or tolerance changed.
+
+The DEM itself sits at the drain elevation. In 1401, layer 1 row 928 column 331 has neither a hydraulic neighbour nor an active external tangent. Recharge is positive. For 1408 the same applies at (162, 1217), (330, 1454) and (897, 647) in one-based row and column coordinates. The initial zero diagonals by level were [1,0,0,0,0,0,0,0] and [3,2,1,1,1,1,0,0], respectively, with no nonfinite diagonals. Isolated aggregates retain the zero until merged. These cells have positive saturated thickness. The steady continuation policy postpones boundary activation and the unshifted hierarchy is constructed before the first correction. The drain equation alone needs a positive rise of Q/C (0.0533 m in 1401). Substituting that solution into the initial heads would change the DEM comparison. The packed guard and dense fallback remain. Inspect the real assembled diagonals without solving, using a fresh output label for each rerun.
+
+```bash
+python working_tests/probe_cuda_hierarchy.py "$work" 1401
+python working_tests/probe_cuda_hierarchy.py "$work" 1408
+```
+
+On 1809 the first visible difference between b4f4db03 and the rejected 76858e7 is at Newton step 22. The 50-column residual was 191.459 versus 191.466 against a target of 192.671. Step 23 then took 99 versus 100 columns. At step 34 both the Newton and saturated directions stalled in the rejected run. A diagonal retry produced a 0.691 mm correction and physical acceptance, still outside the independent head criterion. The restored DIS run at b1bc3e4 first differs in the printed linear residual on step 26. Printed precision cannot identify the first differing bit or isolate atomic ordering. The rejected run remains a failure.
+
+An instrumented Rust 1601 run at edfc474 reduced relative imbalance from 34.075 to 0.876 in two updates. The head-equivalent RMS then reached 4.34e24 m. Restarted FGMRES reached 400 iterations with true scaled relative residual 0.00959 against 1e−6. The stall is visible before acceptance, independent of audit overhead. No direct correction was substituted. A future investigation should trace the smallest current saturated conductances and their local head scales on that accepted second step. No new Rust qualification is claimed.
