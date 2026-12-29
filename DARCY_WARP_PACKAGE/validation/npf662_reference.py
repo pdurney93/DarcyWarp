@@ -1185,11 +1185,12 @@ class NPF662Reference:
             boundary_gross += np.bincount(c.evt_entries.cells, weights=np.abs(evt_rates),
                                           minlength=c.active.size).reshape(self.shape)
         sfr_rates = None
+        sfr_results = []
         sfr_terms = None
         if c.sfr_packages:
             from DARCY_WARP_PACKAGE.physics.sfr import sfr_groundwater_terms
             sfr_flow, sfr_tangent, sfr_gross, sfr_rates = sfr_groundwater_terms(
-                packages=c.sfr_packages, head=head, active=c.active, fixed=c.fixed)
+                results=sfr_results, packages=c.sfr_packages, head=head, active=c.active, fixed=c.fixed)
             sfr_terms = (sfr_flow, sfr_tangent, sfr_gross)
             boundary_exchange += sfr_flow
             boundary_tangent += sfr_tangent
@@ -1313,7 +1314,7 @@ class NPF662Reference:
             chd_cell_rate=np.where(fixed,divergence-c.source,0.),
             principal_diagonal=diagonal,saturation=saturation,ghb_outflow=ghb_exchange,
             drn_outflow=drain.discharge,riv_outflow=river.discharge,boundary_throughput=boundary_gross,
-            boundary_exchange=boundary_exchange, boundary_tangent=boundary_tangent, sfr_terms=sfr_terms,
+            boundary_exchange=boundary_exchange, boundary_tangent=boundary_tangent, sfr_terms=sfr_terms, sfr_results=sfr_results,
             physical_nullspaces=nullspaces, sfr_floating=sfr_floating, sfr_datum_modes=sfr_datum_modes,
             reducing_wel_outflow=None if well is None else well.discharge,
             evt_outflow=None if evt is None else evt.discharge,

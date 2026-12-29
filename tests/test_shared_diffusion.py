@@ -111,3 +111,34 @@ def test_trajectory_reseed_and_gradient():
         np.testing.assert_allclose(result["tangent"], fd, atol=1.e-7)
         derivative = np.sum((heads - np.array([9., 10.])[:, None, None, None])*fd)
         assert np.sum(result["log_gradient"]*direction) == pytest.approx(derivative, abs=1.e-7)
+
+
+@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+def test_prepared_resident_restart(tmp_path, monkeypatch):
+    from pathlib import Path
+    from DARCY_WARP_PACKAGE.mf6_checkpoint import RunCheckpoint
+    from DARCY_WARP_PACKAGE.mf6_import import run_mf6_model
+
+    root = Path(__file__).parent / "fixtures/prepared"
+    setup = root / "confined-four-steps.dw"
+    output = tmp_path / "run"
+    save = RunCheckpoint.save
+    saved = []
+
+    def interrupt_after_two(self, **kwargs):
+        if len(saved) == 2:
+            raise InterruptedError("interrupt after second checkpoint")
+        save(self, **kwargs)
+        saved.append(kwargs["record"])
+
+    with monkeypatch.context() as patch:
+        patch.setattr(RunCheckpoint, "save", interrupt_after_two)
+        with pytest.raises(InterruptedError, match="second checkpoint"):
+            run_mf6_model(setup, output, device="vulkan:0", verbose=False)
+    assert saved[0]["resident_steps"] == 4
+    report = run_mf6_model(setup, output, device="vulkan:0", verbose=False, resume=True,
+                           reference_head_file=root / "confined-four-steps.mf6-heads")
+    assert report["recovered_step_count"] == 2
+    assert report["accepted_steps"] == 4
+    assert report["steps"][-1]["resident_steps"] == 2
+    assert all(row["physical_acceptance"]["local_balance_valid"] for row in report["steps"])

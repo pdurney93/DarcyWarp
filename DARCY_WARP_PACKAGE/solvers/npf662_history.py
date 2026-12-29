@@ -561,7 +561,7 @@ def solve_transient_history(*, model, dt, head_prev, ss, sy,
                 requested_steps=len(times), returned_steps=len(times), accepted_steps=len(times),
                 accepted_head=heads[-1], seconds=perf_counter()-started, precision="float64",
                 formulation=model.formulation, device=model.device, sfr_states=model.sfr_state(),
-                solver_head_readbacks=0, output_history_readbacks=len(times),
+                solver_head_readbacks=0, output_history_readbacks=1,
                 numerical_seconds=sum(row["seconds"] for row in periods),
                 accepted_exchange_volume_totals=total_accepted_exchange_volumes(periods=periods),
                 final_acceptance_thresholds=periods[-1]["final_acceptance_thresholds"])

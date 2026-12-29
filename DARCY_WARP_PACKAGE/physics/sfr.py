@@ -1142,7 +1142,7 @@ class SFRPackage:
             hydraulic_reaches=tuple(self.hydraulic_reach(index=i) for i in range(len(self.network.reaches))))
 
 
-def sfr_groundwater_terms(*, packages, head, active, fixed):
+def sfr_groundwater_terms(*, packages, head, active, fixed, results=None):
     """Assemble host verification terms for independently routed packages.
 
     :param packages: SFR packages for the current timestep.
@@ -1158,6 +1158,8 @@ def sfr_groundwater_terms(*, packages, head, active, fixed):
     reach_rates = []
     for package in packages:
         result = package.evaluate(head=head, active=active, fixed=fixed, device='cpu', linearize=True)
+        if results is not None:
+            results.append(result)
         reach_rates.append(result.exchange)
         outflow -= result.groundwater_rhs
         cells = package.network.groundwater_mapping(active=active, fixed=fixed)

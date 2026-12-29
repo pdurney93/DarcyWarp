@@ -1427,6 +1427,70 @@ def _update_forcing(*, solver, forcing, previous, previous_ghb):
     return has_ghb
 
 
+def _vulkan_periods(*, solver, model, schedules, prepared_steps, forcing, elapsed,
+                    kper, kstp, ignore_inactive_boundaries, initial):
+    """Bind one bounded consecutive series with constant topology.
+
+    Only the initial field crosses into the solver. Subsequent storage
+    states are the worker's accepted endpoints. Retain the original forcing
+    for independent auditing, output and the existing restart journal.
+    """
+    from .solvers.npf662_3d import case_from_model, independent_reference
+    from .solvers.shared_diffusion import directed_plane, period
+
+    started = perf_counter()
+    series = dict(index=0, steps=[], orders=[], forcing={})
+    current = forcing
+    # Budget the uncompressed schedule before any shared-plane savings.
+    capacity = min(256, (128 << 20) // max(1, 96 * int(model.active.sum())))
+    if capacity < 2:
+        return None
+    try:
+        for p in range(kper, len(model.periods)):
+            transient, lengths = model.periods[p]
+            for j in range(kstp if p == kper else 0, len(lengths)):
+                duration = float(lengths[j])
+                if (p, j) != (kper, kstp):
+                    diagnostics = {}
+                    if prepared_steps is not None:
+                        incoming, diagnostics = prepared_steps.read(kper=p, kstp=j)
+                    elif j == 0 or _has_timestep_forcing(model=model, schedules=schedules, kper=p):
+                        incoming = _stress_period(model=model, schedules=schedules, kper=p,
+                            ignore_inactive_boundaries=ignore_inactive_boundaries, diagnostics=diagnostics,
+                            time_window=(elapsed, elapsed + duration))
+                    else:
+                        incoming = current
+                    if (not np.array_equal(incoming["bc_mask"], forcing["bc_mask"])
+                            or incoming.get("hfb_entries") != forcing.get("hfb_entries")
+                            or bool(incoming["sfr_packages"]) != bool(forcing["sfr_packages"])):
+                        break
+                    if incoming is not current:
+                        _update_forcing(solver=solver, forcing=incoming, previous=current,
+                                        previous_ghb=current["ghb_conductance"] is not None)
+                        current = incoming
+                    series["forcing"][p, j] = (incoming, diagnostics)
+                case = case_from_model(model=solver, top=0., cell_type=model.cell_type)
+                if directed_plane(case, transient):
+                    break
+                storage = dict(previous=initial, dt=duration, ss=model.ss, sy=model.sy) if transient else None
+                reference, _ = independent_reference(model=solver, case=case, storage=storage)
+                step, order = period(reference)
+                series["steps"].append(step)
+                series["orders"].append(order)
+                elapsed += duration
+                if len(series["steps"]) == capacity:
+                    break
+            else:
+                continue
+            break
+    finally:
+        if current is not forcing:
+            _update_forcing(solver=solver, forcing=forcing, previous=current,
+                            previous_ghb=current["ghb_conductance"] is not None)
+    series["preparation"] = perf_counter() - started
+    return series if len(series["steps"]) > 1 else None
+
+
 def _report_gross_inputs(*, row, forcing, head):
     """Restore opposing entries cancelled in the assembled groundwater equation.
 
@@ -2092,7 +2156,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
         raise ValueError('Resident history requires CUDA groundwater')
     reserved = {"unconfined", "npf_cell_type", "transient", "dt", "head_prev",
                 "ss", "sy", "return_info", "top_elevation", "progress_callback",
-                "acceptance_mode", "acceptance_interval", "acceptance_step", "_resident_head", "_initial_head_device"}
+                "acceptance_mode", "acceptance_interval", "acceptance_step", "_vulkan_series", "_resident_head", "_initial_head_device"}
     if reserved.intersection(options):
         raise ValueError("Physical solver controls belong to the imported MF6 model")
     prepared = None
@@ -2293,6 +2357,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
             if detailed_diagnostics:
                 stream_history = _CudaStreamHistory(capacity=output_buffer_steps, schedules=schedules)
         checkpointed_steps = len(steps)
+        vulkan_series = None
         model_started = perf_counter()
         with create_solver(dim=3, backend=backend, threads=threads, nx=nx, ny=ny, nz=nz,
                            dx=model.dx, dy=model.dy, dz=1., device=device,
@@ -2313,7 +2378,10 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                 progress("Translating stress period", period=f"{kper + 1}/{len(model.periods)}",
                          mode="transient" if transient else "steady", steps=len(lengths))
                 translation_started = perf_counter()
-                if prepared_steps is None:
+                if vulkan_series is not None and (kper, first_step) in vulkan_series["forcing"]:
+                    forcing, diagnostics = vulkan_series["forcing"].pop((kper, first_step))
+                    timestep_forcing = True
+                elif prepared_steps is None:
                     diagnostics = {}
                     forcing = _stress_period(model=model, schedules=schedules, kper=kper,
                         ignore_inactive_boundaries=ignore_inactive_boundaries, diagnostics=diagnostics,
@@ -2374,7 +2442,9 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                     dt = lengths[kstp]
                     assignment_started = perf_counter()
                     if kstp > first_step and timestep_forcing:
-                        if prepared_steps is None:
+                        if vulkan_series is not None and (kper, kstp) in vulkan_series["forcing"]:
+                            forcing, _ = vulkan_series["forcing"].pop((kper, kstp))
+                        elif prepared_steps is None:
                             forcing = _stress_period(model=model, schedules=schedules, kper=kper,
                                 ignore_inactive_boundaries=ignore_inactive_boundaries,
                                 time_window=(elapsed, elapsed + float(dt)))
@@ -2411,6 +2481,14 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                         if kper < leading_steady:
                             controls["npf_newton_controls"] = steady_newton
                         controls.pop("npf_device_native", None)
+                    if direct:
+                        if vulkan_series is None and total_steps-len(steps) > 1:
+                            vulkan_series = _vulkan_periods(solver=solver, model=model, schedules=schedules,
+                                prepared_steps=prepared_steps, forcing=forcing, elapsed=elapsed,
+                                kper=kper, kstp=kstp, ignore_inactive_boundaries=ignore_inactive_boundaries,
+                                initial=previous)
+                        if vulkan_series is not None:
+                            controls["_vulkan_series"] = vulkan_series
                     if verbose and not native:
                         controls["progress_callback"] = progress
                     progress("Solving step", period=kper + 1, step=kstp + 1,
@@ -2443,6 +2521,14 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                             solution_retrieval_seconds=info["solution_retrieval_seconds"],
                             production_acceptance_seconds=info["production_acceptance_seconds"],
                             independent_acceptance_seconds=info["independent_acceptance_seconds"])
+                    if direct:
+                        timing.update(resident_steps=info["resident_steps"], resident_index=info["resident_index"],
+                                      peak_device_bytes=info["peak_device_bytes"],
+                                      krylov_restarts=info["krylov_restarts"])
+                        if vulkan_series is not None:
+                            timing["numerical_setup_seconds"] += vulkan_series.pop("preparation", 0.)
+                            if vulkan_series["index"] == info["resident_steps"]:
+                                vulkan_series = None
                     timing.update(acceptance_mode=info.get('acceptance_mode'),
                                   acceptance_safeguard=info.get('acceptance_safeguard'),
                                   independent_audit_performed=info.get('independent_audit_performed'))
@@ -2619,7 +2705,10 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                                 channel_states=solver.sfr_state())
                             checkpointed_steps = step_number
                         continue
-                    if has_transient:
+                    if direct:
+                        # A downloaded endpoint is already owned. The next GPU step uses its resident copy.
+                        previous = head
+                    elif has_transient:
                         state_started = perf_counter()
                         previous = head.copy()
                         retention_seconds = perf_counter() - state_started

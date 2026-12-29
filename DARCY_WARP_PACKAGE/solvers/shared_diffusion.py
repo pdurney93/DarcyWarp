@@ -164,14 +164,14 @@ def _prepare(model, inputs, restart, lines, pair, gradient_only=False):
     return plan, False
 
 
-def _endpoint(plan, i, report, reference, order, tolerances):
+def _endpoint(plan, i, report, reference, order, tolerances, bulk=None):
     from ..mf6_rust import _stream_report
     from ..physics.drn_riv_3d import drain_preserving_heads
 
     start = perf_counter()
     case = reference.case
     head = np.where(case.fixed, case.values, case.initial).astype(np.float64)
-    head[reference.free] = plan.field(i)
+    head[reference.free] = plan.field(i) if bulk is None else bulk["heads"][i]
     data = {}
     if plan.settings["head_pair"]:
         low = np.zeros_like(head)
@@ -180,7 +180,7 @@ def _endpoint(plan, i, report, reference, order, tolerances):
             raise RuntimeError("Invalid compensated head remainder")
         data["head_low"] = low
     if order is not None:
-        routed = np.asarray(plan.channel_state(i)).reshape(-1, 5)[order]
+        routed = (np.asarray(plan.channel_state(i)).reshape(-1, 5) if bulk is None else bulk["channels"][i])[order]
         streams = np.zeros((len(order), 6))
         streams[:, :4] = routed[:, [1, 3, 2, 0]]
         data["streams"] = streams
@@ -200,8 +200,7 @@ def _endpoint(plan, i, report, reference, order, tolerances):
                 independent_acceptance=checks, independent_audit_performed=True)
     if order is not None:
         _stream_report(case, head, data, (), False)
-        for pkg, output in zip(case.sfr_packages, data["sfr_results"], strict=True):
-            expected = pkg.evaluate(head=head, active=case.active, fixed=case.fixed)
+        for expected, output in zip(fields["sfr_results"], data["sfr_results"], strict=True):
             for name in ("depth", "upstream", "exchange", "outflow"):
                 if not np.allclose(getattr(output, name), getattr(expected, name), rtol=1.e-8, atol=1.e-8):
                     raise RuntimeError(f"Direct Vulkan failed independent stream {name} check")
@@ -264,13 +263,26 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
             rolling = calibration.get("gradient_only", False)
         plan, reused = _prepare(model, inputs, restart, lines, bool(pair), rolling)
         setup = perf_counter() - start
+    download = 0.
+    bulk = None
     try:
         if not index:
             reports = plan.run()
             if series is not None:
                 series["reports"] = reports
+        if series is not None or calibration is not None:
+            if index:
+                bulk = series["bulk"]
+            else:
+                transfer = perf_counter()
+                bulk = plan.trajectory()
+                download = perf_counter()-transfer
+                if series is not None:
+                    series["bulk"] = bulk
+                    del series["steps"]
         report = reports[index]
-        head, info = _endpoint(plan, index, report, reference, order, limits)
+        head, info = _endpoint(plan, index, report, reference, order, limits, bulk)
+        info["solution_retrieval_seconds"] += download
     except RuntimeError as error:
         if not directed or pair is not None or series is not None:
             raise
@@ -283,7 +295,7 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
     if series is not None:
         series["index"] += 1
     if calibration is not None and index+1 == plan.settings["steps"]:
-        info["calibration"] = _derivatives(plan, reference.free, reports[index+1:])
+        info["calibration"] = _derivatives(bulk, reference.free, reports[index+1:])
         holder["vulkan_calibration"] = (model._session.revision, plan, reference.free)
     settings = plan.settings
     seconds = report["solve_s"]
@@ -300,6 +312,7 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
         sparse_recovery_solves=0, fallback_count=0, workspace_reused=reused,
         multigrid=dict(cycle_kind="v", precision="float64", unknowns=settings["levels"],
                        hierarchy_reused=reused, smoother="vertical_lines" if lines else "red_black"),
+        resident_steps=settings["steps"], resident_index=index,
         adapter=settings["device"], dispatches=report["dispatches"], peak_device_bytes=settings["allocated_bytes"],
         seconds=seconds, numerical_solution_seconds=seconds, setup_seconds=setup,
         numerical_setup_seconds=setup + report["restore_s"], acceptance_mode=acceptance_mode,
@@ -331,17 +344,17 @@ def _calibration(case, free, request):
     return resistance, *_directions(free, request["log_direction"], request["observations"])
 
 
-def _derivatives(plan, free, reports):
+def _derivatives(bulk, free, reports):
     def full(values):
         field = np.zeros(free.shape)
         field[free] = values
         return field
 
-    result = dict(log_gradient=full(plan.log_gradient()), reports=reports,
+    result = dict(log_gradient=full(bulk["log_gradient"]), reports=reports,
                   loss=sum(r["loss"] for r in reports if r["direction"] == "vjp"),
                   seconds=sum(r["seconds"] for r in reports))
-    if not plan.settings["gradient_only"]:
-        endpoints = [plan.endpoint_derivatives(i) for i in range(plan.settings["steps"])]
+    if "pairs" in bulk:
+        endpoints = bulk["pairs"]
         result.update(tangent=np.stack([full(t) for t, _ in endpoints]),
                       source_gradient=np.stack([full(g) for _, g in endpoints]))
     return result
@@ -355,4 +368,4 @@ def differentiate(model, log_direction, observations):
         raise ValueError("Run a direct Vulkan calibration with the current physical inputs first")
     _, plan, free = cached
     reports = plan.differentiate(*_directions(free, log_direction, observations))
-    return _derivatives(plan, free, reports)
+    return _derivatives(plan.trajectory(derivatives_only=True), free, reports)
