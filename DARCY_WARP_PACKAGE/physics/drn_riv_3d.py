@@ -7,7 +7,7 @@ Sparse entry lists allow multiple stresses in one cell; each entry's
 physical flux is evaluated independently before the cell contributions sum.
 """
 from dataclasses import dataclass
-from typing import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 
 import numpy as np
 
@@ -73,6 +73,13 @@ def _entry_cell_index(cell, shape):
         values = tuple(cell)
     except TypeError as error:
         raise ValueError('Entry cells must be integer index tuples') from error
+    # Bulk MF6 input already consists of Python integer triples. Exact
+    # types exclude bool and avoid allocating another tuple per stress.
+    if len(shape) == len(values) == 3:
+        k, j, i = values
+        if (type(k) is int and type(j) is int and type(i) is int
+                and 0 <= k < shape[0] and 0 <= j < shape[1] and 0 <= i < shape[2]):
+            return values
     if len(values) != len(shape) or any(isinstance(value, (bool, np.bool_)) or
             not isinstance(value, (int, np.integer)) for value in values):
         raise ValueError(f"Each entry cell must be an integer index tuple of length {len(shape)}")
@@ -83,42 +90,52 @@ def _entry_cell_index(cell, shape):
     return index
 
 
+def _entry_columns(entries, shape, level_count):
+    """Check an existing entry list without trusting cached CSR indices."""
+    cells = np.asarray(entries.cells)
+    if cells.ndim != 2 or cells.shape[1:] != (len(shape),):
+        raise ValueError(f"Entry cells must have {len(shape)} indices per entry")
+    if (np.issubdtype(cells.dtype, np.bool_)
+            or not np.issubdtype(cells.dtype, np.integer)):
+        raise ValueError("Entry cells must use an integer coordinate dtype")
+    count = cells.shape[0]
+    conductance = np.asarray(entries.conductance)
+    if conductance.ndim != 1 or conductance.shape[0] != count:
+        raise ValueError("Entry conductance must have one value per cell")
+    if level_count == 1:
+        raw_levels = (entries.first_level,)
+        if entries.second_level is not None or entries.third_level is not None:
+            raise ValueError("DRN entries carry exactly one elevation array")
+    else:
+        raw_levels = (entries.second_level, entries.third_level)
+        if entries.first_level is not None:
+            raise ValueError("RIV entries carry exactly stage and bottom arrays")
+    levels = []
+    for level in raw_levels:
+        if level is None:
+            raise ValueError("Entry level arrays are incomplete")
+        values = np.asarray(level)
+        if values.ndim != 1 or values.shape[0] != count:
+            raise ValueError("Entry levels must have one value per cell")
+        levels.append(values)
+    flat_cells = np.asarray(entries.flat_cells)
+    if flat_cells.ndim != 1 or flat_cells.shape[0] != count:
+        raise ValueError("Entry flat-cell indices must match the entry count")
+    # Check in the supplied integer dtype before converting unsigned values.
+    for axis, size in enumerate(shape):
+        column = cells[:, axis]
+        if count and (int(column.min()) < 0 or int(column.max()) >= size):
+            raise ValueError(f"Entry index {axis} outside grid dimension {size}")
+    return cells.astype(np.int64, copy=False), conductance, levels
+
+
 def _entry_records(entries, shape, level_count):
     """Normalise entry inputs into (cell, conductance, levels) records."""
     if isinstance(entries, BoundaryEntryList):
-        cells = np.asarray(entries.cells)
-        if cells.ndim != 2 or cells.shape[1:] != (len(shape),):
-            raise ValueError(f"Entry cells must have {len(shape)} indices per entry")
-        if (np.issubdtype(cells.dtype, np.bool_)
-                or not np.issubdtype(cells.dtype, np.integer)):
-            raise ValueError("Entry cells must use an integer coordinate dtype")
-        count = cells.shape[0]
-        conductance = np.asarray(entries.conductance)
-        if conductance.ndim != 1 or conductance.shape[0] != count:
-            raise ValueError("Entry conductance must have one value per cell")
-        if level_count == 1:
-            raw_levels = (entries.first_level,)
-            if entries.second_level is not None or entries.third_level is not None:
-                raise ValueError("DRN entries carry exactly one elevation array")
-        else:
-            raw_levels = (entries.second_level, entries.third_level)
-            if entries.first_level is not None:
-                raise ValueError("RIV entries carry exactly stage and bottom arrays")
-        levels = []
-        for level in raw_levels:
-            if level is None:
-                raise ValueError("Entry level arrays are incomplete")
-            values = np.asarray(level)
-            if values.ndim != 1 or values.shape[0] != count:
-                raise ValueError("Entry levels must have one value per cell")
-            levels.append(values)
-        flat_cells = np.asarray(entries.flat_cells)
-        if flat_cells.ndim != 1 or flat_cells.shape[0] != count:
-            raise ValueError("Entry flat-cell indices must match the entry count")
-        validated_cells = [_entry_cell_index(cell, shape) for cell in cells.tolist()]
-        return [(cell, float(conductance[index]),
+        cells, conductance, levels = _entry_columns(entries, shape, level_count)
+        return [(tuple(cell), float(conductance[index]),
                  *[float(level[index]) for level in levels])
-                for index, cell in enumerate(validated_cells)]
+                for index, cell in enumerate(cells.tolist())]
     if isinstance(entries, Mapping):
         records = []
         for cell, values in entries.items():
@@ -153,13 +170,20 @@ def validate_boundary_entries(*, entries, package, shape, active, fixed):
         return None
     shape = tuple(int(size) for size in shape)
     level_count = 1 if package == "DRN" else 2
-    records = _entry_records(entries, shape, level_count)
-    if not records:
-        return None
-    cells = np.asarray([record[0] for record in records], dtype=np.int64)
-    conductance = np.asarray([record[1] for record in records], dtype=np.float64)
-    levels = [np.asarray([record[2 + axis] for record in records], dtype=np.float64)
-              for axis in range(level_count)]
+    if isinstance(entries, BoundaryEntryList):
+        cells, conductance, levels = _entry_columns(entries, shape, level_count)
+        if not len(cells):
+            return None
+        conductance = np.asarray(conductance, dtype=np.float64)
+        levels = [np.asarray(level, dtype=np.float64) for level in levels]
+    else:
+        records = _entry_records(entries, shape, level_count)
+        if not records:
+            return None
+        cells = np.asarray([record[0] for record in records], dtype=np.int64)
+        conductance = np.asarray([record[1] for record in records], dtype=np.float64)
+        levels = [np.asarray([record[2 + axis] for record in records], dtype=np.float64)
+                  for axis in range(level_count)]
     if not np.all(np.isfinite(conductance)) or np.any(conductance < 0.):
         raise ValueError(f"{package} entry coefficient must be finite and nonnegative")
     for level in levels:
@@ -178,11 +202,19 @@ def validate_boundary_entries(*, entries, package, shape, active, fixed):
         raise ValueError(f"{package} entries on inactive cells are rejected")
     if np.any(fixed_grid[tuple(cells.T)] != 0):
         raise ValueError(f"{package} entries cannot occupy prescribed-head cells")
-    order = np.lexsort(tuple(cells[:, axis] for axis in reversed(range(len(shape)))))
-    cells = cells[order]
-    conductance = conductance[order]
-    levels = [level[order] for level in levels]
+    # Rebuild the CSR even for sorted inputs. An owner may have changed
+    # coordinates in place. Keep duplicate stresses in their original order.
     flat = np.ravel_multi_index(tuple(cells.T), shape)
+    if np.any(flat[1:] < flat[:-1]):
+        order = np.argsort(flat, kind="stable")
+        cells = cells[order]
+        flat = flat[order]
+        conductance = conductance[order]
+        levels = [level[order] for level in levels]
+    elif isinstance(entries, BoundaryEntryList):
+        cells = cells.copy()
+        conductance = conductance.copy()
+        levels = [level.copy() for level in levels]
     counts = np.bincount(flat, minlength=int(np.prod(shape)))
     offsets = np.zeros(len(counts) + 1, dtype=np.int32)
     np.cumsum(counts, out=offsets[1:])
@@ -190,7 +222,7 @@ def validate_boundary_entries(*, entries, package, shape, active, fixed):
         first, second, third = levels[0], None, None
     else:
         first, second, third = None, levels[0], levels[1]
-    return BoundaryEntryList(cells=cells.astype(np.int64), conductance=conductance,
+    return BoundaryEntryList(cells=cells, conductance=conductance,
         first_level=first, second_level=second, third_level=third,
         offsets=offsets, flat_cells=flat.astype(np.int64))
 

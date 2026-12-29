@@ -319,3 +319,24 @@ def _check_an_inactive_gap_has_no_vertical_bypass():
     assert checks['independent_accepted']
     assert fields['flux'].size == 0
     np.testing.assert_allclose(head.ravel()[[0, 2]], [10., 4.], atol=1e-12, rtol=0.)
+
+
+def test_revalidated_entries_rebuild_csr_in_stable_order_and_own_values():
+    shape = (1, 2, 3)
+    options = dict(package="RIV", shape=shape, active=np.ones(shape), fixed=np.zeros(shape))
+    rows = [((0, 0, i), c, 4., 2.) for i, c in ((0, 3.), (1, 1.), (2, 2.))]
+    entries = validate_boundary_entries(entries=rows, **options)
+    entries.cells[:, 2] = [2, 0, 0]
+    rebuilt = validate_boundary_entries(entries=entries, **options)
+    owned = validate_boundary_entries(entries=rebuilt, **options)
+    rebuilt.cells.fill(0)
+    rebuilt.conductance.fill(0.)
+    rebuilt.second_level.fill(0.)
+    np.testing.assert_array_equal(owned.offsets, [0, 2, 2, 3, 3, 3, 3])
+    np.testing.assert_array_equal(owned.flat_cells, [0, 0, 2])
+    np.testing.assert_array_equal(owned.cells[:, 2], [0, 0, 2])
+    np.testing.assert_array_equal(owned.conductance, [1., 2., 3.])
+    np.testing.assert_array_equal(owned.second_level, 4.)
+    for cells in (owned.cells - 1, np.full_like(owned.cells, 2**64 - 1, dtype=np.uint64)):
+        with pytest.raises(ValueError, match="outside grid"):
+            validate_boundary_entries(entries=replace(owned, cells=cells), **options)
