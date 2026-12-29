@@ -337,16 +337,25 @@ fn checkpoint_is_bound_to_the_operator_even_at_equilibrium() {
 
 #[test]
 fn cached_hierarchy_tracks_storage_boundary_k_and_rollback() {
+    for force_gmres in [false, true] {
+        verify_hierarchy_reuse(Controls {
+            force_gmres,
+            ..Default::default()
+        });
+    }
+}
+
+fn verify_hierarchy_reuse(opts: Controls) {
     let size = 257;
     let mut status = vec![1; size];
     status[0] = 2;
-    let (mut model, mut step) = system(status, 2);
+    let (mut model, mut step) = system(status.clone(), 2);
     step.dt = 1.;
     step.source[125] = 0.2;
     step.ss.fill(0.15);
     step.fixed[0] = 1.5;
     let solve = |m: &mut Model, s: &Step| {
-        m.solve(s.clone(), Controls::default()).unwrap();
+        m.solve(s.clone(), opts).unwrap();
         (
             m.state().unwrap().head.clone(),
             m.log_k_gradient(&[(125, 1., 1.)]).unwrap(),
@@ -365,7 +374,7 @@ fn cached_hierarchy_tracks_storage_boundary_k_and_rollback() {
     // Fail after changing the diagonal, then use the old accepted adjoint.
     let limit = Controls {
         max_linear: 1,
-        ..Controls::default()
+        ..opts
     };
     assert!(model.solve(step.clone(), limit).is_err());
     assert_eq!(model.state().unwrap().head, first.0);
@@ -373,10 +382,15 @@ fn cached_hierarchy_tracks_storage_boundary_k_and_rollback() {
     // Positive finite input, but the two half resistances overflow.
     assert!(model.update_k(vec![f64::from_bits(1); size * 3]).is_err());
     assert_eq!(model.log_k_gradient(&[(125, 1., 1.)]).unwrap(), first.1);
+    let mut replay = model.workspace().unwrap();
     model.update_k(vec![2.; size * 3]).unwrap();
+    replay.restore(&receipt).unwrap();
+    assert_eq!(replay.log_k_gradient(&[(125, 1., 1.)]).unwrap(), first.1);
     let after = solve(&mut model, &step);
     assert_ne!(after, next);
-    assert_eq!(after, solve(&mut model.workspace().unwrap(), &step));
+    let (mut fresh, _) = system(status, 2);
+    fresh.update_k(vec![2.; size * 3]).unwrap();
+    assert_eq!(after, solve(&mut fresh, &step));
 }
 
 #[test]

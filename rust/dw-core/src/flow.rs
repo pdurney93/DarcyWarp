@@ -182,6 +182,8 @@ pub struct Model {
     pub(crate) links: Arc<Vec<Link>>,
     has_long: bool,
     incidence: Arc<OnceLock<Vec<Incident>>>,
+    // Unlike topology, this shared cache belongs to a single K revision.
+    confined: Arc<OnceLock<Vec<LinearFace>>>,
     pub(crate) faces: Arc<Vec<Face>>,
     pub(crate) height: Arc<Field>,
     pub(crate) area: Arc<Field>,
@@ -419,6 +421,7 @@ impl Model {
             links: Arc::new(links),
             has_long,
             incidence: Arc::default(),
+            confined: Arc::default(),
             faces: Arc::default(),
             height: Arc::new(height),
             area: Arc::new(area),
@@ -523,6 +526,7 @@ impl Model {
             self.links.iter().zip(&mut faces).try_for_each(build)?;
         }
         self.faces = Arc::new(faces);
+        self.confined = Arc::default();
         self.mg.invalidate();
         self.k = Arc::new(k);
         self.accepted = None;
@@ -632,14 +636,14 @@ impl Model {
         Ok(())
     }
 
-    fn evaluate(&self, s: &Step, h: Field, pcg: bool) -> Result<State> {
+    fn evaluate(&self, s: &Step, h: Field) -> Result<State> {
         let n = self.size();
         ensure!(
             h.iter().all(|v| v.is_finite() && v.abs() < 1e20),
             "invalid head"
         );
         let convertible = s.convertible.contains(&1);
-        // Confined saturation and PCG face derivatives are constants.
+        // Confined saturation and face derivatives are constants.
         // Keep the full physical residual and flux on every trial.
         let mut a = State {
             head: h,
@@ -659,10 +663,10 @@ impl Model {
                 vec![]
             },
             diag: vec![0.; n],
-            linear_faces: if pcg {
-                Vec::new()
-            } else {
+            linear_faces: if convertible {
                 Vec::with_capacity(self.faces.len())
+            } else {
+                Vec::new()
             },
             dstorage: if s.dt > 0. { vec![[0.; 3]; n] } else { vec![] },
         };
@@ -730,11 +734,11 @@ impl Model {
         for (e, (link, f)) in self.links.iter().zip(self.faces.iter()).enumerate() {
             let (i, j, axis) = link.indices();
             let diff = a.head[i] - a.head[j];
-            let c = if pcg {
+            let c = if !convertible {
                 f.c
             } else {
                 let left = diff > 0. || (diff == 0. && axis == 1);
-                let (v, d) = if axis == 2 || !convertible {
+                let (v, d) = if axis == 2 {
                     (1., 0.)
                 } else {
                     a.sat[if left { i } else { j }]
@@ -797,9 +801,9 @@ impl Model {
         self.prepare_hierarchy(a, anchors)
     }
     fn prepare_hierarchy(&mut self, a: &State, mut anchors: Field) -> Result<()> {
-        // Keep full columns on all multilayer grids. PCG uses saturated
-        // conductances. Newton needs the current slopes, even without streams.
-        // Inspect this state directly because restore can change Krylov method.
+        // Only convertible faces have head-dependent slopes. Confined
+        // FGMRES can reuse edges even when storage, stresses or streams
+        // change the anchors. Restore can switch between these regimes.
         let head_dependent = self.mg.lines() && !a.linear_faces.is_empty();
         if head_dependent {
             // Include the upstream Newton derivative on the donor diagonal.
@@ -880,6 +884,11 @@ impl Model {
         tol: f64,
     ) -> Result<Solution> {
         let opts = self.opts;
+        // Avoid retaining two sets of derivatives after a regime switch.
+        // A replay using the old regime can still hold its own reference.
+        if (self.symmetric || !a.sat.is_empty()) && self.confined.get().is_some() {
+            self.confined = Arc::default();
+        }
         if self.symmetric {
             return self.pool.install(|| self.mg.pcg(b, tol, opts.max_linear));
         }
@@ -908,9 +917,25 @@ impl Model {
                     rows
                 })
             });
+        // Confined face derivatives depend on K and topology only. Build
+        // once on the first FGMRES action, including adjoint-only replays.
+        let faces = if a.sat.is_empty() {
+            self.confined.get_or_init(|| {
+                self.links
+                    .iter()
+                    .zip(self.faces.iter())
+                    .map(|(link, f)| LinearFace {
+                        rows: link.cells.map(|cell| self.slots[cell as usize] as u32),
+                        slope: [f.c, -f.c],
+                    })
+                    .collect()
+            })
+        } else {
+            &a.linear_faces
+        };
         let mg = &mut self.mg;
         let (ids, slots) = (&self.ids, &self.slots);
-        debug_assert_eq!(a.linear_faces.len(), self.faces.len());
+        debug_assert_eq!(faces.len(), self.faces.len());
         self.pool.install(|| {
             fgmres(mg, b, tol, opts.max_linear, opts.restart, |x, y| {
                 if let Some(rows) = incidence {
@@ -918,13 +943,7 @@ impl Model {
                         .enumerate()
                         .with_min_len(4096)
                         .for_each(|(p, out)| {
-                            *out = rows[p].action(
-                                &a.linear_faces,
-                                x,
-                                x[p],
-                                a.diag[ids[p]] * x[p],
-                                transpose,
-                            );
+                            *out = rows[p].action(faces, x, x[p], a.diag[ids[p]] * x[p], transpose);
                         });
                     a.route.action(slots, x, y, transpose);
                     return;
@@ -932,7 +951,7 @@ impl Model {
                 for (p, &i) in ids.iter().enumerate() {
                     y[p] = a.diag[i] * x[p];
                 }
-                for face in &a.linear_faces {
+                for face in faces {
                     let [i, j] = face.rows.map(|x| x as usize);
                     let sl = face.slope;
                     let xi = x.get(i).copied().unwrap_or_default();
@@ -983,7 +1002,7 @@ impl Model {
                 _ => *head = 0.,
             }
         }
-        let mut a = self.evaluate(s, h, self.symmetric)?;
+        let mut a = self.evaluate(s, h)?;
         // Just above the bottom the smoothed yield slope can be arbitrarily
         // small. Predict a bounded rise for recharging cells before forming
         // the first Jacobian. Leave the storage datum and any user-supplied
@@ -1004,7 +1023,7 @@ impl Model {
                 }
             }
             if report.seeded_cells > 0 {
-                a = self.evaluate(s, a.head, self.symmetric)?;
+                a = self.evaluate(s, a.head)?;
             }
         }
         let anchors = self.anchors(&a);
@@ -1025,7 +1044,7 @@ impl Model {
             }
         }
         if report.seeded_cells > before {
-            a = self.evaluate(s, a.head, self.symmetric)?;
+            a = self.evaluate(s, a.head)?;
         }
         // A dry neighbour with its own restraint can be the only way
         // to open a lateral face into a still-floating component.
@@ -1054,7 +1073,7 @@ impl Model {
             }
         }
         ensure!(report.seeded_cells > before, UNGROUNDED);
-        let seeded = self.evaluate(s, a.head, self.symmetric)?;
+        let seeded = self.evaluate(s, a.head)?;
         self.prepare(&seeded, true)?;
         Ok(seeded)
     }
@@ -1077,7 +1096,7 @@ impl Model {
                 trial[i] += length * x;
             }
             report.trials += 1;
-            if let Ok(candidate) = self.evaluate(s, trial, self.symmetric) {
+            if let Ok(candidate) = self.evaluate(s, trial) {
                 if candidate.physical < a.physical && (!polishing || self.accepted_step(&candidate))
                 {
                     return Some(candidate);
@@ -1252,7 +1271,7 @@ impl Model {
         // Both the immutable step and the operator were validated on solve.
         // Recompute the residual and preconditioner for the restored heads.
         ensure!(s.head.len() == self.size(), "checkpoint mismatch");
-        let a = self.evaluate(&s.step, s.head.clone(), s.symmetric)?;
+        let a = self.evaluate(&s.step, s.head.clone())?;
         ensure!(
             (a.physical <= s.opts.absolute || a.relative <= s.opts.relative)
                 && a.head_rms <= s.opts.head_tol,
@@ -1327,6 +1346,7 @@ impl Model {
             links: Arc::clone(&self.links),
             has_long: self.has_long,
             incidence: Arc::clone(&self.incidence),
+            confined: Arc::clone(&self.confined),
             faces: Arc::clone(&self.faces),
             height: Arc::clone(&self.height),
             area: Arc::clone(&self.area),

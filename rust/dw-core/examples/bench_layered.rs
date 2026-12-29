@@ -22,12 +22,15 @@ fn main() -> Result<()> {
         .map_err(|_| "invalid datum")?;
     let mixed = case == "mixed";
     let steady = case == "steady";
+    let force_gmres = case == "fgmres";
     if args.next().is_some()
         || !datum.is_finite()
-        || (!steady && !mixed && case != "confined")
+        || (!steady && !mixed && !force_gmres && case != "confined")
         || !(4..=2048).contains(&side)
     {
-        return Err("usage: bench_layered SIDE THREADS steady|confined|mixed [DATUM]".into());
+        return Err(
+            "usage: bench_layered SIDE THREADS steady|confined|fgmres|mixed [DATUM]".into(),
+        );
     }
     let plane = side * side;
     let n = 4 * plane;
@@ -94,7 +97,13 @@ fn main() -> Result<()> {
             streams: Default::default(),
         };
         let start = Instant::now();
-        let report = model.solve(step, Controls::default())?;
+        let report = model.solve(
+            step,
+            Controls {
+                force_gmres,
+                ..Controls::default()
+            },
+        )?;
         forward += start.elapsed().as_secs_f64();
         iterations += report.iterations;
         outer += report.outer;

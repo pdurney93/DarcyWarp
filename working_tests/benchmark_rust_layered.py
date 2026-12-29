@@ -48,7 +48,7 @@ if __name__ == "__main__":
     parser.add_argument("--side", type=int, default=192)
     parser.add_argument("--threads", type=int, default=1)
     parser.add_argument("--repeats", type=int, default=3)
-    parser.add_argument("--cases", nargs="+", choices=["steady", "confined", "mixed"],
+    parser.add_argument("--cases", nargs="+", choices=["steady", "confined", "fgmres", "mixed"],
                         default=["steady", "confined", "mixed"])
     args = parser.parse_args()
     if args.repeats < 1:
