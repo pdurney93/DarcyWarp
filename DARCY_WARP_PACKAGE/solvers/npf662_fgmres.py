@@ -606,7 +606,7 @@ class RestartedFGMRES3D:
         self.eager_columns = wp.empty(shape=1, dtype=wp.int32, device=self.device)
         self.column_state = wp.zeros(shape=restart+2, dtype=wp.float64, device=self.device)
         self.active = workspace.free.reshape(shape=self.shape)
-        self.fixed = wp.zeros(shape=self.shape, dtype=wp.int32, device=self.device)
+        self.fixed = None
         self.closed = False
         self.readbacks = 0
         self.synchronization_seconds = 0.
@@ -641,6 +641,10 @@ class RestartedFGMRES3D:
             self.delta = wp.empty(shape=self.vector_size, dtype=wp.float64, device=self.device)
         else:
             self.grid_rhs = self.grid_solution = None
+            if self.fixed is None and not self.cpu:
+                self.fixed = wp.zeros(shape=self.shape, dtype=wp.int32, device=self.device)
+        # The last Arnoldi remainder lives in w. Only the Hessenberg
+        # matrix and rotated residual need a restart + 1 dimension.
         # Allocate the compact CPU vectors as aligned groups. The scalar
         # views expose exactly the physical rows to the operator. The same
         # storage also supports eight-lane CPU projections in cached graphs.
@@ -658,7 +662,7 @@ class RestartedFGMRES3D:
                 self.stripe_count = (self.vector_size + width - 1) // width
             self.w4 = wp.zeros(groups, dtype=wp.vec4d, device=self.device)
             self.r4 = wp.zeros_like(self.w4)
-            self.V4 = [wp.zeros_like(self.w4) for _ in range(self.restart + 1)]
+            self.V4 = [wp.zeros_like(self.w4) for _ in range(self.restart)]
 
             def scalar(v):
                 return v.view(wp.float64).flatten()[:self.vector_size]
@@ -672,7 +676,7 @@ class RestartedFGMRES3D:
                 self.w8 = stripes(self.w4)
         else:
             self.V = [wp.empty(shape=self.vector_size, dtype=wp.float64, device=self.device)
-                      for _ in range(self.restart + 1)]
+                      for _ in range(self.restart)]
             self.r = wp.zeros(shape=self.vector_size, dtype=wp.float64, device=self.device)
             self.w = wp.zeros_like(src=self.r)
         self.correction_basis = self.corrections4 = self.delta4 = None

@@ -107,9 +107,13 @@ class NPF662Workspace:
                        else np.empty(0, dtype=np.int32))
         self.active_rows = wp.array(data=active_rows, dtype=wp.int32, device=self.device)
         for name in ('head','prescribed','trial','source','bottom','thickness','scale','rhs','trial_rhs','residual','trial_residual','delta',
-            'storage_previous','storage_ss','storage_sy','storage_rate','storage_tangent','trial_storage_rate','trial_storage_tangent',
-            'principal','previous_storage_tangent','predictor_increment','predictor_older_increment'):
+            'storage_previous','storage_rate','storage_tangent','trial_storage_rate','trial_storage_tangent',
+            'principal','previous_storage_tangent'):
             setattr(self,name,wp.zeros(shape=self.n,dtype=wp.float64,device=self.device))
+        # A steady adjoint still binds the storage arguments, but the zero
+        # storage factor guards all reads. Allocate fields on first transient.
+        self.storage_ss = self.storage_sy = wp.empty(0, dtype=wp.float64, device=self.device)
+        self.predictor_increment = self.predictor_older_increment = None
         self.confined = None
         self.cpu = wp.get_device(ident=self.device).is_cpu
         for name in ('c0', 'q', 'trial_q', 'dr'):
@@ -237,7 +241,7 @@ class NPF662Workspace:
         self.component_weight = wp.array(weights.ravel(), dtype=wp.float64, device=self.device)
         self.component_sums = wp.zeros(self.n + 1, dtype=wp.float64, device=self.device)
         self.active_component_anchor = wp.zeros(self.n, dtype=wp.float64, device=self.device)
-        self.component_face_mask = wp.zeros(shape=(self.n, 3), dtype=wp.int32, device=self.device)
+        self.component_face_mask = None
         self.device_components = None
         self._component_layout_static = self._wet_partition_fixed = None
         self._types_snapshot = self._faces_snapshot = None
@@ -291,6 +295,8 @@ class NPF662Workspace:
             self.component_labels.assign(self._static_component_labels)
             self.component_weight.assign(self._static_component_weights)
         elif not fixed and self._wet_partition_fixed is not False:
+            if self.component_face_mask is None:
+                self.component_face_mask = wp.empty((self.n, 3), dtype=wp.int32, device=self.device)
             self.component_face_mask.fill_(-1)
         self._wet_partition_fixed = fixed
 
@@ -450,6 +456,9 @@ class NPF662Workspace:
                               and reference.previous_device is initial_head_device)
         self.storage_factor=0.
         if self.transient:
+            if not self.storage_ss.size:
+                self.storage_ss = wp.empty_like(self.storage_previous)
+                self.storage_sy = wp.empty_like(self.storage_previous)
             if same_resident_head:
                 wp.copy(dest=self.storage_previous, src=self.head)
             elif native and reference.previous_device is not None:
@@ -3002,6 +3011,9 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     if converged:
         workspace.predictor_checkpoint = None
     if controls.timestep_predictor and workspace.transient and converged:
+        if workspace.predictor_increment is None:
+            workspace.predictor_increment = wp.zeros_like(workspace.head)
+            workspace.predictor_older_increment = wp.empty_like(workspace.head)
         wp.copy(dest=workspace.predictor_older_increment,src=workspace.predictor_increment)
         _launch_kernel(kernel=kernels.store_head_increment,dim=workspace.n,
             inputs=[workspace.head,workspace.storage_previous,workspace.free,workspace.predictor_increment],device=workspace.device)
