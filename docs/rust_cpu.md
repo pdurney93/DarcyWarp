@@ -652,6 +652,15 @@ closure, including for checkpoint replay, polishing and sensitivities.
 `shifted_corrections` counts the shifted systems. The strict profile,
 Krylov limits and independent acceptance criteria are unchanged.
 
+On components connected to a prescribed head through current positive
+faces, a cell cannot borrow the average restraint of other cells. Before
+returning a globally converged drain plane, Rust checks each such cell
+against its own physical flow or boundary scale and the independent
+face roundoff allowance. A miss requires further unshifted polishing
+within the same Newton budget. The independent audit still runs.
+This matters on 1805, where the RMS head residual fell below 5e-12 m
+while a single interior cell still missed its local flow tolerance.
+
 The packed V-cycle keeps both directed Newton face slopes. Each slope
 contributes to the donor diagonal and to the opposite row with reversed
 sign. The coarse matrix is `R A P`, where R sums child residuals and

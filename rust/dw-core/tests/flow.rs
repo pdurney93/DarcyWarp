@@ -576,3 +576,29 @@ fn isolated_dry_equation_preserves_flux_and_has_no_unique_gradient() {
             .contains("no unique derivative"));
     }
 }
+
+#[test]
+fn polish_weak_chd_row_even_after_global_convergence() {
+    let (mut m, mut s) = system(vec![2, 1, 1], 1);
+    s.convertible.fill(1);
+    s.initial.fill(1.);
+    s.fixed[0] = 1.;
+    // The first row balances a unit GHB discharge. The second row
+    // sees no flux yet. Global residual and head RMS pass initially,
+    // but the second source exceeds its own flow scale by 50x.
+    s.source[1] = 1.;
+    s.ghb[1] = 1.;
+    s.source[2] = 5e-11;
+    s.stresses.push(Stress {
+        cell: 1,
+        kind: 0,
+        values: [1., 1., 0., 0.],
+        knots: vec![],
+    });
+    let report = m.solve(s, Controls::default()).unwrap();
+    assert!(report.outer > 0);
+    assert_eq!(report.shifted_corrections, 0);
+    let a = m.state().unwrap();
+    assert!(a.head[2] > a.head[1]);
+    assert!(a.residual[2].abs() <= 1e-12);
+}

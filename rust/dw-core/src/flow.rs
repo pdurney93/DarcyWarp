@@ -1259,7 +1259,9 @@ impl Model {
             }
             // A global RMS can hide a locally unbalanced row. Polish before
             // the independent audit, unless floating point has stalled.
+            let locally_balanced = !done || continuation.is_none() || self.chd_balance_valid(s, &a);
             if done
+                && locally_balanced
                 && (!shifted || a.worst <= opts.absolute || outer == opts.max_outer)
                 && (a.relative <= opts.relative * opts.polish_fraction
                     || a.worst <= opts.absolute
@@ -1294,7 +1296,7 @@ impl Model {
                 a = candidate;
                 continue;
             }
-            if done {
+            if done && locally_balanced {
                 return Ok((a, report));
             }
             // At most one recovery, charged to the original Newton budget.
