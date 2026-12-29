@@ -549,3 +549,64 @@ identical. On 1809 the instrumented 256 and 1024 runs took 26.926 and
 changed by at most 2.28e-13 m. This diagnostic did not repeat the MF6
 audit. There was no evidence of a solve speedup. The implementation
 still uses the original 256 pairs per workgroup.
+
+### Growth at Arnoldi batch boundaries
+
+At `5454d14` the sparse allocation experiment retained restart 24
+(16 on the high-contrast case) and the original four-column recording.
+All solves passed separate physical and local-balance audits. Trials
+sharing the same Z width and fixture produced byte-identical heads with
+either allocation policy. The largest difference from saved CUDA heads
+on all three compared grids was 1.78e-15 m.
+
+| Cells | Full FP64 s / MB | Growing FP64 s / MB | Growing compact Z s / MB | Warm runs per variant |
+|---|---:|---:|---:|---:|
+| [592,515](residency/main.json) | 0.482 / 348 | 0.487 / 235 | 0.478 / 206 | 3 |
+| [124,131 high contrast](residency/hard.json) | 0.267 / 63.60 | 0.283 / 63.66 | — | 2 |
+| [2,955,075](residency/large.json) | 2.660 / 1706 | 2.654 / 1329 | 2.593 / 1138 | 2 |
+| [8,304,387](residency/ext.json) | — | — | 8.242 / 3184 | 1 |
+
+The table reports median warm numerical time and maximum committed
+allocation, including staging and page alignment. The primary grid used
+12 columns and the larger grids used 16, saving the unused tail throughout
+replay. Compact Z with full allocation used 291 MB and 0.478 s on the
+primary grid. The high-contrast case reached all 16 columns during its
+six restarts and paid a slight page-padding cost. Full allocation remains
+the default. The measured benefit is capacity. Temperatures reached
+92 °C with no sampled thermal flags in this series.
+
+The extended run had 8,294,778 free rows, seven Newton corrections,
+87 Krylov steps and zero restarts. Its linear solves took 7.870 s.
+Initial allocation was 1,989 MB. Four cumulative bind operations took
+51.6 ms including setup. Peak committed memory was 383.4 bytes per
+total cell and 383.8 per free row. The six logical buffer lengths
+alone totalled 3,971 MB against a 3,790 MB initial local budget.
+No full allocation or CUDA solve was attempted on this grid. Independent
+physical RMS was 4.74e-15, relative cell imbalance 1.21e-9 and signed
+imbalance 2.70e-12. It is a single capacity observation on a display GPU.
+
+Use the [benchmark](../README.md#growing-a-restart-workspace) with
+`--case primary --order auto lazy lazycompact compact --repeat 3`,
+`--case restart --order auto lazy --repeat 2` or
+`--case large --order auto lazy lazycompact --repeat 2` and the
+corresponding `--reference` file. For the extended case use
+`--case extended --order lazycompact --independent-only --repeat 1`.
+The separate synchronization-validation run passed all 18 device
+tests with `DW_VK_BASIS=lazy`, including the restart-one backup.
+
+### Regional 1602 and 1404
+
+The same `5454d14` release used full FP64 allocation on both directed
+planes. The table reports one restored warm solve. Both matched the
+[CPU iteration counts](../../benchmark_results/rust_cpu/README.md#larger-regional-comparisons)
+and passed independent physical and local conservation checks.
+
+| Model | Free rows | Newton / Krylov / restarts | Numerical s | Linear s | Device MB | Max aligned head error mm | Gates |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [1602](regional/1602.json) | 1871472 | 40 / 972 / 23 | 39.764 | 32.817 | 1344 | 1.271 | 30/30 original |
+| [1404](regional/1404.json) | 2012852 | 26 / 559 / 10 | 25.560 | 20.491 | 1448 | 0.001035 | 30/30 tight |
+
+1404 missed both original head gates with 21.175 mm maximum and
+0.667 mm RMS. The tight comparison used the same computed heads.
+Relative cell imbalance was 1.13e-11 for 1602 and 1.33e-12 for 1404.
+Both runs reached 94 °C and reported software thermal slowdown.
