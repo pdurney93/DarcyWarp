@@ -14,10 +14,10 @@ from freyberg.design import HDS, Design, heads
 from freyberg.fetch import fetch
 
 
-def compare():
-    d = Design("model")
-    a = heads(Path("model") / HDS)
-    b = heads(Path("dw/darcywarp.hds"))
+def compare(model=Path("model"), output=Path("dw"), table_path=Path("parity.csv")):
+    d = Design(model)
+    a = heads(model / HDS)
+    b = heads(output / "darcywarp.hds")
     for x in (a, b):
         np.testing.assert_array_equal(
             np.abs(x) < 1e10, np.broadcast_to(d.active, x.shape)
@@ -30,16 +30,16 @@ def compare():
             "max_abs_m": np.max(abs(err), axis=1),
         }
     )
-    with CellBudgetFile("model/freyberg6_freyberg.cbc") as budget:
+    with CellBudgetFile(model / "freyberg6_freyberg.cbc") as budget:
         q = np.array([x["q"].sum() for x in budget.get_data(text="SFR")])
     # Checkpoints may be disabled on a complete resident CUDA run.
     # The final report retains accepted budgets even with an empty journal.
-    report = json.loads(Path("dw/darcywarp_report.json").read_text())
+    report = json.loads((output / "darcywarp_report.json").read_text())
     routed = np.array([step["sfr"]["net"] for step in report["steps"]])
     table["mf6_sfr_net_m3_day"] = q
     table["dw_sfr_net_m3_day"] = routed
     np.testing.assert_allclose(q, routed, rtol=0.001, atol=0.001)
-    table.to_csv("parity.csv", index=False)
+    table.to_csv(table_path, index=False)
     print("head RMSE (m)", np.sqrt(np.mean(err**2)), "max (m)", np.max(abs(err)))
     if not np.max(abs(err)) < 0.001:
         raise RuntimeError("Head discrepancy exceeds 1 mm")

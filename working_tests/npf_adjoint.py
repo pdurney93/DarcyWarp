@@ -10,7 +10,7 @@ from DARCY_WARP_PACKAGE.solvers.npf662_adjoint import NPFLinearization
 
 def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu", gradients=False, restore=False, packages=False,
         streams=False, storage=False, structures=False, dt=.25, advance=False, dry_start=False, tabular=True,
-        dry_reaches=False, depth_control=None, multiple=False, layout="dense", stretched=False):
+        dry_reaches=False, depth_control=None, multiple=False, layout="dense", stretched=False, measurements=None):
     wp.init()
     start = perf_counter()
     shape = (2, ny, nx)
@@ -300,12 +300,19 @@ def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu
         rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     except ImportError:
         rss = None
-    print(dict(shape=shape, convertible=convertible, transient=transient, controls=sum(a.size for a in d.values()),
+    record = dict(shape=shape, convertible=convertible, transient=transient, controls=sum(a.size for a in d.values()),
                free_cells=int((active & ~fixed).sum()), maxrss=rss,
                prepare=prep, forward=forward, setup=setup, tangent=tangent, adjoint=adjoint,
                total=forward+setup+adjoint, iterations=op.diagnostics["iterations"],
                relative_residual=op.diagnostics["true_residual"]/op.diagnostics["initial_residual"],
-               transpose_error=abs(lhs-rhs)), flush=True)
+               transpose_error=abs(lhs-rhs))
+    if measurements is not None:
+        measurements.update(record)
+        measurements.update(layout=info["npf_layout"], krylov=info["krylov_iterations"],
+                            graphs=info["fgmres_graph_solves"], sparse_solves=info["sparse_recovery_solves"],
+                            numerical_s=info["numerical_solution_seconds"],
+                            verification_s=info["independent_acceptance_seconds"])
+    print(record, flush=True)
     op.close()
     s.close()
     return y, np.concatenate([v[active], q.ravel(), *[a.ravel() for a in output.values()]])

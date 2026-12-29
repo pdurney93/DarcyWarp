@@ -7,7 +7,7 @@ import platform
 import resource
 import time
 from functools import partial
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 
 import numpy as np
 
@@ -29,6 +29,7 @@ def benchmark(
     warp_adjoint_rtol=1e-11,
     transient=False,
     automatic=False,
+    warp_device="cpu",
 ):
     """Use packed V by default, or choose dense Warp with warp_cycle='k' or 'v'."""
     if dispatch._default != "warp" or dispatch._scope.get() is not None:
@@ -40,7 +41,9 @@ def benchmark(
     if repeats < 1 or threads < 1:
         raise ValueError("positive counts required")
     start = time.perf_counter()
-    warp, _, free, h, _, k, z = build(shape, fraction, "cpu")
+    if automatic and warp_device != "cpu":
+        raise ValueError("Automatic packed selection belongs to the CPU comparison")
+    warp, _, free, h, _, k, z = build(shape, fraction, warp_device)
     first = time.perf_counter()
     rust, *_ = build(
         shape, fraction, "cpu", solver_class=partial(RustDarcySolver3D, threads=threads)
@@ -86,7 +89,7 @@ def benchmark(
                     controls.update(
                         npf_layout="dense",
                         npf_kcycle_controls=NPF662KCycleControls(
-                            cycle_kind=warp_cycle, use_cuda_graph=False
+                            cycle_kind=warp_cycle, use_cuda_graph=warp_device != "cpu"
                         ),
                     )
                 start = time.perf_counter()
@@ -94,6 +97,7 @@ def benchmark(
                 t = time.perf_counter()
                 previous = h
                 heads, iterations, relative = [], [], []
+                solve_seconds, graph_solves = [], 0
                 for step, dt in enumerate(durations):
                     solve_options = options | controls
                     if transient:
@@ -115,6 +119,11 @@ def benchmark(
                     heads.append(head)
                     previous = head
                     iterations.append(info["krylov_iterations"])
+                    solve_seconds.append(
+                        info["seconds"] + info["numerical_setup_seconds"]
+                        if native else info["numerical_solution_seconds"]
+                    )
+                    graph_solves += info.get("fgmres_graph_solves", 0)
                     relative.append(
                         info["physical_acceptance"]["relative_cell_imbalance"]
                     )
@@ -146,13 +155,13 @@ def benchmark(
                     "update": t - start,
                     "forward": f - t,
                     "audit": info.get("independent_acceptance_seconds"),
-                    "adjoint_iterations": op.diagnostics.get("iterations")
-                    if native
-                    else None,
+                    "adjoint_iterations": op.diagnostics.get("iterations"),
                     "reverse": end - f,
                     "total": end - start,
                     "krylov": sum(iterations),
                     "step_iterations": iterations,
+                    "numerical_solution_seconds": solve_seconds,
+                    "fgmres_graph_solves": graph_solves,
                     "loss": float(cost),
                     "relative": max(relative),
                 }
@@ -191,8 +200,15 @@ def benchmark(
         times = np.array([[r[key]["total"] for r in runs] for key in ("rust", "warp")])
         ratios = times[1] / times[0]
         boot = np.median(rng.choice(ratios, (10000, len(ratios))), axis=1)
+        versions = {key: version(key) for key in ("numpy", "scipy", "warp-lang")}
+        try:
+            versions["darcywarp-rust"] = version("darcywarp-rust")
+        except PackageNotFoundError:
+            # A locally built extension need not have wheel metadata.
+            versions["darcywarp-rust"] = None
         return {
             "shape": shape,
+            "warp_device": warp_device,
             "fraction": fraction,
             "mixed": mixed,
             "transient": transient,
@@ -206,10 +222,7 @@ def benchmark(
             "system": platform.platform(),
             "construction_rust_warp": construction,
             "peak_process_rss": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
-            "versions": {
-                key: version(key)
-                for key in ("numpy", "scipy", "warp-lang", "darcywarp-rust")
-            },
+            "versions": versions,
             "python": platform.python_version(),
             "seed": 732,
             "successful_pairs": repeats,
@@ -246,6 +259,7 @@ if __name__ == "__main__":
         "--automatic", action="store_true", help="Check implicit packed V selection"
     )
     p.add_argument("--warp-adjoint-rtol", type=float, default=1e-11)
+    p.add_argument("--warp-device", default="cpu", help="Compare the Rust CPU against cpu or cuda:0")
     p.add_argument("--threads", type=int, default=1)
     p.add_argument("--repeats", type=int, default=10)
     p.add_argument("--output", required=True)
@@ -258,6 +272,7 @@ if __name__ == "__main__":
         transient=args.transient,
         automatic=args.automatic,
         warp_cycle=args.warp_cycle,
+        warp_device=args.warp_device,
         warp_adjoint_rtol=args.warp_adjoint_rtol,
         repeats=args.repeats,
         threads=args.threads,
