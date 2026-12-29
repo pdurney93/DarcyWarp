@@ -77,3 +77,32 @@ def test_permanent_faces_must_connect_every_possible_edge():
     types[4] = 0
     faces[1] = np.nan
     assert not proven()
+
+
+def test_confined_audit_owns_its_reports_and_dry_faces_split_cached_components():
+    from DARCY_WARP_PACKAGE.validation.npf662_reference import NPF662Case, NPF662Reference
+
+    k = np.ones((1, 1, 3), dtype=np.float32)
+    fixed = np.array([1, 0, 0]).reshape(k.shape)
+    zero = np.zeros(k.shape)
+    case = NPF662Case(kx=k, ky=k, kz=k, active=np.ones_like(fixed), fixed=fixed,
+                      values=zero, source=zero, initial=zero, dx=1., dy=1., dz=1.)
+    reference = NPF662Reference(case=case)
+    reference.check_components()
+    checks, fields = reference.evaluate(head=zero)
+    assert checks["independent_accepted"]
+    fields["conductance"].fill(0.)
+    np.testing.assert_array_equal(fields["dflux_left"], [1., 1.])
+    np.testing.assert_array_equal(fields["dflux_right"], [-1., -1.])
+    np.testing.assert_array_equal(reference.c0, [1., 1.])
+
+    case.cell_type = 1
+    dry = np.full(k.shape, -1.)
+    case.values = dry.copy()
+    case.source = np.array([0., 0., 1.]).reshape(k.shape)
+    convertible = NPF662Reference(case=case)
+    convertible.check_components()
+    checks, fields = convertible.evaluate(head=dry)
+    np.testing.assert_array_equal(fields["conductance"], [0., 0.])
+    assert not checks["independent_accepted"]
+    assert checks["ungrounded_current_components"] > 0

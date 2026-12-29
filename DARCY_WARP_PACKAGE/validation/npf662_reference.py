@@ -19,7 +19,7 @@ from DARCY_WARP_PACKAGE.validation.npf662_metrics import (
     balanced_nullspace_components, exact_zero_equation_rows, final_tolerances,
     stable_rms, stable_sum, acceptance_head_rms, local_balance_valid, unbalanced_ungrounded_components,
 )
-from DARCY_WARP_PACKAGE.physics.ghb_3d import npf_ghb_component_anchor, permanent_face_partition
+from DARCY_WARP_PACKAGE.physics.ghb_3d import _component_anchor_from_labels, npf_ghb_component_anchor, permanent_face_partition
 
 
 @dataclass(frozen=True)
@@ -636,6 +636,11 @@ class NPF662Reference:
 
     def face_terms(self,*,head):
         c=self.case
+        if not np.any(c.cell_types):
+            # All donors have unit saturation and zero derivative. Keep the
+            # three reported arrays independent of each other and of c0.
+            conductance = self.c0.astype(np.result_type(self.c0, np.float64))
+            return conductance, conductance.copy(), -conductance, np.ones(self.shape)
         h=np.where(c.active,head,0.).ravel()
         saturation,derivative=quadratic_saturation_derivative(head=head,bottom=c.bottoms,thickness=c.thicknesses,cell_type=c.cell_types)
         choose_left=(h[self.left]>h[self.right])|((h[self.left]==h[self.right])&(self.axes==1))
@@ -1237,9 +1242,14 @@ class NPF662Reference:
         metrics_valid=all(np.all(np.isfinite(value)) for value in
             (flux,conductance,dl,dr,saturation[active],diagonal[active],divergence[active],residual[self.free]))
         metrics_valid=bool(metrics_valid and np.all(np.isfinite([inflow,outflow,throughput,rms,acceptance_rms,l1,relative])))
-        edges=conductance>0.
-        graph=sparse.coo_matrix((np.ones(int(edges.sum())),(self.left[edges],self.right[edges])),shape=self.operator_shape).tocsr()
-        unused,labels=connected_components(csgraph=graph,directed=False)
+        edges = conductance > 0.
+        if np.all(edges):
+            labels = self.potential_component_labels()
+            component_count = int(labels.max(initial=-1)) + 1
+        else:
+            graph = sparse.coo_matrix((np.ones(int(edges.sum())),
+                (self.left[edges], self.right[edges])), shape=self.operator_shape).tocsr()
+            component_count, labels = connected_components(csgraph=graph, directed=False)
         # Exact zero-equation rows are independent of saturation. Larger
         # floating components are excluded only after the balanced nullspace
         # check below proves their physical Jacobian has a constant-head mode.
@@ -1282,9 +1292,14 @@ class NPF662Reference:
             (rms<=physical_tolerance or relative<=relative_tolerance))
         result['local_balance_valid'] = None
         if result['independent_accepted'] or roundoff_acceptance:
-            component_anchor = npf_ghb_component_anchor(conductance=boundary_tangent,
-                active=c.active, fixed=c.fixed, left=self.left, right=self.right,
-                face_conductance=conductance)
+            # These are the current positive-face labels used by the
+            # nullspace audit above. Only the boundary weights can differ.
+            if not np.all(np.isfinite(conductance)) or np.any(conductance < 0.):
+                raise ValueError("Current face conductances must be finite and nonnegative")
+            component_anchor = _component_anchor_from_labels(
+                conductance=boundary_tangent, active_grid=active, fixed_grid=fixed,
+                labels=labels.reshape(self.shape), component_count=component_count
+            ) if np.any(boundary_tangent) else None
             result['local_balance_valid'] = local_balance_valid(case=c, free=self.free, left=self.left, right=self.right,
                 head=head, residual=residual, flux=flux, conductance=conductance, ghb_conductance=boundary_tangent,
                 ghb_exchange=boundary_exchange, thresholds=thresholds, component_anchor=component_anchor,
