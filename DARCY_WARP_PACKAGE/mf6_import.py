@@ -848,6 +848,7 @@ def _add_array_recharge(rhs, model, rate, layers, fixed):
     :param rate: Horizontal recharge field in length per time.
     :param layers: Zero-based FloPy IRCH values (default zero).
     :param fixed: Current CHD mask.
+    :return: Original gross recharge inflow and outflow.
     """
     horizontal = model.shape[1:]
     rate = np.broadcast_to(np.asarray(rate, dtype=float), horizontal)
@@ -859,7 +860,9 @@ def _add_array_recharge(rhs, model, rate, layers, fixed):
     if not np.isfinite(rate[receiving]).all():
         raise UnsupportedMF6Model("RCHA: nonfinite recharge on receiving cells")
     k, j, i = irch[receiving], j[receiving], i[receiving]
-    rhs[k, j, i] += rate[receiving] * areas_at(model.dx, model.dy, j, i)
+    volumes = rate[receiving] * areas_at(model.dx, model.dy, j, i)
+    rhs[k, j, i] += volumes
+    return np.maximum(volumes, 0.).sum(), -np.minimum(volumes, 0.).sum()
 
 
 def _record_ignored_boundary(diagnostics, kind, reason, cell):
@@ -1088,7 +1091,7 @@ class _ListRateSchedule:
         self.records = None
 
     def apply(self, *, records, kind, model, fixed, multiplier_name, series_values,
-              reduction, wells, reducing_wells, drains, rhs):
+              reduction, wells, reducing_wells, drains, rhs, recharge_gross):
         """Accumulate WEL, RCH or DRN using the original order and multipliers.
 
         :param records: Raw FloPy list for the period.
@@ -1102,6 +1105,7 @@ class _ListRateSchedule:
         :param reducing_wells: Destination for convertible extraction wells.
         :param drains: Destination for drain conductances and elevations.
         :param rhs: Volumetric recharge accumulator.
+        :param recharge_gross: Sum of individual inflow and outflow magnitudes.
         :return: True when translated. Excluded or fixed cells use per-entry diagnostics.
         """
         if not len(records):
@@ -1134,7 +1138,9 @@ class _ListRateSchedule:
         if self.multiplier is not None:
             rate = rate * self.multiplier.read(series_values=series_values)
         if kind == 'rch':
-            np.add.at(rhs, self.indices, rate * areas_at(model.dx, model.dy, *self.indices[1:]))
+            volumes = rate * areas_at(model.dx, model.dy, *self.indices[1:])
+            np.add.at(rhs, self.indices, volumes)
+            recharge_gross += (np.maximum(volumes, 0.).sum(), -np.minimum(volumes, 0.).sum())
         elif kind == 'drn':
             if np.any(rate < 0.):
                 raise UnsupportedMF6Model('DRN: negative conductance')
@@ -1209,6 +1215,8 @@ def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
 
     rhs = np.zeros(model.shape)
     ghb_cond = ghb_weighted = None
+    overlapping_ghb = {}
+    recharge_gross = np.zeros(2)
     wel, reducing_wel, drn, riv, evt, sfr = [], [], [], [], [], []
     hfb = []
     hfb_present = False
@@ -1231,7 +1239,7 @@ def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
                                     series_values=time_values.get(package.package_name)))
             continue
         if kind == "rcha":
-            _add_array_recharge(rhs, model, rows[kper], layers[kper], fixed)
+            recharge_gross += _add_array_recharge(rhs, model, rows[kper], layers[kper], fixed)
             continue
         if kind == "evta":
             evt.extend(_evt_array_entries(model=model, fields=rows[kper], fixed=fixed))
@@ -1254,7 +1262,7 @@ def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
         if isinstance(layers, _ListRateSchedule) and layers.apply(
                 records=rows[kper], kind=kind, model=model, fixed=fixed, multiplier_name=multiplier_name,
                 series_values=series_values, reduction=reduction, wells=wel, reducing_wells=reducing_wel,
-                drains=drn, rhs=rhs):
+                drains=drn, rhs=rhs, recharge_gross=recharge_gross):
             continue
         for record in rows[kper]:
             cell = _cell(record["cellid"], model.shape)
@@ -1279,6 +1287,8 @@ def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
             if kind == "rch":
                 rate = _number(record["recharge"], "RCH", series_values=series_values) * multiplier
                 _add_recharge(rhs, model, cell, rate, fixed)
+                volume = rate * areas_at(model.dx, model.dy, *cell[1:])
+                recharge_gross += (max(volume, 0.), max(-volume, 0.))
                 continue
             if kind == "wel":
                 rate = _number(record["q"], "WEL rate", series_values=series_values) * multiplier
@@ -1307,8 +1317,13 @@ def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
                 if ghb_cond is None:
                     ghb_cond = np.zeros(model.shape)
                     ghb_weighted = np.zeros(model.shape)
+                boundary_head = _number(record["bhead"], "GHB head", series_values=series_values)
+                if cond and ghb_cond[cell] > 0:
+                    if cell not in overlapping_ghb:
+                        overlapping_ghb[cell] = [(ghb_cond[cell], ghb_weighted[cell] / ghb_cond[cell])]
+                    overlapping_ghb[cell].append((cond, boundary_head))
                 ghb_cond[cell] += cond
-                ghb_weighted[cell] += cond * _number(record["bhead"], "GHB head", series_values=series_values)
+                ghb_weighted[cell] += cond * boundary_head
             elif kind == "drn":
                 drn.append((cell, cond, _number(record["elev"], "DRN elevation", series_values=series_values)))
             elif kind == "riv":
@@ -1324,7 +1339,7 @@ def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
             UserWarning, stacklevel=2,
         )
     # Parallel GHB entries are algebraically equivalent to one conductance-
-    # weighted boundary per cell. Individual GHB fluxes are not exported here.
+    # weighted boundary per cell. Keep individual terms for gross reporting.
     has_ghb = ghb_cond is not None and np.any(ghb_cond > 0)
     ghb_head = (np.divide(ghb_weighted, ghb_cond, out=np.zeros(model.shape), where=ghb_cond > 0)
                 if has_ghb else None)
@@ -1334,6 +1349,11 @@ def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
                 wel_entries=wel or None, drn_entries=drn or None,
                 riv_entries=riv or None, reducing_wel_entries=reducing_wel or None,
                 evt_entries=evt or None, sfr_packages=tuple(sfr))
+    if overlapping_ghb:
+        forcing["gross_ghb_entries"] = [(int(np.ravel_multi_index(cell, model.shape)), cond, stage)
+                                        for cell, group in overlapping_ghb.items() for cond, stage in group]
+    if np.all(recharge_gross > 0.):
+        forcing["gross_recharge"] = recharge_gross.tolist()
     if hfb_present:
         from DARCY_WARP_PACKAGE.physics.hfb_3d import validate_hfb_entries
 
@@ -1405,6 +1425,37 @@ def _update_forcing(*, solver, forcing, previous, previous_ghb):
         solver.update_hfb_entries(entries=forcing['hfb_entries'])
     solver.update_sfr_packages(packages=forcing['sfr_packages'])
     return has_ghb
+
+
+def _report_gross_inputs(*, row, forcing, head):
+    """Restore opposing entries cancelled in the assembled groundwater equation.
+
+    :param row: Accepted step diagnostics.
+    :param forcing: Translated original package entries.
+    :param head: Accepted NumPy or device groundwater head.
+    :return: None.
+    """
+    if "gross_recharge" in forcing:
+        inflow, outflow = forcing["gross_recharge"]
+        row["sources"]["volumetric"].update(inflow=inflow, outflow=outflow, net=inflow-outflow)
+    if "gross_ghb_entries" not in forcing:
+        return
+    entries = np.asarray(forcing["gross_ghb_entries"])
+    cells, inverse = np.unique(entries[:, 0].astype(np.int32), return_inverse=True)
+    if isinstance(head, np.ndarray):
+        local = head.ravel()[cells]
+    else:
+        import warp as wp
+        indices = wp.array(cells, dtype=wp.int32, device=head.device)
+        local = head.flatten()[indices].contiguous().numpy()
+    flows = entries[:, 1] * (entries[:, 2] - local[inverse])
+    net = np.bincount(inverse, weights=flows)
+    cancelled = np.maximum(flows, 0.).sum() - np.maximum(net, 0.).sum()
+    for direction in ("inflow", "outflow"):
+        key = "ghb_" + direction
+        row["physical_acceptance"][key] += float(cancelled)
+        if "ghb" in row["budget"]:
+            row["budget"]["ghb"][direction] += float(cancelled)
 
 
 def _write_heads(stream, head, active, kstp, kper, pertim, totim):
@@ -1779,10 +1830,11 @@ class _ImportProgress:
               f"{event}{': ' + suffix if suffix else ''}", flush=True)
 
 
-def _prepare_run_outputs(output, *, overwrite, resume=False, existing_heads=None, reference_head_file=None):
+def _prepare_run_outputs(output, *, overwrite, resume=False, existing_heads=None, reference_head_file=None, setup_file=None):
     """Prepare the files owned by the import driver.
 
     :param output: Resolved output directory.
+    :param setup_file: Prepared input to protect from output aliasing.
     :param overwrite: Replace existing run files when explicitly enabled.
     :param resume: Reopen the checkpoint and partial outputs in this directory.
     :param existing_heads: Optional accepted prefix to copy into a fresh run.
@@ -1792,9 +1844,9 @@ def _prepare_run_outputs(output, *, overwrite, resume=False, existing_heads=None
     paths = tuple(output / name for name in
                   ("darcywarp.hds", "darcywarp.hds.partial", "darcywarp_report.json",
                    "darcywarp_rejected.npz", "darcywarp_checkpoint.npz", "darcywarp_steps.jsonl"))
-    for source in (existing_heads, reference_head_file):
-        if source is not None and any(path.resolve() == Path(source).expanduser().resolve() for path in paths):
-            raise ValueError("Reference head file and existing head prefix must be separate from DarcyWarp outputs")
+    from DARCY_WARP_PACKAGE.file_identity import distinct_paths
+    distinct_paths(setup=setup_file, **{"Reference head file": reference_head_file, "Existing head prefix": existing_heads},
+                   **{path.name: path for path in paths})
     if resume:
         if overwrite or existing_heads is not None:
             raise ValueError("Resume cannot be combined with overwrite or existing_heads")
@@ -2144,11 +2196,23 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
     if existing_heads is not None and any(controls["storage_weight"] is not None
                                          for controls in stream_settings):
         raise ValueError("An accepted SFR channel state is required when storage is enabled")
+    from DARCY_WARP_PACKAGE.mf6_setup import workspace_physical_id
+    physical_id = prepared.physical_id if prepared is not None else workspace_physical_id(
+        model=model, schedules=schedules, ignore_inactive_boundaries=ignore_inactive_boundaries)
+    prefix_scope = None
+    if existing_heads is not None:
+        from DARCY_WARP_PACKAGE.file_identity import verify_history
+        prefix = Path(existing_heads).expanduser().resolve()
+        original_report = prefix.parent / "darcywarp_report.json"
+        origin = json.loads(original_report.read_bytes()) if original_report.is_file() else {}
+        if origin.get("physical_model_id", physical_id) != physical_id:
+            raise ValueError("Existing head history belongs to a different physical model")
+        prefix_scope = verify_history(path=prefix, report=origin)
     head_path, partial_path, report_path, rejected_path, _, _ = _prepare_run_outputs(
         output, overwrite=overwrite, resume=resume, existing_heads=existing_heads,
-        reference_head_file=reference_head_file)
-    checkpoint = RunCheckpoint(output=output, model=model, source=source,
-                               setup_id=None if prepared is None else prepared.id)
+        reference_head_file=reference_head_file, setup_file=source if prepared is not None else None)
+    checkpoint = RunCheckpoint(output=output, model=model, physical_id=physical_id,
+                               stream_settings=stream_settings, head_interval=head_output_interval)
 
     nz, ny, nx = model.shape
     previous = model.initial.copy()
@@ -2240,9 +2304,11 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                 if rebuild:
                     if native and previous_forcing is not None:
                         restored_states = solver.sfr_state()
+                    solver_forcing = {key: value for key, value in forcing.items()
+                                      if key not in ("gross_ghb_entries", "gross_recharge")}
                     solver.build_from_layers(z_interfaces=model.interfaces,
                         kx_field=model.kx, ky_field=model.ky, kz_field=model.kz,
-                        active=model.active, initial_head=previous, pass_through=model.pass_through, **forcing)
+                        active=model.active, initial_head=previous, pass_through=model.pass_through, **solver_forcing)
                     # This solver only publishes the import report, heads and
                     # checkpoints. It never exposes public solver state tokens.
                     if not native:
@@ -2399,7 +2465,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                             rejected["residual"] = workspace.residual.numpy().reshape(model.shape)
                             rejected["scaled_residual"] = workspace.rhs.numpy().reshape(model.shape)
                         np.savez(rejected_path, **rejected)
-                        failed = dict(model=model.name, shape=list(model.shape), backend=backend, backend_reason=reason,
+                        failed = dict(physical_model_id=physical_id, model=model.name, shape=list(model.shape), backend=backend, backend_reason=reason,
                             device=device, precision_profile=precision,
                             benchmark_profile=profile, resolved_solver_controls=resolved,
                             initial_hydraulic_state=initial_diagnostics,
@@ -2483,6 +2549,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                                       sfr=_numeric_summary(info.get("sfr_budget")),
                                       drn=_numeric_summary(info.get("drn_budget")),
                                       riv=_numeric_summary(info.get("riv_budget")), **timing, **recovery))
+                    _report_gross_inputs(row=steps[-1], forcing=forcing, head=head)
                     if "sfr_results" in info:
                         if detailed_diagnostics:
                             steps[-1]["sfr_reaches"] = _sfr_step_output(schedules=schedules, results=info["sfr_results"])
@@ -2540,7 +2607,10 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                   ignore_inactive_boundaries=bool(ignore_inactive_boundaries),
                   excluded_boundary_entries=excluded_boundaries,
                   length_units=model.length_units, time_units=model.time_units,
-                  head_file=str(head_path), accepted_steps=len(steps), steps=steps,
+                  head_file=str(head_path), physical_model_id=physical_id, accepted_steps=len(steps),
+                  recovered_history_verification=prefix_scope,
+                  gross_package_scope=("original contributions" if prepared is None or prepared.gross_budget_version
+                                      else "legacy prepared setup: co-located GHB and signed recharge may be aggregated"), steps=steps,
                   recovered_step_count=recovered_step_count,
                   checkpoint_file=str(checkpoint.path) if checkpoint.path.exists() else None,
                   run_seconds=perf_counter() - started,
@@ -2558,38 +2628,70 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
     if prepared is not None:
         report["setup_file"] = str(source)
         report["setup_id"] = prepared.id
-    if reference_head_file is not None:
-        from DARCY_WARP_PACKAGE.mf6_checkpoint import HeadRecords
-
-        progress("Comparing native MF6 heads", path=reference_head_file)
-        with Path(reference_head_file).open('rb') as reference_stream, partial_path.open('rb') as actual_stream:
-            reference = HeadRecords(stream=reference_stream, shape=model.shape)
-            actual = HeadRecords(stream=actual_stream, shape=model.shape)
-            common = reference.times.keys() & actual.times.keys()
-            comparisons = []
-            for kstp, kper in sorted(common, key=_step_order):
-                step = (kstp, kper)
-                if not np.isclose(reference.times[step], actual.times[step],
-                                  rtol=1e-7, atol=1e-12):
-                    raise ValueError(f"Reference elapsed time differs at {step}")
-                expected = reference.read(step=step)
-                calculated = actual.read(step=step)
-                valid = model.active & np.isfinite(expected) & (np.abs(expected) < 1e20)
-                if not np.array_equal(valid, model.active):
-                    raise ValueError("Reference has dry or invalid active head markers")
-                delta = calculated[valid] - expected[valid]
-                comparisons.append(dict(kstp=int(kstp) + 1, kper=int(kper) + 1,
-                                        rmse=float(np.sqrt(np.mean(delta ** 2))),
-                                        max_abs=float(np.max(np.abs(delta)))))
-            if not comparisons:
-                raise ValueError("No common time-step records in reference head file")
-            report["head_comparison"] = comparisons
-    report["run_seconds"] = perf_counter() - started
-    report_path.write_text(json.dumps(_serialisable_controls(report), indent=2, allow_nan=False) + "\n")
+    from DARCY_WARP_PACKAGE.validation._provenance import write_record
+    report["head_history"] = checkpoint.head_history(size=partial_path.stat().st_size)
     partial_path.rename(head_path)
+    report["run_seconds"] = perf_counter() - started
+    if reference_head_file is not None:
+        report["reference_comparison"] = {"status": "pending"}
+    write_record(path=report_path, data=_serialisable_controls(report))
+    if reference_head_file is not None:
+        try:
+            comparisons, outcome = _compare_optional_heads(model=model, reference_path=reference_head_file,
+                                                           head_path=head_path)
+            report["head_comparison"] = comparisons
+            report["reference_comparison"] = outcome
+        except (OSError, ValueError, EOFError, struct.error, OverflowError) as error:
+            report["reference_comparison"] = dict(status="invalid_reference", reason=str(error))
+        write_record(path=report_path, data=_serialisable_controls(report))
     progress("Run complete", accepted_steps=len(steps), seconds=report["run_seconds"],
              head_file=head_path, report=report_path)
     return report
+
+
+def _compare_optional_heads(*, model, reference_path, head_path):
+    """Compare published solver heads on the common numerical cells and times.
+
+    :param model: Original physical grid and active mask.
+    :param reference_path: Optional native HDS.
+    :param head_path: Published DarcyWarp HDS.
+    :return: Per-time metrics and a separate coverage outcome.
+    """
+    from DARCY_WARP_PACKAGE.mf6_checkpoint import HeadRecords
+    from DARCY_WARP_PACKAGE.mf6_setup import resolved_path
+
+    rows = []
+    unmatched = 0
+    with resolved_path(path=reference_path).open("rb") as reference_stream, head_path.open("rb") as actual_stream:
+        reference = HeadRecords(stream=reference_stream, shape=model.shape)
+        actual = HeadRecords(stream=actual_stream, shape=model.shape)
+        for key in sorted(reference.times.keys() & actual.times.keys(), key=_step_order):
+            if not np.isclose(reference.times[key], actual.times[key], rtol=1e-7, atol=1e-12):
+                raise ValueError(f"Reference elapsed time differs at {key}")
+            expected = reference.read(step=key)
+            calculated = actual.read(step=key)
+            native_valid = np.isfinite(expected) & (np.abs(expected) < 1e20)
+            dw_valid = np.isfinite(calculated) & (np.abs(calculated) < 1e20)
+            missing = int(np.count_nonzero(model.active & (native_valid != dw_valid)))
+            unmatched += missing
+            common = model.active & native_valid & dw_valid
+            delta = calculated[common] - expected[common]
+            wet = common & ((model.cell_type == 0) |
+                            ((expected > model.interfaces[1:]) & (calculated > model.interfaces[1:])))
+            wet_delta = calculated[wet] - expected[wet]
+            rows.append(dict(kstp=key[0]+1, kper=key[1]+1, compared_cells=int(delta.size),
+                             unmatched_active_sentinels=missing,
+                             rmse=float(np.sqrt(np.mean(delta**2))) if delta.size else None,
+                             max_abs=float(np.max(np.abs(delta))) if delta.size else None,
+                             wet_rmse=float(np.sqrt(np.mean(wet_delta**2))) if wet_delta.size else None,
+                             wet_max_abs=float(np.max(np.abs(wet_delta))) if wet_delta.size else None))
+    status = "complete"
+    if not rows:
+        status = "no_common_times"
+    elif unmatched or len(rows) != len(actual.times):
+        status = "partial_coverage"
+    return rows, dict(status=status, matched_times=len(rows), written_times=len(actual.times),
+                      unmatched_active_sentinels=unmatched)
 
 
 def _step_order(step):
