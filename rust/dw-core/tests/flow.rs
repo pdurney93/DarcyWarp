@@ -601,17 +601,36 @@ fn compensated_perched_trial_preserves_inflow_and_head_restraint() {
         values: [1., 4., 0., 0.],
         knots: vec![],
     });
-    for (fixed, ghb, want, dry) in [(1., 0., 2., 1), (1., 0.01, 2.5, 0), (3., 0., 3., 0)] {
+    // The last two trials start inside the quadratic cap. A decrease
+    // towards a lower wet neighbour can reach the exact dry endpoint.
+    // A wet donor even just above bottom must keep the equation active.
+    for (initial, fixed, ghb, want, dry) in [
+        (4., 1., 0., 2., 1),
+        (4., 1., 0.01, 2.5, 0),
+        (4., 3., 0., 3., 0),
+        (2. + 1e-8, 1., 0., 2., 1),
+        (2. + 1e-8, 2. + 5e-9, 0., 2. + 5e-9, 0),
+    ] {
+        s.initial[1] = initial;
         s.fixed[0] = fixed;
         s.ghb[1] = ghb;
         s.ghb_head[1] = 2.5;
-        let report = m.solve_compensated(s.clone(), Controls::default()).unwrap();
+        let mut controls = Controls::default();
+        if initial < 3. {
+            // Resolve the wet solution five nanometres above bottom.
+            controls.head_tol = 1e-11;
+        }
+        let report = m.solve_compensated(s.clone(), controls).unwrap();
         let a = m.state().unwrap();
         assert_eq!(report.dry_zero_rows, dry);
         if ghb > 0. {
             assert!(a.head[1] > 2. && a.head[1] < want);
         } else {
-            assert!((a.head[1] - want).abs() < 1e-9);
+            assert!(
+                (a.head[1] - want).abs() < 1e-9,
+                "initial {initial}, got {}, want {want}",
+                a.head[1]
+            );
         }
         assert!(a.residual[1].abs() < 1e-11);
     }

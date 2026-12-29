@@ -115,6 +115,35 @@ impl Continuation {
 }
 
 impl Model {
+    /// The quadratic saturation cap has a double root at zero depth.
+    /// Newton can halve the depth indefinitely while flow/conductance
+    /// remains a finite head difference. In a compensated trial only,
+    /// test the exact endpoint for an unforced row that is draining.
+    /// Every possible wet donor must be strictly below this bottom.
+    /// Re-evaluate all fluxes and tangents before any line search decision.
+    pub(super) fn perched_endpoint(&self, s: &Step, i: usize, trial: &[f64], low: &[f64]) -> bool {
+        let [_, ny, nx] = self.grid.shape;
+        let n = self.size();
+        let bottom = self.grid.interfaces[n + i];
+        let col = i % nx;
+        for j in [
+            if col > 0 { i - 1 } else { n },
+            if col + 1 < nx { i + 1 } else { n },
+            if i >= nx { i - nx } else { n },
+            if i + nx < ny * nx { i + nx } else { n },
+        ] {
+            if j == n || self.grid.status[j] <= 0 {
+                continue;
+            }
+            if (trial[j] - bottom) + low[j] >= 0.
+                && (s.convertible[j] == 0 || (trial[j] - self.grid.interfaces[n + j]) + low[j] > 0.)
+            {
+                return false;
+            }
+        }
+        true
+    }
+
     /// A newly dry unforced plane row can lose *both* its equation and
     /// its column. Its head then has no unique continuation. Use the
     /// bottom datum only when all physical fluxes are unchanged and the

@@ -128,6 +128,8 @@ def run(args, record):
         options = {'npf_layout': 'packed'} if packed else None
         if args.profile == 'rust-pair':
             options = {'npf_compensated_head': True}
+        if args.rust_max_cycles is not None:
+            options = dict(options or {}, max_cycles=args.rust_max_cycles)
         with guard, hierarchy:
             report = run_mf6_model(folder, output, device='cpu' if rust else 'cuda:0',
                                    backend='rust' if rust else 'warp', threads=1 if rust else None,
@@ -171,6 +173,8 @@ if __name__ == '__main__':
     parser.add_argument('--archives', type=Path, default=Path.cwd())
     parser.add_argument('--mf6', default='mf6')
     parser.add_argument('--profile', choices=('rust', 'rust-pair', 'packed', 'mixed'), default='packed')
+    parser.add_argument('--rust-max-cycles', type=int,
+                        help='Override only the per-correction Rust Krylov work limit')
     parser.add_argument('--allow-sparse', action='store_true', help='Separate production recovery control')
     parser.add_argument('--label', default='candidate')
     parser.add_argument('--defer-comparison', action='store_true',
@@ -178,6 +182,9 @@ if __name__ == '__main__':
     parser.add_argument('--forward-only', action='store_true', help='Pascal control for the original revision')
     parser.add_argument('--archive-revision', help='Full commit SHA for an exported solver')
     args = parser.parse_args()
+    if args.rust_max_cycles is not None and (args.stage != 'solve' or args.profile not in ('rust', 'rust-pair')
+                                             or args.rust_max_cycles < 1):
+        parser.error('--rust-max-cycles requires a Rust solve and a positive column budget')
     if args.defer_comparison and args.stage != 'solve':
         parser.error('--defer-comparison only applies to solve')
     if args.label in ('.', '..', 'native', 'tight') or not args.label or Path(args.label).name != args.label:
