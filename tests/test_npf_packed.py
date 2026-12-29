@@ -899,3 +899,37 @@ def test_previous_tangent_matches_independent_storage(graded):
         ref.refresh_storage(previous=heads, dt=dt, ss=.002, sy=.21)
         _, tangent = ref.storage(head=ref.previous)
         np.testing.assert_array_equal(ref.preconditioner_storage, tangent)
+
+
+@pytest.mark.skipif(not wp.is_cuda_available(), reason="CUDA unavailable")
+def test_confined_cuda_product_reuses_fine_faces():
+    """All signed CHD directions, a hole, a partial tile and refreshed K and storage."""
+    from working_tests.validate_npf662_confined import make_gpu_model
+
+    case = _case("masked", nz=4, ny=15, nx=37)
+    case.fixed[1, 3, 7] = 1
+    case.fixed[2, 8, 23] = 1
+    device = "cuda:0"
+    with make_gpu_model(case=case, device=device) as model:
+        for dt in (1., .25):
+            if dt != 1.:
+                model.update_K_fields(kx_field=1.1*case.kx, ky_field=case.ky, kz_field=.8*case.kz)
+                model.update_initial_head(case.initial.copy())
+            _, info = model.solve(transient=True, dt=dt, ss=.001, sy=0., head_prev=case.initial,
+                                  npf_layout="packed", npf_preconditioner="kcycle",
+                                  npf_krylov_method="fgmres", acceptance_mode="independent")
+            assert info["converged"] and info["independent_acceptance"]["independent_accepted"]
+            w = model._session._npf662_workspace_holder["workspace"]
+            mg = w.multigrid
+            assert mg.action_links is None and mg.rows.size % 256
+            values = np.random.default_rng(584).normal(size=mg.rows.size)
+            x = wp.array(values, device=device)
+            out = wp.empty_like(x)
+            reference = wp.empty_like(x)
+            partials = wp.empty_like(w.flexible.partials)
+            for mode in (0, 1, 2):
+                w.mode.fill_(mode)
+                w.compact_matvec(vector=x, out=reference, rows=mg.rows, slots=mg.slots)
+                mg.arnoldi_product(w, x, out, x, partials)
+                np.testing.assert_array_equal(out.numpy(), reference.numpy())
+                np.testing.assert_allclose(partials.numpy().sum(), values @ reference.numpy(), rtol=1.e-13)

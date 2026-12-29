@@ -741,7 +741,12 @@ class RestartedFGMRES3D:
         # and true residuals always use the ordinary operator interface.
         cached = fused and self.arnoldi_action is not None
         striped = cached and self.w8 is not None
-        tiled = cached and not self.cpu
+        # On confined 3-D grids without pass-through faces the fine stencil
+        # already holds every free-free conductance. Cell type changes
+        # invalidate captures in _bind_faces. Keep the original residual path.
+        confined = (not self.cpu and fused and self.packed_forward and not cached
+                    and self.owner.confined and self.shape[0] > 1 and not self.owner.has_vertical_links)
+        tiled = (cached and not self.cpu) or confined
         if not fused:
             self._normalize(column)
         if fused:
@@ -755,7 +760,7 @@ class RestartedFGMRES3D:
                 preconditioner.enqueue_stripes(self.w8, norm, index, self.V8[column], out, self.Ax)
             else:
                 preconditioner.enqueue_normalized(src=self.w if column else self.r, norm=norm, index=index,
-                                                  vector=vector, out=out, diagonal=None if tiled else self.owner.scale)
+                                                  vector=vector, out=out, diagonal=None if cached and not self.cpu else self.owner.scale)
         elif self.mixed_corrections:
             # Ax is otherwise unused between true residual checks.
             out = self.Ax

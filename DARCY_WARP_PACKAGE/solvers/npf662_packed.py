@@ -121,6 +121,42 @@ def _packed_action(x: F, out: F, adjacent: Links, slopes: Weights,
 
 
 @wp.kernel(enable_backward=False)
+def _confined_product(x: F, out: F, rows: I, adjacent: Links, weights: Weights,
+                      left: Links, right: Links, c0: Weights, tangent: F, scale: F,
+                      mode: I, counter: wp.array(dtype=wp.int64), v: F, partials: F):
+    """Reuse free-face weights. Recover CHD terms in their original FP64 order."""
+    row = wp.tid()
+    product = wp.float64(0.)
+    if row < out.shape[0]:
+        i = rows[row]
+        centre = x[row]
+        value = wp.float64(0.)
+        for a in range(3):
+            j = adjacent[row, a]
+            if j != row:
+                c = weights[row, a]
+                value += c*centre
+                value -= c*x[j]
+            elif right[i, a] >= 0:
+                value += c0[i, a]*centre
+            k = adjacent[row, a+3]
+            if k != row:
+                c = weights[row, a+3]
+                value += c*centre
+                value -= c*x[k]
+            else:
+                face = left[i, a]
+                if face >= 0:
+                    value += c0[face, a]*centre
+        result = (value + tangent[i]*centre)/scale[i]
+        out[row] = result
+        product = result*v[row]
+    wp.tile_store(partials, wp.tile_sum(wp.tile(product)), offset=row//BLOCK_SIZE_3D)
+    if row == 0 and mode[0] == 1:
+        wp.atomic_add(counter, 0, wp.int64(1))
+
+
+@wp.kernel(enable_backward=False)
 def _packed_product(x: F, out: F, adjacent: Links, slopes: Weights,
                     mode: I, counter: wp.array(dtype=wp.int64), v: F, partials: F):
     row = wp.tid()
@@ -727,6 +763,13 @@ class PackedHierarchy:
 
     def arnoldi_product(self, w, x, out, v, partials):
         """Fuse the cached CUDA action with the first Arnoldi product."""
+        if self.action_links is None:
+            fine = self.levels[0]
+            _launch_kernel(_confined_product, dim=partials.size*BLOCK_SIZE_3D, block_dim=BLOCK_SIZE_3D,
+                           device=self.device, record_tape=False,
+                           inputs=[x, out, self.rows, fine.adj, fine.weights, w.left, w.right, w.c0,
+                                   w.linear_operator_tangent, w.scale, w.mode, w.jv_counter, v, partials])
+            return
         _launch_kernel(_packed_product, dim=partials.size*BLOCK_SIZE_3D, block_dim=BLOCK_SIZE_3D,
                        device=self.device, record_tape=False,
                        inputs=[x, out, self.action_links, self.action_slopes, w.mode, w.jv_counter, v, partials])
