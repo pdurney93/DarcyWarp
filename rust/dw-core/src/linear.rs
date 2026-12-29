@@ -194,51 +194,81 @@ pub(crate) fn colour(p: usize, nx: usize, ny: usize) -> usize {
 // Vertical tridiagonal blocks in horizontal checkerboard order. Each
 // half sweep is a block Gauss-Seidel update. Missing vertical faces
 // split a column at the corresponding zero coefficient.
+// The grid has at most i32::MAX cells. Two compact indices leave
+// room for the upward coupling without growing the factor record.
 struct LineRow {
-    i: usize,
+    i: u32,
     // Stencil neighbours are relative to the opposite 3-D colour.
-    base: usize,
+    base: u32,
+    above: f64,
     inv: f64,
     below: f64,
+}
+impl LineRow {
+    fn new(i: usize, red: usize, n: usize) -> Self {
+        Self {
+            i: i as u32,
+            above: 0.,
+            base: if i < red && red < n { red as u32 } else { 0 },
+            inv: 0.,
+            below: 0.,
+        }
+    }
 }
 struct Lines {
     rows: Vec<LineRow>,
     red: usize,
 }
 impl Lines {
-    fn new(ids: &[usize], nx: usize, ny: usize, red3: usize) -> Self {
+    fn new(ids: &[usize], [nz, ny, nx]: [usize; 3], red3: usize) -> Self {
         let plane = nx * ny;
-        let mut rows: Vec<_> = (0..ids.len())
-            .map(|i| LineRow {
-                i,
-                base: if i < red3 && red3 < ids.len() {
-                    red3
-                } else {
-                    0
-                },
-                inv: 0.,
-                below: 0.,
-            })
-            .collect();
-        let key = |i: usize| {
-            let p = ids[i] % plane;
-            ((p % nx + p / nx) % 2, p, ids[i] / plane)
-        };
-        rows.sort_unstable_by_key(|v| key(v.i));
-        let red = rows.partition_point(|v| key(v.i).0 == 0);
+        let mut rows = Vec::with_capacity(ids.len());
+        // A 32-bit occupancy table in column order avoids sorting by
+        // (horizontal colour, column, layer). Limit scratch on sparse grids.
+        if plane * nz <= ids.len().saturating_mul(4) {
+            let mut slots = vec![u32::MAX; plane * nz];
+            for (i, &p) in ids.iter().enumerate() {
+                slots[(p % plane) * nz + p / plane] = i as u32;
+            }
+            for colour in 0..2 {
+                for y in 0..ny {
+                    for x in ((colour ^ (y & 1))..nx).step_by(2) {
+                        let start = (y * nx + x) * nz;
+                        for &i in &slots[start..start + nz] {
+                            if i != u32::MAX {
+                                rows.push(LineRow::new(i as usize, red3, ids.len()));
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            for i in 0..ids.len() {
+                rows.push(LineRow::new(i, red3, ids.len()));
+            }
+            rows.sort_unstable_by_key(|v| {
+                let p = ids[v.i as usize] % plane;
+                ((p % nx + p / nx) % 2, p, ids[v.i as usize] / plane)
+            });
+        }
+        let red = rows.partition_point(|v| {
+            let p = ids[v.i as usize] % plane;
+            (p % nx + p / nx) % 2 == 0
+        });
         Self { rows, red }
     }
     fn factor(&mut self, rows: &[Stencil<6>]) -> Result<()> {
         // Thomas factorization. A zero upward weight resets the recurrence
         // across column boundaries and holes in the active mask.
-        let mut above = 0.;
+        let mut previous_below = 0.;
         for u in &mut self.rows {
-            let r = &rows[u.i];
-            let diag = r.diag - r.w[5] * above;
+            let r = &rows[u.i as usize];
+            u.above = r.w[5];
+            let diag = r.diag - u.above * previous_below;
             ensure!(diag > 0. && diag.is_finite(), "nonpositive line diagonal");
             u.inv = 1. / diag;
-            above = r.w[2] * u.inv;
-            u.below = above;
+            u.below = r.w[2] * u.inv;
+            previous_below = u.below;
         }
         Ok(())
     }
@@ -257,19 +287,21 @@ impl Lines {
         };
         let mut last = 0.;
         for u in line {
-            let r = &rows[u.i];
+            let i = u.i as usize;
+            // The first red sweep needs no reads from the 6-face stencil.
             let extra = if zero {
                 0.
             } else {
-                Self::horizontal(x, r, u.base)
+                Self::horizontal(x, &rows[i], u.base as usize)
             };
-            last = (b[u.i] + extra + r.w[5] * last) * u.inv;
-            x[u.i] = last;
+            last = (b[i] + extra + u.above * last) * u.inv;
+            x[i] = last;
         }
         last = 0.;
         for u in line.iter().rev() {
-            last = x[u.i] + last * u.below;
-            x[u.i] = last;
+            let i = u.i as usize;
+            last = x[i] + last * u.below;
+            x[i] = last;
         }
     }
 }
@@ -380,14 +412,15 @@ impl Level {
             let rhs = &mut lev.coarse_rhs;
             rhs.fill(0.);
             for u in &lines.rows[..lines.red] {
-                let i = u.i;
+                let i = u.i as usize;
                 let r = &rows[i];
                 // Red lines were solved exactly with zero black neighbours.
-                rhs[lev.parent[i]] += Lines::horizontal(x, r, u.base);
+                rhs[lev.parent[i]] += Lines::horizontal(x, r, u.base as usize);
             }
             Self::line_v(rest, rhs);
             for u in &lines.rows[..lines.red] {
-                x[u.i] += 1.5 * rest[0].x[lev.parent[u.i]];
+                let i = u.i as usize;
+                x[i] += 1.5 * rest[0].x[lev.parent[i]];
             }
             lines.sweep(rows, x, b, false, false);
         } else {
@@ -468,7 +501,7 @@ impl Hierarchy {
         loop {
             let mut lev = Level::new(&ids, nx, ny, nz);
             if lines {
-                lev.lines = Some(Lines::new(&ids, nx, ny, lev.red));
+                lev.lines = Some(Lines::new(&ids, [nz, ny, nx], lev.red));
             }
             if ids.len() < 128 || levels.len() >= 8 || (lines && nx == 1 && ny == 1) {
                 levels.push(lev);
@@ -918,6 +951,34 @@ mod tests {
         assert_eq!(serial.relative.to_bits(), parallel.relative.to_bits());
         for (x, y) in serial.x.iter().zip(&parallel.x) {
             assert_eq!(x.to_bits(), y.to_bits());
+        }
+    }
+
+    #[test]
+    fn vertical_order_survives_holes_and_sparse_columns() {
+        let [nz, ny, nx] = [5, 17, 19];
+        let plane = nx * ny;
+        for stride in [1, 2, 7] {
+            let mut ids: Vec<_> = (0..nz * plane)
+                .step_by(stride)
+                .filter(|i| i % 13 != 4)
+                .collect();
+            ids.sort_by_key(|&p| colour(p, nx, ny));
+            let red = ids.partition_point(|&p| colour(p, nx, ny) == 0);
+            let lines = Lines::new(&ids, [nz, ny, nx], red);
+            let mut expected: Vec<_> = (0..ids.len()).collect();
+            expected.sort_by_key(|&i| {
+                (
+                    colour(ids[i] % plane, nx, ny),
+                    ids[i] % plane,
+                    ids[i] / plane,
+                )
+            });
+            assert_eq!(lines.rows.len(), ids.len());
+            for (k, (row, i)) in lines.rows.iter().zip(expected).enumerate() {
+                assert_eq!(row.i as usize, i);
+                assert_eq!(k < lines.red, colour(ids[i] % plane, nx, ny) == 0);
+            }
         }
     }
 
