@@ -146,3 +146,15 @@ runs per step. For a fresh MF6 calibration pass the log-K dictionary
 through solver_options. The report contains the loss, derivative times,
 residual histories and path to darcywarp_calibration.npz. All periods
 must fit one compatible schedule for temporal gradients.
+
+## Stationary solute on direct Vulkan
+
+Use TransportSolver(problem, device="vulkan:0") for steady prescribed water
+fluxes with FP64 concentration, SSPRK2 and either MUSCL or upwind. The
+direct wheel must include gpu_execution.transport (fe577e1 or later).
+The accepted and trial concentrations remain on the GPU. Only scalar mass
+accounts, requested snapshots and observation samples return to the host.
+The standard solver applies its existing step and cumulative mass tests,
+positivity checks and retry rules. Changing water storage and implicit
+transport are separate paths. Run tests/test_shared_diffusion.py with
+FINITE_VOLUME_BIN pointing to a release worker to exercise the bridge.

@@ -50,14 +50,14 @@ def _make_budget(
 
 
 class TransportSolver:
-    """Prepared CPU or Warp solver for one passive solute in steady water flow.
+    """Prepared CPU, Warp or direct Vulkan solver for one passive solute in steady water flow.
 
     Full fields remain in the selected backend. Only requested snapshots and
     observation values are downloaded; each accepted step records scalar mass
     accounts. A rejected trial changes neither the accepted state nor its ledger.
 
     :param problem: Prepared three-dimensional :class:`TransportProblem`.
-    :param backend: ``numpy``, ``warp`` or ``rust``.
+    :param backend: Direct Vulkan on vulkan:0, otherwise choose ``numpy``, ``warp`` or ``rust``.
     :param threads: Worker count for the Rust CPU backend.
     :param device: Warp device identifier; NumPy requires ``cpu``.
     :param method: ``ssprk2`` or ``backward_euler``.
@@ -82,7 +82,7 @@ class TransportSolver:
         self,
         problem: Any,
         *,
-        backend: str = "numpy",
+        backend: str | None = None,
         threads: int | None = None,
         device: str = "cpu",
         method: str = "ssprk2",
@@ -155,6 +155,8 @@ class TransportSolver:
             "maximum_iterations": int(linear_maximum_iterations),
             "restart": int(linear_restart),
         }
+        if backend is None:
+            backend = "vulkan" if str(device).startswith("vulkan:") else "numpy"
         self.threads = transport_threads(backend, threads)
         from .packed_cpu import enabled
 
@@ -162,7 +164,13 @@ class TransportSolver:
         self.packed_enabled = enabled(linear_preconditioner, device) and method == "backward_euler"
         if method != "backward_euler" and linear_preconditioner == "packed":
             raise ValueError("packed requires backward_euler for stationary transport")
-        if backend == "numpy":
+        if backend == "vulkan":
+            if device != "vulkan:0" or method != "ssprk2":
+                raise ValueError("Direct transport requires vulkan:0 and ssprk2.")
+            from .vulkan_backend import VulkanTransportBackend
+
+            self.backend = VulkanTransportBackend(problem)
+        elif backend == "numpy":
             if device != "cpu":
                 raise ValueError("the numpy backend requires device='cpu'.")
             self.backend = NumpyTransportBackend(problem)
@@ -173,7 +181,7 @@ class TransportSolver:
                 problem, device=device, use_cuda_graphs=use_cuda_graphs
             )
         else:
-            raise ValueError("backend must be numpy, warp or rust.")
+            raise ValueError("backend must be numpy, warp, vulkan or rust.")
         self.backend.packed_enabled = self.packed_enabled
         self.current_time = 0.0
         self.last_budget: TransportBudget | None = None

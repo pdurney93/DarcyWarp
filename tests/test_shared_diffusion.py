@@ -303,3 +303,29 @@ def test_fixed_stage_and_depletion():
         np.testing.assert_allclose(result.evaporation, [.03, 0.])
         assert result.exchange[1] == pytest.approx(-.02)
         assert result.outflow[1] == 0.
+
+
+@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+def test_shared_solute():
+    from DARCY_WARP_PACKAGE.transport import StructuredGrid3D, TransportProblem, TransportSolver
+
+    grid = StructuredGrid3D(23, 6, 2, x_faces=np.r_[0., np.cumsum(np.linspace(.5, 1., 23))])
+    problem = TransportProblem(grid, .4, .1, 0., 0., dispersion=.002,
+                               inflow_concentrations={"xmin": .8}, injection_rate=.001,
+                               extraction_rate=.001, injection_concentration=1.2)
+    values = np.random.default_rng(1947).random(grid.shape)
+    options = dict(stop_time=2., output_times=[.4, 1.], observation_cells=[1, 7, 241])
+    expected = TransportSolver(problem, maximum_time_step=.1).run(values, **options)
+    solver = TransportSolver(problem, device="vulkan:0", maximum_time_step=.1)
+    backend = solver.backend
+    try:
+        backend.reset(values)
+        limited = backend.trial_step(20., method="ssprk2", advection="upwind")
+        assert limited["limited_faces"] > 0
+        np.testing.assert_array_equal(backend.to_numpy(), values)
+        actual = solver.run(values, **options)
+        np.testing.assert_allclose(actual.states, expected.states, rtol=0., atol=1e-12)
+        np.testing.assert_allclose(actual.observation_history, expected.observation_history, atol=1e-12)
+        assert abs(actual.budget.mass_error) < 1e-10
+    finally:
+        backend.close()
