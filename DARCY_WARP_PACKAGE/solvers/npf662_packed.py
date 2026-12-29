@@ -778,7 +778,9 @@ class PackedHierarchy:
                 prepared = native.warp_packed(shape, rows, slots, more)
             cuda_fine = not depth and wp.get_device(w.device).is_cuda
             coordinates = None
-            if cuda_fine and not self.lines and direction_major:
+            # Preserve compact DIS order on planes. Reordering the plane
+            # sweep perturbed late nonlinear corrections in DEM qualification.
+            if cuda_fine and shape[0] > 1 and not self.lines and direction_major:
                 if prepared is None:
                     coordinates = np.unravel_index(rows, shape)
                     z, y, x = coordinates
@@ -1228,8 +1230,8 @@ def _packed_saving(w, controls):
     # vectors, colour and parent indices, and one index/weight per face.
     nz, ny, nx = w.shape
     lines = w.has_head_dependent_boundary and nz > 1
-    # CUDA point sweeps map each fine row to one red/black stencil.
-    hierarchy_bytes = 4*w.free_count if not w.cpu and not lines else 0
+    # Only multilayer CUDA point sweeps need the inverse stencil map.
+    hierarchy_bytes = 4*w.free_count if not w.cpu and nz > 1 and not lines else 0
     for depth in range(controls.levels if controls is not None else 9):
         rows = min(w.free_count, nz*ny*nx)
         hierarchy_bytes += rows * (120 if nz > 1 else 96)
