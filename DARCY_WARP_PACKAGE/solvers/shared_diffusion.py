@@ -20,13 +20,15 @@ def release_plan(session):
 
 def _channels(case, rows):
     """Group disjoint chains while retaining the original package/reach order."""
+    from ..physics.sfr import _wetted_surface_area
+
     records = []
     order = []
     for pkg in case.sfr_packages:
         net = pkg.network
-        if (net.diversions or pkg.storage_weight is not None or np.any(pkg.reach_status != 1)
-                or np.any(pkg.evaporation) or np.any(pkg.connection_weights() != 1.)):
-            raise ValueError("Direct SFR requires active, rectangular chains without channel storage or evaporation")
+        if (net.diversions or pkg.storage_weight is not None or np.any(pkg.reach_status == 0)
+                or np.any((pkg.evaporation != 0.) & (pkg.reach_status > 0)) or np.any(pkg.connection_weights() != 1.)):
+            raise ValueError("Direct SFR requires rectangular chains without channel storage, inactive reaches or variable-depth evaporation")
         cells = net.groundwater_mapping(active=case.active, fixed=case.fixed)
         downstream = dict(zip(net.connection_sources, net.connection_targets, strict=True))
         if len(downstream) != len(net.connection_sources) or any(len(p) > 1 for p in net.predecessors):
@@ -42,9 +44,14 @@ def _channels(case, rows):
                     raise ValueError("Direct SFR requires a rectangular reach on a free cell")
                 bed = reach.bed_k * reach.length * reach.width / reach.bed_thickness
                 manning = pkg.unit_conversion * reach.width * np.sqrt(reach.slope) / reach.manning_n
+                tolerance, limit = pkg.depth_tolerance, pkg.max_iterations
+                if pkg.reach_status[i] < 0:
+                    depth = max(pkg.constant_stage[i]-reach.bed_top, 0.)
+                    tolerance = pkg.evaporation[i]*_wetted_surface_area(reach=reach, depth=depth)
+                    limit, manning = 0, depth
                 records.append((rows[cells[i]], int(i == root), reach.bed_top, reach.bed_thickness,
                                 bed, manning, pkg.inflow[i], pkg.lateral[i] + pkg.rainfall[i],
-                                pkg.depth_tolerance, pkg.max_iterations))
+                                tolerance, limit))
                 order.append(offset + i)
                 i = downstream.get(i)
     return records, np.argsort(order)
@@ -149,7 +156,7 @@ def directed_plane(case, transient):
     return np.array_equal(case.initial[mask], case.drn_elevation[mask]) and np.any(case.source[mask] > 0.)
 
 
-def _prepare(model, inputs, restart, lines, pair, gradient_only=False, linearize=False):
+def _prepare(model, inputs, restart, lines, pair, gradient_only=False, linearize=False, prescribed=False):
     from gpu_execution.finite_volume import Session, executable, write_input
 
     if str(model.device) != "vulkan:0":
@@ -157,7 +164,7 @@ def _prepare(model, inputs, restart, lines, pair, gradient_only=False, linearize
     binary = executable()
     if binary is None:
         raise RuntimeError("Install the GPU Execution direct release wheel or set FINITE_VOLUME_BIN")
-    key = (binary, restart, lines, pair, gradient_only, linearize, "calibration" in inputs)
+    key = (binary, restart, lines, pair, gradient_only, linearize, prescribed, "calibration" in inputs)
     holder = model._session._npf662_workspace_holder
     with TemporaryDirectory() as directory:
         path = Path(directory) / "flow"
@@ -173,7 +180,7 @@ def _prepare(model, inputs, restart, lines, pair, gradient_only=False, linearize
                 return cached[1], True
         release_plan(model._session)
         plan = Session(binary, path, restart, lines=lines, head_pair=pair, gradient_only=gradient_only,
-                       tight_derivatives=True if linearize or "calibration" in inputs else None, linearize=linearize,
+                       tight_derivatives=True if linearize or "calibration" in inputs else None, linearize=linearize, prescribed_stage=prescribed,
                        plane_limit=2000 if pair else None)
     holder["diffusion"] = (key, plan)
     return plan, False
@@ -216,7 +223,7 @@ def _endpoint(plan, i, report, reference, order, tolerances, bulk=None):
     if order is not None:
         _stream_report(case, head, data, (), False)
         for expected, output in zip(fields["sfr_results"], data["sfr_results"], strict=True):
-            for name in ("depth", "upstream", "exchange", "outflow"):
+            for name in ("depth", "upstream", "exchange", "outflow", "evaporation"):
                 if not np.allclose(getattr(output, name), getattr(expected, name), rtol=1.e-8, atol=1.e-8):
                     raise RuntimeError(f"Direct Vulkan failed independent stream {name} check")
     for package in ("ghb", "chd", "drn", "riv"):
@@ -243,7 +250,7 @@ def _endpoint(plan, i, report, reference, order, tolerances, bulk=None):
     return head, data
 
 
-def solve(model, case, reference, restart, acceptance_mode, directed, pair, lines, relative, calibration=None, series=None):
+def solve(model, case, reference, restart, acceptance_mode, directed, pair, lines, relative, calibration=None, series=None, prescribed=False):
     """Run one step. The worker always restores the supplied initial field."""
     start = perf_counter()
     if pair and not directed:
@@ -259,7 +266,7 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
         if directed or case.sfr_packages:
             raise ValueError("Vulkan linearization requires an ordinary schedule without streams")
         calibration = None
-    limits = dict(physical_tolerance=1.e-12, relative_tolerance=min(relative, 1.e-10 if directed else 1.e-11),
+    limits = dict(physical_tolerance=1.e-12, relative_tolerance=relative if prescribed else min(relative, 1.e-10 if directed else 1.e-11),
                   head_tolerance_m=1.e-8 if directed else 1.e-6)
     retry = None
     index = 0 if series is None else series["index"]
@@ -293,7 +300,7 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
                 raise ValueError("Directed continuation does not support calibration")
             inputs["calibration"] = _calibration(case, reference.free, calibration)
             rolling = calibration.get("gradient_only", False)
-        plan, reused = _prepare(model, inputs, restart, lines, bool(pair), rolling, linearize)
+        plan, reused = _prepare(model, inputs, restart, lines, bool(pair), rolling, linearize, prescribed)
         setup = perf_counter() - start
     download = 0.
     bulk = None
@@ -353,7 +360,8 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
         seconds=seconds, numerical_solution_seconds=seconds, setup_seconds=setup,
         numerical_setup_seconds=setup + report["restore_s"], acceptance_mode=acceptance_mode,
         final_acceptance_thresholds=thresholds, effective_solver_settings=dict(
-            backend="shared_rust_vulkan", restart=restart, lines=lines, reduction=settings["reduction"],
+            backend="shared_rust_vulkan", npf_profile="prescribed_stage" if prescribed else "strict",
+            restart=restart, lines=lines, reduction=settings["reduction"],
             z_bits=settings["z_bits"], max_outer=80 if directed else 2000, convergence=thresholds,
             krylov_budget_per_outer=400 if directed and not settings["head_pair"] else 2000))
     return head, info

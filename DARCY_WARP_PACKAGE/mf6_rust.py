@@ -98,7 +98,13 @@ def _stream_report(case, head, info, previous, transient):
                 old = pkg.initial_state()
             weight = np.where(courant > 1.0, 1.0, pkg.storage_weight)
             flow = weight * flow + (1.0 - weight) * (old.downstream - old.upstream)
-        residual = flow - pkg.rainfall - runoff - gain - storage
+        evaporation = pkg.evaporation
+        if np.any(evaporation):
+            from .physics.sfr import _wetted_surface_area
+            areas = np.array([_wetted_surface_area(reach=pkg.hydraulic_reach(index=j), depth=d)
+                              for j, d in enumerate(depth)])
+            evaporation = np.minimum(np.maximum(up+pkg.rainfall+runoff, 0.), evaporation*areas)
+        residual = flow - pkg.rainfall - runoff + evaporation - gain - storage
         result = net.assemble_result(
             head_shape=head.shape,
             cells=net.groundwater_mapping(active=case.active, fixed=case.fixed),
@@ -109,7 +115,7 @@ def _stream_report(case, head, info, previous, transient):
             exchange=gain,
             rainfall=pkg.rainfall,
             runoff=runoff,
-            evaporation=pkg.evaporation,
+            evaporation=evaporation,
             diversion=np.empty(0),
             edge_flows=edges,
             storage=storage,

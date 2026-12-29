@@ -138,7 +138,7 @@ def accept_sfr_step(*, model, packages, info):
 
 
 def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,max_cycles=2000,rel_tol=None,
-    abs_tol_min=1e-12,final_budget_relative_tol=1e-8,max_levels=None,min_coarse_n=None,
+    abs_tol_min=1e-12,final_budget_relative_tol=None,max_levels=None,min_coarse_n=None,
     return_info=True,max_outer=None,krylov_restart=None,npf_newton_controls=None,
     npf_preconditioner=None,npf_kcycle_controls=None,npf_krylov_method=None,npf_layout=None,
     transient=False,dt=None,head_prev=None,ss=None,sy=None,npf_final_relative_tolerance=None,
@@ -255,6 +255,9 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     krylov_restart = positive_integer(value=krylov_restart, name='krylov_restart', minimum=2)
     max_levels = positive_integer(value=max_levels, name='max_levels')
     min_coarse_n = positive_integer(value=min_coarse_n, name='min_coarse_n')
+    default_relative = npf_final_relative_tolerance is None and final_budget_relative_tol is None
+    if final_budget_relative_tol is None:
+        final_budget_relative_tol = 1.e-8
     if npf_final_relative_tolerance is not None and final_budget_relative_tol != 1e-8:
         raise ValueError('Choose npf_final_relative_tolerance or final_budget_relative_tol, not both')
     if isinstance(npf_final_relative_tolerance, (bool, np.bool_)):
@@ -303,8 +306,20 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
                 or abs_tol_min != 1.e-12):
             raise ValueError("Shared Vulkan requires packed FP64 FGMRES with the direct solver controls")
         case.validate()
-        if default_restart and case.sfr_packages:
-            krylov_restart = 8
+        prescribed = False
+        if case.sfr_packages:
+            from .flow_profiles import _default_flow_profile, _PROFILES
+            prescribed = (default_relative and _default_flow_profile(case, case.cell_types, case.sfr_packages)
+                          == "prescribed_stage")
+            if _vulkan_series is not None:
+                if _vulkan_series["index"] == 0:
+                    _vulkan_series["prescribed"] = prescribed and all(
+                        record[-1] == 0 for step in _vulkan_series["steps"] for record in step["channels"])
+                prescribed = _vulkan_series["prescribed"]
+            if prescribed:
+                relative_tolerance = _PROFILES["prescribed_stage"]["npf_final_relative_tolerance"]
+            if default_restart:
+                krylov_restart = _PROFILES["prescribed_stage"]["krylov_restart"] if prescribed else 8
         directed = shared_diffusion.directed_plane(case, transient)
         if directed:
             from ..validation.npf662_matrix_free import NPF662MatrixFreeReference
@@ -318,7 +333,7 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
         try:
             head, info = shared_diffusion.solve(model, case, reference, krylov_restart, acceptance_mode,
                                                directed, npf_compensated_head, npf_vulkan_lines, relative_tolerance,
-                                               npf_vulkan_calibration, _vulkan_series)
+                                               npf_vulkan_calibration, _vulkan_series, prescribed)
         except Exception:
             shared_diffusion.release_plan(model._session)
             raise

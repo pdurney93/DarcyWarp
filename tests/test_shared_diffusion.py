@@ -280,3 +280,26 @@ def test_shared_vertical_gaps():
         assert len(info["multigrid"]["unknowns"]) > 1
         np.testing.assert_allclose(head[0], 7., atol=1.e-8)
         np.testing.assert_allclose(head[2], 6., atol=1.e-8)
+
+
+@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+def test_fixed_stage_and_depletion():
+    from DARCY_WARP_PACKAGE.physics.sfr import Reach, SFRNetwork, SFRPackage
+
+    reaches = [Reach(length=10., width=3., bed_top=9.5, bed_thickness=.5, bed_k=.01,
+                     slope=.001, manning_n=.03, cell=(0, 0, j)) for j in (1, 2)]
+    package = SFRPackage(network=SFRNetwork(reaches=reaches, connections=[]),
+                         inflow=[1., .02], lateral=[0., 0.], evaporation=[.001, .0001],
+                         reach_status=[-1, -1], constant_stage=[10., 11.])
+    ones = np.ones((1, 1, 3))
+    with create_solver(dim=3, nx=3, ny=1, nz=1, dx=10., dz=1., device="vulkan:0") as model:
+        model.build_from_layers(z_interfaces=np.concatenate((15.*ones, 0.*ones)),
+                                kx_field=ones, ky_field=ones, kz_field=ones, active=ones,
+                                bc_mask=np.array([[[1, 0, 0]]]), bc_values=10.*ones, initial_head=10.*ones,
+                                sfr_packages=[package])
+        head, info = model.solve()
+        result, = info["sfr_results"]
+        np.testing.assert_allclose(result.depth, [.5, 0.])
+        np.testing.assert_allclose(result.evaporation, [.03, 0.])
+        assert result.exchange[1] == pytest.approx(-.02)
+        assert result.outflow[1] == 0.
