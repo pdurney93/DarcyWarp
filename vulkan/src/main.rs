@@ -352,6 +352,9 @@ impl Stats {
         let mut residuals = vec![self.report[1]];
         loop {
             for (k, cmd) in g.columns.iter().enumerate() {
+                // A stopped batch can still execute every enabled column.
+                // Commit before replay, never inside the recorded graph.
+                e.c.ensure_columns(((k + 1) * e.batch).min(model.restart))?;
                 if e.reencode {
                     let record = Instant::now();
                     let fresh = Graph::arnoldi(e.rerecord(cmd)?, model, k * e.batch, e.batch)?;
@@ -500,7 +503,7 @@ unsafe fn solve(e: &Engine, g: &Graph, model: &Model, index: usize, step: usize)
         .collect::<Vec<_>>()
         .join(",");
     println!(
-        r#"{{"run":{index},"assembly":{rebuilt},"encode_ns":{encode_ns},"step":{step},"archive_s":{archive},"kernels_ns":{{{kernels}}},"restore_s":{restore},"solve_s":{elapsed},"linear_s":{linear},"directed_factors_s":{factor_s},"gpu_ns":{},"submit_ns":{},"wait_ns":{},"dispatches":{},"submissions":{},"downloads":{},"download_bytes":{},"newton":{},"krylov":{krylov},"restarts":{restarts},"dry_zero_rows":{},"physical_rms":{},"head_rms":{},"relative":{},"signed":{},"linear":[{}]}}"#,
+        r#"{{"run":{index},"assembly":{rebuilt},"encode_ns":{encode_ns},"step":{step},"archive_s":{archive},"kernels_ns":{{{kernels}}},"restore_s":{restore},"solve_s":{elapsed},"linear_s":{linear},"directed_factors_s":{factor_s},"gpu_ns":{},"submit_ns":{},"wait_ns":{},"dispatches":{},"submissions":{},"downloads":{},"download_bytes":{},"newton":{},"krylov":{krylov},"restarts":{restarts},"dry_zero_rows":{},"physical_rms":{},"head_rms":{},"relative":{},"signed":{},"linear":[{}],{}}}"#,
         stats.gpu_ns,
         stats.submit_ns,
         stats.wait_ns,
@@ -514,7 +517,8 @@ unsafe fn solve(e: &Engine, g: &Graph, model: &Model, index: usize, step: usize)
         r[10],
         r[11],
         r[12],
-        history.join(",")
+        history.join(","),
+        e.c.basis_stats()
     );
     Ok(())
 }
@@ -542,7 +546,7 @@ fn main() -> Result<()> {
         let record = now.elapsed().as_secs_f64();
         let levels: Vec<_> = model.levels.iter().map(|p| p[0]).collect();
         println!(
-            r#"{{"gradient_only":{},"shared_k":{},"schedule_saved_bytes":{},"reaches":{},"pairs":{},"directed":{},"head_pair":{},"convertible":{},"lines":{lines},"planes":{},"z_bits":{},"reencode":{},"reuse":{},"steps":{},"split":{},"column":{},"coarse":{},"batch":{},"projection_block":{},"device":{:?},"driver":{},"reduction":{:?},"cells":{},"levels":{:?},"restart":{},"allocated_bytes":{},"buffer_bytes":{:?},"max_storage_range":{},"budget_ext":{},"initial_local_bytes":{},"topology_s":{topology},"pipelines_s":{},"record_s":{record},"setup_s":{}}}"#,
+            r#"{{"gradient_only":{},"shared_k":{},"schedule_saved_bytes":{},"reaches":{},"pairs":{},"directed":{},"head_pair":{},"convertible":{},"lines":{lines},"planes":{},"z_bits":{},"reencode":{},"reuse":{},"steps":{},"split":{},"column":{},"coarse":{},"batch":{},"projection_block":{},"device":{:?},"driver":{},"reduction":{:?},"cells":{},"levels":{:?},"restart":{},"lazy_basis":{},"allocated_bytes":{},"buffer_bytes":{:?},"max_storage_range":{},"budget_ext":{},"initial_local_bytes":{},"topology_s":{topology},"pipelines_s":{},"record_s":{record},"setup_s":{}}}"#,
             model.sensitivity.as_ref().is_some_and(|s| s.gradient_only),
             model.sensitivity.as_ref().is_some_and(|s| s.shared_k),
             model.schedule.as_ref().map_or(0, |s| s.shared_bytes),
@@ -567,7 +571,8 @@ fn main() -> Result<()> {
             model.cells,
             levels,
             restart,
-            e.c.peak,
+            e.c.lazy,
+            e.c.committed(),
             e.buffer_bytes,
             e.c.range,
             e.c.budget_ext,

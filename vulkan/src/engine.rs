@@ -123,8 +123,22 @@ impl Engine {
             return Err("directed planes require FP64 basis storage".into());
         }
         let mut buffers = Vec::new();
-        for &size in &sizes {
-            buffers.push(c.allocate(size as u64, false)?);
+        let n = model.rows.len() as u64;
+        for (slot, &size) in sizes.iter().enumerate() {
+            // V doubles as component labels, Z backs up heads during
+            // trials. Coarse corrections follow the last virtual Z row.
+            let bytes = size as u64;
+            let buffer = match slot {
+                2 => c.basis_buffer(bytes, 8 * n, model.restart, 8 * n)?,
+                3 => c.basis_buffer(
+                    bytes,
+                    n * u64::from(z_width / 8),
+                    model.restart,
+                    n * backup as u64,
+                )?,
+                _ => c.allocate(bytes, false)?,
+            };
+            buffers.push(buffer);
         }
         let staging = c.allocate(CHUNK as u64, true)?;
         let start = Instant::now();
@@ -186,6 +200,7 @@ impl Engine {
         if !(1..=model.restart).contains(&batch) {
             return Err("invalid column batch".into());
         }
+        c.ensure_columns(batch)?;
         let mut pipelines = HashMap::new();
         let convertible = model.schedule.as_ref().is_some_and(|s| s.convertible);
         let directed = model.directed();

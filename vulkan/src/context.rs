@@ -2,7 +2,10 @@
 //! Adapted from pdurney93/Gpu-execution f98bbdf native/rust/vulkan-probe/src/context.rs.
 //! Single-queue Vulkan session. Handles never escape the owning session.
 use crate::Result;
+use std::cell::RefCell;
+mod basis;
 use ash::{vk, Entry};
+use basis::{Allocation, Basis};
 use std::ffi::CStr;
 use std::time::Instant;
 
@@ -21,9 +24,9 @@ pub struct Context {
     pub profile: bool,
     period: f64,
     buffers: Vec<(vk::Buffer, vk::DeviceMemory, u64)>,
-    pub peak: u64,
-    // Per-heap snapshot taken before allocating persistent solver buffers.
-    remaining: [u64; vk::MAX_MEMORY_HEAPS],
+    allocations: RefCell<Allocation>,
+    basis: RefCell<Basis>,
+    pub lazy: bool,
     pub initial_local_bytes: u64,
     pub budget_ext: bool,
     pub range: u32,
@@ -50,6 +53,11 @@ impl Context {
     // The loader outlives the instance and the device. A private pool and
     // fence serialize the command buffers owned by this context.
     pub unsafe fn open(pci: &str) -> Result<Self> {
+        let lazy = match std::env::var("DW_VK_BASIS").as_deref() {
+            Ok("lazy") => true,
+            Ok("full") | Err(std::env::VarError::NotPresent) => false,
+            _ => return Err("DW_VK_BASIS must be full or lazy".into()),
+        };
         let loader = Entry::load()?;
         let version = loader
             .try_enumerate_instance_version()?
@@ -98,6 +106,13 @@ impl Context {
                 .into_iter()
                 .enumerate()
             {
+                if lazy
+                    && (f.sparse_binding == 0
+                        || f.sparse_residency_buffer == 0
+                        || !q.queue_flags.contains(vk::QueueFlags::SPARSE_BINDING))
+                {
+                    continue;
+                }
                 if q.queue_flags.contains(vk::QueueFlags::COMPUTE) {
                     let shuffle32 = subgroup.subgroup_size == 32
                         && subgroup
@@ -116,6 +131,11 @@ impl Context {
         }
         let Some((adapter, p, family, valid, shuffle32)) = selection else {
             instance.destroy_instance(None);
+            if lazy {
+                return Err(
+                    "no matching sparse-residency compute queue, use DW_VK_BASIS=full".into(),
+                );
+            }
             return Err("no matching physical FP64 adapter with Vulkan 1.2".into());
         };
         let l = p.limits;
@@ -131,6 +151,8 @@ impl Context {
             .queue_family_index(family)
             .queue_priorities(&[1.])];
         let features = vk::PhysicalDeviceFeatures::default()
+            .sparse_binding(lazy)
+            .sparse_residency_buffer(lazy)
             .shader_float64(true)
             .robust_buffer_access(true);
         let created = instance.create_device(
@@ -182,7 +204,9 @@ impl Context {
             instance,
             device,
             memory,
-            remaining,
+            allocations: RefCell::new(Allocation::new(remaining)),
+            basis: RefCell::new(Basis::new(l.sparse_address_space_size)),
+            lazy,
             initial_local_bytes,
             budget_ext,
             queue,
@@ -200,7 +224,6 @@ impl Context {
             profile: valid > 0 && std::env::var_os("DW_VK_PROFILE").is_some(),
             period: l.timestamp_period as f64,
             buffers: Vec::new(),
-            peak: 0,
             range: l.max_storage_buffer_range,
             limit: l.max_compute_work_group_count[0],
             group_size: l
@@ -255,6 +278,23 @@ impl Context {
     }
 
     pub unsafe fn allocate(&mut self, len: u64, host: bool) -> Result<vk::Buffer> {
+        self.buffer(len, host, None)
+    }
+    pub unsafe fn basis_buffer(
+        &mut self,
+        len: u64,
+        column: u64,
+        restart: usize,
+        minimum: u64,
+    ) -> Result<vk::Buffer> {
+        self.buffer(len, false, self.lazy.then_some((column, restart, minimum)))
+    }
+    unsafe fn buffer(
+        &mut self,
+        len: u64,
+        host: bool,
+        sparse: Option<(u64, usize, u64)>,
+    ) -> Result<vk::Buffer> {
         if len == 0 || len > self.range as u64 {
             return Err("storage range unsupported".into());
         }
@@ -265,8 +305,16 @@ impl Context {
         if !host {
             usage |= vk::BufferUsageFlags::INDIRECT_BUFFER;
         }
+        let mut flags = vk::BufferCreateFlags::empty();
+        if sparse.is_some() {
+            flags |=
+                vk::BufferCreateFlags::SPARSE_BINDING | vk::BufferCreateFlags::SPARSE_RESIDENCY;
+        }
         let b = d.create_buffer(
-            &vk::BufferCreateInfo::default().size(len).usage(usage),
+            &vk::BufferCreateInfo::default()
+                .size(len)
+                .usage(usage)
+                .flags(flags),
             None,
         )?;
         self.buffers.push((b, vk::DeviceMemory::null(), len));
@@ -284,21 +332,20 @@ impl Context {
                         .contains(flags)
             })
             .ok_or("no compatible memory type")?;
-        let heap = self.memory.memory_types[idx as usize].heap_index as usize;
-        if req.size > self.remaining[heap] {
-            return Err(format!(
-                "buffer requires {} bytes, heap {heap} has {} bytes remaining in the initial Vulkan budget",
-                req.size, self.remaining[heap]
-            ).into());
+        if let Some((column, restart, minimum)) = sparse {
+            self.basis.get_mut().register(
+                b,
+                req,
+                idx,
+                column,
+                minimum,
+                (len > column * restart as u64).then_some(column * restart as u64),
+            )?;
+        } else {
+            let mem = self.reserve(req.size, idx)?;
+            self.buffers.last_mut().unwrap().1 = mem;
+            d.bind_buffer_memory(b, mem, 0)?;
         }
-        let info = vk::MemoryAllocateInfo::default()
-            .allocation_size(req.size)
-            .memory_type_index(idx);
-        let mem = d.allocate_memory(&info, None)?;
-        self.buffers.last_mut().unwrap().1 = mem;
-        self.peak += req.size;
-        self.remaining[heap] -= req.size;
-        d.bind_buffer_memory(b, mem, 0)?;
         Ok(b)
     }
 
@@ -443,8 +490,10 @@ impl Drop for Context {
             d.destroy_pipeline_cache(self.cache, None);
             d.destroy_query_pool(self.queries, None);
             d.destroy_fence(self.fence, None);
-            for (b, m, _) in self.buffers.drain(..) {
+            for (b, _, _) in self.buffers.drain(..) {
                 d.destroy_buffer(b, None);
+            }
+            for m in self.allocations.get_mut().memory.drain(..) {
                 d.free_memory(m, None);
             }
             d.destroy_device(None);

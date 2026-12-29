@@ -180,7 +180,7 @@ and stream data. The stage command supplies offsets for every field
 in that step. State, history, slopes and corrections never alias
 these fields. A one-step run skips the comparison. The input format
 stays unchanged. `schedule_saved_bytes` counts avoided FP64 payload.
-Use `allocated_bytes` for device allocation including alignment.
+Use `committed_bytes` for device allocation including alignment after each step.
 
 Each JSON line reports one step. The first step restores the initial
 state once per simulated history. The per-step output copy on device
@@ -414,6 +414,32 @@ order are FP64 fields and scratch, indices, V, Z plus coarse vectors,
 scalar state and indirect commands. The allocated byte count also
 includes the coherent staging buffer and Vulkan allocation padding. It
 excludes driver-managed pipeline and command-buffer allocations.
+
+### Growing a restart workspace
+
+The default `DW_VK_BASIS=full` binds all of V and Z at startup. On devices
+supporting sparse buffer residency and a compute queue with sparse binding,
+`DW_VK_BASIS=lazy` reserves the same virtual ranges and binds pages before
+each new Arnoldi batch. Try `--order auto lazy compact lazycompact` to compare
+both policies and both Z widths. The solver rejects a requested sparse path
+on unsupported devices. It never shortens the Krylov restart to fit.
+
+V and Z are column-major. V also holds component labels, Z also holds trial
+heads. The first bind covers both aliases and the coarse correction vectors
+at the end of Z, including any partial page shared with a fine column.
+The solver waits for prior work, binds both buffers together and waits for
+completion before replay. Bindings only grow and persist across solves,
+timesteps and derivative runs. Pipelines, descriptors and recorded dispatches
+are unchanged. A later batch can run out of memory. This terminates the run
+even if an earlier solve succeeded. Use full allocation to test worst-case fit.
+
+`allocated_bytes` counts initial physical allocations. Each result includes
+cumulative `committed_bytes`, sparse queue submissions in `basis_binds`
+and time for allocation, binding and fence waits in `basis_bind_ns`.
+The first binding belongs to setup. Later growth is charged to numerical
+time. Ordinary compute submissions and timestamps exclude sparse binds.
+The benchmark reports the maximum committed bytes per trial. Virtual
+buffer lengths in `buffer_bytes` always cover the complete restart.
 
 ### Convertible layers
 

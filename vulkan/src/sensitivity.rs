@@ -240,14 +240,15 @@ pub unsafe fn run(e: &Engine, g: &Graph, m: &Model, run: usize) -> Result<()> {
                 stats.run(e, store)?;
                 let seconds = start.elapsed().as_secs_f64();
                 println!(
-                    r#"{{"run":{run},"pair":{pair},"step":{step},"direction":"{direction}","seconds":{seconds},"target":{},"residuals":{residuals:?},"iterations":{},"loss":{},"gpu_ns":{},"submissions":{},"dispatches":{},"download_bytes":{}}}"#,
+                    r#"{{"run":{run},"pair":{pair},"step":{step},"direction":"{direction}","seconds":{seconds},"target":{},"residuals":{residuals:?},"iterations":{},"loss":{},"gpu_ns":{},"submissions":{},"dispatches":{},"download_bytes":{},{}}}"#,
                     r[2],
                     r[7],
                     r[15],
                     stats.gpu_ns,
                     stats.submits,
                     stats.dispatches,
-                    8 * REPORT * stats.downloads as usize
+                    8 * REPORT * stats.downloads as usize,
+                    e.c.basis_stats()
                 );
             }
         }

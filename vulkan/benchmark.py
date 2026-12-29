@@ -21,7 +21,8 @@ from fixture import export, problem, verify
 ROOT = Path(__file__).resolve().parents[1]
 CASES = {'small': ((15, 23), 1, 3), 'primary': ((385, 513), 1, 24),
          'restart': ((161, 257), 2, 16), 'million': ((513, 641), 1, 24),
-         'large': ((961, 1025), 1, 24), 'capacity': ((1361, 1441), 1, 24)}
+         'large': ((961, 1025), 1, 24), 'capacity': ((1361, 1441), 1, 24),
+         'extended': ((1601, 1729), 1, 24)}
 GPU_FIELDS = ('timestamp,temperature.gpu,clocks.current.graphics,clocks.current.memory,memory.used,'
               'clocks_event_reasons.hw_thermal_slowdown,clocks_event_reasons.sw_thermal_slowdown')
 
@@ -107,6 +108,8 @@ def run(args, directory):
         'segments': {'DW_VK_LINES': '1', 'DW_VK_PLANES': '0'},
         'lines': {'DW_VK_LINES': '1'},
         'compact': {'DW_VK_Z_BITS': '32'},
+        'lazy': {'DW_VK_BASIS': 'lazy'},
+        'lazycompact': {'DW_VK_BASIS': 'lazy', 'DW_VK_Z_BITS': '32'},
         'restart_block': {'DW_VK_BATCH': str(restart)},
         'encode': {'DW_VK_REENCODE': '1'},
         'persistent': {'DW_VK_REUSE': '1'},
@@ -135,6 +138,8 @@ def run(args, directory):
             start = perf_counter()
             checks = verify(case, heads, reference)
             trial.update(verification_s=perf_counter() - start, checks=checks, heads_sha256=digest(heads))
+            trial['peak_allocated_bytes'] = max(
+                r.get('committed_bytes', settings['allocated_bytes']) for r in runs)
             raw = dict(settings=settings, runs=runs)
         if len(times) != args.repeat:
             raise RuntimeError('incomplete measurements')
