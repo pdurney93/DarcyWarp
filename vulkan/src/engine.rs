@@ -210,10 +210,17 @@ impl Engine {
         };
         e.upload(0, bytes(&model.input))?;
         e.upload(1, bytes(&model.indices))?;
+        if let Some(schedule) = &model.schedule {
+            e.upload_at(0, schedule.upload * 8, bytes(&schedule.forcing))?;
+        }
         Ok(e)
     }
 
     unsafe fn upload(&self, slot: usize, data: &[u8]) -> Result<()> {
+        self.upload_at(slot, 0, data)
+    }
+
+    unsafe fn upload_at(&self, slot: usize, offset: usize, data: &[u8]) -> Result<()> {
         let c = &self.c;
         for (i, chunk) in data.chunks(CHUNK).enumerate() {
             let ptr = c.map(self.staging)?;
@@ -225,7 +232,7 @@ impl Engine {
                 self.staging,
                 self.buffers[slot],
                 &[vk::BufferCopy::default()
-                    .dst_offset((i * CHUNK) as u64)
+                    .dst_offset((offset + i * CHUNK) as u64)
                     .size(chunk.len() as u64)],
             );
             c.barrier(c.transfer, Stage::TRANSFER, COMPUTE | Stage::TRANSFER);
@@ -314,6 +321,21 @@ impl Commands<'_> {
         );
         c.barrier(self.cmd, Stage::TRANSFER, COMPUTE);
     }
+    pub unsafe fn save_heads(&self, p: Params, dst: usize) {
+        let c = &self.e.c;
+        c.barrier(self.cmd, COMPUTE | Stage::TRANSFER, Stage::TRANSFER);
+        c.device.cmd_copy_buffer(
+            self.cmd,
+            self.e.buffers[0],
+            self.e.buffers[0],
+            &[vk::BufferCopy::default()
+                .src_offset(8 * p[18] as u64)
+                .dst_offset(8 * dst as u64)
+                .size(8 * p[0] as u64)],
+        );
+        c.barrier(self.cmd, Stage::TRANSFER, COMPUTE | Stage::TRANSFER);
+    }
+
     pub unsafe fn begin_batch(&self) {
         let c = &self.e.c;
         c.barrier(
@@ -464,6 +486,7 @@ mod tests {
             cells: n,
             rows: (0..n).collect(),
             restart: 4,
+            schedule: None,
         };
         let factor = 1.125;
         let wanted: Vec<_> = w

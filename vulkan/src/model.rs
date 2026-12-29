@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Static topology. Numerical Galerkin sums, diagonal checks and solves run on the device.
-use crate::Result;
+use crate::{schedule::Schedule, Result};
 use std::io::Read;
 
 pub type Params = [i32; 32];
@@ -13,6 +13,7 @@ pub struct Model {
     pub rows: Vec<usize>,
     pub cells: usize,
     pub restart: usize,
+    pub schedule: Option<Schedule>,
 }
 
 fn offset(size: &mut usize, count: usize) -> i32 {
@@ -44,7 +45,8 @@ impl Model {
         let mut file = std::fs::File::open(path)?;
         let mut header = [0; 20];
         file.read_exact(&mut header)?;
-        if &header[..8] != b"DWVK0001" || !(1..=64).contains(&restart) {
+        let scheduled = &header[..8] == b"DWVK0002";
+        if (!scheduled && &header[..8] != b"DWVK0001") || !(1..=64).contains(&restart) {
             return Err("invalid fixture or restart".into());
         }
         let mut shape = [0; 3];
@@ -55,7 +57,11 @@ impl Model {
             .iter()
             .try_fold(1usize, |a, b| a.checked_mul(*b))
             .ok_or("size overflow")?;
-        if cells == 0 || cells > 16_000_000 || file.metadata()?.len() != 20 + 49 * cells as u64 {
+        if cells == 0
+            || cells > 16_000_000
+            || (!scheduled && file.metadata()?.len() != 20 + 49 * cells as u64)
+            || file.metadata()?.len() < 20 + 49 * cells as u64
+        {
             return Err("invalid dimensions or payload size".into());
         }
         let mut state = vec![0u8; cells];
@@ -265,7 +271,19 @@ impl Model {
             ids = (0..total).filter(|&i| slots[i] >= 0).collect();
             shape = coarse;
         }
+        let schedule = if scheduled {
+            Some(Schedule::read(
+                &mut file,
+                &mut levels[0],
+                &mut doubles,
+                &input[scale..scale + n],
+                fixed.len() - 1,
+            )?)
+        } else {
+            None
+        };
         Ok(Self {
+            schedule,
             levels,
             indices,
             input,

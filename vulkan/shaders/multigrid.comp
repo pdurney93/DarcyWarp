@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #extension GL_GOOGLE_include_directive : require
 #include "common.glsl"
+#include "schedule.glsl"
 layout(local_size_x=256) in;
 
 double term(int t,int k) {
@@ -44,10 +45,28 @@ void solveCoarse(int t) {
 #endif
 void main() {
     int i=id;
-#if defined(DIAGONAL)
+#if defined(STAGE)
+    int start=p.option;
+    if(i==0) s[19]=double(start);
+    if(i<p.n) {
+        int r=indices[p.colour+i];
+        double previous=d[p.head+i];
+        d[p.h0+i]=previous;
+        d[p.src+i]=d[start+r];
+        double tangent=d[start+2*p.n+r]+boundary(start,r,previous).tangent;
+        d[p.h0+p.n+i]=tangent;
+        double scale=d[p.h0+2*p.n+i]+tangent;
+        if(!finite64(scale) || scale<=0.0LF) atomicOr(control[0],4u);
+        d[p.scale+i]=scale;
+    } else if(i-p.n<p.src-p.n-1) {
+        // Signed neighbour -1 addresses a zero sentinel before fixed heads.
+        d[p.head+i+1]=d[p.offset+i-p.n];
+    }
+#elif defined(DIAGONAL)
     if (i>=p.n) return;
     double a=0.0LF;
     if (p.offset==0) {
+        if (p.h0!=0) a=d[p.h0+p.n+i];
         for (int k=0;k<3;++k) {
             if (link(i,k)<0) a+=weight(i,k);
             if (link(i,k+3)<0) a+=weight(i,k+3);

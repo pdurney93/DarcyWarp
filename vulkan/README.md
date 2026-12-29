@@ -1,6 +1,6 @@
 # Experimental direct Vulkan confined solver
 
-This standalone Rust binary implements the steady, confined, Cartesian
+This standalone Rust binary implements the confined Cartesian
 packed FGMRES path. It accepts a masked DIS grid, prescribed heads and a signed
 source. It has no runtime dependency on Warp, Python or a CUDA library.
 DarcyWarp is needed to prepare the benchmark and independently audit results.
@@ -76,7 +76,7 @@ test. The line search caps the initial displacement at 50 m and tests up
 to 20 successive halvings against the dual flow and head merit. The dead
 first Z column holds the last accepted head throughout rejected trials.
 Breakdown, budget exhaustion and unsupported recovery fail closed. It has no sparse
-recovery, convertible, transient, SFR or adjoint path. Use production DarcyWarp
+recovery, convertible, SFR or adjoint path. Use production DarcyWarp
 for those workloads. Never interpret a failed native run as a qualified solve.
 
 The JSON Lines stream separates topology, pipeline construction, recording and
@@ -124,3 +124,42 @@ active heads use `--reference /tmp/cuda.npy --order auto shared auto`.
 The receipt records executable and fixture hashes, revision, raw timings,
 temperature and clock samples where available, solver controls and the final
 independent verification per process.
+
+## Confined stress periods
+
+Run the prepared four-step MF6 comparison from the repository root.
+
+```sh
+python vulkan/scheduled.py export /tmp/series.dwvk
+vulkan/target/release/dw-vulkan /tmp/series.dwvk /tmp/series.head 24 2
+python vulkan/scheduled.py verify /tmp/series.head
+```
+
+The prepared fixture starts steady and takes transient steps of 1, 2
+and 1 days. It exercises elastic storage, duplicate signed wells, recharge,
+general heads, drains, rivers and prescribed heads. The exporter rejects
+changes in the prescribed mask, unsupported packages and unconfined
+storage. Every component still requires a prescribed path. Inputs to
+`--setup` must be prepared DarcyWarp files. Supply matching double-precision
+heads via `--mf6` for verification. The audit reads the previous native
+solution at each step and independently evaluates the water balance,
+including local closure, before comparing all active heads.
+
+DWVK0002 starts with the same grid data as DWVK0001. A u32 step count
+follows. Each step contains a u32 entry count, free-row FP64 arrays for
+signed and gross source, integrated storage capacity divided by dt,
+GHB conductance and stage, then n+1 CSR offsets encoded as exact FP64
+integers. Each entry stores conductance, level, bed and kind (0 for DRN
+and 1 for RIV). Prescribed heads in DIS order finish the record.
+All forcing is resident. The device snapshots the preceding accepted
+head and updates equation scaling and hierarchy anchors each step.
+Each physical evaluation refreshes the actual Jacobian tangent, including
+after every rejected trial. Static face conductances, maps, pipelines,
+Krylov storage and the Arnoldi graph survive stress-period changes.
+
+Each JSON line reports one step. The first step restores the initial
+state once per simulated history. The per-step output copy on device
+is measured separately in archive_s and costs one extra submission.
+Only the final repetition's full history is downloaded for verification.
+Forcing and output storage grow with step count. This mode targets short
+schedules. Longer series need a bounded staging queue.

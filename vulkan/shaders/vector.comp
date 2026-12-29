@@ -9,6 +9,7 @@
 #extension GL_KHR_shader_subgroup_shuffle_relative : require
 #endif
 #include "common.glsl"
+#include "schedule.glsl"
 #if defined(PROJECT) && defined(MODE_LANES)
 layout(local_size_x=256, local_size_x_id=0) in;
 #else
@@ -107,6 +108,7 @@ double action(int t) {
         val=fma(c,h,val);
         if (j>=0) val=fma(-c,element(j),val);
     }
+    if (p.h0!=0) val=fma(d[p.h0+p.n+t],h,val);
     return val/d[p.scale+t];
 }
 void main() {
@@ -161,12 +163,34 @@ void main() {
         }
         flow=q-div;
         double diag=d[p.scale+i];
-        scaled=flow/diag;
-        if (anchor>0.0LF || q!=0.0LF || abs(flow)>1.e-12LF) head2=scaled*scaled;
+        int dis=indices[p.colour+i];
+        bool forced=q!=0.0LF;
+        if (p.h0!=0) {
+            int start=int(s[19]);
+            Boundary loads=boundary(start,dis,h);
+            double storage=d[start+2*p.n+dis];
+            double rate=storage*(h-d[p.h0+i]);
+            double tangent=storage+loads.tangent;
+            // Refresh the live Jacobian on every trial, including retries.
+            // Scaling and preconditioning use the step's previous active set.
+            d[p.h0+p.n+i]=tangent;
+            flow=flow-rate-loads.ghb-loads.drain-loads.river;
+            diag=d[p.h0+2*p.n+i]+tangent;
+            double added=d[start+p.n+dis]-abs(q)+abs(rate)+loads.gross;
+            through+=added;
+            gross+=added;
+            anchor+=tangent;
+            forced=forced || added>0.0LF;
+            if(!finite64(diag) || diag<=0.0LF) atomicOr(control[0],8u);
+        }
+        scaled=flow/d[p.scale+i];
+        if (anchor>0.0LF || forced || abs(flow)>1.e-12LF) {
+            double equivalent=flow/diag;
+            head2=equivalent*equivalent;
+        }
         double allowance=anchor>0.0LF?anchor*1.e-6LF:max(1.e-12LF,through*1.e-11LF);
         if (abs(flow)>allowance+roundoff || !finite64(allowance+roundoff)) failed=1.0LF;
         if (!finite64(h) || abs(h)>=1.e20LF) atomicOr(control[0],2u);
-        int dis=indices[p.colour+i];
         d[p.rhs+dis]=scaled;
         d[p.w+dis]=scaled;
     }

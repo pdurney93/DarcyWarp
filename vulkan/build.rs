@@ -8,7 +8,7 @@ fn main() {
     for (group, kernels) in [
         (
             "multigrid",
-            "diagonal aggregate initialize relax restrict_grid prolong residual gather coarse",
+            "stage diagonal aggregate initialize relax restrict_grid prolong residual gather coarse",
         ),
         ("vector", "physical jacobian verify project combine metrics"),
         ("scalar", "rotate backsolve correction trial"),

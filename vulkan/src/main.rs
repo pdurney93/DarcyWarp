@@ -2,6 +2,7 @@
 mod context;
 mod engine;
 mod model;
+mod schedule;
 use engine::{Commands, Engine, Replay, REPORT};
 use model::{Model, Params};
 use std::{env, io::Write, time::Instant};
@@ -49,7 +50,8 @@ unsafe fn cycle(cmd: &mut Commands<'_>, levels: &[Params], col: i32) {
 }
 struct Graph {
     restore: Replay,
-    assembly: Replay,
+    assembly: Vec<Replay>,
+    save: Vec<Replay>,
     physical: [Replay; 3],
     columns: Vec<Replay>,
     correct: Replay,
@@ -60,14 +62,33 @@ impl Graph {
         let cmd = e.record()?;
         cmd.restore(f);
         let restore = cmd.finish(false)?;
-        let mut cmd = e.record()?;
-        for (depth, &level) in m.levels.iter().enumerate() {
-            let mut p = level;
-            p[30] = depth as i32;
-            cmd.launch("diagonal", p, p[0]);
-            cmd.launch("aggregate", p, p[11]);
+        let mut assembly = Vec::new();
+        let mut save = Vec::new();
+        let count = m
+            .schedule
+            .as_ref()
+            .map_or(1, |schedule| schedule.steps.len());
+        for step in 0..count {
+            let mut cmd = e.record()?;
+            if let Some(schedule) = &m.schedule {
+                let (src, fixed) = schedule.steps[step];
+                let mut p = f;
+                p[30] = fixed;
+                p[31] = src;
+                cmd.launch("stage", p, p[0] + schedule.fixed as i32);
+
+                let archive = e.record()?;
+                archive.save_heads(f, schedule.history + step * m.rows.len());
+                save.push(archive.finish(false)?);
+            }
+            for (depth, &level) in m.levels.iter().enumerate() {
+                let mut p = level;
+                p[30] = depth as i32;
+                cmd.launch("diagonal", p, p[0]);
+                cmd.launch("aggregate", p, p[11]);
+            }
+            assembly.push(cmd.finish(false)?);
         }
-        let assembly = cmd.finish(false)?;
         let mut physical = Vec::new();
         for step in 0..3 {
             let mut cmd = e.record()?;
@@ -119,6 +140,7 @@ impl Graph {
         Ok(Self {
             restore,
             assembly,
+            save,
             physical: physical.try_into().ok().unwrap(),
             columns,
             correct,
@@ -155,13 +177,17 @@ impl Stats {
         Ok(())
     }
 }
-unsafe fn solve(e: &Engine, g: &Graph, index: usize) -> Result<()> {
+unsafe fn solve(e: &Engine, g: &Graph, index: usize, step: usize) -> Result<()> {
     let mut stats = Stats::default();
     let start = Instant::now();
-    e.run(&g.restore, &mut stats.report)?;
-    let restore = start.elapsed().as_secs_f64();
+    let restore = if step == 0 {
+        e.run(&g.restore, &mut stats.report)?;
+        start.elapsed().as_secs_f64()
+    } else {
+        0.
+    };
     let start = Instant::now();
-    stats.run(e, &g.assembly)?;
+    stats.run(e, &g.assembly[step])?;
     stats.run(e, &g.physical[0])?;
     let mut history = Vec::new();
     let mut krylov = 0;
@@ -221,6 +247,13 @@ unsafe fn solve(e: &Engine, g: &Graph, index: usize) -> Result<()> {
         ));
     }
     let elapsed = start.elapsed().as_secs_f64();
+    let archive = if let Some(cmd) = g.save.get(step) {
+        let now = Instant::now();
+        e.run(cmd, &mut stats.report)?;
+        now.elapsed().as_secs_f64()
+    } else {
+        0.
+    };
     let r = stats.report;
     let kernels = stats
         .kernels
@@ -229,7 +262,7 @@ unsafe fn solve(e: &Engine, g: &Graph, index: usize) -> Result<()> {
         .collect::<Vec<_>>()
         .join(",");
     println!(
-        r#"{{"run":{index},"kernels_ns":{{{kernels}}},"restore_s":{restore},"solve_s":{elapsed},"linear_s":{linear},"gpu_ns":{},"submit_ns":{},"wait_ns":{},"dispatches":{},"submissions":{},"downloads":{},"download_bytes":{},"newton":{},"krylov":{krylov},"restarts":{restarts},"physical_rms":{},"head_rms":{},"relative":{},"signed":{},"linear":[{}]}}"#,
+        r#"{{"run":{index},"step":{step},"archive_s":{archive},"kernels_ns":{{{kernels}}},"restore_s":{restore},"solve_s":{elapsed},"linear_s":{linear},"gpu_ns":{},"submit_ns":{},"wait_ns":{},"dispatches":{},"submissions":{},"downloads":{},"download_bytes":{},"newton":{},"krylov":{krylov},"restarts":{restarts},"physical_rms":{},"head_rms":{},"relative":{},"signed":{},"linear":[{}]}}"#,
         stats.gpu_ns,
         stats.submit_ns,
         stats.wait_ns,
@@ -269,7 +302,8 @@ fn main() -> Result<()> {
         let record = now.elapsed().as_secs_f64();
         let levels: Vec<_> = model.levels.iter().map(|p| p[0]).collect();
         println!(
-            r#"{{"split":{},"coarse":{},"batch":{},"projection_block":{},"device":{:?},"driver":{},"reduction":{:?},"cells":{},"levels":{:?},"restart":{},"allocated_bytes":{},"topology_s":{topology},"pipelines_s":{},"record_s":{record},"setup_s":{}}}"#,
+            r#"{{"steps":{},"split":{},"coarse":{},"batch":{},"projection_block":{},"device":{:?},"driver":{},"reduction":{:?},"cells":{},"levels":{:?},"restart":{},"allocated_bytes":{},"topology_s":{topology},"pipelines_s":{},"record_s":{record},"setup_s":{}}}"#,
+            graph.assembly.len(),
             e.split,
             e.coarse,
             e.batch,
@@ -285,12 +319,20 @@ fn main() -> Result<()> {
             start.elapsed().as_secs_f64()
         );
         for index in 0..=repeats {
-            solve(&e, &graph, index)?;
+            for step in 0..graph.assembly.len() {
+                solve(&e, &graph, index, step)?;
+            }
         }
-        let heads = e.read(model.levels[0][18] as usize, model.rows.len())?;
+        let first = model
+            .schedule
+            .as_ref()
+            .map_or(model.levels[0][18] as usize, |s| s.history);
+        let heads = e.read(first, model.rows.len() * graph.assembly.len())?;
         let mut output = std::io::BufWriter::new(std::fs::File::create(&args[2])?);
-        for &t in &model.rows {
-            output.write_all(&heads[t].to_le_bytes())?;
+        for step in heads.chunks_exact(model.rows.len()) {
+            for &t in &model.rows {
+                output.write_all(&step[t].to_le_bytes())?;
+            }
         }
         output.flush()?;
     }

@@ -1,0 +1,132 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Export prepared confined steps and check every saved native endpoint."""
+import argparse
+import json
+from pathlib import Path
+import struct
+
+import numpy as np
+
+from DARCY_WARP_PACKAGE.mf6_setup import PreparedSetup
+from DARCY_WARP_PACKAGE.validation.npf662_reference import NPF662LayeredCase, NPF662Reference
+from DARCY_WARP_PACKAGE.validation.npf662_transient_reference import NPF662TransientReference
+from fixture import export
+
+FIXTURES = Path(__file__).resolve().parents[1] / 'tests' / 'fixtures' / 'prepared'
+
+
+def inputs(setup):
+    """Reuse DarcyWarp's checked forcing translation. Require one fixed mask."""
+    model = setup.model
+    if np.any(model.cell_type) or np.any(model.pass_through) or np.any(model.sy):
+        raise ValueError('Only confined grids without pass-through cells or yield are supported')
+    fixed = None
+    with setup.for_run(routing_backend='auto') as prepared:
+        for period, (transient, lengths) in enumerate(model.periods):
+            for step, length in enumerate(lengths):
+                f, excluded = prepared.read(kper=period, kstp=step)
+                supported = {'bc_mask', 'bc_values', 'rhs', 'ghb_conductance', 'ghb_head',
+                             'wel_entries', 'drn_entries', 'riv_entries'}
+                if excluded or any(f[k] is not None and len(f[k]) for k in f.keys() - supported):
+                    raise ValueError('Unsupported or excluded boundary entries')
+                if fixed is not None and not np.array_equal(fixed, f['bc_mask']):
+                    raise ValueError('Prescribed topology changed')
+                fixed = np.array(f['bc_mask'], dtype=bool)
+                q = np.zeros(model.shape) if f['rhs'] is None else np.array(f['rhs'], dtype=float)
+                gross = np.abs(q)
+                for cell, rate in f['wel_entries'] or ():
+                    if fixed[cell] or not model.active[cell]:
+                        raise ValueError('Well must be on a free row')
+                    q[cell] += rate
+                    gross[cell] += abs(rate)
+                case = NPF662LayeredCase(kx=model.kx, ky=model.ky, kz=model.kz, active=model.active,
+                    fixed=fixed, values=f['bc_values'], source=q, source_gross=np.maximum(gross, np.abs(q)),
+                    initial=model.initial, dx=model.dx, dy=model.dy, z_interfaces=model.interfaces,
+                    ghb_conductance=f['ghb_conductance'], ghb_head=f['ghb_head'],
+                    drn_entries=f['drn_entries'], riv_entries=f['riv_entries'])
+                case.validate()
+                yield case, float(length) if transient else None, f
+
+
+def write_schedule(setup, path):
+    """Write topology once. Each record stores the actual forcing, never results."""
+    model = setup.model
+    count = sum(len(lengths) for _, lengths in model.periods)
+    first, _, _ = next(inputs(setup))
+    export(first, path)
+    area = (np.broadcast_to(model.dy, model.shape[1])[:, None] *
+            np.broadcast_to(model.dx, model.shape[2]))
+    if model.ss is None and any(t for t, _ in model.periods):
+        raise ValueError('A transient schedule requires defined specific storage')
+    ss = 0. if model.ss is None else model.ss
+    capacity = area * ss * (model.interfaces[:-1] - model.interfaces[1:])
+    with path.open('r+b') as target:
+        target.write(b'DWVK0002')
+        target.seek(0, 2)
+        target.write(struct.pack('<I', count))
+        for case, dt, forcing in inputs(setup):
+            free = case.active & ~case.fixed
+            storage = capacity / dt if dt else np.zeros(model.shape)
+            entries = []
+            for name, kind in (('drn_entries', 0.), ('riv_entries', 1.)):
+                for cell, c, stage, *bed in forcing[name] or ():
+                    entries.append((np.ravel_multi_index(cell, model.shape), c, stage, bed[0] if bed else 0., kind))
+            target.write(struct.pack('<I', len(entries)))
+            for field in (case.source, case.source_gross, storage, case.ghb_conductance, case.ghb_head):
+                if field is None:
+                    field = np.zeros(model.shape)
+                np.asarray(field[free], dtype='<f8').tofile(target)
+            cells = np.flatnonzero(free)
+            ids = np.array([r[0] for r in entries], dtype=int)
+            order = np.argsort(ids, kind='stable')
+            offsets = np.searchsorted(ids[order], cells)
+            np.append(offsets, len(entries)).astype('<f8').tofile(target)
+            values = np.array([r[1:] for r in entries], dtype='<f8')
+            values[order].tofile(target)
+            np.asarray(case.values[case.fixed], dtype='<f8').tofile(target)
+
+
+def verify_steps(setup, path, reference):
+    import flopy
+    model = setup.model
+    previous = model.initial.copy()
+    rows = []
+    with flopy.utils.HeadFile(reference, precision='double') as mf6, path.open('rb') as src:
+        keys = mf6.get_kstpkper()
+        expected_keys = [(j, i) for i, (_, periods) in enumerate(model.periods) for j in range(len(periods))]
+        if keys != expected_keys:
+            raise ValueError('Mismatched MF6 period or time-step indices')
+        for index, (case, dt, _) in enumerate(inputs(setup)):
+            free = case.active & ~case.fixed
+            head = np.where(case.fixed, case.values, previous)
+            head[free] = np.fromfile(src, dtype='<f8', count=int(free.sum()))
+            audit = NPF662Reference(case=case) if dt is None else NPF662TransientReference(
+                case=case, previous=previous, dt=dt, ss=model.ss, sy=model.sy)
+            checks, _ = audit.evaluate(head=head, physical_tolerance=1.e-12, relative_tolerance=1.e-11)
+            expected = mf6.get_data(kstpkper=keys[index])
+            difference = float(np.abs(head[case.active] - expected[case.active]).max())
+            row = dict(step=index, dt=dt, max_mf6_difference_m=difference)
+            for key in ('physical_rms', 'physical_max', 'signed_imbalance', 'relative_cell_imbalance',
+                        'acceptance_head_residual_rms'):
+                row[key] = float(checks[key])
+            if not checks['independent_accepted'] or not checks['local_balance_valid'] or not difference < 1.e-7:
+                raise RuntimeError(row)
+            previous = head
+            rows.append(row)
+        if len(rows) != len(keys) or src.read(1):
+            raise ValueError('Mismatched schedule lengths')
+    print(json.dumps(rows, allow_nan=False))
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=['export', 'verify'])
+    parser.add_argument('path', type=Path)
+    parser.add_argument('--setup', type=Path, default=FIXTURES / 'confined-four-steps.dw')
+    parser.add_argument('--mf6', type=Path, default=FIXTURES / 'confined-four-steps.mf6-heads')
+    args = parser.parse_args()
+    prepared = PreparedSetup(path=args.setup.resolve())
+    if args.action == 'export':
+        write_schedule(prepared, args.path)
+    else:
+        verify_steps(prepared, args.path, args.mf6)
