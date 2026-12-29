@@ -61,3 +61,32 @@ That additional specialization was discarded.
 with a maximum MF6 discrepancy of 3.58e-12 m. Run the scheduled example
 with three warm repeats to reproduce its scope. At 24 unknowns this
 is a correctness test for history, switching stresses and replay.
+
+## Replay controls and reversed order
+
+[Reversing the large comparison](large-reversed.json) after the CPU
+runs, with the same saved CUDA heads and two warm solves per backend,
+gave **2.692 s native Vulkan and 3.701 s CUDA**. No sampled slowdown
+flag was active. Temperatures reached 85 °C and 89 °C respectively.
+This repeat used 863f842 and the default paths after schedule support.
+The result agrees with the earlier large run within the observed spread.
+It does not establish a hardware ceiling.
+
+[Implementation controls](replay.json) at the same revision used the
+592,515-cell input with two warm samples per process. The reference
+processes at the two ends of the series each gave 484 ms median.
+Re-encoding Arnoldi commands each time cost about 20 ms directly and
+the solve took 519 ms. One direct column per decision took 489 ms and
+87 submissions. Batching a whole restart needed 23 submissions but
+recorded 15,527 dispatches including inactive ones and took 500 ms.
+Four-column batches used 35 submissions with 5,175 recorded dispatches.
+
+Direct child stencil gather took 519 ms. Keeping separate coarsest
+passes gave 484 ms. Reusing factors across identical solves gave
+509 ms, with no demonstrated gain. The shared ordered reduction took
+561 ms, subgroup shuffles with in-group combination 524 ms, and the
+different binary tree 544 ms. Only the tree changed any head bits.
+The small sample sizes preclude ranking close results. The split gather,
+pre-recorded commands and ordered subgroup partials remain in use.
+Reproduce with `--reference` set to the saved CUDA head file and
+`--order auto encode direct persistent restart_block gather separate shared tree shuffle auto`.
