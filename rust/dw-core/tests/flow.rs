@@ -296,14 +296,18 @@ fn hierarchy_recovers_affine_profile() {
     for (j, h) in a.iter().enumerate() {
         assert!((h - j as f64 / 64.).abs() < 1e-8);
     }
-    m.solve(
-        s,
-        Controls {
-            force_gmres: true,
-            ..opts
-        },
-    )
-    .unwrap();
+    // Exercise renormalisation from the verified residual after a restart.
+    let report = m
+        .solve(
+            s,
+            Controls {
+                force_gmres: true,
+                restart: 3,
+                ..opts
+            },
+        )
+        .unwrap();
+    assert!(report.iterations > 3);
     for (x, y) in a.iter().zip(&m.state().unwrap().head) {
         assert!((x - y).abs() < 1e-8);
     }

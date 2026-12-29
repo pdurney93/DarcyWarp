@@ -39,16 +39,29 @@ fn project(r: &mut [f64], alpha: f64, basis: &[f64], next: Option<&[f64]>) -> f6
         let start = block * BLOCK;
         let end = start + values.len();
         let v = &basis[start..end];
-        let Some(next) = next else {
-            for (x, &b) in values.iter_mut().zip(v) {
-                *x -= alpha * b;
-            }
-            return dot_part(values, values);
-        };
         let (x, xt) = values.as_chunks_mut::<4>();
         let (y, yt) = v.as_chunks::<4>();
-        let (z, zt) = next[start..end].as_chunks::<4>();
         let mut sum = [0.; 4];
+        let Some(next) = next else {
+            // Compute beta from the just-updated lanes, with dot_part's
+            // exact ordering, before evicting the tail of this block.
+            for (x, y) in x.iter_mut().zip(y) {
+                for j in 0..4 {
+                    x[j] -= alpha * y[j];
+                    sum[j] += x[j] * x[j];
+                }
+            }
+            let tail = xt
+                .iter_mut()
+                .zip(yt)
+                .map(|(x, y)| {
+                    *x -= alpha * y;
+                    *x * *x
+                })
+                .sum::<f64>();
+            return sum.iter().sum::<f64>() + tail;
+        };
+        let (z, zt) = next[start..end].as_chunks::<4>();
         for ((x, y), z) in x.iter_mut().zip(y).zip(z) {
             for j in 0..4 {
                 x[j] -= alpha * y[j];
@@ -820,7 +833,7 @@ pub(crate) fn fgmres(
 ) -> Result<Solution> {
     let n = b.len();
     let mut x = vec![0.; n];
-    let mut r = b.to_vec();
+    let mut r = vec![0.; n];
     let mut it = 0;
     let initial = mg.scaled(b);
     ensure!(initial.is_finite(), "invalid scaled right hand side");
@@ -840,11 +853,13 @@ pub(crate) fn fgmres(
     let mut h = vec![vec![0.; m]; m + 1];
     let mut cs = vec![(0., 0.); m];
     let mut g = vec![0.; m + 1];
-    let mut target = tol * norm(b);
+    let mut restart_norm = norm(b);
+    let mut target = tol * restart_norm;
     while it < max {
         g.fill(0.);
-        g[0] = norm(&r);
-        assign(&mut v[0], |i| r[i] / g[0]);
+        g[0] = restart_norm;
+        let residual = if it == 0 { b } else { &r };
+        assign(&mut v[0], |i| residual[i] / restart_norm);
         let mut k = 0;
         for j in 0..m {
             // The next V-cycle overwrites both colours before use. Trade
@@ -928,8 +943,11 @@ pub(crate) fn fgmres(
         // The Arnoldi estimate is unscaled. Once it has passed but the
         // true scaled check has failed, continuing to use the same estimate
         // threshold can force every restart to stop after a single vector.
-        if g[k].abs() <= target {
-            target = (norm(&r) * (tol / relative).min(0.5)).min(target * 0.5);
+        if it < max {
+            restart_norm = norm(&r);
+            if g[k].abs() <= target {
+                target = (restart_norm * (tol / relative).min(0.5)).min(target * 0.5);
+            }
         }
     }
     Err("FGMRES failed true scaled residual".into())
