@@ -518,3 +518,13 @@ separate correction. The host checks the returned error flags, iteration
 budget, achieved residual, restart stagnation and Newton acceptance as
 before. The coherent staging allocation remains mapped while the engine
 owns it. A completed fence is still required for host access.
+
+Add `--cuda` to the routed driver to run a separate graph-enabled CUDA
+process after the native series. It uses the same prepared model, initial
+heads, FP64 precision, restart and final relative tolerance. Both sides
+check the MF6 head and net stream budget gates. The driver also compares
+all active heads between the two final series. CUDA runs through the
+production importer and reports its solver loop, numerical and wall
+timers separately. Vulkan times the solve loop including hierarchy
+assembly. Explicit Vulkan allocations and CUDA pool high water cover
+different resources.

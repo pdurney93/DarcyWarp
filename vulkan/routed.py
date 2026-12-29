@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 from statistics import median
+import sys
 import tempfile
 from time import perf_counter
 
@@ -115,6 +116,18 @@ def run(args, scratch):
                   relative_tolerance=1.e-11, physical_tolerance=1.e-12, steady_forcing=1.e-5,
                   transient_forcing=1.e-8, settings=settings, steps=steps, totals=totals, checks=checks,
                   export_s=export_s, verification_s=verify_s, **trial)
+    if args.cuda:
+        cuda = timed([sys.executable, ROOT/'vulkan/routed_cuda.py', args.model.resolve(), SETUP,
+                      scratch, str(args.repeat)], scratch/'cuda')
+        control = json.loads((scratch/'cuda.json').read_text())
+        with flopy.utils.HeadFile(scratch/f'cuda-{args.repeat}'/'darcywarp.hds', precision='double') as hf:
+            active = setup.model.active != 0
+            final = np.fromfile(output, dtype='<f8', count=count*int(active.sum())).reshape(count, -1)
+            control['max_native_difference_m'] = max(float(np.max(np.abs(hf.get_data(kstpkper=(0, i))[active]-h)))
+                                                     for i, h in enumerate(final))
+        if not control['max_native_difference_m'] < 1.e-7:
+            raise RuntimeError('Native and CUDA heads differ by 1e-7 m or more')
+        report['cuda'] = dict(**control, **cuda)
     args.output.write_text(json.dumps(report, separators=(',', ':'), allow_nan=False)+'\n')
     print(totals[-1], 'max head difference (m)', max(row['head_max_m'] for row in checks))
     if args.repeat:
@@ -127,6 +140,7 @@ if __name__ == '__main__':
     parser.add_argument('output', type=Path)
     parser.add_argument('--binary', type=Path, required=True)
     parser.add_argument('--repeat', type=int, default=2)
+    parser.add_argument('--cuda', action='store_true', help='also run the independent graph CUDA control')
     parser.add_argument('--point', action='store_true', help='diagnose the saturated point preconditioner')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
