@@ -32,8 +32,10 @@ def compare():
     )
     with CellBudgetFile("model/freyberg6_freyberg.cbc") as budget:
         q = np.array([x["q"].sum() for x in budget.get_data(text="SFR")])
-    journal = Path("dw/darcywarp_steps.jsonl").read_text().splitlines()
-    routed = np.array([json.loads(line)["sfr"]["net"] for line in journal])
+    # Checkpoints may be disabled on a complete resident CUDA run.
+    # The final report retains accepted budgets even with an empty journal.
+    report = json.loads(Path("dw/darcywarp_report.json").read_text())
+    routed = np.array([step["sfr"]["net"] for step in report["steps"]])
     table["mf6_sfr_net_m3_day"] = q
     table["dw_sfr_net_m3_day"] = routed
     np.testing.assert_allclose(q, routed, rtol=0.001, atol=0.001)

@@ -328,7 +328,7 @@ def read_native(*, directory, active):
     columns = mapping[grid.ja]
     flows = budget.pop("FLOW-JA-FACE").ravel()
     selection = rows != columns
-    keys = rows[selection]*active.size + columns[selection]
+    keys = rows[selection].astype(np.int64, copy=False)*active.size + columns[selection]
     order = np.argsort(keys)
     keys, values = keys[order], flows[selection][order]
     residual = np.zeros(active.size)
@@ -502,6 +502,10 @@ def audit(*, archive, directory, output, device, use_darcywarp_heads=False,
         finally:
             workspace.close()
         left, right, free = reference.left, reference.right, reference.free
+        # Linearised face pairs need 64 bits even when individual node
+        # indices fit in the compact int32 operator.
+        left = left.astype(np.int64, copy=False)
+        right = right.astype(np.int64, copy=False)
         pos = np.searchsorted(keys, left*head.size+right)
         rev = np.searchsorted(keys, right*head.size+left)
         np.testing.assert_array_equal(keys[pos], left*head.size+right)
