@@ -175,11 +175,16 @@ impl Model {
                 }
             }
         } else {
+            let storage = previous.is_some() || ss.is_some() || sy.is_some();
             for i in 0..n {
                 match self.grid.status[i] {
                     2 => h[i] = val(fixed, i),
                     1 => {
-                        let [old, ds, dy] = a.storage_slope(i);
+                        let [old, ds, dy] = if storage {
+                            self.storage_terms(a, s, i).2
+                        } else {
+                            [0.; 3]
+                        };
                         b[i] = val(source, i) + s.ghb[i] * val(gh, i)
                             - (a.head[i] - s.ghb_head[i]) * val(gc, i)
                             - old * val(previous, i)
@@ -251,19 +256,16 @@ impl Model {
                     }
                 }
             }
-            if source.is_some()
-                || old.is_some()
-                || ss.is_some()
-                || sy.is_some()
-                || gh.is_some()
-                || gc.is_some()
-            {
+            let storage = old.is_some() || ss.is_some() || sy.is_some();
+            if source.is_some() || storage || gh.is_some() || gc.is_some() {
                 for &i in self.ids.iter() {
-                    let [dp, ds, dy] = a.storage_slope(i);
                     add(&mut source, i, h[i]);
-                    add(&mut old, i, -h[i] * dp);
-                    add(&mut ss, i, -h[i] * ds);
-                    add(&mut sy, i, -h[i] * dy);
+                    if storage {
+                        let [dp, ds, dy] = self.storage_terms(a, s, i).2;
+                        add(&mut old, i, -h[i] * dp);
+                        add(&mut ss, i, -h[i] * ds);
+                        add(&mut sy, i, -h[i] * dy);
+                    }
                     let w = val(ghb, i) - h[i];
                     add(&mut gh, i, -s.ghb[i] * w);
                     add(&mut gc, i, (a.head[i] - s.ghb_head[i]) * w);

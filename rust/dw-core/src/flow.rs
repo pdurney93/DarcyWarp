@@ -254,7 +254,6 @@ pub struct State {
     pub(crate) sat: Vec<(f64, f64)>,
     pub(crate) diag: Field,
     linear_faces: Vec<LinearFace>,
-    pub(crate) dstorage: Vec<[f64; 3]>,
 }
 impl State {
     #[inline]
@@ -264,10 +263,6 @@ impl State {
         } else {
             self.linear_faces[e].slope
         }
-    }
-    #[inline]
-    pub(crate) fn storage_slope(&self, i: usize) -> [f64; 3] {
-        self.dstorage.get(i).copied().unwrap_or([0.; 3])
     }
 }
 #[derive(Debug)]
@@ -636,6 +631,33 @@ impl Model {
         Ok(())
     }
 
+    // Compute the two time-level slopes from the same accepted head and
+    // previous storage datum in forward, tangent and adjoint calculations.
+    // Inlining lets each caller discard the terms it does not consume.
+    #[inline]
+    pub(crate) fn storage_terms(&self, a: &State, s: &Step, i: usize) -> (f64, f64, [f64; 3]) {
+        if s.dt == 0. {
+            return (0., 0., [0.; 3]);
+        }
+        let h = a.head[i];
+        let t = self.height[i];
+        let bot = self.grid.interfaces[i + self.grid.shape[1] * self.grid.shape[2]];
+        let (v, d) = a.sat.get(i).copied().unwrap_or((1., 0.));
+        let prev = s.previous[i];
+        let (old, ds) = sat(t, bot, prev, s.convertible[i] != 0);
+        let fac = self.area[i] * t / s.dt;
+        let elastic = fac * (v * (h - prev) + (v - old) * (prev - bot - 0.5 * t * (v + old)));
+        let gravity = fac * (v - old);
+        let slope =
+            |x: f64, w: f64, g: f64| fac * (s.ss[i] * (w + g * (x - bot - t * w)) + s.sy[i] * g);
+        let uptake = elastic * s.ss[i] + gravity * s.sy[i];
+        (
+            uptake,
+            slope(h, v, d),
+            [-slope(prev, old, ds), elastic, gravity],
+        )
+    }
+
     fn evaluate(&self, s: &Step, h: Field) -> Result<State> {
         let n = self.size();
         ensure!(
@@ -668,7 +690,6 @@ impl Model {
             } else {
                 Vec::new()
             },
-            dstorage: if s.dt > 0. { vec![[0.; 3]; n] } else { vec![] },
         };
         let mut throughput = 0.;
         for i in 0..n {
@@ -677,12 +698,9 @@ impl Model {
                 continue;
             }
             let h = a.head[i];
-            let t = self.height[i];
-            let bot = self.grid.interfaces[i + self.grid.shape[1] * self.grid.shape[2]];
-            let cv = s.convertible[i] != 0;
-            let (v, d) = sat(t, bot, h, cv);
             if convertible {
-                a.sat[i] = (v, d);
+                let bot = self.grid.interfaces[i + self.grid.shape[1] * self.grid.shape[2]];
+                a.sat[i] = sat(self.height[i], bot, h, s.convertible[i] != 0);
             }
             a.residual[i] = -s.source[i];
             if status == 2 {
@@ -693,20 +711,10 @@ impl Model {
             a.residual[i] += q;
             throughput += s.source[i].abs() + q.abs();
             if s.dt > 0. {
-                let prev = s.previous[i];
-                let (old, ds) = sat(t, bot, prev, cv);
-                let fac = self.area[i] * t / s.dt;
-                let elastic =
-                    fac * (v * (h - prev) + (v - old) * (prev - bot - 0.5 * t * (v + old)));
-                let gravity = fac * (v - old);
-                let slope = |x: f64, w: f64, g: f64| {
-                    fac * (s.ss[i] * (w + g * (x - bot - t * w)) + s.sy[i] * g)
-                };
-                let uptake = elastic * s.ss[i] + gravity * s.sy[i];
-                a.dstorage[i] = [-slope(prev, old, ds), elastic, gravity];
+                let (uptake, slope, _) = self.storage_terms(&a, s, i);
                 a.storage[i] = uptake;
                 a.residual[i] += uptake;
-                a.diag[i] += slope(h, v, d);
+                a.diag[i] += slope;
                 throughput += uptake.abs();
             }
         }
