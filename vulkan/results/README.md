@@ -660,8 +660,16 @@ balance. There were no drain switch adjustments.
 
 The original MF6 comparison on 1504 passed 29 of 30 gates with 4.182150
 mm maximum and 0.202008 mm RMS head difference. The datum-aligned RMS
-exceeded 0.1 mm. The tighter MF6 run was incomplete. **1504 remains
-unqualified**.
+exceeded 0.1 mm. The same saved solution passed all 30 gates against
+the completed MF6 6.6.2 reference at IMS DVCLOSE 1e-6. Maximum aligned
+difference was 0.009356 mm and RMS was 0.000360 mm. The independent
+Rust result passed the same 30 gates. The reference took 9,732.61 s
+for 263 outer and 22,478 inner iterations.
+The tight audit verified the original checkpoint, prepared input and DEM
+hashes before comparing the rounded HDS with the completed heads and
+budget. CPU translation and operator construction overlapped MF6. The
+top-level verification time describes the earlier original comparison.
+The tight audit records its own translation and operator timings.
 
 Leading heads matched the [Rust HDS](../../benchmark_results/rust_cpu/regional_recovery.json)
 to within 4.55e-10 and 2.44e-8 mm respectively. Both comparisons use

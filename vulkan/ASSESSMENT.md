@@ -115,8 +115,11 @@ was 32.874 mm. Both passed all 30 tight gates at 0.003351 mm maximum.
 1504 used paired heads and a 2,000-column work limit.
 The original MF6 comparison on 1504 passed 29 of 30 gates with 4.182150
 mm maximum and 0.202008 mm RMS head difference. The datum-aligned RMS
-exceeded 0.1 mm. The tighter MF6 run was incomplete. **1504 remains
-unqualified**.
+exceeded 0.1 mm. The same saved solution passed all 30 gates against
+the completed MF6 6.6.2 reference at IMS DVCLOSE 1e-6. Maximum aligned
+difference was 0.009356 mm and RMS was 0.000360 mm. The independent
+Rust result passed the same 30 gates. The reference took 9,732.61 s
+for 263 outer and 22,478 inner iterations.
 
 The native implementation independently exercised 1809 in 27.006 s,
 32 Newton steps, 1,007 Krylov iterations and 26 restarts. Its tight
