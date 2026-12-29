@@ -10,11 +10,11 @@ from DARCY_WARP_PACKAGE.solvers.npf662_packed import PackedHierarchy
 
 
 def _action(level, vector):
-    adj, weights = level.adj.numpy(), level.weights.numpy()
+    adj, weights, diagonal = level.adj.numpy(), level.weights.numpy(), level.diag.numpy()
     if level.stencil.size:
         order = level.stencil.numpy()
-        adj, weights = adj[order], weights[order]
-    return level.diag.numpy()*vector - np.sum(weights*vector[adj], axis=1)
+        adj, weights, diagonal = adj[order], weights[order], diagonal[order]
+    return diagonal*vector - np.sum(weights*vector[adj], axis=1)
 
 
 def test_matrix_and_exact_actions(subtests):
@@ -79,10 +79,16 @@ def _check_galerkin_and_symmetric_inverse(nz, direction_major, *, lines=False, s
         p = rng.normal(size=parent.n)
         restricted = np.bincount(ids, weights=_action(child, p[ids]))
         np.testing.assert_allclose(restricted, _action(parent, p), atol=1.e-13)
-    fine.b.assign(u)
+    # The CUDA point RHS follows the red/black stencil. The solution
+    # and the physical oracle above both retain compact DIS order.
+    order = slice(None)
+    if fine.stencil.size:
+        order = np.concatenate((fine.red.numpy(), fine.black.numpy()))
+        np.testing.assert_array_equal(fine.stencil.numpy()[order], np.arange(rows.size))
+    fine.b.assign(u[order])
     mg._cycle(0)
     mu = fine.x.numpy().copy()
-    fine.b.assign(v)
+    fine.b.assign(v[order])
     mg._cycle(0)
     mv = fine.x.numpy().copy()
     assert u @ mu > 0. and v @ mv > 0.

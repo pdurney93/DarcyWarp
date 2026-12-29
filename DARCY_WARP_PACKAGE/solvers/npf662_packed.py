@@ -597,8 +597,54 @@ def _indices(values, device):
     return wp.array(np.ascontiguousarray(values, dtype=np.int32), dtype=wp.int32, device=device)
 
 
+@wp.kernel(enable_backward=False)
+def _point_links(rows: I, slots: I, red: I, black: I, nx: int, ny: int, nz: int, stencil: I,
+                 adj: Links):
+    # One thread owns a sweep row. Neighbour IDs remain in compact DIS
+    # order. Missing neighbours point to self, never another thread's write.
+    t = wp.tid()
+    p = red[t] if t < red.shape[0] else black[t-red.shape[0]]
+    stencil[p] = t
+    cell = rows[p]
+    axes = adj.shape[1] // 2
+    stride = int(1)
+    for axis in range(axes):
+        length = nx
+        if axis == 1:
+            length = ny
+        elif axis == 2:
+            length = nz
+        coordinate = (cell // stride) % length
+        positive = int(-1)
+        negative = int(-1)
+        if coordinate + 1 < length:
+            positive = slots[cell + stride]
+        if coordinate > 0:
+            negative = slots[cell - stride]
+        adj[t, axis] = positive if positive >= 0 else p
+        adj[t, axis+axes] = negative if negative >= 0 else p
+        stride *= length
+
+
+def _point_level(shape, rows, slots, device, colours):
+    """Build the direction-major fine point stencil directly in its final order."""
+    nz, ny, nx = shape
+    width = 4 if nz == 1 else 6
+    n = rows.size
+    red, black = (_indices(ids, device) for ids in colours)
+    stencil = wp.empty(n, dtype=wp.int32, device=device)
+    adj = wp.empty((width, n), dtype=wp.int32, device=device).transpose()
+    weights = wp.empty((width, n), dtype=wp.float64, device=device).transpose()
+    _launch_kernel(_point_links, dim=n, device=device, record_tape=False,
+                   inputs=[rows, slots, red, black, nx, ny, nz, stencil, adj])
+    # Assembly writes the anchor first. The V-cycle then reuses it for
+    # the RHS and writes the correction directly to the current Z column.
+    b = wp.empty(n, dtype=wp.float64, device=device)
+    return Level(shape, adj, red, black, weights, b, wp.empty_like(b), wp.empty_like(b), None, b, stencil)
+
+
 def _level(shape, rows, slots, device, direction_major, lines=False, *, prepared=None,
-           short_lines=False, three_layers=False, ordered=False, external_output=False):
+           short_lines=False, three_layers=False, external_output=False):
     """Row-major, four or six neighbours. A missing face points at its own row.
 
     A common zero index would read another thread's update during relaxation,
@@ -636,14 +682,7 @@ def _level(shape, rows, slots, device, direction_major, lines=False, *, prepared
 
         red, red_starts = segments(red)
         black, black_starts = segments(black)
-    # Fine stencils, diagonals and RHS move to sweep order. The neighbour IDs,
-    # Krylov vectors, reduction blocks and parent maps retain DIS order.
     stencil = np.empty(0, dtype=np.int32)
-    if ordered:
-        order = np.concatenate((red, black))
-        stencil = np.empty(n, dtype=np.int32)
-        stencil[order] = np.arange(n, dtype=np.int32)
-        adj = adj[order]
     # The CUDA fine solve writes directly to the current Z column.
     # Coarse corrections and native PCG still need persistent x storage.
     b = wp.empty(n, dtype=wp.float64, device=device)
@@ -737,10 +776,20 @@ class PackedHierarchy:
             native = None if self.lines else _prepare.backend()
             if native is not None:
                 prepared = native.warp_packed(shape, rows, slots, more)
-            level = _level(shape, rows, slots, w.device, direction_major, lines=self.lines, prepared=prepared,
-                           short_lines=short_lines, three_layers=self.three_layers,
-                           ordered=not depth and not self.lines and wp.get_device(w.device).is_cuda,
-                           external_output=not depth and wp.get_device(w.device).is_cuda)
+            cuda_fine = not depth and wp.get_device(w.device).is_cuda
+            coordinates = None
+            if cuda_fine and not self.lines and direction_major:
+                if prepared is None:
+                    coordinates = np.unravel_index(rows, shape)
+                    z, y, x = coordinates
+                    even = ((z + y + x) & 1) == 0
+                    colours = np.flatnonzero(even), np.flatnonzero(~even)
+                else:
+                    colours = prepared[1:3]
+                level = _point_level(shape, self.rows, self.slots, w.device, colours)
+            else:
+                level = _level(shape, rows, slots, w.device, direction_major, lines=self.lines, prepared=prepared,
+                               short_lines=short_lines, three_layers=self.three_layers, external_output=cuda_fine)
             self.levels.append(level)
             if not more:
                 break
@@ -749,10 +798,20 @@ class PackedHierarchy:
             if prepared is not None:
                 rows, parent = prepared[3:]
             else:
-                coordinates = np.unravel_index(rows, shape)
+                if coordinates is None:
+                    coordinates = np.unravel_index(rows, shape)
                 labels = np.ravel_multi_index(tuple(axis//f for axis, f in zip(coordinates, factors, strict=True)), coarse)
-                rows, parent = np.unique(labels, return_inverse=True)
-                rows = rows.astype(np.int32)
+                if cuda_fine and np.prod(coarse) <= rows.size:
+                    # A bounded occupancy table gives the same sorted labels
+                    # and inverse as unique, without a fine-grid argsort.
+                    ids = np.zeros(np.prod(coarse), dtype=np.int32)
+                    ids[labels] = 1
+                    rows = np.flatnonzero(ids).astype(np.int32)
+                    ids[rows] = np.arange(rows.size, dtype=np.int32)
+                    parent = ids[labels]
+                else:
+                    rows, parent = np.unique(labels, return_inverse=True)
+                    rows = rows.astype(np.int32)
                 if self.lines:
                     # A 2x2 horizontal aggregate has at most two red children,
                     # at its (0,0) and (1,1) corners. Build once with the topology.
