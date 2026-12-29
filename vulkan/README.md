@@ -438,6 +438,14 @@ backs up both parts in Z after the correction. Even restart one reserves
 two vectors in this mode. Only the steady directed plane accepts this
 option. Each replay resets the remainder.
 
+For a wet-start cell with zero net source and no GHB, paired trials
+that cross below bottom use the bottom itself. In this steady plane
+the drain is closed there and the dry cell cannot export water.
+A wet neighbour can still supply inflow. Re-evaluate every face and
+accept a dry datum only under the same zero-row and balance checks.
+This selects the upper endpoint when an interval of dry heads gives
+zero flow. It leaves ordinary FP64 trials unchanged.
+
 The binary then writes two complete free-row arrays in DIS order. Keep
 both. Evaluate depth as `(high - bottom) + low`. The face law subtracts
 the two high and two low parts before combining the differences.

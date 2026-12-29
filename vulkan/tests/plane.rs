@@ -343,3 +343,58 @@ fn perched_cell_retains_a_sub_ulp_depth_on_replay() {
     assert!(low.abs() <= 0.5 * (high.next_up() - high));
     assert!((factor * (depth + low).powi(2) - 0.125).abs() < 1e-13);
 }
+
+#[test]
+#[ignore = "requires a Vulkan device with shaderFloat64"]
+fn paired_dry_trial_tests_grounding_and_rewetting() {
+    let path = std::env::temp_dir().join(format!("dwvk-perched-{}", std::process::id()));
+    let heads = path.with_extension("heads");
+    for (fixed, ghb, expected) in [(1., 0., 2.), (1., 0.01, 2.5), (3., 0., 3.)] {
+        let mut bytes = b"DWVK0006".to_vec();
+        for n in [4u32, 1, 1] {
+            bytes.extend(n.to_le_bytes());
+        }
+        // The only horizontal face joins a CHD to a perched free cell.
+        // An isolated recharging drain is present in every solve.
+        bytes.extend([2, 1, 0, 1]);
+        doubles(&mut bytes, &[fixed, 4., 0., 4., 0., 0., 0., 0.25]);
+        let face = 8. / 3.;
+        doubles(&mut bytes, &[face, face, 0., 0., face, 0., 0., 0.]);
+        doubles(&mut bytes, &[0.; 8]);
+        bytes.extend(1u32.to_le_bytes());
+        doubles(&mut bytes, &[2., 0., 0., 2., 4., 4., 0.24, face, 15.]);
+        bytes.extend(0u32.to_le_bytes());
+        bytes.extend(1u32.to_le_bytes());
+        doubles(&mut bytes, &[0., 0.25, 0., 0.25, 0., 0., ghb, 0., 2.5, 0.]);
+        doubles(&mut bytes, &[0., 0., 1., 1., 4., 0., 0., 0., 0., fixed]);
+        std::fs::write(&path, bytes).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_dw-vulkan"))
+            .arg(&path)
+            .arg(&heads)
+            .args(["4", "1"])
+            .env("DW_VK_HEAD_PAIR", "1")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let data = std::fs::read(&heads).unwrap();
+        assert_eq!(data.len(), 32);
+        let h = f64::from_le_bytes(data[..8].try_into().unwrap());
+        if ghb > 0. {
+            assert!(h > 2. && h < expected);
+        } else {
+            assert!((h - expected).abs() < 1e-9);
+        }
+        let dry = usize::from(expected == 2.);
+        let report = String::from_utf8(result.stdout).unwrap();
+        assert_eq!(
+            report.matches(&format!("\"dry_zero_rows\":{dry},")).count(),
+            2
+        );
+    }
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_file(heads).unwrap();
+}
