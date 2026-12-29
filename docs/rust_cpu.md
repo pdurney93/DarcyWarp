@@ -396,6 +396,14 @@ shared 24-byte-per-row face index for forward and transpose actions.
 The index is allocated on first use. The serial path needs no extra index.
 Reduction blocks and per-row face order are independent of the worker count.
 
+On multilayer grids, four or more workers also share vertical sweeps
+when the current column colour contains at least 16,384 free rows.
+Each worker finishes whole tridiagonal segments. Scratch holds one
+FP64 value per row of the larger colour on each participating level.
+Smaller sweeps finish groups of columns in place. See the
+[paired native measurements](../benchmark_results/rust_cpu/cuda_transfer/README.md)
+for the effect on setup, forward solves, adjoints and memory.
+
 Conductance links are reused while K is unchanged. Storage and boundary
 derivatives still refresh the multigrid diagonal. Nonlinear residuals,
 component checks, parameter-gradient accumulation and the separate
@@ -632,10 +640,14 @@ assigned cells.
 
 The standalone Rust solver uses a **packed vertical-line V-cycle** on
 every multilayer grid. It coarsens horizontally and solves tridiagonal
-systems along each column. Confined PCG can reuse saturated face
-conductances. Multilayer Newton solves refresh the face conductances and
-donor diagonal at each iterate, including for rivers and drains without
-a stream network. Single-layer grids retain the packed point V-cycle.
+systems along each column. Confined PCG and FGMRES reuse saturated
+conductances and coarse edges. A successful conductivity replacement
+invalidates both. Convertible multilayer Newton solves refresh the face
+slopes and donor diagonal at each iterate. Both regimes still evaluate
+storage, rivers, drains and streams at the trial heads. Tangents and
+adjoints recompute the requested storage partials using the accepted head
+and the step's original previous head. Single-layer grids retain the
+packed point V-cycle.
 
 The choice of smoother depends on the grid. The convergence profile is
 selected separately. Read `info["preconditioner"]` and

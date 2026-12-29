@@ -6,27 +6,51 @@ import json
 from pathlib import Path
 import statistics
 import subprocess
+from time import perf_counter
+
+
+def cpu_sample():
+    """Read available Linux telemetry outside all measured phases."""
+    sample = {}
+    for zone in Path("/sys/class/thermal").glob("thermal_zone*"):
+        try:
+            if (zone / "type").read_text().strip() == "x86_pkg_temp":
+                sample["package_c"] = int((zone / "temp").read_text()) / 1000
+                break
+        except (ValueError, OSError):
+            continue
+    try:
+        path = Path("/sys/devices/system/cpu/cpu0/thermal_throttle/package_throttle_count")
+        sample["package_throttles"] = int(path.read_text())
+    except (ValueError, OSError):
+        pass
+    return sample
 
 
 def measure(binary, side, threads, case):
     args = [str(binary.resolve()), str(side), str(threads), case]
+    start = perf_counter()
     result = subprocess.run(["/usr/bin/time", "-f", "%M", *args], check=True, text=True, capture_output=True)
+    elapsed = perf_counter() - start
     fields = result.stdout.strip().split(maxsplit=7)
     if fields[:3] != [case, str(side), str(threads)]:
         raise ValueError(result.stdout)
     times = dict(zip(("setup", "update_k", "forward", "adjoint"), map(float, fields[3:7]), strict=True))
     times["total"] = sum(times.values())
+    times["process"] = elapsed
     times["peak_kib"] = int(result.stderr.strip().splitlines()[-1])
     return times, fields[7]
 
 
 def compare(binaries, side, threads, case, repeats):
     samples = []
+    telemetry = [cpu_sample()]
     reference = None
     for iteration in range(repeats):
         pair = {}
         for label in (["baseline", "candidate"] if iteration % 2 == 0 else ["candidate", "baseline"]):
             pair[label], fingerprint = measure(binaries[label], side, threads, case)
+            telemetry.append(cpu_sample())
             if reference is None:
                 reference = fingerprint
             if fingerprint != reference:
@@ -37,7 +61,7 @@ def compare(binaries, side, threads, case, repeats):
         medians[name] = [statistics.median(row[label][name] for row in samples) for label in binaries]
     print(case, side, threads, medians, flush=True)
     return dict(side=side, workers=threads, case=case, shared_fingerprint=reference,
-                medians=medians, samples=samples)
+                medians=medians, samples=samples, telemetry=telemetry)
 
 
 if __name__ == "__main__":
