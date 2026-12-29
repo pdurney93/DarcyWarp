@@ -195,6 +195,7 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     # signature default (e.g. max_levels=6 with a two-level NPF hierarchy).
     legacy_overrides = any(value is not None for value in (rel_tol, max_levels, min_coarse_n))
     iteration_overrides = max_outer is not None or krylov_restart is not None
+    choose_layout = npf_layout in (None, "auto")
     if npf_layout is None:
         # Preserve explicit line and Krylov controls, imports with saved
         # profiles and the existing GPU selection.
@@ -271,6 +272,13 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     has_head_dependent_boundary = (case.drn_conductance is not None or case.riv_conductance is not None
         or case.drn_entries is not None or case.riv_entries is not None
         or case.reducing_wel_entries is not None or case.evt_entries is not None or bool(case.sfr_packages))
+    if (choose_layout and layered and str(model.device).startswith("cuda")
+            and npf_preconditioner == "kcycle" and npf_kcycle_controls is None
+            and npf_krylov_method is None and npf_newton_controls is None):
+        from ..factory import prefer_packed_cuda
+        if prefer_packed_cuda(active=case.active, pass_through=case.pass_through,
+                              transient=transient, switching=has_head_dependent_boundary):
+            npf_layout = "packed"
     if case.reducing_wel_entries is not None and np.any(
             case.cell_types.ravel()[case.reducing_wel_entries.flat_cells] == 0):
         raise ValueError('Flow-reducing WEL entries require convertible cells; use ordinary WEL for confined pumping')
@@ -348,11 +356,10 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
                 # An unordered stream trial still needs an ordered endpoint.
                 controls = NPF662NewtonControls(inner_forcing=1e-8 if transient else 1e-5,
                                                  reuse_trial_state=True)
-            elif (not unconfined and not has_head_dependent_boundary and npf_layout == 'packed'
-                  and str(model.device).startswith('cuda')):
-                # The accepted trial already has the exact confined faces,
-                # storage and boundary tangent. Retain the checked state.
-                controls = NPF662NewtonControls(reuse_trial_state=True)
+            elif str(model.device).startswith('cuda'):
+                # Keep reductions on device so steady solves can capture
+                # complete Arnoldi blocks as well as the multigrid cycle.
+                controls = NPF662NewtonControls(tiled_reductions=True, reuse_trial_state=True)
             else:
                 controls = NPF662NewtonControls()
         if not isinstance(controls,NPF662NewtonControls):raise ValueError('npf_newton_controls must be NPF662NewtonControls')

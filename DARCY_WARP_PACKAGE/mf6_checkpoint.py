@@ -148,12 +148,12 @@ class RunCheckpoint:
         self.prefixes[name] = (end, digest)
         return digest.hexdigest()
 
-    def head_history(self, *, size):
-        """Reuse the final durable prefix digest without rereading a long history."""
-        end, digest = self.prefixes["head"]
-        if end != size:
-            raise ValueError("Head history size differs from the committed prefix")
-        return dict(bytes=end, sha256=digest.hexdigest())
+    def head_history(self, *, path):
+        """Hash any tail after the last checkpoint, including uncheckpointed CUDA runs."""
+        size = path.stat().st_size
+        with path.open("rb") as stream:
+            digest = self._prefix_digest(name="head", stream=stream, end=size)
+        return dict(bytes=size, sha256=digest)
 
     def save(self, *, stream, journal, record, head, channel_states, head_low=None):
         """Commit one accepted timestep after both output streams are durable.

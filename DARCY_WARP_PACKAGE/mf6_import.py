@@ -1454,7 +1454,7 @@ def _report_gross_inputs(*, row, forcing, head):
     for direction in ("inflow", "outflow"):
         key = "ghb_" + direction
         row["physical_acceptance"][key] += float(cancelled)
-        if "ghb" in row["budget"]:
+        if "ghb" in (row.get("budget") or {}):
             row["budget"]["ghb"][direction] += float(cancelled)
 
 
@@ -1732,6 +1732,9 @@ def _import_solver_options(*, model, device, precision, solver_options):
     overrides = dict(solver_options or {})
     override_cudss_order = "sfr_cudss_first" in overrides
     sfr_cudss_first = overrides.pop("sfr_cudss_first", False)
+    graph_override = overrides.pop("npf_use_cuda_graph", None)
+    if graph_override is not None and not isinstance(graph_override, bool):
+        raise ValueError("npf_use_cuda_graph must be True or False")
     override_cycle = "npf_cycle_kind" in overrides
     cycle_kind = overrides.pop("npf_cycle_kind", None)
     options = dict(saved["solve"], npf_preconditioner="kcycle", npf_krylov_method="fgmres")
@@ -1779,6 +1782,11 @@ def _import_solver_options(*, model, device, precision, solver_options):
         if options.get("npf_preconditioner") not in (None, "kcycle"):
             raise ValueError("npf_cycle_kind requires the multigrid preconditioner")
         options["npf_kcycle_controls"] = replace(options["npf_kcycle_controls"], cycle_kind=cycle_kind)
+    if graph_override is not None:
+        if options.get("npf_preconditioner") not in (None, "kcycle"):
+            raise ValueError("npf_use_cuda_graph requires the multigrid preconditioner")
+        hierarchy = options.get("npf_kcycle_controls") or NPF662KCycleControls(levels=9)
+        options["npf_kcycle_controls"] = replace(hierarchy, use_cuda_graph=graph_override)
     if options.get("npf_newton_controls") is None:
         newton = NPF662NewtonControls(**saved["newton"])
         if steady_convertible:
@@ -1981,7 +1989,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                   resume=False, existing_heads=None, resident_history=None,
                   head_output_interval=1, output_buffer_steps=4,
                   checkpoint_interval=None, detailed_diagnostics=None, closure="qualified",
-                  outer_head_change_limit=None):
+                  outer_head_change_limit=None, use_cuda_graphs=True):
     """Run an existing MF6 workspace without invoking or modifying MF6.
 
     :param model_directory: Directory containing mfsim.nam, or a prepared .dw file.
@@ -1995,6 +2003,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
         CUDA defaults to 'mixed_fast' (FP32 multigrid, FP64 physical state).
         Either precision may be selected explicitly. Explicit solver options
         override the corresponding profile controls.
+    :param use_cuda_graphs: Allow graph replay for multigrid, Krylov, Newton and stream routing.
     :param solver_options: Optional native NPF solver controls. Set
         ``sfr_cudss_first=True`` to try the checked routed SFR sparse direction
         first on CUDA, or ``npf_cycle_kind='v'`` to select V-cycle. These settings
@@ -2037,7 +2046,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
     started = perf_counter()
     requested = backend
     backend, device = resolve_backend(backend, device, threads=threads)
-    if precision is None:
+    automatic_precision = precision is None
+    if automatic_precision:
         precision = "float64" if str(device) == "cpu" else "mixed_fast"
     progress = _ImportProgress(enabled=verbose)
     progress("Initialising groundwater model", device=device)
@@ -2057,6 +2067,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
         if (closure != "mf6" or not np.isfinite(outer_head_change_limit)
                 or outer_head_change_limit <= 0.):
             raise ValueError("An outer head-change override requires MF6 closure and a positive finite limit")
+    if not isinstance(use_cuda_graphs, bool):
+        raise ValueError("use_cuda_graphs must be True or False")
     options = dict(solver_options or {})
     from DARCY_WARP_PACKAGE.solvers.acceptance import verification_due
     from DARCY_WARP_PACKAGE.physics.inputs_3d import positive_integer
@@ -2103,6 +2115,17 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
         ignore_inactive_boundaries = bool(ignore_inactive_boundaries)
     total_steps = sum(len(lengths) for transient, lengths in model.periods)
     has_transient = any(transient for transient, lengths in model.periods)
+    if (automatic_precision and str(device).startswith("cuda") and closure == "qualified"
+            and options.get("npf_layout") in (None, "auto", "packed")
+            and not options.keys() & {"npf_kcycle_controls", "npf_cycle_kind", "npf_krylov_method"}
+            and options.get("npf_preconditioner") in (None, "kcycle")):
+        from .factory import prefer_packed_cuda
+        switching = any(p.package_type not in {"chd", "ghb", "rch", "rcha", "npf", "ic", "dis", "oc"}
+                        for p in model.packages)
+        if options.get("npf_layout") == "packed" or prefer_packed_cuda(
+                active=model.active, pass_through=model.pass_through, transient=has_transient, switching=switching):
+            precision = "float64"
+            options["npf_layout"] = "packed"
     progress("Imported model", name=model.name, shape=model.shape,
              cells=int(np.prod(model.shape)), active=int(model.active.sum()),
              convertible=int(model.cell_type.sum()), spacing=(np.asarray(model.dx).tolist(), np.asarray(model.dy).tolist()),
@@ -2150,6 +2173,12 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
         explicit_newton = options.get("npf_newton_controls") is not None
         profile, options = _import_solver_options(model=model, device=device,
                                                   precision=precision, solver_options=options)
+        if not use_cuda_graphs:
+            from .solvers.npf662_kcycle import NPF662KCycleControls
+            hierarchy = options.get("npf_kcycle_controls")
+            if hierarchy is not None or options.get("npf_preconditioner") == "kcycle":
+                hierarchy = hierarchy or NPF662KCycleControls(levels=9)
+                options["npf_kcycle_controls"] = replace(hierarchy, use_cuda_graph=False)
         leading_steady = next((kper for kper, (transient, _) in enumerate(model.periods)
                                if transient), 0)
         authored_outer_dvclose = outer_dvclose
@@ -2259,6 +2288,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                            dx=model.dx, dy=model.dy, dz=1., device=device,
                            formulation="mf6_6_6_2_npf", implementation="fast") as solver:
             if not native:
+                solver._use_cuda_graphs = use_cuda_graphs
                 solver._mf6_newton_under_relaxation = model.newton_under_relaxation
                 solver._anchored_cell_head_tolerance_m = _regional_anchored_cell_head_tolerance(model=model)
                 if closure == "mf6":
@@ -2595,7 +2625,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
             output_seconds += history.output_seconds
         if stream_history is not None:
             stream_history.publish(steps=steps)
-    report = dict(model=model.name, shape=list(model.shape), device=device,
+    report = dict(model=model.name, shape=list(model.shape), device=device, use_cuda_graphs=use_cuda_graphs,
                   backend=backend, backend_reason=reason, threads=solver.threads if native else None,
                   sfr_topology=_sfr_output_topology(schedules=schedules),
                   active_cells=int(model.active.sum()), import_seconds=import_seconds,
@@ -2629,7 +2659,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
         report["setup_file"] = str(source)
         report["setup_id"] = prepared.id
     from DARCY_WARP_PACKAGE.validation._provenance import write_record
-    report["head_history"] = checkpoint.head_history(size=partial_path.stat().st_size)
+    report["head_history"] = checkpoint.head_history(path=partial_path)
     partial_path.rename(head_path)
     report["run_seconds"] = perf_counter() - started
     if reference_head_file is not None:

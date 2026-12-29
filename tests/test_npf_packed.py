@@ -1022,3 +1022,25 @@ def test_cuda_transient_restart_diagonal(ghb):
                     reused = all(current.get(key) is graph for key, graph in graphs.items())
                     assert reused == (ghb or dt == .5)
                 graphs = current.copy()
+
+
+@pytest.mark.skipif(not wp.is_cuda_available(), reason="CUDA unavailable")
+@pytest.mark.parametrize("convertible", [False, True])
+def test_cuda_layered_defaults_and_eager_override(convertible):
+    from working_tests.benchmark_npf_packed import build
+
+    model, active, _, _, _, _, z = build((3, 81, 89), .35, "cuda:0")
+    options = dict(unconfined=convertible, npf_cell_type=(z == 0) * int(convertible),
+                   acceptance_mode="independent")
+    with model:
+        head, info = model.solve(**options)
+        assert info["npf_layout"] == "packed"
+        assert info["independent_acceptance"]["independent_accepted"]
+        if wp.is_conditional_graph_supported():
+            assert info["fgmres_graph_solves"] > 0
+        dense, check = model.solve(**options, npf_layout="dense",
+            npf_kcycle_controls=NPF662KCycleControls(use_cuda_graph=False))
+        assert check["npf_layout"] == "dense"
+        assert check["fgmres_graph_solves"] == 0
+        assert check["independent_acceptance"]["independent_accepted"]
+        np.testing.assert_allclose(head[active], dense[active], atol=1.e-6, rtol=0.)

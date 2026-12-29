@@ -2075,3 +2075,26 @@ def test_open_drain_smaller_than_half_a_head_increment(tmp_path, exponent):
         assert saved["head_low"].item() * 2.**exponent == pytest.approx(2.**-28, abs=1.e-12)
     with flopy.utils.HeadFile(out / 'darcywarp.hds', precision='double') as reader:
         assert reader.get_data().item() == np.nextafter(1024., np.inf)
+
+
+def test_cuda_eager_run_without_checkpoints(tmp_path, solver_device, monkeypatch):
+    import hashlib
+    from pathlib import Path
+    import warp as wp
+
+    if not str(solver_device).startswith("cuda"):
+        pytest.skip("CUDA unavailable")
+    fixture = Path(__file__).parent / "fixtures/prepared/confined-four-steps.dw"
+    replay = tmp_path / "replay"
+    eager = tmp_path / "eager"
+    run_mf6_model(fixture, replay, device=solver_device)
+
+    def reject_capture(*args, **kwargs):
+        pytest.fail("Graph capture attempted with use_cuda_graphs=False")
+
+    monkeypatch.setattr(wp, "ScopedCapture", reject_capture)
+    result = run_mf6_model(fixture, eager, device=solver_device, use_cuda_graphs=False)
+    assert result["use_cuda_graphs"] is False
+    assert result["head_history"]["sha256"] == hashlib.sha256((eager / "darcywarp.hds").read_bytes()).hexdigest()
+    with flopy.utils.HeadFile(eager / "darcywarp.hds") as actual, flopy.utils.HeadFile(replay / "darcywarp.hds") as expected:
+        np.testing.assert_allclose(actual.get_alldata(), expected.get_alldata(), atol=1.e-6, rtol=0.)

@@ -26,6 +26,18 @@ def resolve_backend(backend=None, device=None, *, threads=None, allow_dev=False)
     return backend, str(device)
 
 
+def prefer_packed_cuda(*, active, pass_through, transient, switching):
+    """Use the measured FP64 V-cycle range for steady layered CUDA flow."""
+    if transient or switching or active.shape[0] > 4 or active.size < 16384:
+        return False
+    if pass_through is not None and pass_through.any():
+        return False
+    # Small footprints benefit most from operating on the free rows.
+    # Keep the cached dense line solver for nearly full grids.
+    import numpy as np
+    return np.count_nonzero(active) <= .85 * active.size
+
+
 def create_solver(
     *,
     dim: int,
