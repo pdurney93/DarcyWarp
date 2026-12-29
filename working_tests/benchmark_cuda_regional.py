@@ -44,7 +44,26 @@ def prepare(archives, folder, record):
     active = np.fromfile(folder / f'{name}.idomain', sep=' ') > 0
     grid = (int(record['rows']), int(record['columns']))
     heads = np.where(active.reshape(grid), top.reshape(grid), 0.)
-    np.savetxt(folder / f'{name}.startheads', heads, fmt='%.17g')
+    start = folder / f'{name}.startheads'
+    chd = folder / f'{name}.chd'
+    if chd.exists():
+        # These one-layer archives list CHDs inline for the single steady
+        # period. Only free rows start at the DEM. Preserve the archived
+        # initial value at each fixed row, even when it differs from the CHD value.
+        archived = np.fromfile(start, sep=' ').reshape(grid)
+        in_period = False
+        for line in chd.read_text().splitlines():
+            fields = line.partition('#')[0].upper().split()
+            if fields == ['BEGIN', 'PERIOD', '1']:
+                in_period = True
+            elif fields[:2] == ['END', 'PERIOD']:
+                break
+            elif in_period and fields:
+                k, i, j = map(int, fields[:3])
+                if k != 1 or not (1 <= i <= grid[0] and 1 <= j <= grid[1]):
+                    raise ValueError(f'Invalid regional CHD cell in {chd}')
+                heads[i - 1, j - 1] = archived[i - 1, j - 1]
+    np.savetxt(start, heads, fmt='%.17g')
 
 
 def check_start(folder, record):
@@ -102,8 +121,7 @@ def run(args, record):
                                    solver_options={'npf_layout': 'packed'} if packed else None,
                                    verbose=True, reference_head_file=next(native.glob('*.hds')),
                                    acceptance_mode='independent')
-        if not rust:
-            save_receipt(wp, output, args)
+        save_receipt(wp, output, args)
         step = report['steps'][0]
         if report['accepted_steps'] != 1 or not step['independent_audit_performed']:
             raise RuntimeError(f'Incomplete independent run in {output}')

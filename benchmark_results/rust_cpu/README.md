@@ -275,3 +275,51 @@ The default `--gate all` fails if any reported all-period comparison exceeds
 for all periods, the original held-out intervals and the matched fit
 parameters and costs. Both modes print the full results and identify any
 failed original comparisons.
+
+## Steady regional drain switches
+
+[Six release receipts](regional.json) from [1738c7a](https://github.com/pdurney93/DarcyWarp/commit/1738c7a6328bb46dba625d843dc304feac588d93)
+cover the six previous Rust failures in [the CUDA comparison](../cuda_reference/gtx1050.json).
+All used matching DEM hashes, a single i7-8750H thread, packed FP64
+FGMRES(24), the strict profile, at most 400 iterations per correction
+and at most 80 Newton steps. All six passed independent physical and
+local balance tests without a sparse solver. Two passed the original
+MF6 head gates. Four required the existing tighter MF6 diagnostic for
+head-only misses. The gates remained 5 mm maximum and 0.1 mm RMS.
+These are single qualification runs on a laptop also used for other
+development. Solve time excludes assembly, import, retrieval and audit.
+
+| Model | Solve s | Newton / Krylov | Original max mm | Tight max mm | Accepted RMS mm |
+|---|---:|---:|---:|---:|---:|
+| 1601 | 7.11 | 16 / 132 | 1.609 | — | 0.02843 |
+| 1403 | 11.71 | 18 / 186 | 8.373 | 0.0000817 | 3.65e-7 |
+| 1407 | 14.71 | 16 / 163 | 2.605 | — | 0.07818 |
+| 1401 / 1402 | 20.38 | 15 / 127 | 5.580 | 0.0000130 | 5.71e-8 |
+| 1408 | 35.31 | 19 / 201 | 25.908 | 0.000154 | 6.37e-6 |
+| 1809 | 161.69 | 32 / 1007 | 27.441 | 0.003243 | 8.66e-5 |
+
+Only 1408 had an exact unforced dry zero equation. Its fluxes and slopes
+were checked again at the bottom datum. Derivatives at that singular
+endpoint are explicitly unavailable. See the [numerical safeguards](../../docs/rust_cpu.md#steady-drain-switches-in-the-layered-rust-solver).
+
+The one-sided initial derivative fixed the initial grounding failure
+but did not resolve the later FGMRES stalls. Row scaling alone still
+exhausted 400 iterations on 1809. Constant interpolation of unequal
+directional slopes also stalled. Weighted interpolation let an earlier
+candidate converge in 3,192 iterations. Extra colour sweeps reduced
+that to 1,007 with the same Newton count and tight head maximum. Timings
+during development had different thermal and CPU loads. The failed
+original solves have no meaningful speed ratio.
+
+Use MF6 6.6.2, rebuild the Rust extension, and follow the regional setup,
+native and tight stages in [the CUDA guide](../../docs/cuda_reference.md).
+Then run the following with a fresh label.
+
+```sh
+python "$regional" solve "$work" $cases --profile rust --label nativecpu
+python "$regional" audit "$work" $cases --profile rust --label nativecpu
+```
+
+The per-model environment receipt fingerprints the loaded extension
+separately from the source checkout. The historical Rust controls have
+no extension fingerprint. This subset does not qualify the full corpus.

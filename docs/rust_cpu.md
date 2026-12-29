@@ -630,6 +630,48 @@ cells at or below one millionth of thickness above the bottom), `seeded_cells`
 See the [Hāwea comparison](../benchmark_results/rust_cpu/hawea/WARM_START.md)
 for checks against MODFLOW and the original solver.
 
+### Steady drain switches in the layered Rust solver
+
+A steady one-layer convertible grid can start with every drain exactly
+on its switching elevation. The closed derivative then gives no restraint
+at an isolated recharging cell. It can also leave large weakly restrained
+regions. For this case the initial head stays unchanged. At equality the
+first correction uses the open derivative only at positive-source cells
+with a local inflow surplus. Every connected component must have a
+physical restraint before the numerical shift is added. This path
+excludes streams, other switching packages, below-bottom drains and
+initially dry recharge that needs seeding. General heads are supported.
+
+The correction uses the importer’s 0.08 median horizontal conductance
+scale, weighted by saturated row stiffness. It decays with physical flow
+RMS and switches off near closure. The line search caps changes at five
+median thicknesses and damps crossings below the bottom where positive
+recharge would otherwise have no outlet. Every trial evaluates the
+original residual. The solver assembles the unshifted operator again at
+closure, including for checkpoint replay, polishing and sensitivities.
+`shifted_corrections` counts the shifted systems. The strict profile,
+Krylov limits and independent acceptance criteria are unchanged.
+
+The packed V-cycle keeps both directed Newton face slopes. Each slope
+contributes to the donor diagonal and to the opposite row with reversed
+sign. The coarse matrix is `R A P`, where R sums child residuals and
+`P = diag(w) R^T`. Forty red-black sweeps on `A w = anchor` from
+unity approximate a smooth right mode. The interpolation floor of
+`1e-10` applies only to w. The cycle uses two, four, then eight sweep
+pairs per side and a correction gain of 1.35. FGMRES uses diagonal row
+scaling for both Arnoldi and the existing true residual test. It removes
+the scaling before each V-cycle. The two orthogonalisation passes,
+separate bases and restart checks remain in place. Switching regimes
+discards the interpolation weights and extra sweeps.
+
+A previously wet, unforced cell may become completely dry with an exact
+zero row and column. Rust checks every incident flux and both face slopes
+for exact zero, verifies that setting its head to bottom leaves all
+physical equations unchanged, and holds its correction at zero.
+`dry_zero_rows` reports the count. Such an endpoint has no unique
+implicit derivative. Sensitivities return an error. A small positive
+connection or an unrestrained wet component cannot use this exception.
+
 ### Layered solver defaults
 
 For areal recharge (`R_field`), the top active cell owns the column.

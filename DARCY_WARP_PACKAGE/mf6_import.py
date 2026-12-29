@@ -2346,7 +2346,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                     if 'nonlinear_residual_evaluations' in info:
                         timing['nonlinear_residual_evaluations'] = info['nonlinear_residual_evaluations']
                     if native:
-                        for name in ("dry_source_cells", "seeded_cells", "stalled_seeds"):
+                        for name in ("dry_source_cells", "seeded_cells", "stalled_seeds",
+                                     "shifted_corrections", "dry_zero_rows"):
                             timing[name] = info.get(name)
                     if has_transient:
                         multigrid = info.get("multigrid", {})

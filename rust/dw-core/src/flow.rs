@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+mod continuation;
 use crate::{
     linear::{fgmres, Hierarchy, Solution},
     routing::{Network, Route},
     Result,
 };
+use continuation::Continuation;
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, Weak};
@@ -254,6 +256,7 @@ pub struct State {
     pub(crate) sat: Vec<(f64, f64)>,
     pub(crate) diag: Field,
     linear_faces: Vec<LinearFace>,
+    pub(crate) dry_rows: Vec<usize>,
 }
 impl State {
     #[inline]
@@ -280,6 +283,10 @@ pub struct Report {
     pub seeded_cells: usize,
     /// Subset seeded only after the first Newton line search stalled.
     pub stalled_seeds: usize,
+    /// Correction solves with a steady continuation shift.
+    pub shifted_corrections: usize,
+    /// Exact, unforced dry zero equations at the accepted bottom datum.
+    pub dry_zero_rows: usize,
     pub revision: u64,
 }
 
@@ -685,6 +692,7 @@ impl Model {
                 vec![]
             },
             diag: vec![0.; n],
+            dry_rows: Vec::new(),
             linear_faces: if convertible {
                 Vec::with_capacity(self.faces.len())
             } else {
@@ -801,17 +809,41 @@ impl Model {
         }
         anchors
     }
-    fn prepare(&mut self, a: &State, check: bool) -> Result<()> {
+    fn prepare(&mut self, a: &State, check: bool, current_plane: bool) -> Result<()> {
         let anchors = self.anchors(a);
         if check {
             ensure!(self.ungrounded_cells(a, &anchors).is_empty(), UNGROUNDED);
         }
-        self.prepare_hierarchy(a, anchors)
+        self.prepare_inverse(a, anchors, current_plane)
     }
-    fn prepare_hierarchy(&mut self, a: &State, mut anchors: Field) -> Result<()> {
+    fn prepare_inverse(
+        &mut self,
+        a: &State,
+        mut anchors: Field,
+        current_plane: bool,
+    ) -> Result<()> {
         // Only convertible faces have head-dependent slopes. Confined
         // FGMRES can reuse edges even when storage, stresses or streams
         // change the anchors. Restore can switch between these regimes.
+        if current_plane && !a.linear_faces.is_empty() {
+            // Give only the inverse a unit diagonal on certified null rows.
+            // Keep the physical action unchanged in both directions.
+            for &i in &a.dry_rows {
+                anchors[self.slots[i]] = 1.;
+            }
+            let edges = self.links.iter().zip(&a.linear_faces).map(|(link, face)| {
+                let (i, j, d) = link.indices();
+                (
+                    self.slots[i],
+                    self.slots[j],
+                    d,
+                    face.slope[0],
+                    -face.slope[1],
+                )
+            });
+            let mg = &mut self.mg;
+            return self.pool.install(|| mg.prepare_plane(anchors, edges));
+        }
         let head_dependent = self.mg.lines() && !a.linear_faces.is_empty();
         if head_dependent {
             // Include the upstream Newton derivative on the donor diagonal.
@@ -878,6 +910,10 @@ impl Model {
             if v {
                 ok[root(&mut labels, i)] = true;
             }
+        }
+        for &i in &a.dry_rows {
+            // dry_datum proved zero incident derivatives, hence a singleton.
+            ok[self.slots[i]] = true;
         }
         (0..n)
             .filter(|&i| !ok[root(&mut labels, i)])
@@ -993,7 +1029,12 @@ impl Model {
             && s.initial[i] <= bottom + SATURATION_EPS * self.height[i])
             .then(|| bottom + 0.01 * self.height[i])
     }
-    fn initial_state(&mut self, s: &Step, report: &mut Report) -> Result<State> {
+    fn initial_state(
+        &mut self,
+        s: &Step,
+        report: &mut Report,
+        continuation: bool,
+    ) -> Result<State> {
         let mut h = s.initial.clone();
         for (i, head) in h.iter_mut().enumerate() {
             match self.grid.status[i] {
@@ -1011,6 +1052,16 @@ impl Model {
             }
         }
         let mut a = self.evaluate(s, h)?;
+        if continuation && !self.accepted_step(&a) {
+            Continuation::open_inflow_drains(s, &mut a);
+            ensure!(
+                self.ungrounded_cells(&a, &self.anchors(&a)).is_empty(),
+                UNGROUNDED
+            );
+            // The shifted operator is assembled only after the physical
+            // test. A zero original residual never activates a drain.
+            return Ok(a);
+        }
         // Just above the bottom the smoothed yield slope can be arbitrarily
         // small. Predict a bounded rise for recharging cells before forming
         // the first Jacobian. Leave the storage datum and any user-supplied
@@ -1037,7 +1088,7 @@ impl Model {
         let anchors = self.anchors(&a);
         let floating = self.ungrounded_cells(&a, &anchors);
         if floating.is_empty() {
-            self.prepare_hierarchy(&a, anchors)?;
+            self.prepare_inverse(&a, anchors, false)?;
             return Ok(a);
         }
 
@@ -1059,7 +1110,7 @@ impl Model {
         let anchors = self.anchors(&a);
         let remaining = self.ungrounded_cells(&a, &anchors);
         if remaining.is_empty() {
-            self.prepare_hierarchy(&a, anchors)?;
+            self.prepare_inverse(&a, anchors, false)?;
             return Ok(a);
         }
         let mut disconnected = vec![false; self.size()];
@@ -1082,7 +1133,7 @@ impl Model {
         }
         ensure!(report.seeded_cells > before, UNGROUNDED);
         let seeded = self.evaluate(s, a.head)?;
-        self.prepare(&seeded, true)?;
+        self.prepare(&seeded, true, false)?;
         Ok(seeded)
     }
     fn accepted_step(&self, state: &State) -> bool {
@@ -1095,13 +1146,32 @@ impl Model {
         a: &State,
         direction: &[f64],
         report: &mut Report,
+        continuation: Option<&Continuation>,
     ) -> Option<State> {
         let polishing = self.accepted_step(a);
         let mut length = 1.;
+        if let Some(plan) = continuation {
+            let maximum = direction.iter().map(|v| v.abs()).fold(0., f64::max);
+            if maximum > plan.cap {
+                length = plan.cap / maximum;
+            }
+        }
         for _ in 0..28 {
             let mut trial = a.head.clone();
             for (&i, &x) in self.ids.iter().zip(direction) {
                 trial[i] += length * x;
+                // A dry plane cell under positive recharge cannot discharge
+                // through a dry upstream face or an above-bottom drain.
+                // Dampen just this trial, then evaluate the full equations.
+                if continuation.is_some() && s.source[i] > 0. && s.ghb[i] == 0. {
+                    let bottom = self.grid.interfaces[self.size() + i];
+                    if trial[i] <= bottom && a.head[i] > bottom {
+                        trial[i] = bottom + 0.1 * (a.head[i] - bottom);
+                        if trial[i] == bottom {
+                            trial[i] = a.head[i];
+                        }
+                    }
+                }
             }
             report.trials += 1;
             if let Ok(candidate) = self.evaluate(s, trial) {
@@ -1140,7 +1210,7 @@ impl Model {
         if count == 0 {
             return None;
         }
-        let candidate = self.line_search(s, a, &direction, report)?;
+        let candidate = self.line_search(s, a, &direction, report, None)?;
         report.stalled_seeds = count;
         report.seeded_cells += count;
         Some(candidate)
@@ -1157,19 +1227,40 @@ impl Model {
             dry_source_cells: 0,
             seeded_cells: 0,
             stalled_seeds: 0,
+            shifted_corrections: 0,
+            dry_zero_rows: 0,
             revision: self.revision + 1,
         };
-        let mut a = self.initial_state(s, &mut report)?;
+        let continuation = Continuation::new(self, s);
+        let mut a = self.initial_state(s, &mut report, continuation.is_some())?;
+        let initial = a.physical;
+        let mut shifted = false;
         for outer in 0..=opts.max_outer {
             let done = self.accepted_step(&a);
-            // initial_state prepared the first operator. Confined PCG
-            // retains the same faces, anchors and grounding for this solve.
-            if outer != 0 && !self.symmetric {
-                self.prepare(&a, done || (outer == 1 && report.stalled_seeds > 0))?;
+            // Continuation must leave an unshifted, physically grounded
+            // operator at every accepted endpoint. All other paths retain
+            // the first operator already prepared by initial_state.
+            if let Some(plan) = &continuation {
+                if done || a.physical <= 1e-10 * initial || a.relative <= opts.relative {
+                    self.dry_datum(s, &mut a)?;
+                    report.dry_zero_rows = a.dry_rows.len();
+                }
+                if done {
+                    // Leave exactly the physical operator for sensitivities
+                    // and checkpoints, including after a polishing failure.
+                    self.prepare(&a, true, true)?;
+                } else {
+                    shifted = plan.shift(self, &mut a, initial);
+                    report.shifted_corrections += usize::from(shifted);
+                    self.prepare_inverse(&a, self.anchors(&a), true)?;
+                }
+            } else if outer != 0 && !self.symmetric {
+                self.prepare(&a, done || (outer == 1 && report.stalled_seeds > 0), false)?;
             }
             // A global RMS can hide a locally unbalanced row. Polish before
             // the independent audit, unless floating point has stalled.
             if done
+                && (!shifted || a.worst <= opts.absolute || outer == opts.max_outer)
                 && (a.relative <= opts.relative * opts.polish_fraction
                     || a.worst <= opts.absolute
                     || outer == opts.max_outer)
@@ -1185,11 +1276,21 @@ impl Model {
             } else {
                 opts.linear_tol.max(1e-6)
             };
-            let dx = self.linear(&a, &b, false, tol)?;
+            if done {
+                shifted = false;
+            }
+            let mut dx = self.linear(&a, &b, false, tol)?;
+            for &i in &a.dry_rows {
+                // A coarse correction may choose an arbitrary component of
+                // the nullspace. This projection cannot change J dx.
+                dx.x[self.slots[i]] = 0.;
+            }
             report.relative = dx.relative;
             report.iterations += dx.it;
             report.outer += 1;
-            if let Some(candidate) = self.line_search(s, &a, &dx.x, &mut report) {
+            if let Some(candidate) =
+                self.line_search(s, &a, &dx.x, &mut report, continuation.as_ref())
+            {
                 a = candidate;
                 continue;
             }
@@ -1232,7 +1333,11 @@ impl Model {
             Err(e) => {
                 (self.opts, self.symmetric) = old;
                 if let Some(a) = self.accepted.take() {
-                    let outcome = self.prepare(&a, false);
+                    let current_plane = self
+                        .step
+                        .as_ref()
+                        .is_some_and(|step| Continuation::eligible(self, step));
+                    let outcome = self.prepare(&a, false, current_plane);
                     self.accepted = Some(a);
                     outcome?;
                 }
@@ -1279,13 +1384,17 @@ impl Model {
         // Both the immutable step and the operator were validated on solve.
         // Recompute the residual and preconditioner for the restored heads.
         ensure!(s.head.len() == self.size(), "checkpoint mismatch");
-        let a = self.evaluate(&s.step, s.head.clone())?;
+        let mut a = self.evaluate(&s.step, s.head.clone())?;
+        let current_plane = Continuation::eligible(self, &s.step);
+        if current_plane {
+            self.dry_datum(&s.step, &mut a)?;
+        }
         ensure!(
             (a.physical <= s.opts.absolute || a.relative <= s.opts.relative)
                 && a.head_rms <= s.opts.head_tol,
             "invalid checkpoint residual"
         );
-        self.prepare(&a, true)?;
+        self.prepare(&a, true, current_plane)?;
         self.accepted = Some(a);
         self.step = Some(s.step.clone());
         self.opts = s.opts;

@@ -142,6 +142,10 @@ impl Model {
         reverse: bool,
     ) -> Result<Action> {
         let n = self.size();
+        ensure!(
+            a.dry_rows.is_empty(),
+            "no unique derivative at an exact dry zero equation"
+        );
         let mut h = vec![0.; n];
         let mut b = vec![0.; n];
         // Resolve names once. A sparse choice of inputs or outputs should

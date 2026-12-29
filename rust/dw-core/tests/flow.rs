@@ -471,3 +471,108 @@ fn parallel_jacobian_and_transpose_match_serial_scatter() {
     assert!(serial.2 == threaded.2);
     assert!(serial.3 == threaded.3);
 }
+
+#[test]
+fn switching_drain_retains_physical_derivative_and_rejects_unrestrained_replay() {
+    // Recharge at a drain switch gives a zero initial tangent. Two
+    // coincident entries share the discharge in proportion to conductance.
+    let (mut m, mut s) = system(vec![1], 1);
+    s.initial[0] = 1.;
+    s.convertible[0] = 1;
+    s.source[0] = 0.25;
+    for c in [1.5, 0.5] {
+        s.stresses.push(Stress {
+            cell: 0,
+            kind: 0,
+            values: [c, 1., 0., 0.],
+            knots: vec![],
+        });
+    }
+    let report = m.solve(s.clone(), Controls::default()).unwrap();
+    assert!(report.shifted_corrections > 0);
+    assert_eq!(report.seeded_cells, 0);
+    let checkpoint = m.checkpoint().unwrap();
+    let revision = m.revision();
+    let a = m.state().unwrap();
+    assert!((a.head[0] - 1.125).abs() < 1e-11);
+    assert!((a.stress[0] - 0.1875).abs() < 1e-11);
+    assert!(a.residual[0].abs() <= 1e-12);
+    // Balanced but floating at the initial head. Artificial diagonals
+    // must never ground this step or survive a failed solve.
+    s.source[0] = 0.;
+    assert!(m
+        .solve(s, Controls::default())
+        .unwrap_err()
+        .contains("ungrounded"));
+    assert_eq!(revision, m.revision());
+    let seed = Fields::from([("head".into(), vec![1.])]);
+    for restore in [false, true] {
+        if restore {
+            m.restore(&checkpoint).unwrap();
+        }
+        let gradient = m.action(&seed, &["source".into()], true).unwrap().values;
+        assert!((gradient["source"][0] - 0.5).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn drain_switch_cannot_hide_an_unrelated_floating_component() {
+    let (mut m, mut s) = system(vec![1, 0, 1], 1);
+    s.convertible.fill(1);
+    s.initial.fill(1.);
+    s.source[0] = 0.1;
+    s.stresses.push(Stress {
+        cell: 0,
+        kind: 0,
+        values: [1., 1., 0., 0.],
+        knots: vec![],
+    });
+    assert!(m
+        .solve(s, Controls::default())
+        .unwrap_err()
+        .contains("ungrounded"));
+    assert!(m.state().is_err());
+}
+
+#[test]
+fn isolated_dry_equation_preserves_flux_and_has_no_unique_gradient() {
+    // The unforced second cell can drain only to a fixed head below
+    // its bottom. Once dry it has a zero equation and a zero column.
+    let (_, mut s) = system(vec![2, 1, 0, 1], 1);
+    let grid = Grid {
+        shape: [1, 1, 4],
+        dx: vec![1.; 4],
+        dy: vec![1.],
+        interfaces: vec![0., 1., 1., 1., -1., 0., 0., 0.],
+        status: vec![2, 1, 0, 1],
+        barriers: vec![],
+    };
+    let mut m = Model::new(grid, vec![1.; 12], 1).unwrap();
+    s.initial.fill(1.);
+    s.fixed[0] = -0.5;
+    s.convertible.fill(1);
+    s.source[3] = 0.25;
+    s.stresses.push(Stress {
+        cell: 3,
+        kind: 0,
+        values: [1., 1., 0., 0.],
+        knots: vec![],
+    });
+    let report = m.solve(s, Controls::default()).unwrap();
+    assert_eq!(report.dry_zero_rows, 1);
+    let cp = m.checkpoint().unwrap();
+    for restore in [false, true] {
+        if restore {
+            m.restore(&cp).unwrap();
+        }
+        let a = m.state().unwrap();
+        assert_eq!(a.head[1], 0.);
+        assert_eq!(a.residual[1], 0.);
+        assert_eq!(a.flux[0], 0.);
+        assert!((a.head[3] - 1.25).abs() < 1e-11);
+        assert!(m
+            .log_k_gradient(&[(1, 0., 1.)])
+            .unwrap_err()
+            .contains("no unique derivative"));
+    }
+}
