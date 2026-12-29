@@ -1,0 +1,393 @@
+{
+  "revision": "6fe7f39acf47caa93470385e816b3e4aa05b8162",
+  "binary_sha256": "55243b1b6c3f6c026f4f90eea3c0dee185ee67e5b23d80e6c5906415ef1c919c",
+  "fixture_sha256": "2e319d95b2edd28e091a6336d60222a3ef37f696b3cc2c01b596118933b7c535",
+  "output_sha256": "0a777c764b7145e98668e16e63f76c982256b835b1c5a9ff614ccfcb5d816089",
+  "matches_primary": true,
+  "settings": {
+    "steps": 1,
+    "split": true,
+    "coarse": true,
+    "batch": 1,
+    "projection_block": 256,
+    "device": "NVIDIA GeForce GTX 1050",
+    "driver": 2435908032,
+    "reduction": "lanes",
+    "cells": 592515,
+    "levels": [
+      590202,
+      98816,
+      12416,
+      3136,
+      800,
+      208,
+      56
+    ],
+    "restart": 24,
+    "allocated_bytes": 348223536,
+    "topology_s": 0.240542811,
+    "pipelines_s": 0.02777944,
+    "record_s": 0.006631367,
+    "setup_s": 0.400251118
+  },
+  "runs": [
+    {
+      "run": 0,
+      "step": 0,
+      "archive_s": 0,
+      "kernels_ns": {
+        "aggregate": [
+          6,
+          903168
+        ],
+        "backsolve": [
+          7,
+          216032
+        ],
+        "coarse": [
+          71,
+          894976
+        ],
+        "combine": [
+          916,
+          13741024
+        ],
+        "correction": [
+          7,
+          5376000
+        ],
+        "diagonal": [
+          7,
+          869408
+        ],
+        "gather": [
+          142,
+          8140800
+        ],
+        "initialize": [
+          71,
+          27130592
+        ],
+        "jacobian": [
+          71,
+          58853376
+        ],
+        "metrics": [
+          8,
+          223232
+        ],
+        "physical": [
+          8,
+          24569920
+        ],
+        "project": [
+          838,
+          208848928
+        ],
+        "prolong": [
+          426,
+          8386560
+        ],
+        "relax": [
+          1633,
+          102970432
+        ],
+        "residual": [
+          142,
+          33042432
+        ],
+        "restrict_grid": [
+          284,
+          3986400
+        ],
+        "rotate": [
+          71,
+          1004544
+        ],
+        "trial": [
+          14,
+          1471904
+        ],
+        "verify": [
+          7,
+          6111232
+        ]
+      },
+      "restore_s": 0.000402152,
+      "solve_s": 0.520445539,
+      "linear_s": 0.49074821599999996,
+      "gpu_ns": 507144416,
+      "submit_ns": 1402285,
+      "wait_ns": 518322078,
+      "dispatches": 4729,
+      "submissions": 87,
+      "downloads": 86,
+      "download_bytes": 13760,
+      "newton": 7,
+      "krylov": 71,
+      "restarts": 0,
+      "physical_rms": 4.750807436221778e-15,
+      "head_rms": 3.7005129319596996e-17,
+      "relative": 1.0544857169975494e-10,
+      "signed": -1.6410541558822976e-12,
+      "linear": [
+        {
+          "iterations": 4,
+          "target": 0.33791806554745824,
+          "residuals": [
+            33.791806554745826,
+            0.3148032667235932
+          ],
+          "max_change": 3.063885851489494,
+          "alpha": 1,
+          "backtracks": 0
+        },
+        {
+          "iterations": 11,
+          "target": 0.0031480326672359248,
+          "residuals": [
+            0.3148032667235925,
+            0.0026753740056677648
+          ],
+          "max_change": 0.685581258540061,
+          "alpha": 1,
+          "backtracks": 0
+        },
+        {
+          "iterations": 11,
+          "target": 2.6753740056681226e-05,
+          "residuals": [
+            0.0026753740056681225,
+            2.3212550837240378e-05
+          ],
+          "max_change": 0.010840032386920988,
+          "alpha": 1,
+          "backtracks": 0
+        },
+        {
+          "iterations": 12,
+          "target": 2.3212550836670064e-07,
+          "residuals": [
+            2.3212550836670063e-05,
+            1.426305396862823e-07
+          ],
+          "max_change": 8.96668821817782e-05,
+          "alpha": 1,
+          "backtracks": 0
+        },
+        {
+          "iterations": 11,
+          "target": 1.4263054042974345e-09,
+          "residuals": [
+            1.4263054042974344e-07,
+            1.1548968801866717e-09
+          ],
+          "max_change": 2.529695799206668e-07,
+          "alpha": 1,
+          "backtracks": 0
+        },
+        {
+          "iterations": 12,
+          "target": 1.154896005649359e-11,
+          "residuals": [
+            1.154896005649359e-09,
+            5.658221649362458e-12
+          ],
+          "max_change": 5.760030152611587e-09,
+          "alpha": 1,
+          "backtracks": 0
+        },
+        {
+          "iterations": 10,
+          "target": 5.676192790888414e-14,
+          "residuals": [
+            5.6761927908884136e-12,
+            4.882959653959243e-14
+          ],
+          "max_change": 6.5969696755311216e-12,
+          "alpha": 1,
+          "backtracks": 0
+        }
+      ]
+    },
+    {
+      "run": 1,
+      "step": 0,
+      "archive_s": 0,
+      "kernels_ns": {
+        "aggregate": [
+          6,
+          892928
+        ],
+        "backsolve": [
+          7,
+          205920
+        ],
+        "coarse": [
+          71,
+          818176
+        ],
+        "combine": [
+          916,
+          11958304
+        ],
+        "correction": [
+          7,
+          5238784
+        ],
+        "diagonal": [
+          7,
+          839456
+        ],
+        "gather": [
+          142,
+          7578624
+        ],
+        "initialize": [
+          71,
+          26950336
+        ],
+        "jacobian": [
+          71,
+          56670208
+        ],
+        "metrics": [
+          8,
+          211968
+        ],
+        "physical": [
+          8,
+          21697952
+        ],
+        "project": [
+          838,
+          194750432
+        ],
+        "prolong": [
+          426,
+          8258528
+        ],
+        "relax": [
+          1633,
+          98137120
+        ],
+        "residual": [
+          142,
+          31098912
+        ],
+        "restrict_grid": [
+          284,
+          3771392
+        ],
+        "rotate": [
+          71,
+          957440
+        ],
+        "trial": [
+          14,
+          1485056
+        ],
+        "verify": [
+          7,
+          5612544
+        ]
+      },
+      "restore_s": 0.000296275,
+      "solve_s": 0.489213511,
+      "linear_s": 0.462482816,
+      "gpu_ns": 477512192,
+      "submit_ns": 1388759,
+      "wait_ns": 487175151,
+      "dispatches": 4729,
+      "submissions": 87,
+      "downloads": 86,
+      "download_bytes": 13760,
+      "newton": 7,
+      "krylov": 71,
+      "restarts": 0,
+      "physical_rms": 4.750807436221778e-15,
+      "head_rms": 3.7005129319596996e-17,
+      "relative": 1.0544857169975494e-10,
+      "signed": -1.6410541558822976e-12,
+      "linear": [
+        {
+          "iterations": 4,
+          "target": 0.33791806554745824,
+          "residuals": [
+            33.791806554745826,
+            0.3148032667235932
+          ],
+          "max_change": 3.063885851489494,
+          "alpha": 1,
+          "backtracks": 0
+        },
+        {
+          "iterations": 11,
+          "target": 0.0031480326672359248,
+          "residuals": [
+            0.3148032667235925,
+            0.0026753740056677648
+          ],
+          "max_change": 0.685581258540061,
+          "alpha": 1,
+          "backtracks": 0
+        },
+        {
+          "iterations": 11,
+          "target": 2.6753740056681226e-05,
+          "residuals": [
+            0.0026753740056681225,
+            2.3212550837240378e-05
+          ],
+          "max_change": 0.010840032386920988,
+          "alpha": 1,
+          "backtracks": 0
+        },
+        {
+          "iterations": 12,
+          "target": 2.3212550836670064e-07,
+          "residuals": [
+            2.3212550836670063e-05,
+            1.426305396862823e-07
+          ],
+          "max_change": 8.96668821817782e-05,
+          "alpha": 1,
+          "backtracks": 0
+        },
+        {
+          "iterations": 11,
+          "target": 1.4263054042974345e-09,
+          "residuals": [
+            1.4263054042974344e-07,
+            1.1548968801866717e-09
+          ],
+          "max_change": 2.529695799206668e-07,
+          "alpha": 1,
+          "backtracks": 0
+        },
+        {
+          "iterations": 12,
+          "target": 1.154896005649359e-11,
+          "residuals": [
+            1.154896005649359e-09,
+            5.658221649362458e-12
+          ],
+          "max_change": 5.760030152611587e-09,
+          "alpha": 1,
+          "backtracks": 0
+        },
+        {
+          "iterations": 10,
+          "target": 5.676192790888414e-14,
+          "residuals": [
+            5.6761927908884136e-12,
+            4.882959653959243e-14
+          ],
+          "max_change": 6.5969696755311216e-12,
+          "alpha": 1,
+          "backtracks": 0
+        }
+      ]
+    }
+  ]
+}

@@ -26,6 +26,8 @@ pub struct Engine {
     pub block: u32,
     pub split: bool,
     pub coarse: bool,
+    pub reencode: bool,
+    pub reuse: bool,
     sizes: Vec<u32>,
 }
 pub struct Commands<'a> {
@@ -206,6 +208,8 @@ impl Engine {
             block,
             split: std::env::var("DW_VK_SPLIT").as_deref() != Ok("0"),
             coarse: std::env::var("DW_VK_COARSE").as_deref() != Ok("0"),
+            reencode: std::env::var("DW_VK_REENCODE").as_deref() == Ok("1"),
+            reuse: model.schedule.is_none() && std::env::var("DW_VK_REUSE").as_deref() == Ok("1"),
             sizes: table,
         };
         e.upload(0, bytes(&model.input))?;
@@ -266,8 +270,15 @@ impl Engine {
         Ok(output)
     }
     pub unsafe fn record(&self) -> Result<Commands<'_>> {
+        self.record_into(self.c.command()?)
+    }
+    pub unsafe fn rerecord(&self, replay: &Replay) -> Result<Commands<'_>> {
+        // Every previous submission has been fenced. Reuse its VkCommandBuffer
+        // allocation while measuring the cost of encoding its dispatches.
+        self.record_into(replay.cmd)
+    }
+    unsafe fn record_into(&self, cmd: vk::CommandBuffer) -> Result<Commands<'_>> {
         let c = &self.c;
-        let cmd = c.command()?;
         c.begin(cmd)?;
         c.device.cmd_bind_descriptor_sets(
             cmd,

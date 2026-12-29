@@ -43,3 +43,21 @@ Reproduce using the commands in [the solver guide](../README.md) with
 `--case large --order cuda auto --repeat 2` for the large run.
 The older [ordered comparison](ordered.json) predates the split gather,
 shared coarse solve and new buffer reuse.
+
+## Where the time went
+
+[Direct column timestamps](profile.json) at 6fe7f39 with DW_VK_PROFILE=1
+and DW_VK_BATCH=1 reproduced the primary heads byte for byte. Of 489 ms
+warm numerical time, 838 projections took 195 ms and all 916 final dot
+reductions took another 12 ms. The colour sweeps took 98 ms, 71 Jacobians
+57 ms, restriction and its residual passes 42 ms, initialisation 27 ms
+and physical evaluations 22 ms. Per-dispatch instrumentation adds
+overhead. The projection streams about 15.5 GB of logical vector payload.
+Processing two or four values per thread left the same FP64 results
+but overlapped the one-item timing range (roughly 456–489 ms per solve).
+That additional specialization was discarded.
+
+[The four-step schedule](schedule.json) passed each independent check
+with a maximum MF6 discrepancy of 3.58e-12 m. Run the scheduled example
+with three warm repeats to reproduce its scope. At 24 unknowns this
+is a correctness test for history, switching stresses and replay.

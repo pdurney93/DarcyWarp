@@ -163,3 +163,23 @@ is measured separately in archive_s and costs one extra submission.
 Only the final repetition's full history is downloaded for verification.
 Forcing and output storage grow with step count. This mode targets short
 schedules. Longer series need a bounded staging queue.
+
+For matched implementation studies, pass the following names to
+`benchmark.py --order` with an existing `--reference` or start with
+`cuda`. The raw settings record the selected path in each trial.
+
+| Name | Operation |
+|---|---|
+| auto | Device-selected ordered reduction, default scheduling |
+| direct | One direct column per submission |
+| restart_block | One indirect batch per restart |
+| encode | Re-record each Arnoldi batch immediately before use, retaining Vulkan command allocations |
+| persistent | Reuse immutable Galerkin factors after the cold solve |
+| gather | Evaluate child stencils inside the gather |
+| separate | Separate coarsest colour passes |
+| shared, shuffle, lanes, tree | Select the reduction order or implementation explicitly |
+
+DW_VK_REENCODE=1 enables the encoding control. Its encode_ns is included
+in linear_s and solve_s. DW_VK_REUSE=1 only applies to an immutable
+DWVK0001 fixture within one process. Scheduled problems always rebuild
+anchors and factors. Default reference timings include numerical assembly.

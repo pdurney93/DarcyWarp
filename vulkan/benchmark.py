@@ -45,7 +45,7 @@ def cpu_sample():
     return dict(temp_c=temperatures, cpu0_khz=int(clock.read_text()) if clock.exists() else None)
 
 
-def timed(command, log):
+def timed(command, log, overrides=None):
     telemetry = None
     with log.open('w') as output, log.with_suffix('.csv').open('w') as samples:
         if shutil.which('nvidia-smi'):
@@ -54,7 +54,9 @@ def timed(command, log):
         try:
             before = cpu_sample()
             start = perf_counter()
-            subprocess.run(command, cwd=ROOT, check=True, stdout=output)
+            environment = os.environ.copy()
+            environment.update(overrides or {})
+            subprocess.run(command, cwd=ROOT, check=True, stdout=output, env=environment)
             duration = perf_counter() - start
             after = cpu_sample()
         finally:
@@ -87,6 +89,14 @@ def run(args, directory):
     log = directory / 'log'
     if not args.reference and args.order[0] != 'cuda':
         raise ValueError('Start with cuda or provide --reference')
+    variants = {
+        'direct': {'DW_VK_BATCH': '1'},
+        'restart_block': {'DW_VK_BATCH': str(restart)},
+        'encode': {'DW_VK_REENCODE': '1'},
+        'persistent': {'DW_VK_REUSE': '1'},
+        'gather': {'DW_VK_SPLIT': '0'},
+        'separate': {'DW_VK_COARSE': '0'},
+    }
     for name in args.order:
         if name == 'cuda':
             output = directory / 'cuda.json'
@@ -98,7 +108,9 @@ def run(args, directory):
             raw = json.loads(output.read_text())
             times = [r['numerical_solution_seconds'] for r in raw['runs'][1:]]
         else:
-            trial = timed([args.binary, inputs, heads, str(restart), str(args.repeat), name], log)
+            mode = 'auto' if name in variants else name
+            trial = timed([args.binary, inputs, heads, str(restart), str(args.repeat), mode], log,
+                          variants.get(name))
             settings, *runs = [json.loads(line) for line in log.read_text().splitlines()]
             times = [r['solve_s'] for r in runs[1:]]
             for row in runs:
@@ -126,6 +138,8 @@ if __name__ == '__main__':
     parser.add_argument('--reference', type=Path)
     parser.add_argument('--repeat', type=int, default=2)
     options = parser.parse_args()
+    if options.repeat < 1:
+        parser.error('at least one warm solve is required')
     options.binary = options.binary.resolve(strict=True)
     if options.reference:
         options.reference = options.reference.resolve(strict=True)

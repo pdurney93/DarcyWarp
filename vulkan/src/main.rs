@@ -57,6 +57,39 @@ struct Graph {
     correct: Replay,
 }
 impl Graph {
+    unsafe fn arnoldi(
+        mut cmd: Commands<'_>,
+        m: &Model,
+        first: usize,
+        batch: usize,
+    ) -> Result<Replay> {
+        let f = m.levels[0];
+        if batch > 1 {
+            cmd.begin_batch();
+        }
+        for j in first as i32..(first + batch).min(m.restart) as i32 {
+            cmd.indirect = j as usize != first;
+            let mut p = f;
+            p[26] = j;
+            p[8] = j * p[0];
+            cycle(&mut cmd, &m.levels, j);
+            cmd.launch("jacobian", p, p[0]);
+            cmd.launch("combine", p, 256);
+            for pass in 0..2 {
+                p[28] = pass;
+                for row in 0..=j {
+                    p[27] = row;
+                    p[30] = if row < j { row + 1 } else { 0 };
+                    p[31] = i32::from(pass == 1 && row == j);
+                    cmd.launch("project", p, p[0]);
+                    cmd.launch("combine", p, 256);
+                }
+            }
+            p[31] = 0;
+            cmd.launch("rotate", p, 1);
+        }
+        cmd.finish(true)
+    }
     unsafe fn record(e: &Engine, m: &Model) -> Result<Self> {
         let f = m.levels[0];
         let cmd = e.record()?;
@@ -103,32 +136,7 @@ impl Graph {
         }
         let mut columns = Vec::new();
         for first in (0..m.restart).step_by(e.batch) {
-            let mut cmd = e.record()?;
-            if e.batch > 1 {
-                cmd.begin_batch();
-            }
-            for j in first as i32..(first + e.batch).min(m.restart) as i32 {
-                cmd.indirect = j as usize != first;
-                let mut p = f;
-                p[26] = j;
-                p[8] = j * p[0];
-                cycle(&mut cmd, &m.levels, j);
-                cmd.launch("jacobian", p, p[0]);
-                cmd.launch("combine", p, 256);
-                for pass in 0..2 {
-                    p[28] = pass;
-                    for row in 0..=j {
-                        p[27] = row;
-                        p[30] = if row < j { row + 1 } else { 0 };
-                        p[31] = i32::from(pass == 1 && row == j);
-                        cmd.launch("project", p, p[0]);
-                        cmd.launch("combine", p, 256);
-                    }
-                }
-                p[31] = 0;
-                cmd.launch("rotate", p, 1);
-            }
-            columns.push(cmd.finish(true)?);
+            columns.push(Self::arnoldi(e.record()?, m, first, e.batch)?);
         }
         let mut cmd = e.record()?;
         cmd.launch("backsolve", f, 1);
@@ -177,7 +185,7 @@ impl Stats {
         Ok(())
     }
 }
-unsafe fn solve(e: &Engine, g: &Graph, index: usize, step: usize) -> Result<()> {
+unsafe fn solve(e: &Engine, g: &Graph, model: &Model, index: usize, step: usize) -> Result<()> {
     let mut stats = Stats::default();
     let start = Instant::now();
     let restore = if step == 0 {
@@ -187,7 +195,13 @@ unsafe fn solve(e: &Engine, g: &Graph, index: usize, step: usize) -> Result<()> 
         0.
     };
     let start = Instant::now();
-    stats.run(e, &g.assembly[step])?;
+    // An immutable steady fixture has no time-dependent anchors. Assembly
+    // overwrites temporary RHS space, which is dead between cycles.
+    let rebuilt = index == 0 || !e.reuse;
+    if rebuilt {
+        stats.run(e, &g.assembly[step])?;
+    }
+    let mut encode_ns = 0;
     stats.run(e, &g.physical[0])?;
     let mut history = Vec::new();
     let mut krylov = 0;
@@ -201,8 +215,15 @@ unsafe fn solve(e: &Engine, g: &Graph, index: usize, step: usize) -> Result<()> 
         let previous = stats.report;
         let mut residuals = vec![previous[1]];
         loop {
-            for cmd in &g.columns {
-                stats.run(e, cmd)?;
+            for (k, cmd) in g.columns.iter().enumerate() {
+                if e.reencode {
+                    let record = Instant::now();
+                    let fresh = Graph::arnoldi(e.rerecord(cmd)?, model, k * e.batch, e.batch)?;
+                    encode_ns += record.elapsed().as_nanos();
+                    stats.run(e, &fresh)?;
+                } else {
+                    stats.run(e, cmd)?;
+                }
                 if stats.report[7] > 2000. {
                     return Err("Krylov budget exhausted".into());
                 }
@@ -262,7 +283,7 @@ unsafe fn solve(e: &Engine, g: &Graph, index: usize, step: usize) -> Result<()> 
         .collect::<Vec<_>>()
         .join(",");
     println!(
-        r#"{{"run":{index},"step":{step},"archive_s":{archive},"kernels_ns":{{{kernels}}},"restore_s":{restore},"solve_s":{elapsed},"linear_s":{linear},"gpu_ns":{},"submit_ns":{},"wait_ns":{},"dispatches":{},"submissions":{},"downloads":{},"download_bytes":{},"newton":{},"krylov":{krylov},"restarts":{restarts},"physical_rms":{},"head_rms":{},"relative":{},"signed":{},"linear":[{}]}}"#,
+        r#"{{"run":{index},"assembly":{rebuilt},"encode_ns":{encode_ns},"step":{step},"archive_s":{archive},"kernels_ns":{{{kernels}}},"restore_s":{restore},"solve_s":{elapsed},"linear_s":{linear},"gpu_ns":{},"submit_ns":{},"wait_ns":{},"dispatches":{},"submissions":{},"downloads":{},"download_bytes":{},"newton":{},"krylov":{krylov},"restarts":{restarts},"physical_rms":{},"head_rms":{},"relative":{},"signed":{},"linear":[{}]}}"#,
         stats.gpu_ns,
         stats.submit_ns,
         stats.wait_ns,
@@ -302,7 +323,9 @@ fn main() -> Result<()> {
         let record = now.elapsed().as_secs_f64();
         let levels: Vec<_> = model.levels.iter().map(|p| p[0]).collect();
         println!(
-            r#"{{"steps":{},"split":{},"coarse":{},"batch":{},"projection_block":{},"device":{:?},"driver":{},"reduction":{:?},"cells":{},"levels":{:?},"restart":{},"allocated_bytes":{},"topology_s":{topology},"pipelines_s":{},"record_s":{record},"setup_s":{}}}"#,
+            r#"{{"reencode":{},"reuse":{},"steps":{},"split":{},"coarse":{},"batch":{},"projection_block":{},"device":{:?},"driver":{},"reduction":{:?},"cells":{},"levels":{:?},"restart":{},"allocated_bytes":{},"topology_s":{topology},"pipelines_s":{},"record_s":{record},"setup_s":{}}}"#,
+            e.reencode,
+            e.reuse,
             graph.assembly.len(),
             e.split,
             e.coarse,
@@ -320,7 +343,7 @@ fn main() -> Result<()> {
         );
         for index in 0..=repeats {
             for step in 0..graph.assembly.len() {
-                solve(&e, &graph, index, step)?;
+                solve(&e, &graph, &model, index, step)?;
             }
         }
         let first = model
