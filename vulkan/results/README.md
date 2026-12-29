@@ -224,3 +224,61 @@ Run `convertible.py` as shown in the driver guide with `--dry`. For the
 large comparison use `--grid 385 513 --cuda --repeat 2`. These cases
 use a mixed confined and convertible grid with prescribed heads and a
 single well. They do not exercise dry disconnected components.
+
+## Regional drain planes
+
+The six historical Rust failures were rerun on the direct Vulkan
+drain-plane solver at 1504c3d. The reference is
+[the corrected CPU solver on dev](https://github.com/pdurney93/DarcyWarp/blob/8721f55/benchmark_results/rust_cpu/regional.json).
+The initial-head hashes and all six Newton and Krylov counts match.
+Tables give the mean of two warm solves in seconds. The linear column
+excludes building the changing directed hierarchy. The solve includes
+that cost, line searches and device acceptance. Conversion, topology,
+restoration and the independent MF6 comparison are separate in each
+receipt. The final column uses tight MF6 only after head-only misses.
+
+| Case | Free rows | Newton / Krylov / restarts | Solve s | Linear s | Allocated MB | Original max mm | Tight max mm |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| [1601](regional/1601.json) | 311353 | 16 / 132 / 0 | 1.093 | 0.653 | 231 | 1.609 | — |
+| [1403](regional/1403.json) | 346576 | 18 / 186 / 0 | 1.610 | 1.051 | 256 | 8.373 | 0.000082 |
+| [1407](regional/1407.json) | 564209 | 16 / 163 / 0 | 2.283 | 1.470 | 412 | 2.605 | — |
+| [1401](regional/1401.json) | 740326 | 15 / 127 / 0 | 2.361 | 1.389 | 538 | 5.580 | 0.000013 |
+| [1408](regional/1408.json) | 1033146 | 19 / 201 / 0 | 4.845 | 3.184 | 747 | 25.908 | 0.000154 |
+| [1809](regional/1809.json) | 1172067 | 32 / 1007 / 26 | 27.006 | 23.538 | 847 | 27.441 | 0.003243 |
+
+All final references passed 30 gates. Original datum-aligned head
+maxima failed on 1401, 1403, 1408 and 1809. The original RMS also
+failed on 1408 and 1809. Each receipt retains both comparisons.
+Independent physical RMS was at most 1.88e-9, relative cell imbalance
+at most 5.93e-12 and absolute signed imbalance at most 1.08e-6.
+There were no ungrounded current components. Only 1408 used the
+exact dry-datum convention, for one row. Each linear solve met its
+fresh true residual target. No sparse solves were used. The CUDA
+packed path still excludes 1401 and 1408. These directed solves use
+the Rust continuation policy and cannot measure API overhead against
+the distinct CUDA regional algorithm.
+
+The [first direct implementation on 1601](regional/1601-original.json)
+used 44,937 dispatches, 271 MB and 1.210 s. Shared coarse sweeps and
+packed slopes brought that to 33,113, 231 MB and 1.093 s with identical
+heads. These were separate runs on a laptop. A CPU MF6 job ran during
+the later series. The last two cases overlapped CPU compilation too.
+GPU telemetry is ordered by timestamp, temperature, graphics and
+memory clocks, memory in MiB, hardware and software thermal flags.
+Only 1809 flagged software thermal slowdown, reaching 94 °C.
+
+Use the [regional protocol](../README.md) with `DARCYWARP_PREP=numpy`,
+`DW_VK_BATCH=4`, `--repeat 2` and an archive-matched `--setup`.
+The preparation selector matters. An installed Rust extension may
+change last bits of static conductances in automatic mode. Compare
+fixture hashes before interpreting a change in solver behaviour.
+
+A [cold instrumented 1809 run](regional/profile1809.json) using
+`DW_VK_PROFILE=1` reproduced the warm heads byte for byte. Of 26.46 s,
+10.46 s went to Arnoldi projections, 8.18 s to colour sweeps, 1.97 s to
+interpolation, 1.43 s to Jacobian products and 0.65 s to physical rows.
+Counts include recorded inactive indirect commands. The alternate
+development export for 1809 differed by up to 2.91e-11 in saturated
+coefficients and the principal scale changed by one low-order byte.
+Its maximum head delta was 6.37e-12 m. The table uses only the audited
+NumPy export.
