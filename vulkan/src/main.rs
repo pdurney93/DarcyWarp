@@ -128,7 +128,7 @@ struct Graph {
     physical: [Replay; 3],
     directed: Option<Replay>,
     columns: Vec<Replay>,
-    correct: Replay,
+    correct: Option<Replay>,
     pairs: Vec<sensitivity::Pair>,
 }
 impl Graph {
@@ -149,21 +149,38 @@ impl Graph {
             p[8] = j * p[0];
             cycle(&mut cmd, &m.levels, j, 0);
             cmd.launch("jacobian", p, p[0]);
-            cmd.launch("combine", p, 256);
-            for pass in 0..2 {
-                p[28] = pass;
-                for row in 0..=j {
-                    p[27] = row;
-                    p[30] = if row < j { row + 1 } else { 0 };
-                    p[31] = i32::from(pass == 1 && row == j);
-                    cmd.launch("project", p, p[0]);
-                    cmd.launch("combine", p, 256);
+            if cmd.column() {
+                cmd.launch("column", p, 1024);
+            } else {
+                cmd.launch("combine", p, 256);
+                for pass in 0..2 {
+                    p[28] = pass;
+                    for row in 0..=j {
+                        p[27] = row;
+                        p[30] = if row < j { row + 1 } else { 0 };
+                        p[31] = i32::from(pass == 1 && row == j);
+                        cmd.launch("project", p, p[0]);
+                        cmd.launch("combine", p, 256);
+                    }
                 }
             }
             p[31] = 0;
             cmd.launch("rotate", p, 1);
         }
+        // On the last batch the host always requests a correction. Restore
+        // direct dispatch even when an earlier rotation disabled the tail.
+        if first + batch >= m.restart {
+            cmd.indirect = false;
+            Self::correction(&mut cmd, f);
+        }
         cmd.finish(true)
+    }
+    unsafe fn correction(cmd: &mut Commands<'_>, f: Params) {
+        cmd.launch("backsolve", f, 1);
+        cmd.launch("correction", f, f[0]);
+        cmd.launch("verify", f, f[0]);
+        cmd.launch("combine", f, 256);
+        cmd.launch("trial", f, 256);
     }
     unsafe fn factors(cmd: &mut Commands<'_>, m: &Model) {
         for (depth, &level) in m.levels.iter().enumerate() {
@@ -292,13 +309,13 @@ impl Graph {
         for first in (0..m.restart).step_by(e.batch) {
             columns.push(Self::arnoldi(e.record()?, m, first, e.batch)?);
         }
-        let mut cmd = e.record()?;
-        cmd.launch("backsolve", f, 1);
-        cmd.launch("correction", f, f[0]);
-        cmd.launch("verify", f, f[0]);
-        cmd.launch("combine", f, 256);
-        cmd.launch("trial", f, 256);
-        let correct = cmd.finish(true)?;
+        let correct = if columns.len() > 1 {
+            let mut cmd = e.record()?;
+            Self::correction(&mut cmd, f);
+            Some(cmd.finish(true)?)
+        } else {
+            None
+        };
         Ok(Self {
             restore,
             assembly,
@@ -349,10 +366,12 @@ impl Stats {
                     return Err("Krylov budget exhausted".into());
                 }
                 if self.report[6] != 0. {
+                    if k + 1 < g.columns.len() {
+                        self.run(e, g.correct.as_ref().ok_or("missing early correction")?)?;
+                    }
                     break;
                 }
             }
-            self.run(e, &g.correct)?;
             let r = self.report;
             residuals.push(r[1]);
             if r[1] <= r[2] {
@@ -525,7 +544,7 @@ fn main() -> Result<()> {
         let record = now.elapsed().as_secs_f64();
         let levels: Vec<_> = model.levels.iter().map(|p| p[0]).collect();
         println!(
-            r#"{{"reaches":{},"pairs":{},"directed":{},"convertible":{},"lines":{lines},"planes":{},"z_bits":{},"reencode":{},"reuse":{},"steps":{},"split":{},"coarse":{},"batch":{},"projection_block":{},"device":{:?},"driver":{},"reduction":{:?},"cells":{},"levels":{:?},"restart":{},"allocated_bytes":{},"buffer_bytes":{:?},"max_storage_range":{},"budget_ext":{},"initial_local_bytes":{},"topology_s":{topology},"pipelines_s":{},"record_s":{record},"setup_s":{}}}"#,
+            r#"{{"reaches":{},"pairs":{},"directed":{},"convertible":{},"lines":{lines},"planes":{},"z_bits":{},"reencode":{},"reuse":{},"steps":{},"split":{},"column":{},"coarse":{},"batch":{},"projection_block":{},"device":{:?},"driver":{},"reduction":{:?},"cells":{},"levels":{:?},"restart":{},"allocated_bytes":{},"buffer_bytes":{:?},"max_storage_range":{},"budget_ext":{},"initial_local_bytes":{},"topology_s":{topology},"pipelines_s":{},"record_s":{record},"setup_s":{}}}"#,
             model.schedule.as_ref().map_or(0, |s| s.reaches),
             graph.pairs.len(),
             model.directed(),
@@ -536,6 +555,7 @@ fn main() -> Result<()> {
             e.reuse,
             graph.assembly.len(),
             e.split,
+            e.column,
             e.coarse,
             e.batch,
             e.block,

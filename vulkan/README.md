@@ -116,7 +116,7 @@ restart length to record the entire block. Each batch resets a small table
 of indirect dispatch sizes. Givens rotation zeros those sizes on exit.
 The first column uses direct dispatch. The remaining columns read the table,
 including barriers from compute writes to indirect reads. Dispatch counts
-include zero-group commands. The default is four, limited to restart length.
+include zero-group commands. The usual default is four, limited to restart length.
 Use DW_VK_BATCH=1 for direct dispatch only.
 
 Large levels compute red residuals in contiguous order into the unused
@@ -498,3 +498,23 @@ horizontal neighbours between colours, including all 15 half sweeps at
 the bottom. This retains FP64 elimination and the optional rounding at
 each Z write. `DW_VK_COARSE=0` selects the separate dispatches. The line
 test compares both output files byte for byte with both Z widths.
+
+### Short Arnoldi columns and restart replay
+
+For up to 4,096 rows, the ordered lanes mode can assign all of a column's
+MGS work to one 1,024-invocation workgroup. This needs shuffle support
+on 32-wide subgroups and sufficient workgroup limits. Each lane holds four
+entries of the work vector and basis. The eight subgroup leaders per
+logical 256-row tile still sum in order. A final subgroup combines up to
+16 tile sums. Every dot, both passes and the residual norm use the same
+order as the separate kernels. Select `shared` for the portable reference
+or `lanes` with `DW_VK_BLOCK=128` to force separate dispatches. The JSON
+field `column` records use of the single-workgroup variant. For this case
+and restarts up to eight, one batch covers the restart by default.
+
+The last batch also records back substitution, accumulation and true
+verification with direct dispatch counts. Earlier exits still invoke a
+separate correction. The host checks the returned error flags, iteration
+budget, achieved residual, restart stagnation and Newton acceptance as
+before. The coherent staging allocation remains mapped while the engine
+owns it. A completed fence is still required for host access.

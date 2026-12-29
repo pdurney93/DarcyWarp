@@ -31,6 +31,7 @@ pub struct Context {
     pub name: String,
     pub driver: u32,
     pub limit: u32,
+    pub group_size: u32,
     pub cache: vk::PipelineCache,
     pub pipelines: Vec<vk::Pipeline>,
     pub layouts: Vec<vk::PipelineLayout>,
@@ -202,6 +203,9 @@ impl Context {
             peak: 0,
             range: l.max_storage_buffer_range,
             limit: l.max_compute_work_group_count[0],
+            group_size: l
+                .max_compute_work_group_invocations
+                .min(l.max_compute_work_group_size[0]),
             cache: vk::PipelineCache::null(),
             pipelines: Vec::new(),
             layouts: Vec::new(),

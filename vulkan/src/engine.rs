@@ -19,6 +19,9 @@ pub struct Engine {
     layout: vk::PipelineLayout,
     buffers: Vec<vk::Buffer>,
     staging: vk::Buffer,
+    // The only host-visible allocation. Uploads and fenced reads are
+    // sequential. HOST_COHERENT removes the need to re-map between them.
+    mapped: *mut u8,
     pipelines: HashMap<&'static str, vk::Pipeline>,
     pub mode: String,
     pub z_width: u32,
@@ -27,6 +30,7 @@ pub struct Engine {
     pub batch: usize,
     pub block: u32,
     pub split: bool,
+    pub column: bool,
     pub coarse: bool,
     pub directed: bool,
     pub planes: bool,
@@ -58,12 +62,6 @@ impl Engine {
             return Err("little endian host required".into());
         }
         let mut c = Context::open(pci)?;
-        let batch = std::env::var("DW_VK_BATCH")
-            .unwrap_or_else(|_| model.restart.min(4).to_string())
-            .parse::<usize>()?;
-        if !(1..=model.restart).contains(&batch) {
-            return Err("invalid column batch".into());
-        }
         let block = std::env::var("DW_VK_BLOCK")
             .unwrap_or_else(|_| "256".into())
             .parse::<u32>()?;
@@ -169,12 +167,26 @@ impl Engine {
         }
         let lines = model.levels[0][27] != 0;
         let planes = model.planes && std::env::var("DW_VK_PLANES").as_deref() != Ok("0");
+        let column =
+            c.group_size >= 1024 && mode == "lanes" && block == 256 && model.rows.len() <= 4096;
+        let default_batch = if column && model.restart <= 8 {
+            model.restart
+        } else {
+            model.restart.min(4)
+        };
+        let batch = std::env::var("DW_VK_BATCH")
+            .unwrap_or_else(|_| default_batch.to_string())
+            .parse::<usize>()?;
+        if !(1..=model.restart).contains(&batch) {
+            return Err("invalid column batch".into());
+        }
         let mut pipelines = HashMap::new();
         let convertible = model.schedule.as_ref().is_some_and(|s| s.convertible);
         let directed = model.directed();
         let streams = model.schedule.as_ref().is_some_and(|s| s.reaches > 0);
         for &(name, reduction, width, variant, blob) in SHADERS {
             let select = match name {
+                "column" if !column => continue,
                 "route" | "slope" if !streams => continue,
                 "physical" | "stage" | "metrics" if streams => 3,
                 "roots" | "join" | "labels" | "grounded" | "local_plane" | "confirm_plane"
@@ -238,6 +250,7 @@ impl Engine {
         }
         let pipeline_s = start.elapsed().as_secs_f64();
         let e = Self {
+            mapped: c.map(staging)?,
             c,
             set,
             layout,
@@ -252,6 +265,7 @@ impl Engine {
             pipeline_s,
             batch,
             block,
+            column,
             split: !lines && std::env::var("DW_VK_SPLIT").as_deref() != Ok("0"),
             coarse: (!lines || planes) && std::env::var("DW_VK_COARSE").as_deref() != Ok("0"),
             reencode: std::env::var("DW_VK_REENCODE").as_deref() == Ok("1"),
@@ -276,9 +290,8 @@ impl Engine {
     unsafe fn upload_at(&self, slot: usize, offset: usize, data: &[u8]) -> Result<()> {
         let c = &self.c;
         for (i, chunk) in data.chunks(CHUNK).enumerate() {
-            let ptr = c.map(self.staging)?;
+            let ptr = self.mapped;
             std::ptr::copy_nonoverlapping(chunk.as_ptr(), ptr, chunk.len());
-            c.unmap(self.staging);
             c.begin(c.transfer)?;
             c.device.cmd_copy_buffer(
                 c.transfer,
@@ -312,9 +325,8 @@ impl Engine {
             c.barrier(c.transfer, Stage::TRANSFER, Stage::HOST);
             c.end(c.transfer)?;
             c.submit(c.transfer)?;
-            let ptr = c.map(self.staging)?;
+            let ptr = self.mapped;
             std::ptr::copy_nonoverlapping(ptr, chunk.as_mut_ptr().cast(), size);
-            c.unmap(self.staging);
         }
         Ok(output)
     }
@@ -348,9 +360,8 @@ impl Engine {
     pub unsafe fn run(&self, replay: &Replay, out: &mut [f64; REPORT]) -> Result<Timing> {
         let t = self.c.submit(replay.cmd)?;
         if replay.download {
-            let ptr = self.c.map(self.staging)?;
+            let ptr = self.mapped;
             std::ptr::copy_nonoverlapping(ptr, out.as_mut_ptr().cast(), REPORT * 8);
-            self.c.unmap(self.staging);
             if out[0] != 0.0 {
                 return Err(format!("solver guard {out:?}").into());
             }
@@ -358,9 +369,21 @@ impl Engine {
         Ok(t)
     }
 }
+impl Drop for Engine {
+    fn drop(&mut self) {
+        // No outstanding host access. Context owns and frees the
+        // allocation after waiting for the device.
+        unsafe {
+            self.c.unmap(self.staging);
+        }
+    }
+}
 impl Commands<'_> {
     pub fn directed(&self) -> bool {
         self.e.directed
+    }
+    pub fn column(&self) -> bool {
+        self.e.column
     }
     pub fn split(&self, n: i32) -> bool {
         self.e.split && n >= 16384
@@ -425,7 +448,7 @@ impl Commands<'_> {
             return;
         }
         let c = &self.e.c;
-        let groups = if matches!(name, "rotate" | "backsolve") {
+        let groups = if matches!(name, "rotate" | "backsolve" | "column") {
             1
         } else {
             (threads as u32).div_ceil(256)
@@ -596,6 +619,69 @@ mod tests {
                     assert!(e.read(0, n)?.iter().eq(wanted.iter()));
                 }
             }
+        }
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires a Vulkan device with shaderFloat64"]
+    fn two_pass_column_with_cancellation() -> Result<()> {
+        let n: usize = 4096 - 13;
+        let mut p = [0; 32];
+        p[0] = n as i32;
+        p[25] = n as i32;
+        p[26] = 2;
+        let v: Vec<_> = (0..3 * n)
+            .map(|i| ((i * 31 % 53) as f64 - 27.0) / 1000.0)
+            .collect();
+        let mut w: Vec<_> = (0..n)
+            .map(|i| match i % 47 {
+                0 => 1e10,
+                1 => -1e10,
+                _ => ((i * 17) % 43) as f64 - 11.25,
+            })
+            .collect();
+        let mut input = w.clone();
+        let first: Vec<_> = w.iter().zip(&v).map(|(a, b)| a * b).collect();
+        input.extend(first.chunks(32).map(tile));
+        let model = Model {
+            levels: vec![p],
+            planes: false,
+            indices: vec![0],
+            input,
+            doubles: n + 9 * n.div_ceil(256),
+            z_size: n,
+            cells: n,
+            rows: (0..n).collect(),
+            restart: 3,
+            schedule: None,
+            sensitivity: None,
+        };
+        for _ in 0..2 {
+            for row in v.chunks_exact(n) {
+                let terms: Vec<_> = w.iter().zip(row).map(|(a, b)| a * b).collect();
+                let a = ordered(&terms);
+                for (wi, &vi) in w.iter_mut().zip(row) {
+                    *wi = vi.mul_add(-a, *wi);
+                }
+            }
+        }
+        let squares: Vec<_> = w.iter().map(|a| a * a).collect();
+        let pci = std::env::var("DW_VK_PCI").unwrap_or_default();
+        // SAFETY: input contains each live 32-lane sum and all three V rows
+        // are uploaded before use. The fenced report includes the norm.
+        unsafe {
+            let e = Engine::new(&model, "auto", &pci)?;
+            if !e.column {
+                return Ok(());
+            }
+            e.upload(2, bytes(&v))?;
+            let mut report = [0.; REPORT];
+            e.upload(4, bytes(&report))?;
+            let mut cmd = e.record()?;
+            cmd.launch("column", p, 1024);
+            e.run(&cmd.finish(true)?, &mut report)?;
+            assert_eq!(ordered(&squares).to_bits(), report[4].to_bits());
+            assert!(e.read(0, n)?.iter().eq(w.iter()));
         }
         Ok(())
     }
