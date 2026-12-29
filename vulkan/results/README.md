@@ -519,3 +519,33 @@ complete outputs for the same requested fields. Full-sweep independent
 finite differences, transpose and physical checks passed. GPU tests
 also cover a steady reset and multiple replays under synchronization
 validation. The optional mode still needs the chronological heads.
+
+### Two larger regional comparisons
+
+Both schedules use DEM starts and the same ca39766 release binary
+(SHA-256 prefix `98e92d8b6d2a`). The 1803 receipt also lists concurrent
+source edits for the workgroup experiment below. Its process used a saved
+copy of the original binary. Each row is one restored warm solve, followed
+by separate independent verification. Both reproduced the corresponding
+one-thread Rust Newton and Krylov counts.
+
+| Model | Free rows | Newton / Krylov / restarts | Solve s | Linear s | Device MB | Max aligned head error mm | Accepted gates |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [1604](regional/1604.json) | 1712335 | 25 / 288 / 0 | 11.131 | 7.567 | 1233 | 4.316 | 30/30 original |
+| [1803](regional/1803.json) | 1335945 | 36 / 767 / 13 | 23.398 | 18.897 | 963 | 0.000308 | 30/30 tight |
+
+1604 kept one exact dry zero row and had no ungrounded components.
+1803 missed the original maximum and RMS (33.273 and 0.112 mm).
+Its 1e-6 MF6 comparison passed after independent physical acceptance.
+Relative cell imbalances were 1.38e-11 and 3.80e-13. Only 1803 flagged
+software thermal slowdown, reaching 94 °C.
+
+A [discarded workgroup experiment](regional/wide-trial.json) held up
+to 512 or 1024 rows of each colour in shared memory during relaxation
+and interpolation. On 1604, recorded dispatches fell from 92258 to
+68628 while the cold solve took 11.133 to 11.236 s. The heads were
+identical. On 1809 the instrumented 256 and 1024 runs took 26.926 and
+28.118 s. Newton, Krylov and restart counts matched and 1984 heads
+changed by at most 2.28e-13 m. This diagnostic did not repeat the MF6
+audit. There was no evidence of a solve speedup. The implementation
+still uses the original 256 pairs per workgroup.
