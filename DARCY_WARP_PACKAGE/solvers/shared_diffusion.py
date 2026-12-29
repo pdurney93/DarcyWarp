@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Translate validated DarcyWarp equations to GPU Execution's direct Vulkan plans."""
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from time import perf_counter
 
 import numpy as np
@@ -157,7 +155,7 @@ def directed_plane(case, transient):
 
 
 def _prepare(model, inputs, restart, lines, pair, gradient_only=False, linearize=False, prescribed=False):
-    from gpu_execution.finite_volume import Session, executable, write_input
+    from gpu_execution.finite_volume import Session, executable
 
     if str(model.device) != "vulkan:0":
         raise ValueError("Use vulkan:0 and select the physical adapter with DW_VK_PCI")
@@ -166,22 +164,19 @@ def _prepare(model, inputs, restart, lines, pair, gradient_only=False, linearize
         raise RuntimeError("Install the GPU Execution direct release wheel or set FINITE_VOLUME_BIN")
     key = (binary, restart, lines, pair, gradient_only, linearize, prescribed, "calibration" in inputs)
     holder = model._session._npf662_workspace_holder
-    with TemporaryDirectory() as directory:
-        path = Path(directory) / "flow"
-        write_input(path, **inputs)
-        cached = holder.get("diffusion")
-        if cached is not None and cached[0] == key:
-            try:
-                cached[1].rebind(path)
-            except RuntimeError as error:
-                if not any(word in str(error) for word in ("layout", "new plan", "topology", "incompatible", "changed", "split")):
-                    raise
-            else:
-                return cached[1], True
-        release_plan(model._session)
-        plan = Session(binary, path, restart, lines=lines, head_pair=pair, gradient_only=gradient_only,
-                       tight_derivatives=True if linearize or "calibration" in inputs else None, linearize=linearize, prescribed_stage=prescribed,
-                       plane_limit=2000 if pair else None)
+    cached = holder.get("diffusion")
+    if cached is not None and cached[0] == key:
+        try:
+            cached[1].rebind(inputs)
+        except RuntimeError as error:
+            if not any(word in str(error) for word in ("layout", "new plan", "topology", "incompatible", "changed", "split")):
+                raise
+        else:
+            return cached[1], True
+    release_plan(model._session)
+    plan = Session(binary, inputs, restart, lines=lines, head_pair=pair, gradient_only=gradient_only,
+                   tight_derivatives=True if linearize or "calibration" in inputs else None, linearize=linearize, prescribed_stage=prescribed,
+                   plane_limit=2000 if pair else None)
     holder["diffusion"] = (key, plan)
     return plan, False
 
@@ -197,7 +192,7 @@ def _endpoint(plan, i, report, reference, order, tolerances, bulk=None):
     data = {}
     if plan.settings["head_pair"]:
         low = np.zeros_like(head)
-        low[reference.free] = plan.low_field()
+        low[reference.free] = plan.low_field() if bulk is None else bulk["low"]
         if not np.all(np.isfinite(low)) or np.any(np.abs(low) > .5 * np.abs(np.spacing(head))):
             raise RuntimeError("Invalid compensated head remainder")
         data["head_low"] = low

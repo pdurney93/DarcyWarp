@@ -28,6 +28,7 @@ def test_shared_rejects_bad_heads_and_unsupported_controls(monkeypatch):
     class Plan:
         def __init__(self, binary, inputs, restart, **settings):
             assert restart == 24
+            assert len(inputs["periods"]) == 1
             self.closed = False
             self.settings = dict(head_pair=False)
             created.append(self)
@@ -44,13 +45,9 @@ def test_shared_rejects_bad_heads_and_unsupported_controls(monkeypatch):
     def worker():
         return "test"
 
-    def write(path, **inputs):
-        assert len(inputs["periods"]) == 1
-
     module = ModuleType("gpu_execution.finite_volume")
     module.Session = Plan
     module.executable = worker
-    module.write_input = write
     monkeypatch.setitem(sys.modules, "gpu_execution", ModuleType("gpu_execution"))
     monkeypatch.setitem(sys.modules, "gpu_execution.finite_volume", module)
     model, _ = model_for_test()
