@@ -11,6 +11,7 @@ fn main() {
             "stage diagonal aggregate initialize relax restrict_grid prolong residual gather coarse factor_lines solve_lines solve_triplet restrict_lines",
         ),
         ("vector", "physical jacobian verify project combine metrics seed seed_norm scaled_rhs scaled_norm"),
+        ("sweeps", "local_sweeps local_interpolate"),
         ("plane", "roots join labels grounded local_plane confirm_plane install_plane diagonal_plane interpolate assemble_plane"),
         ("scalar", "rotate backsolve correction trial gradient check_gradient"),
     ] {
@@ -31,7 +32,7 @@ fn main() {
                 for &width in widths {
                     let variants = match name {
                         "stage" | "physical" | "jacobian" | "verify" => &[0, 1, 2][..],
-                        "metrics" | "trial" | "prolong" | "correction" => &[0, 2][..],
+                        "metrics" | "trial" | "prolong" | "correction" | "relax" | "residual" | "restrict_grid" => &[0, 2][..],
                         _ => &[0][..],
                     };
                     for &variant in variants {

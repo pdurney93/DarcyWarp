@@ -121,7 +121,7 @@ impl Context {
         if l.max_compute_work_group_invocations < 256
             || l.max_compute_work_group_size[0] < 256
             || l.max_per_stage_descriptor_storage_buffers < 6
-            || l.max_compute_shared_memory_size < 2048
+            || l.max_compute_shared_memory_size < 4096
         {
             instance.destroy_instance(None);
             return Err("insufficient compute limits".into());

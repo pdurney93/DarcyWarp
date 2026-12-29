@@ -226,7 +226,7 @@ void main() {
 #if CONVERTIBLE
         precise double wetDiagonal=0.0LF;
 #endif
-        for(int k=0;k<6;++k){
+        for(int k=0;k<(DIRECTED==1?4:6);++k){
             int dir=k/2+3*(k%2);
             int j=link(i,dir);
 #if DIRECTED

@@ -176,13 +176,13 @@ impl Engine {
             let select = match name {
                 "roots" | "join" | "labels" | "grounded" | "local_plane" | "confirm_plane"
                 | "install_plane" | "diagonal_plane" | "interpolate" | "assemble_plane"
-                | "scaled_rhs" | "scaled_norm"
+                | "scaled_rhs" | "scaled_norm" | "local_sweeps" | "local_interpolate"
                     if !directed =>
                 {
                     continue
                 }
                 "stage" | "physical" | "jacobian" | "verify" | "metrics" | "trial" | "prolong"
-                | "correction"
+                | "correction" | "relax" | "residual" | "restrict_grid"
                     if directed =>
                 {
                     2

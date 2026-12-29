@@ -13,8 +13,12 @@ double horizontal(int t) {
     return term(t,0)+term(t,1)+term(t,3)+term(t,4);
 }
 double neighbours(int t) {
+#if DIRECTED
+    return horizontal(t);
+#else
     double a=term(t,0)+term(t,1)+term(t,2)+term(t,3);
     return a+(term(t,4)+term(t,5));
+#endif
 }
 #ifdef COARSE
 // Coarsest packed point solve in a single workgroup. Only opposite
@@ -217,7 +221,7 @@ void main() {
     // algebraic residual, as in the production red-only restriction.
     const int corners[4]=int[4](0,3,5,6);
     double sum=0.0LF;
-    for (int j=0;j<4;++j) {
+    for (int j=0;j<(DIRECTED==1?2:4);++j) {
         int t=indices[p.kids+corners[j]*p.nc+i];
 #ifdef GATHER
         if (t>=0) sum+=d[p.w+t];

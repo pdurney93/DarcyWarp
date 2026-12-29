@@ -409,3 +409,15 @@ unit diagonal there and project its correction to zero. This is a primal
 datum convention and does not define an adjoint at a singular endpoint.
 The component reduction targets models with few components. Its cost
 grows with the product of component count and free rows.
+
+On the drain hierarchy the two vertical links and upper child plane are
+always empty. The point stencils omit those terms. Once each colour
+fits in 256 lanes, a single group keeps the two colours in shared FP64
+arrays during each group of ordered sweeps. A lane handles one index in
+each colour. Opposite-colour reads finish before the next half-sweep.
+Pre-smoothing ends on black, so that only red residuals remain. The
+return sweep starts from the prolonged red values. The terminal solve
+does both phases plus the same three middle pairs. Interpolation uses
+the original positive/negative face order. Set `DW_VK_COARSE=0` to
+retain separate dispatches for all these sweeps. Device floating-point
+contraction can affect the last bits between separately compiled paths.

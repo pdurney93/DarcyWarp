@@ -109,3 +109,90 @@ fn isolated_recharge_opens_the_drain_without_a_face_diagonal() {
     std::fs::remove_file(heads).unwrap();
     assert_eq!(f64::from_le_bytes(data.try_into().unwrap()), 11.);
 }
+
+/// Several irregular levels including a nonterminal level with both
+/// colours fitting in one group. Check both a replay and the unfused path.
+#[test]
+#[ignore = "requires a Vulkan device with shaderFloat64"]
+fn asymmetric_colour_counts_and_coarse_pairs() {
+    const NX: usize = 47;
+    const NY: usize = 35;
+    const CELLS: usize = NX * NY;
+    let mut bytes = b"DWVK0006".to_vec();
+    for v in [NX as u32, NY as u32, 1] {
+        bytes.extend(v.to_le_bytes());
+    }
+    bytes.extend([1; CELLS]);
+    let mut degree = [0.0; CELLS];
+    let mut right = [0.0; CELLS];
+    let mut down = [0.0; CELLS];
+    for i in 0..CELLS {
+        if i % NX < NX - 1 {
+            right[i] = 1.0;
+            degree[i] += 1.0;
+            degree[i + 1] += 1.0;
+        }
+        if i + NX < CELLS {
+            down[i] = 1.0;
+            degree[i] += 1.0;
+            degree[i + NX] += 1.0;
+        }
+    }
+    let mut rates = [0.0; CELLS];
+    rates[0] = 0.75;
+    let mut anchors = [0.0; CELLS];
+    anchors[CELLS - 1] = 1.0;
+    for field in [&[10.; CELLS], &rates, &degree, &right, &down, &[0.; CELLS]] {
+        doubles(&mut bytes, field);
+    }
+    bytes.extend(1u32.to_le_bytes());
+    doubles(&mut bytes, &[0.; CELLS]);
+    doubles(&mut bytes, &[10.; CELLS]);
+    doubles(&mut bytes, &[0.08, 4., 50.]);
+    bytes.extend(0u32.to_le_bytes());
+    bytes.extend(1u32.to_le_bytes());
+    for field in [&rates, &rates, &[0.; CELLS], &anchors, &[10.; CELLS]] {
+        doubles(&mut bytes, field);
+    }
+    doubles(&mut bytes, &[0.]);
+    doubles(&mut bytes, &[1.; CELLS]);
+    doubles(&mut bytes, &[1., 10., 0., 0.]);
+    doubles(&mut bytes, &[0.; CELLS]);
+    let path = std::env::temp_dir().join(format!("dwvk-pairs-{}", std::process::id()));
+    let heads = path.with_extension("heads");
+    std::fs::write(&path, bytes).unwrap();
+    let mut reference = Vec::new();
+    for coarse in ["0", "1"] {
+        let result = Command::new(env!("CARGO_BIN_EXE_dw-vulkan"))
+            .arg(&path)
+            .arg(&heads)
+            .args(["24", "1"])
+            .env("DW_VK_COARSE", coarse)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let data = std::fs::read(&heads).unwrap();
+        let x: Vec<_> = data
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .copied()
+            .map(f64::from_le_bytes)
+            .collect();
+        assert_eq!(x.len(), CELLS);
+        // The two boundary flows must equal the only source.
+        assert!((x[0] + x[CELLS - 1] - 20.75).abs() < 1e-9);
+        assert!(x.iter().all(|&h| (10.0..=10.75).contains(&h)));
+        for (h, r) in x.iter().zip(&reference) {
+            let delta: f64 = h - r;
+            assert!(delta.abs() < 1e-10);
+        }
+        reference = x;
+    }
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_file(heads).unwrap();
+}

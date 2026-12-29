@@ -25,6 +25,9 @@ unsafe fn relax(cmd: &mut Commands<'_>, mut p: Params, red: bool, start: bool) {
     p[31] = if red { p[1] } else { p[0] - p[1] };
     cmd.launch("relax", p, p[31]);
 }
+fn local_plane(cmd: &Commands<'_>, p: Params) -> bool {
+    cmd.directed() && cmd.coarse() && p[1] <= 256 && p[0] - p[1] <= 256
+}
 unsafe fn cycle(cmd: &mut Commands<'_>, levels: &[Params], col: i32, depth: usize) {
     let mut p = levels[0];
     let extra = if cmd.directed() {
@@ -36,21 +39,33 @@ unsafe fn cycle(cmd: &mut Commands<'_>, levels: &[Params], col: i32, depth: usiz
         cmd.launch("coarse", p, 256);
         return;
     }
+    // The fine initializer also writes the next V column. Keep that
+    // dispatch even for small problems.
+    let local = depth > 0 && local_plane(cmd, p);
     let lines = p[27] != 0;
-    if p[8] == 0 {
-        p[26] = col;
-        p[8] = p[0] * col;
-        cmd.launch("initialize", p, p[0]);
-        if lines {
-            relax(cmd, p, true, true);
+    if local {
+        p[28] = 1 + extra;
+        p[31] = if levels.len() == 1 { 2 } else { 0 };
+        cmd.launch("local_sweeps", p, 256);
+        if levels.len() == 1 {
+            return;
         }
     } else {
-        relax(cmd, p, true, true);
-    }
-    relax(cmd, p, false, false);
-    for _ in 0..extra {
-        relax(cmd, p, true, false);
+        if p[8] == 0 {
+            p[26] = col;
+            p[8] = p[0] * col;
+            cmd.launch("initialize", p, p[0]);
+            if lines {
+                relax(cmd, p, true, true);
+            }
+        } else {
+            relax(cmd, p, true, true);
+        }
         relax(cmd, p, false, false);
+        for _ in 0..extra {
+            relax(cmd, p, true, false);
+            relax(cmd, p, false, false);
+        }
     }
     if levels.len() > 1 {
         // During a V-cycle no Arnoldi product is live. Reuse its storage
@@ -65,6 +80,11 @@ unsafe fn cycle(cmd: &mut Commands<'_>, levels: &[Params], col: i32, depth: usiz
         }
         cycle(cmd, &levels[1..], col, depth + 1);
         cmd.launch("prolong", p, p[1]);
+        if local {
+            p[31] = 1;
+            cmd.launch("local_sweeps", p, 256);
+            return;
+        }
         relax(cmd, p, false, false);
     } else {
         for _ in 0..if cmd.directed() { 3 } else { 6 } {
@@ -146,11 +166,15 @@ impl Graph {
             if p[11] == 0 {
                 break;
             }
-            for _ in 0..40 {
-                for (offset, count) in [(0, p[1]), (p[1], p[0] - p[1])] {
-                    p[30] = offset;
-                    p[31] = count;
-                    cmd.launch("interpolate", p, count);
+            if local_plane(&cmd, p) {
+                cmd.launch("local_interpolate", p, 256);
+            } else {
+                for _ in 0..40 {
+                    for (offset, count) in [(0, p[1]), (p[1], p[0] - p[1])] {
+                        p[30] = offset;
+                        p[31] = count;
+                        cmd.launch("interpolate", p, count);
+                    }
                 }
             }
             cmd.launch("assemble_plane", p, p[11]);

@@ -58,6 +58,12 @@ shared uint leaders[256];
 shared uint total;
 shared double terms[256];
 #endif
+#ifdef INTERPOLATE
+double sampleWeight(int t,int dir) {
+    int j=link(t,dir);
+    return j>=0?weight(t,dir)*weight(j,2):0.0LF;
+}
+#endif
 void main() {
     int i=id;
 #if defined(ROOTS) || defined(JOIN) || defined(LABELS) || defined(GROUNDED) || defined(LOCAL_PLANE)
@@ -165,11 +171,7 @@ void main() {
 #elif defined(INTERPOLATE)
     if(i>=p.option) return;
     int t=i+p.offset;
-    double sum=0.0LF;
-    for(int k=0;k<4;k++) {
-        int j=link(t,side(k));
-        if(j>=0) sum+=weight(t,side(k))*weight(j,2);
-    }
+    double sum=sampleWeight(t,0)+sampleWeight(t,3)+sampleWeight(t,1)+sampleWeight(t,4);
     double value=(d[p.anchor+t]+sum)*d[p.inv+t];
     if(!finite64(value)) atomicOr(control[0],1024u);
     d[p.weight+2*p.n+t]=max(value,1.e-10LF);
