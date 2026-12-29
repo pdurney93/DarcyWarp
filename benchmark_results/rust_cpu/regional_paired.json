@@ -1,0 +1,662 @@
+{
+  "compiler": "rustc 1.101.0 (4fe83d837 2026-12-22)",
+  "mode": "Rust release, one thread. Independent acceptance. MF6 comparisons use the FP64 HDS export. 1801 retains the open side at 92 DRN ties. 1807 has no such ties. Tested local commits and the published revisions have identical Git trees. Single trials during development, no timing guarantees.",
+  "models": [
+    {
+      "model": "1801_1802_1808_MF6_SS_Unconfined_250",
+      "environment": {
+        "solver": {
+          "revision": "b2fcfc15d7cf62c61998b07a9753efe3a71165be",
+          "dirty": false,
+          "python_sha256": "900459a2046ec8fbdd38f906d0d3acf1a9b929a119fa09a3322d3cb789fa1c0f"
+        },
+        "driver": {
+          "revision": "b2fcfc15d7cf62c61998b07a9753efe3a71165be",
+          "dirty": false
+        },
+        "python": "3.12.1",
+        "numpy": "2.3.5",
+        "warp": "1.17.0",
+        "cpu": "Intel(R) Core(TM) i7-8750H CPU @ 2.20GHz",
+        "rust": {
+          "revision": "b2fcfc15d7cf62c61998b07a9753efe3a71165be",
+          "dirty": false
+        },
+        "binary_sha256": "af6edd5dd49d9f0fb17d48e831007477cbed71cab2f9c3a719abca3a598d6d95"
+      },
+      "profile": "rust-pair",
+      "initial_head_sha256": "33918f222f5a3fb70dddef030dc66983738012735bdf6213a1930a4a76c8563f",
+      "heads_sha256": "c772785cee919cd57486ec2e8014599d7bae25b8672dc7b080c1411ec6bf3ac5",
+      "active_cells": 2375722,
+      "import_seconds": 54.26215103200229,
+      "model_construction_seconds": 54.3370219799981,
+      "run_seconds": 235.78269713299233,
+      "accepted_steps": 1,
+      "recovered_step_count": 0,
+      "solve_seconds": 149.06947542598937,
+      "numerical_solution_seconds": 155.6748025329871,
+      "numerical_setup_seconds": 5.931234571005916,
+      "operator_assembly_seconds": 5.921075011006906,
+      "solution_retrieval_seconds": 0.6740925359918037,
+      "independent_acceptance_seconds": 25.24817149300361,
+      "outer_iterations": 25,
+      "krylov_iterations": 295,
+      "shifted_corrections": 24,
+      "dry_zero_rows": 4,
+      "stalled_linear_solves": 0,
+      "effective_solver_settings": {
+        "npf_profile": "strict",
+        "npf_krylov_method": "auto",
+        "linear_tolerance": 1e-10,
+        "krylov_restart": 24,
+        "max_cycles": 400,
+        "max_outer": 80,
+        "polish_fraction": 0.9,
+        "npf_final_relative_tolerance": 1e-10,
+        "npf_final_physical_tolerance": 1e-12,
+        "npf_final_head_tolerance_m": 1e-08,
+        "npf_compensated_head": true
+      },
+      "threads": 1,
+      "krylov_method": "FGMRES",
+      "preconditioner": "packed point V-cycle",
+      "physical": {
+        "physical_rms": 1.6737514359665782e-13,
+        "relative_cell_imbalance": 2.747289819783482e-16,
+        "signed_imbalance": -2.9282713549421515e-10,
+        "max_cell_residual": 5.5933924159035087e-11,
+        "independent_accepted": true,
+        "head_residual_rms": 2.3545268145592423e-15
+      },
+      "compensated_head": {
+        "remainder": "darcywarp_checkpoint.npz:head_low",
+        "max_abs_m": 4.0898349344623477e-13,
+        "audit_mantissa_bits": 64,
+        "rounded_head_audit": {
+          "prescribed_cells_checked": 1728,
+          "prescribed_head_error_max_m": 0.0,
+          "prescribed_head_tolerance_m": 1e-10,
+          "boundary_condition_valid": true,
+          "invalid_active_heads": 0,
+          "inactive_marker_cells": 0,
+          "active_cells_checked": 2375722,
+          "input_valid": true,
+          "head_residual_rms": 9.694790048826529e-11,
+          "acceptance_head_residual_rms": 9.694790048823466e-11,
+          "physical_rms": 1.4597517035569415e-09,
+          "physical_max": 4.6562490751966834e-08,
+          "residual_l1": 0.000331893087331127,
+          "relative_cell_imbalance": 1.1667797256156215e-12,
+          "gross_throughput": 284452223.53860503,
+          "signed_imbalance": -1.3919196480870628e-06,
+          "boundary_inflow": 32931765.545721848,
+          "boundary_outflow": 142226111.76930323,
+          "ghb_inflow": 32931765.545721848,
+          "ghb_outflow": 27259433.300710168,
+          "drn_inflow": 0.0,
+          "drn_outflow": 111016492.10078542,
+          "riv_inflow": 0.0,
+          "riv_outflow": 0.0,
+          "fixed_cell_source_total": 0.0,
+          "free_cells": 2373994,
+          "fixed_reservoir_required_inflow": -3950186.3678076128,
+          "ungrounded_current_components": 0,
+          "balanced_nullspace_components": 0,
+          "balanced_nullspace_cells": 0,
+          "exact_zero_equation_rows": 4,
+          "exact_dry_zero_rows": 4,
+          "physical_metrics_valid": true,
+          "final_acceptance_thresholds": {
+            "physical_rms_m3_day": 1e-12,
+            "relative_cell_imbalance": 1e-10,
+            "head_equivalent_rms_m": 1e-08,
+            "prescribed_head_error_m": 1e-10
+          },
+          "evaluator": "matrix-free physical incidence; connectivity graph only",
+          "independent_accepted": false,
+          "local_balance_valid": false
+        },
+        "hds_open_drain_cells": 92,
+        "hds_audit": {
+          "prescribed_cells_checked": 1728,
+          "prescribed_head_error_max_m": 0.0,
+          "prescribed_head_tolerance_m": 1e-10,
+          "boundary_condition_valid": true,
+          "invalid_active_heads": 0,
+          "inactive_marker_cells": 0,
+          "active_cells_checked": 2375722,
+          "input_valid": true,
+          "head_residual_rms": 9.694790044313883e-11,
+          "acceptance_head_residual_rms": 9.69479004431082e-11,
+          "physical_rms": 1.4735861864487563e-09,
+          "physical_max": 6.832366238995747e-08,
+          "residual_l1": 0.00033378053644451445,
+          "relative_cell_imbalance": 1.1734151074379352e-12,
+          "gross_throughput": 284452223.5386073,
+          "signed_imbalance": -3.616533010587413e-06,
+          "boundary_inflow": 32931765.545721848,
+          "boundary_outflow": 142226111.76930544,
+          "ghb_inflow": 32931765.545721848,
+          "ghb_outflow": 27259433.300710168,
+          "drn_inflow": 0.0,
+          "drn_outflow": 111016492.10078765,
+          "riv_inflow": 0.0,
+          "riv_outflow": 0.0,
+          "fixed_cell_source_total": 0.0,
+          "free_cells": 2373994,
+          "fixed_reservoir_required_inflow": -3950186.3678076128,
+          "ungrounded_current_components": 0,
+          "balanced_nullspace_components": 0,
+          "balanced_nullspace_cells": 0,
+          "exact_zero_equation_rows": 4,
+          "exact_dry_zero_rows": 4,
+          "physical_metrics_valid": true,
+          "final_acceptance_thresholds": {
+            "physical_rms_m3_day": 1e-12,
+            "relative_cell_imbalance": 1e-10,
+            "head_equivalent_rms_m": 1e-08,
+            "prescribed_head_error_m": 1e-10
+          },
+          "evaluator": "matrix-free physical incidence; connectivity graph only",
+          "independent_accepted": false,
+          "local_balance_valid": false
+        },
+        "audit": {
+          "prescribed_cells_checked": 1728,
+          "prescribed_head_error_max_m": 0.0,
+          "prescribed_head_tolerance_m": 1e-10,
+          "boundary_condition_valid": true,
+          "invalid_active_heads": 0,
+          "inactive_marker_cells": 0,
+          "active_cells_checked": 2375722,
+          "input_valid": true,
+          "head_residual_rms": 4.249517042595581e-14,
+          "acceptance_head_residual_rms": 4.2493085310135386e-14,
+          "physical_rms": 7.787781828600687e-13,
+          "physical_max": 1.1641532182693481e-10,
+          "residual_l1": 2.430341575312225e-07,
+          "relative_cell_imbalance": 8.543935937918109e-16,
+          "gross_throughput": 284452223.5386076,
+          "signed_imbalance": -2.0516220573133236e-09,
+          "boundary_inflow": 32931765.54572381,
+          "boundary_outflow": 142226111.76930377,
+          "ghb_inflow": 32931765.54572381,
+          "ghb_outflow": 27259433.300711934,
+          "drn_inflow": 0.0,
+          "drn_outflow": 111016492.10078424,
+          "riv_inflow": 0.0,
+          "riv_outflow": 0.0,
+          "fixed_cell_source_total": 0.0,
+          "free_cells": 2373994,
+          "fixed_reservoir_required_inflow": -3950186.3678076128,
+          "ungrounded_current_components": 0,
+          "balanced_nullspace_components": 0,
+          "balanced_nullspace_cells": 0,
+          "exact_zero_equation_rows": 4,
+          "exact_dry_zero_rows": 4,
+          "physical_metrics_valid": true,
+          "final_acceptance_thresholds": {
+            "physical_rms_m3_day": 1e-12,
+            "relative_cell_imbalance": 1e-10,
+            "head_equivalent_rms_m": 1e-08,
+            "prescribed_head_error_m": 1e-10
+          },
+          "evaluator": "matrix-free physical incidence; connectivity graph only",
+          "independent_accepted": true,
+          "local_balance_valid": true
+        }
+      },
+      "checkpoint_sha256": "c36e15e8f28c23fb62412ca31d4956f5787d14933e9635809025e3354233b2a6",
+      "prior_attempts": [
+        {
+          "profile": "ordinary",
+          "evidence": "no successful receipt",
+          "failure": "Newton line search stalled at RMS 1.4597e-9, relative 1.1667e-12"
+        },
+        {
+          "profile": "paired before trial bound",
+          "environment": {
+            "revision": "114f9dde11d330776f74512f76e9a2b808ad7307",
+            "dirty": false
+          },
+          "binary_sha256": "526b36c659db3af5ec9fe6ebf0216ee8cfa0d16878a9992277948b2b9609e018",
+          "solve_seconds": 163.6800960119872,
+          "independent": true,
+          "head_comparison": [
+            {
+              "kstp": 1,
+              "kper": 1,
+              "rmse": 0.01649509293943329,
+              "max_abs": 25.424486194672568
+            }
+          ],
+          "worst_cell_zero_based": [
+            0,
+            1070,
+            755
+          ],
+          "bottom_m": 362.670868,
+          "leading_head_m": 337.2463818053366,
+          "tight_m": 362.6708679999999
+        },
+        {
+          "profile": "paired with nearest HDS",
+          "environment": {
+            "revision": "4aa3b96e19f36c4c9882d395685dd20986829afb",
+            "dirty": false
+          },
+          "binary_sha256": "af6edd5dd49d9f0fb17d48e831007477cbed71cab2f9c3a719abca3a598d6d95",
+          "solve_seconds": 119.22536451299675,
+          "native": {
+            "gates_passed": false,
+            "failed_gates": {
+              "datum-aligned head maximum": {
+                "passed": false,
+                "max_abs": 0.0071461720767729275,
+                "atol": 0.005,
+                "rtol": 0.0
+              },
+              "DarcyWarp independent physical acceptance": {
+                "passed": false
+              }
+            },
+            "cpu": {
+              "physical_rms": 1.4597511378839262e-09,
+              "head_residual_rms": 9.69479001600298e-11,
+              "acceptance_head_residual_rms": 9.694790015999927e-11,
+              "relative_cell_imbalance": 1.1667785533031907e-12,
+              "signed_imbalance": -1.3917054011969177e-06,
+              "independent_accepted": false,
+              "ungrounded_current_components": 0,
+              "exact_dry_zero_rows": 4
+            },
+            "head_m": {
+              "max_abs": 0.0071461720767729275,
+              "rms": 2.215068681676721e-05,
+              "count": 2375722
+            },
+            "aligned_m": {
+              "max_abs": 0.0071461720767729275,
+              "rms": 2.215068681676721e-05,
+              "count": 2375722
+            },
+            "gates": {
+              "datum-aligned head maximum": {
+                "passed": false,
+                "max_abs": 0.0071461720767729275,
+                "atol": 0.005,
+                "rtol": 0.0
+              },
+              "datum-aligned head RMS": {
+                "passed": true,
+                "max_abs": 2.215068681676721e-05,
+                "atol": 0.0001,
+                "rtol": 0.0
+              }
+            }
+          },
+          "heads_sha256": "c7cc79150ed36bbf11137af1e10fc41d881fb72bc3bed438117b6be8b73cebc9",
+          "checkpoint_sha256": "31f9ca2c8b581a331967a735bcc9efb8a1e7913beb583106aed45f6a8cc4222c"
+        }
+      ],
+      "paired_heads_bitwise_identical_to_nearest_output_run": true,
+      "tested_tree": "ae48fde9c1b825d59c3aa5abef03b91855207d79",
+      "published_revision": "45a50c89a91b56c70f9b1031e3da429795d5f8ff",
+      "native_mf6": {
+        "seconds": 438.60185657799593,
+        "version": "mf6: 6.6.2 05/12/2025",
+        "ims_dvclose": null
+      },
+      "native": {
+        "gates_passed": false,
+        "failed_gates": {
+          "datum-aligned head maximum": {
+            "passed": false,
+            "max_abs": 0.0071461720767729275,
+            "atol": 0.005,
+            "rtol": 0.0
+          }
+        },
+        "cpu": {
+          "physical_rms": 1.4735856260864562e-09,
+          "head_residual_rms": 9.694790011490334e-11,
+          "acceptance_head_residual_rms": 9.694790011487281e-11,
+          "relative_cell_imbalance": 1.1734139351255045e-12,
+          "signed_imbalance": -3.6163187636972673e-06,
+          "independent_accepted": true,
+          "ungrounded_current_components": 0,
+          "exact_dry_zero_rows": 4
+        },
+        "head_m": {
+          "max_abs": 0.0071461720767729275,
+          "rms": 2.215068681676721e-05,
+          "count": 2375722
+        },
+        "aligned_m": {
+          "max_abs": 0.0071461720767729275,
+          "rms": 2.215068681676721e-05,
+          "count": 2375722
+        },
+        "gates": {
+          "datum-aligned head maximum": {
+            "passed": false,
+            "max_abs": 0.0071461720767729275,
+            "atol": 0.005,
+            "rtol": 0.0
+          },
+          "datum-aligned head RMS": {
+            "passed": true,
+            "max_abs": 2.215068681676721e-05,
+            "atol": 0.0001,
+            "rtol": 0.0
+          }
+        }
+      },
+      "tight_mf6": {
+        "seconds": 1066.1451988279878,
+        "version": "mf6: 6.6.2 05/12/2025",
+        "ims_dvclose": 1e-06
+      },
+      "tight": {
+        "gates_passed": true,
+        "failed_gates": {},
+        "cpu": {
+          "physical_rms": 1.4735856260864562e-09,
+          "head_residual_rms": 9.694790011490334e-11,
+          "acceptance_head_residual_rms": 9.694790011487281e-11,
+          "relative_cell_imbalance": 1.1734139351255045e-12,
+          "signed_imbalance": -3.6163187636972673e-06,
+          "independent_accepted": true,
+          "ungrounded_current_components": 0,
+          "exact_dry_zero_rows": 4
+        },
+        "head_m": {
+          "max_abs": 1.417966814187821e-06,
+          "rms": 1.6128321087790525e-08,
+          "count": 2375722
+        },
+        "aligned_m": {
+          "max_abs": 1.417966814187821e-06,
+          "rms": 1.6128321087790525e-08,
+          "count": 2375722
+        },
+        "gates": {
+          "datum-aligned head maximum": {
+            "passed": true,
+            "max_abs": 1.417966814187821e-06,
+            "atol": 0.005,
+            "rtol": 0.0
+          },
+          "datum-aligned head RMS": {
+            "passed": true,
+            "max_abs": 1.6128321087790525e-08,
+            "atol": 0.0001,
+            "rtol": 0.0
+          }
+        }
+      }
+    },
+    {
+      "model": "1807_1810_MF6_SS_Unconfined_250",
+      "environment": {
+        "solver": {
+          "revision": "4aa3b96e19f36c4c9882d395685dd20986829afb",
+          "dirty": false,
+          "python_sha256": "0fdabda7a4c8e6fc42baa514d3be459317c23078b7a1bdb8e3e1c0cf5e281b77"
+        },
+        "driver": {
+          "revision": "4aa3b96e19f36c4c9882d395685dd20986829afb",
+          "dirty": false
+        },
+        "python": "3.12.1",
+        "numpy": "2.3.5",
+        "warp": "1.17.0",
+        "cpu": "Intel(R) Core(TM) i7-8750H CPU @ 2.20GHz",
+        "rust": {
+          "revision": "4aa3b96e19f36c4c9882d395685dd20986829afb",
+          "dirty": false
+        },
+        "binary_sha256": "af6edd5dd49d9f0fb17d48e831007477cbed71cab2f9c3a719abca3a598d6d95"
+      },
+      "profile": "rust-pair",
+      "initial_head_sha256": "9cc8d5618f7e13f9c86286873f57ae475aa65c707af25085380710325518430a",
+      "heads_sha256": "ca0cd0e3a80cad7bfa6da575d946ac96688440b192f6b53c30ded3200ad1ca01",
+      "active_cells": 1121010,
+      "import_seconds": 26.276055875001475,
+      "model_construction_seconds": 26.34413168800529,
+      "run_seconds": 126.5488781590102,
+      "accepted_steps": 1,
+      "recovered_step_count": 0,
+      "solve_seconds": 88.99681250100548,
+      "numerical_solution_seconds": 92.23082131700357,
+      "numerical_setup_seconds": 2.933814436997636,
+      "operator_assembly_seconds": 2.928962625999702,
+      "solution_retrieval_seconds": 0.30019437900045887,
+      "independent_acceptance_seconds": 7.693198629000108,
+      "outer_iterations": 30,
+      "krylov_iterations": 556,
+      "shifted_corrections": 29,
+      "dry_zero_rows": 2,
+      "stalled_linear_solves": 0,
+      "effective_solver_settings": {
+        "npf_profile": "strict",
+        "npf_krylov_method": "auto",
+        "linear_tolerance": 1e-10,
+        "krylov_restart": 24,
+        "max_cycles": 400,
+        "max_outer": 80,
+        "polish_fraction": 0.9,
+        "npf_final_relative_tolerance": 1e-10,
+        "npf_final_physical_tolerance": 1e-12,
+        "npf_final_head_tolerance_m": 1e-08,
+        "npf_compensated_head": true
+      },
+      "threads": 1,
+      "krylov_method": "FGMRES",
+      "preconditioner": "packed point V-cycle",
+      "physical": {
+        "physical_rms": 1.9666703025724777e-13,
+        "relative_cell_imbalance": 1.173382159329559e-15,
+        "signed_imbalance": 3.1039815287998894e-09,
+        "max_cell_residual": 5.650235834764317e-11,
+        "independent_accepted": true,
+        "head_residual_rms": 1.8126196300497956e-15
+      },
+      "compensated_head": {
+        "remainder": "darcywarp_checkpoint.npz:head_low",
+        "max_abs_m": 2.2736713517557147e-13,
+        "audit_mantissa_bits": 64,
+        "rounded_head_audit": {
+          "prescribed_cells_checked": 1308,
+          "prescribed_head_error_max_m": 0.0,
+          "prescribed_head_tolerance_m": 1e-10,
+          "boundary_condition_valid": true,
+          "invalid_active_heads": 0,
+          "inactive_marker_cells": 0,
+          "active_cells_checked": 1121010,
+          "input_valid": true,
+          "head_residual_rms": 1.8988937406268304e-10,
+          "acceptance_head_residual_rms": 1.8988937405970426e-10,
+          "physical_rms": 1.8197300202097333e-10,
+          "physical_max": 7.18685555511911e-08,
+          "residual_l1": 1.240287911100432e-05,
+          "relative_cell_imbalance": 8.022309221723537e-13,
+          "gross_throughput": 15460484.965374656,
+          "signed_imbalance": 5.541647662163644e-08,
+          "boundary_inflow": 2544882.0931265145,
+          "boundary_outflow": 7730242.4826873,
+          "ghb_inflow": 2544882.0931265145,
+          "ghb_outflow": 1127859.7023522444,
+          "drn_inflow": 0.0,
+          "drn_outflow": 5604496.879734766,
+          "riv_inflow": 0.0,
+          "riv_outflow": 0.0,
+          "fixed_cell_source_total": 0.0,
+          "free_cells": 1119702,
+          "fixed_reservoir_required_inflow": -997885.9006002898,
+          "ungrounded_current_components": 0,
+          "balanced_nullspace_components": 0,
+          "balanced_nullspace_cells": 0,
+          "exact_zero_equation_rows": 2,
+          "exact_dry_zero_rows": 2,
+          "physical_metrics_valid": true,
+          "final_acceptance_thresholds": {
+            "physical_rms_m3_day": 1e-12,
+            "relative_cell_imbalance": 1e-10,
+            "head_equivalent_rms_m": 1e-08,
+            "prescribed_head_error_m": 1e-10
+          },
+          "evaluator": "matrix-free physical incidence; connectivity graph only",
+          "independent_accepted": false,
+          "local_balance_valid": false
+        },
+        "audit": {
+          "prescribed_cells_checked": 1308,
+          "prescribed_head_error_max_m": 0.0,
+          "prescribed_head_tolerance_m": 1e-10,
+          "boundary_condition_valid": true,
+          "invalid_active_heads": 0,
+          "inactive_marker_cells": 0,
+          "active_cells_checked": 1121010,
+          "input_valid": true,
+          "head_residual_rms": 1.0177544693948792e-13,
+          "acceptance_head_residual_rms": 1.0177544639548023e-13,
+          "physical_rms": 2.144130909961752e-13,
+          "physical_max": 5.671219049929732e-11,
+          "residual_l1": 2.5189851197844336e-08,
+          "relative_cell_imbalance": 1.629305371355398e-15,
+          "gross_throughput": 15460484.965374677,
+          "signed_imbalance": 3.097329234783146e-09,
+          "boundary_inflow": 2544882.0931264996,
+          "boundary_outflow": 7730242.482687337,
+          "ghb_inflow": 2544882.0931264996,
+          "ghb_outflow": 1127859.702352282,
+          "drn_inflow": 0.0,
+          "drn_outflow": 5604496.879734765,
+          "riv_inflow": 0.0,
+          "riv_outflow": 0.0,
+          "fixed_cell_source_total": 0.0,
+          "free_cells": 1119702,
+          "fixed_reservoir_required_inflow": -997885.9006002899,
+          "ungrounded_current_components": 0,
+          "balanced_nullspace_components": 0,
+          "balanced_nullspace_cells": 0,
+          "exact_zero_equation_rows": 2,
+          "exact_dry_zero_rows": 2,
+          "physical_metrics_valid": true,
+          "final_acceptance_thresholds": {
+            "physical_rms_m3_day": 1e-12,
+            "relative_cell_imbalance": 1e-10,
+            "head_equivalent_rms_m": 1e-08,
+            "prescribed_head_error_m": 1e-10
+          },
+          "evaluator": "matrix-free physical incidence; connectivity graph only",
+          "independent_accepted": true,
+          "local_balance_valid": true
+        }
+      },
+      "checkpoint_sha256": "5618d8c74d7c65772fe68230e742d13f3e861b0bea22b33895c5c0ab3678d980",
+      "tested_tree": "7605ba3b07b12e89601ae85e7fcea547e8f30023",
+      "published_revision": "ee8e230436bcb9282283022755483d43de6b8b9e",
+      "native_mf6": {
+        "seconds": 331.49552809599845,
+        "version": "mf6: 6.6.2 05/12/2025",
+        "ims_dvclose": null
+      },
+      "native": {
+        "gates_passed": false,
+        "failed_gates": {
+          "datum-aligned head maximum": {
+            "passed": false,
+            "max_abs": 0.01216170963230212,
+            "atol": 0.005,
+            "rtol": 0.0
+          },
+          "datum-aligned head RMS": {
+            "passed": false,
+            "max_abs": 0.0005912834758359281,
+            "atol": 0.0001,
+            "rtol": 0.0
+          }
+        },
+        "cpu": {
+          "physical_rms": 1.8197301872056757e-10,
+          "head_residual_rms": 1.898893791063713e-10,
+          "acceptance_head_residual_rms": 1.8988937910339384e-10,
+          "relative_cell_imbalance": 8.02231604239097e-13,
+          "signed_imbalance": 5.5369116854630345e-08,
+          "independent_accepted": true,
+          "ungrounded_current_components": 0,
+          "exact_dry_zero_rows": 2
+        },
+        "head_m": {
+          "max_abs": 0.01216170963230212,
+          "rms": 0.0005912834758359281,
+          "count": 1121010
+        },
+        "aligned_m": {
+          "max_abs": 0.01216170963230212,
+          "rms": 0.0005912834758359281,
+          "count": 1121010
+        },
+        "gates": {
+          "datum-aligned head maximum": {
+            "passed": false,
+            "max_abs": 0.01216170963230212,
+            "atol": 0.005,
+            "rtol": 0.0
+          },
+          "datum-aligned head RMS": {
+            "passed": false,
+            "max_abs": 0.0005912834758359281,
+            "atol": 0.0001,
+            "rtol": 0.0
+          }
+        }
+      },
+      "tight_mf6": {
+        "seconds": 1011.5200883689977,
+        "version": "mf6: 6.6.2 05/12/2025",
+        "ims_dvclose": 1e-06
+      },
+      "tight": {
+        "gates_passed": true,
+        "failed_gates": {},
+        "cpu": {
+          "physical_rms": 1.8197301872056757e-10,
+          "head_residual_rms": 1.898893791063713e-10,
+          "acceptance_head_residual_rms": 1.8988937910339384e-10,
+          "relative_cell_imbalance": 8.02231604239097e-13,
+          "signed_imbalance": 5.5369116854630345e-08,
+          "independent_accepted": true,
+          "ungrounded_current_components": 0,
+          "exact_dry_zero_rows": 2
+        },
+        "head_m": {
+          "max_abs": 6.785781060614227e-06,
+          "rms": 3.8822844161198415e-07,
+          "count": 1121010
+        },
+        "aligned_m": {
+          "max_abs": 6.785781060614227e-06,
+          "rms": 3.8822844161198415e-07,
+          "count": 1121010
+        },
+        "gates": {
+          "datum-aligned head maximum": {
+            "passed": true,
+            "max_abs": 6.785781060614227e-06,
+            "atol": 0.005,
+            "rtol": 0.0
+          },
+          "datum-aligned head RMS": {
+            "passed": true,
+            "max_abs": 3.8822844161198415e-07,
+            "atol": 0.0001,
+            "rtol": 0.0
+          }
+        }
+      }
+    }
+  ]
+}

@@ -353,3 +353,38 @@ and 1.819e-10 after rounding. The latter failed local balance.
 The separate MF6 comparison uses HDS and cannot certify strict local
 closure. Ordinary 1807 remains unqualified. No solver profile or
 acceptance threshold was relaxed.
+
+## Paired DEM solves and dry heads
+
+The [paired results](regional_paired.json) include earlier failures,
+source tree IDs, measured binary hashes and both MF6 references.
+These are additional single CPU trials. Run the regional commands
+above with `--profile rust-pair`. Only the full two-part checkpoint
+passes the strict independent flow test on both models.
+
+| Model | Newton / Krylov | Solve s | Numerical s | Original max mm | Tight max mm |
+|---|---:|---:|---:|---:|---:|
+| 1801 | 25 / 295 | 149.07 | 155.67 | 7.146 | 0.001418 |
+| 1807 | 30 / 556 | 89.00 | 92.23 | 12.162 | 0.006786 |
+
+Both HDS files passed all 31 gates against the tight reference after
+head-only misses against the supplied IMS controls. This comparison
+uses the existing regional allowances. It does not establish strict
+local closure after reducing the heads to a single FP64 field.
+
+On 1801 ordinary Newton stalled. Before bounding unforced trials,
+the two-part solve balanced but chose a dry head 25.424 m below MF6
+at zero-based cell (0, 1070, 755). A wet neighbour was below this
+cell's bottom. Testing bottom and re-evaluating inflows recovered the
+upper dry datum. The checkpoint then passed strict independent checks
+but rounding to nearest closed flowing drains and failed regional
+physical acceptance. Preserving the open side of 92 drain switches
+in HDS passed that check. Both checkpoint fields remained bitwise
+identical. The recorded nearest export failed and received no
+head-only exception. See the [export convention](../../docs/rust_cpu.md#optional-two-part-heads-for-shallow-saturated-cells).
+
+On 1807 the bounded trials cost four extra Newton corrections and
+43 more Krylov steps. The maximum change in leading heads was
+2.29e-12 m. No drain switch needed directed rounding there. The
+runtime difference between the two 1807 trials cannot establish a
+speedup. Ordinary Rust and CUDA defaults remain unchanged.
