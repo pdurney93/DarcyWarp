@@ -465,5 +465,5 @@ def solve_plane(owner, initial, previous, storage, dt, transient, options):
     model = owner._vulkan_plane
     model.update_initial_head(None if initial is None else np.asarray(initial)[None])
     head, info = model.solve(**options)
-    info["formulation"] = "confined"
+    info.update(formulation="confined", solver_backend=info["implementation"], n_iter_used=info["krylov_iterations"])
     return head[0], info

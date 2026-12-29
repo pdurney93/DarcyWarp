@@ -143,9 +143,13 @@ def main(
     boundary_heads = np.full(shape, boundary_head_m, dtype=np.float64)
     recharge[boundary_mask != 0] = 0.0
 
+    # The analytical check is symmetric. Keep its qualified PCG controls
+    # on CPU and CUDA. Direct Vulkan owns the packed FGMRES controls.
+    direct = str(device).startswith("vulkan:")
+    controls = {} if direct else dict(max_iter=1000, rel_tol=1.e-10, abs_tol_min=1.e-12)
     model = create_solver(
         dim=2,
-        solver="confined_pcg",
+        solver="kcycle" if direct else "confined_pcg",
         nx=nx,
         ny=ny,
         dx=dx_m,
@@ -159,12 +163,7 @@ def main(
             bc_mask=boundary_mask,
             bc_values=boundary_heads,
         )
-        head, info = model.solve(
-            initial_head=boundary_heads,
-            max_iter=1000,
-            rel_tol=1.0e-10,
-            abs_tol_min=1.0e-12,
-        )
+        head, info = model.solve(initial_head=boundary_heads, **controls)
         head = head.copy()
     finally:
         model.close()

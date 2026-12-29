@@ -19,6 +19,7 @@ Issues = "https://github.com/pdurney93/DarcyWarp/issues"
 
 [project.scripts]
 darcywarp = "darcywarp.__main__:main"
+dw = "darcywarp.__main__:main"
 
 [project.optional-dependencies]
 plot = ["matplotlib>=3.7"]

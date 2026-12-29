@@ -43,6 +43,24 @@ To reproduce the figure, run `python -m pip install ".[plot]"` in the checkout
 and then `darcywarp check --plot`. See the [quickstart](source/quickstart.rst)
 for Windows activation, optional dependencies and troubleshooting.
 
+## Run an MF6 model
+
+Install with `python -m pip install ".[mf6]"` for workspace translation.
+The installed commands `dw`, `darcywarp` and `python -m darcywarp` share one CLI.
+
+```bash
+dw prepare path/to/mf6 model.dw
+dw run model.dw results/cpu
+dw run model.dw results/cuda --device cuda
+dw run model.dw results/vulkan --device vulkan
+```
+
+You can also pass the workspace directly to `dw run`. Use a separate output
+directory for each run. The CLI prints the head and JSON report paths.
+Use `--resume` after interruption with a compatible checkpoint or `--overwrite` for a fresh run.
+Vulkan requires the [GPU Execution direct release worker](https://github.com/pdurney93/Gpu-execution#readme).
+Use `dw check --device vulkan` to verify the installation.
+
 ## Build your own model
 
 The model below has fixed heads at opposite ends and no recharge. Head
