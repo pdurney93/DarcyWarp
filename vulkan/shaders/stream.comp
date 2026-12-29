@@ -52,7 +52,15 @@ double discharge(Reach r,double depth) {
     double x=rootOf(depth,3);
     return smoothBed(depth)*r.manning*depth*x*x;
 }
-bool bracket(Reach r,double depth,double flow) {
+bool bracket(Reach r,double depth,double flow,double q) {
+    // Same conservative certificate as _wide_manning_bracket. If its
+    // curvature and rounding margins are inconclusive, evaluate both ends.
+    if(depth-r.tol>1.e-5LF && finite64(flow+depth+r.tol)) {
+        double rel=r.tol/depth;
+        double margin=0.5LF*rel*q*(1.0LF-rel);
+        double roundoff=64.0LF*2.220446049250313e-16LF*max(abs(flow),q);
+        if(abs(flow-q)+roundoff<margin && finite64(q*(1.0LF+rel)*(1.0LF+rel))) return true;
+    }
     double lo=discharge(r,depth-r.tol);
     double hi=discharge(r,depth+r.tol);
     double err=8.0LF*2.220446049250313e-16LF*abs(flow);
@@ -76,7 +84,7 @@ dvec3 wet(Reach r,double h,double total,double mid) {
         double f=q+seep-demand;
         if(abs(f)<=32.0LF*2.220446049250313e-16LF*demand) {
             double gain=exchange(r,h,depth);
-            if(gain>-total && bracket(r,depth,mid+0.5LF*gain)) return dvec3(depth,total+gain,gain);
+            if(gain>-total && bracket(r,depth,mid+0.5LF*gain,q)) return dvec3(depth,total+gain,gain);
             break;
         }
         double derivative=5.0LF*q+3.0LF*seep;
@@ -150,8 +158,27 @@ dvec3 solveReach(Reach r,double h,double total,double mid) {
     return dvec3(-1.0LF);
 }
 
+dvec3 evaluate(int j,double upstream,double perturbation) {
+    int cell=indices[int(d[j])];
+    Reach r=Reach(d[j+2],d[j+3],d[j+4],d[j+5],d[j+8],int(d[j+9]));
+    double lateral=max(d[j+7],-upstream);
+    dvec3 a=solveReach(r,d[p.head+cell]+perturbation,upstream+lateral,upstream+0.5LF*lateral);
+    if(a.x<0.0LF || a.y<0.0LF || !finite64(a.x+a.y+a.z)) atomicOr(control[0],512u);
+    return a;
+}
+
 void main() {
     if(id>=p.pass) return;
+#if defined(SLOPE)
+    // A reach's local perturbation holds upstream discharge fixed.
+    // All shifted solves can therefore run concurrently after routing.
+    int state=int(s[23])+5*id;
+    const double probe=1.e-4LF;
+    dvec3 b=evaluate(int(s[22])+10*id,d[state],probe);
+    double slope=(b.z-d[state+2])/probe;
+    if(!finite64(slope)) atomicOr(control[0],512u);
+    d[state+4]=slope;
+#else
     int start,history;
     if(p.option==0) {
         start=p.offset;
@@ -169,26 +196,14 @@ void main() {
     for(int k=id;k<p.pass;k++) {
         int j=start+10*k;
         if(k!=id && d[j+1]!=0.0LF) break;
-        int cell=indices[int(d[j])];
-        Reach r=Reach(d[j+2],d[j+3],d[j+4],d[j+5],d[j+8],int(d[j+9]));
-        double h=d[p.head+cell];
-        upstream+=d[j+6];
-        double lateral=max(d[j+7],-upstream);
-        double total=upstream+lateral;
-        double mid=upstream+0.5LF*lateral;
-        dvec3 a=solveReach(r,h,total,mid);
-        const double probe=1.e-4LF;
-        dvec3 b=solveReach(r,h+probe,total,mid);
-        double slope=(b.z-a.z)/probe;
-        if(a.x<0.0LF || b.x<0.0LF || a.y<0.0LF || !finite64(a.x+a.y+a.z+b.x+b.y+b.z+slope)) {
-            atomicOr(control[0],512u);
-        }
         int state=history+5*k;
+        upstream+=d[j+6];
+        dvec3 a=evaluate(j,upstream,0.0LF);
         d[state]=upstream;
         d[state+1]=a.x;
         d[state+2]=a.z;
         d[state+3]=a.y;
-        d[state+4]=slope;
         upstream=a.y;
     }
+#endif
 }

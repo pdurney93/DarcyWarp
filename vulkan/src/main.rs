@@ -237,6 +237,7 @@ impl Graph {
                     p[26] =
                         (schedule.exchanges + step * streams::OUTPUTS * schedule.reaches) as i32;
                     cmd.launch("route", p, p[28]);
+                    cmd.launch("slope", p, p[28]);
                 }
                 p[26] = i32::from(record.transient);
                 p[30] = record.prescribed;
@@ -263,6 +264,7 @@ impl Graph {
                 cmd.launch("trial", p, p[0]);
                 if reaches > 0 {
                     cmd.launch("route", p, p[28]);
+                    cmd.launch("slope", p, p[28]);
                 }
             }
             p[26] = i32::from(refresh);

@@ -175,7 +175,7 @@ impl Engine {
         let streams = model.schedule.as_ref().is_some_and(|s| s.reaches > 0);
         for &(name, reduction, width, variant, blob) in SHADERS {
             let select = match name {
-                "route" if !streams => continue,
+                "route" | "slope" if !streams => continue,
                 "physical" | "stage" | "metrics" if streams => 3,
                 "roots" | "join" | "labels" | "grounded" | "local_plane" | "confirm_plane"
                 | "install_plane" | "diagonal_plane" | "interpolate" | "assemble_plane"
