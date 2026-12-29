@@ -1954,3 +1954,26 @@ def test_native_packed_default_and_explicit_options(tmp_path, monkeypatch):
     assert not (output / "darcywarp.hds").exists()
     other = run_mf6_model(source, output, precision="mixed_fast", verbose=False)
     assert other["backend"] == "warp" and other["backend_reason"] == "mixed precision"
+
+
+def test_regional_dem_preserves_archived_fixed_heads(tmp_path):
+    import hashlib
+    from zipfile import ZipFile
+    from working_tests.benchmark_cuda_regional import prepare, check_start
+
+    name = '18_example'
+    expected = np.array([7., 2., 0., 4.], dtype='<f8')
+    record = dict(rows=2, columns=2, initial_head_sha256=hashlib.sha256(expected.tobytes()).hexdigest())
+    with ZipFile(tmp_path / 'models.18.zip', 'w') as archive:
+        for suffix, data in {
+            'top': '7 6 5 4', 'idomain': '1 1 0 1', 'startheads': '1 2 -999 3',
+            'ic': f'OPEN/CLOSE {name}.startheads',
+            'chd': 'BEGIN PERIOD 1\n 1 1 2 0.0\nEND PERIOD 1\n',
+        }.items():
+            archive.writestr(f'{name}/{name}.{suffix}', data)
+    folder = tmp_path / name
+    prepare(tmp_path, folder, record)
+    assert check_start(folder, record) == record['initial_head_sha256']
+    (folder / f'{name}.startheads').write_text('7 6 0 4')
+    with pytest.raises(ValueError, match='receipt mismatch'):
+        check_start(folder, record)
