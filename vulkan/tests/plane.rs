@@ -196,3 +196,100 @@ fn asymmetric_colour_counts_and_coarse_pairs() {
     std::fs::remove_file(path).unwrap();
     std::fs::remove_file(heads).unwrap();
 }
+
+#[test]
+#[ignore = "requires a Vulkan device with shaderFloat64"]
+fn prescribed_faces_in_both_directions() {
+    // The only restraint for each pair is a prescribed neighbour.
+    // The left free cell drops below the drain and remains the donor.
+    // The right free cell equilibrates with its prescribed donor.
+    for shape in [[5u32, 1, 1], [1, 5, 1]] {
+        let mut bytes = b"DWVK0006".to_vec();
+        for v in shape {
+            bytes.extend(v.to_le_bytes());
+        }
+        bytes.extend([2, 1, 0, 1, 2]);
+        doubles(&mut bytes, &[1., 5., 0., 5., 9.]);
+        doubles(&mut bytes, &[0., 1., 0., 0., 0.]);
+        doubles(&mut bytes, &[1., 1., 0., 1., 1.]);
+        for n in shape {
+            if n == 5 {
+                doubles(&mut bytes, &[1., 0., 0., 1., 0.]);
+            } else {
+                doubles(&mut bytes, &[0.; 5]);
+            }
+        }
+        bytes.extend(1u32.to_le_bytes());
+        doubles(&mut bytes, &[0.; 4]);
+        doubles(&mut bytes, &[10.; 4]);
+        doubles(&mut bytes, &[0.08, 1., 50.]);
+        bytes.extend(0u32.to_le_bytes());
+        bytes.extend(1u32.to_le_bytes());
+        doubles(&mut bytes, &[1., 0., 1., 0., 0., 0., 0., 0., 0., 0.]);
+        doubles(&mut bytes, &[0., 1., 1., 1., 5., 0., 0.]);
+        doubles(&mut bytes, &[0., 0., 1., 9.]);
+        let path = std::env::temp_dir().join(format!("dwvk-prescribed-{}", std::process::id()));
+        let heads = path.with_extension("heads");
+        std::fs::write(&path, bytes).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_dw-vulkan"))
+            .arg(&path)
+            .arg(&heads)
+            .args(["4", "1"])
+            .output()
+            .unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let data = std::fs::read(&heads).unwrap();
+        std::fs::remove_file(heads).unwrap();
+        let h = f64::from_le_bytes(data[..8].try_into().unwrap());
+        let saturation = (0.1 * h - 0.5e-6) / (1. - 1e-6);
+        assert!(h > 1. && h < 5. && ((h - 1.) * saturation - 1.).abs() < 1e-10);
+        assert!((f64::from_le_bytes(data[8..].try_into().unwrap()) - 9.).abs() < 1e-10);
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan device with shaderFloat64"]
+fn a_chd_component_cannot_average_away_a_weak_cell() {
+    // Same control as dw-core's polish_weak_chd_row_even_after_global_convergence.
+    let mut bytes = b"DWVK0006".to_vec();
+    for n in [3u32, 1, 1] {
+        bytes.extend(n.to_le_bytes());
+    }
+    bytes.extend([2, 1, 1]);
+    doubles(
+        &mut bytes,
+        &[1., 1., 1., 0., 1., 5e-11, 1., 2., 1., 1., 1., 0.],
+    );
+    doubles(&mut bytes, &[0.; 6]);
+    bytes.extend(1u32.to_le_bytes());
+    doubles(&mut bytes, &[0., 0., 0., 1., 1., 1., 0.08, 1.5, 5.]);
+    bytes.extend(0u32.to_le_bytes());
+    bytes.extend(1u32.to_le_bytes());
+    doubles(&mut bytes, &[1., 5e-11, 1., 5e-11, 0., 0., 1., 0., 0., 0.]);
+    doubles(&mut bytes, &[0., 1., 1., 1., 1., 0., 0., 0., 0., 1.]);
+    let path = std::env::temp_dir().join(format!("dwvk-chd-check-{}", std::process::id()));
+    let heads = path.with_extension("heads");
+    std::fs::write(&path, bytes).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_dw-vulkan"))
+        .arg(&path)
+        .arg(&heads)
+        .args(["4", "1"])
+        .output()
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let data = std::fs::read(&heads).unwrap();
+    std::fs::remove_file(heads).unwrap();
+    let first = f64::from_le_bytes(data[..8].try_into().unwrap());
+    let last = f64::from_le_bytes(data[8..].try_into().unwrap());
+    assert!((last - first - 5e-11).abs() <= 1e-12);
+}

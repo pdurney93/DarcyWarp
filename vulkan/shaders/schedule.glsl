@@ -90,7 +90,7 @@ int slopeBase(int t,int dir) {
     return p.h0-8*p.n+2*side*p.n+t;
 }
 
-double linearizeFace(int t,int j,int dir,double h,double other,double full) {
+double linearizeFace(int t,int j,int dir,double h,double other,double full,inout double fixedSlope) {
     double c=0.0LF, extra=0.0LF;
     bool centre=h>other || (h==other && (dir==1 || dir==3));
     if(full>0.0LF && j!=-1) {
@@ -101,6 +101,12 @@ double linearizeFace(int t,int j,int dir,double h,double other,double full) {
 #if DIRECTED
     // The reverse row uses the same donor and opposite head difference.
     // Its coupling gives this row's own derivative by conservation.
+    if(j < -1) {
+        // Only the free endpoint can vary. A vanishing conductance
+        // cannot supply a physical restraint via the derivative alone.
+        if(c==0.0LF && extra!=0.0LF) atomicOr(control[0],256u);
+        fixedSlope+=centre?c+extra:c;
+    }
     double w=centre?c:c-extra;
     if(!finite64(w) || w<0.0LF) atomicOr(control[0],256u);
     d[p.weight+dir*p.n+t]=w;

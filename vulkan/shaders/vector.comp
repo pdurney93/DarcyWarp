@@ -230,7 +230,7 @@ void main() {
         double through=abs(q), anchor=0.0LF, roundoff=0.0LF;
         gross=abs(q);
 #if CONVERTIBLE
-        precise double wetDiagonal=0.0LF, donor=0.0LF;
+        precise double wetDiagonal=0.0LF, donor=0.0LF, fixedSlope=0.0LF;
 #endif
         for(int k=0;k<(DIRECTED==1?4:6);++k){
             int dir=k/2+3*(k%2);
@@ -238,7 +238,9 @@ void main() {
 #if DIRECTED
             // Each positive face owns the shared saturated conductance.
             int owner=dir<3?i:j;
-            double c=owner>=0?d[p.scale+p.n+(dir%3)*p.n+owner]:0.0LF;
+            double c=0.0LF;
+            if(owner>=0) c=d[p.scale+p.n+(dir%3)*p.n+owner];
+            else if(owner < -1) c=d[p.scale+3*p.n+2*(-2-owner)+dir%3];
 #elif CONVERTIBLE
             bool live=p.col!=0 && dir%3!=2;
             int side=dir%3+2*(dir/3);
@@ -248,7 +250,7 @@ void main() {
 #endif
             double other=d[p.head+(j>=0?j:p.n-1-j)];
 #if CONVERTIBLE
-            if(dir%3!=2) c=linearizeFace(i,j,dir,h,other,c);
+            if(dir%3!=2) c=linearizeFace(i,j,dir,h,other,c,fixedSlope);
 #if !DIRECTED
             if (live) {
                 // Packed Newton line smoother uses current symmetric
@@ -265,6 +267,11 @@ void main() {
             if (j<0) {gross+=abs(flux);anchor+=c;}
             if (flux!=0.0LF) roundoff+=2.220446049250313e-16LF*(abs(h)+abs(other))*c;
         }
+#if DIRECTED
+        // A positive current CHD conductance marks this component.
+        // Direction 5 has no faces and is reused after grounding.
+        d[p.weight+5*p.n+i]=anchor;
+#endif
         flow=q-div;
         double diag=d[p.scale+i];
         int dis=indices[p.colour+i];
@@ -283,7 +290,11 @@ void main() {
             double tangent=storage+loads.tangent;
             // Refresh the live Jacobian on every trial, including retries.
             // Scaling and preconditioning use the step's previous active set.
+#if DIRECTED
+            d[p.h0+p.n+i]=tangent+fixedSlope;
+#else
             d[p.h0+p.n+i]=tangent;
+#endif
             flow=flow-rate-loads.ghb-loads.drain-loads.river;
 #if STREAMS
             flow-=loads.stream;
@@ -331,6 +342,9 @@ void main() {
         d[p.rhs+dis]=scaled;
 #if DIRECTED
         d[p.w+dis]=roundoff;
+        // Components touching CHD check the individual row. Keep this
+        // physical conductance separate from the donor Jacobian slope.
+        d[p.anchor+i]=anchor>0.0LF?anchor*1.e-8LF:max(1.e-12LF,through*1.e-10LF);
 #else
         d[p.w+dis]=scaled;
 #endif

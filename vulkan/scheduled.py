@@ -18,7 +18,7 @@ from streams import stream_table
 FIXTURES = Path(__file__).resolve().parents[1] / 'tests' / 'fixtures' / 'prepared'
 
 
-def inputs(setup):
+def inputs(setup, *, chd_suppressed=None):
     """Reuse DarcyWarp's checked forcing translation. Require one fixed mask."""
     model = setup.model
     if np.any(model.pass_through):
@@ -30,7 +30,16 @@ def inputs(setup):
                 f, excluded = prepared.read(kper=period, kstp=step)
                 supported = {'bc_mask', 'bc_values', 'rhs', 'ghb_conductance', 'ghb_head',
                              'wel_entries', 'drn_entries', 'riv_entries', 'sfr_packages'}
-                if excluded or any(f[k] is not None and len(f[k]) for k in f.keys() - supported):
+                if excluded:
+                    # MF6 gives a prescribed head precedence over DRN and
+                    # GHB on that cell. The importer has already suppressed
+                    # those entries. Never admit inactive exclusions here.
+                    if chd_suppressed is None or any(
+                            k not in ('DRN', 'GHB') or set(v) != {'chd'}
+                            for k, v in excluded.items()):
+                        raise ValueError('Unsupported excluded boundary entries')
+                    chd_suppressed.update(excluded)
+                if any(f[k] is not None and len(f[k]) for k in f.keys() - supported):
                     raise ValueError('Unsupported or excluded boundary entries')
                 if fixed is not None and not np.array_equal(fixed, f['bc_mask']):
                     raise ValueError('Prescribed topology changed')
@@ -56,11 +65,13 @@ def write_schedule(setup, path, directed=False):
     """Write topology once. Each record stores the actual forcing, never results."""
     model = setup.model
     count = sum(len(lengths) for _, lengths in model.periods)
-    records = inputs(setup)
+    suppressed = {} if directed else None
+    records = inputs(setup, chd_suppressed=suppressed)
     initial = next(records)
     if model.ss is None and any(t for t, _ in model.periods):
         raise ValueError('A transient schedule requires defined specific storage')
     write_steps(initial[0], chain([initial], records), count, model.ss, model.sy, path, directed=directed)
+    return initial[0], suppressed
 
 
 def boundary_table(case, free):
@@ -107,8 +118,8 @@ def write_steps(first, records, count, ss, sy, path, *, directed=False):
     convertible = routed or np.any(first.cell_types)
     specific_yield = np.where(first.cell_types != 0, 0. if sy is None else sy, 0.)
     with path.open('r+b') as target:
-        if directed and (count != 1 or shape[0] != 1 or not convertible or np.any(fixed)):
-            raise ValueError('Expected one convertible plane without prescribed heads')
+        if directed and (count != 1 or shape[0] != 1 or not convertible):
+            raise ValueError('Expected one convertible plane')
         version = b'DWVK0005' if convertible else b'DWVK0003'
         if routed:
             version = b'DWVK0007'

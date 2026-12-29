@@ -350,7 +350,7 @@ the final cross-backend comparison.
 
 The separate DWVK0006 experiment ports the directed plane solver from
 DarcyWarp dev 1738c7a. It applies to one steady, initially wet, fully
-convertible plane with no CHD, positive source on at least one drain
+convertible plane with optional CHD, positive source on at least one drain
 and every drain at its initial head. The existing prepared exporter
 accepts static GHB, signed sources and DRN here. The Vulkan loader
 rejects other switching packages, multiple steps, lines or FP32 Z for
@@ -429,9 +429,21 @@ in the two rows, including the deterministic equal-head tie. The negative
 off-diagonal at one endpoint gives the positive self derivative of the
 other. Every physical trial refreshes those four couplings in the fine
 operator. Grounding, V-cycles, Jacobian actions and true residuals read
-them until the next trial. This representation requires both endpoints
-to be free, so the plane importer rejects prescribed cells. Other
-convertible schedules retain explicit derivatives for both endpoints.
+them until the next trial. At a prescribed neighbour there is only
+one unknown. Its self derivative enters the row tangent and multigrid
+anchor. Two extra coefficients per fixed cell supply +x and +y faces
+whose owners have no free row. As in MF6, CHD suppresses GHB and DRN
+entries on the prescribed cell. The receipt records those counts.
+Inactive exclusions continue to fail export.
+
+The high bit of each component count marks connectivity to a prescribed
+head through a positive current conductance. Such components use each
+row's own boundary conductance or flux tolerance plus the usual flowing
+face roundoff allowance. The donor saturation derivative belongs only
+to the Jacobian. A local miss forces another unshifted correction even
+when the global RMS tests pass. The independent audit reconstructs
+the head field from the returned free rows and the prescribed inputs.
+Other convertible schedules retain explicit derivatives for both endpoints.
 The fine diagonal also serves as the row scale. A one-step schedule
 reads the live solution directly on exit, without a separate archive.
 

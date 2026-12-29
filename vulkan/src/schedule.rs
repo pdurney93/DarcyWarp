@@ -66,8 +66,8 @@ impl Schedule {
         }
         // Two face slopes in each horizontal direction precede h0.
         // Vertical conductances stay saturated in these NPF equations.
-        // Drain planes have no prescribed heads. Both endpoints are
-        // available through the two opposite preconditioner weights.
+        // Directed planes recover the opposite slope from the adjacent
+        // free row and include a CHD neighbour in the local tangent.
         let base = *doubles + if convertible && !directed { 8 * n } else { 0 };
         let upload = base + 2 * n; // previous head and live operator tangent
         let history = upload + n + (remaining - steps * header) / 8;

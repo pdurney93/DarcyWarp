@@ -13,6 +13,7 @@ import numpy as np
 from benchmark import digest, metadata, timed
 from scheduled import write_schedule
 from DARCY_WARP_PACKAGE.mf6_import import _write_heads
+from DARCY_WARP_PACKAGE.validation.npf662_matrix_free import NPF662MatrixFreeReference
 from DARCY_WARP_PACKAGE.mf6_setup import PreparedSetup, prepare_mf6_setup
 from working_tests.benchmark_cuda_regional import check_start, SUITE
 from working_tests.benchmark_regional_mf6 import audit
@@ -32,14 +33,23 @@ def summary(path):
                 thresholds=result['physical_acceptance_thresholds'])
 
 
-def verify(work, archive, model, heads, scratch):
+def verify(work, archive, model, heads, scratch, case):
     output = scratch / archive.name
     output.mkdir()
     values = np.fromfile(heads, dtype='<f8')
-    if values.size != np.count_nonzero(model.active) or not np.all(np.isfinite(values)):
+    free = model.active & ~case.fixed
+    if values.size != np.count_nonzero(free) or not np.all(np.isfinite(values)):
         raise ValueError('Invalid native output')
-    head = model.initial.copy()
-    head[model.active] = values
+    head = np.where(case.fixed, case.values, model.initial)
+    head[free] = values
+    strict, fields = NPF662MatrixFreeReference(case=case).evaluate(
+        head=head, physical_tolerance=1.e-12, relative_tolerance=1.e-10, head_tolerance_m=1.e-8)
+    del fields
+    if not strict['independent_accepted'] or not strict['local_balance_valid']:
+        raise RuntimeError(f'Failed strict matrix-free balance check: {strict}')
+    strict = {k: strict[k] for k in ('physical_rms', 'relative_cell_imbalance', 'signed_imbalance',
+              'acceptance_head_residual_rms', 'independent_accepted', 'local_balance_valid',
+              'final_acceptance_thresholds')}
     dt = float(model.periods[0][1][0])
     with (output / 'darcywarp.hds').open('wb') as stream:
         _write_heads(stream, head, model.active, 1, 1, dt, dt)
@@ -51,8 +61,8 @@ def verify(work, archive, model, heads, scratch):
         # can admit a comparison with a previously run, tight reference.
         if compare_tight(archive=archive, output=output, references=[work/'tight'], tolerances={}) != 'passed':
             raise
-        return dict(original=summary(output), tight=summary(scratch/'tight_references'/archive.name/'solution'))
-    return dict(original=summary(output))
+        return dict(strict=strict, original=summary(output), tight=summary(scratch/'tight_references'/archive.name/'solution'))
+    return dict(strict=strict, original=summary(output))
 
 
 def run(args, scratch):
@@ -74,7 +84,7 @@ def run(args, scratch):
     if model.length_units.lower() != 'meters':
         raise ValueError('Regional head gates require metres')
     inputs = scratch / 'input'
-    write_schedule(setup, inputs, directed=True)
+    case, suppressed = write_schedule(setup, inputs, directed=True)
     export_s = perf_counter()-start
     log = scratch / 'native'
     heads = scratch / 'heads'
@@ -87,9 +97,10 @@ def run(args, scratch):
             raise RuntimeError('A correction missed the true residual target')
         print(row['run'], row['solve_s'], row['newton'], row['krylov'], row['restarts'], flush=True)
     start = perf_counter()
-    checks = verify(args.work, archive, model, heads, scratch)
+    checks = verify(args.work, archive, model, heads, scratch, case)
     verification_s = perf_counter()-start
-    report.update(model=archive.name,
+    report.update(model=archive.name, prescribed_cells=int(np.count_nonzero(case.fixed)),
+                  chd_suppressed=suppressed,
                   initial_head_sha256=initial_sha, input_sha256=digest(inputs), heads_sha256=digest(heads),
                   prepared=bool(args.setup), export_s=export_s,
                   verification_s=verification_s, checks=checks, settings=settings, runs=runs, **trial)

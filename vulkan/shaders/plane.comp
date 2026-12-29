@@ -90,7 +90,10 @@ void main() {
     if(i>=p.n) return;
     uint a=root[i];
     while(root[a]!=a) a=root[a];
+    // At most 16 million free rows. The high bit is independent of
+    // additions to the count and records a physical CHD connection.
     atomicAdd(root[p.n+int(a)],1u);
+    if(weight(i,5)>0.0LF) atomicOr(root[p.n+int(a)],0x80000000u);
     // Vertical slots are dead in a plane. Interpolation starts later.
     d[p.weight+2*p.n+i]=double(a);
 #elif defined(GROUNDED)
@@ -106,7 +109,8 @@ void main() {
     // term by the component size before summing to avoid overflow.
     for(uint k=0u;k<total;k++) {
         uint leader=leaders[k];
-        double size=double(root[uint(p.n)+leader]);
+        uint count=root[uint(p.n)+leader];
+        double size=double(count & 0x7fffffffu);
         double sum=0.0LF;
         for(int j=lane;j<p.n;j+=256) {
             if(uint(weight(j,2))==leader) sum+=restraint(j)/size;
@@ -120,7 +124,7 @@ void main() {
         if(lane==0) {
             bool nullRow=size==1.0LF && dryDatum(int(leader));
             if(!finite64(terms[0]) || (terms[0]<=0.0LF && !nullRow)) atomicOr(control[0],128u);
-            d[p.weight+5*p.n+int(leader)]=terms[0];
+            d[p.weight+5*p.n+int(leader)]=(count & 0x80000000u)!=0u ? -1.0LF : terms[0];
         }
         barrier();
     }
@@ -128,7 +132,7 @@ void main() {
     if(i>=p.n || s[14]==0.0LF) return;
     int r=indices[p.colour+i];
     double mean=weight(int(weight(i,2)),5);
-    double allowance=mean*1.e-8LF+d[p.w+r];
+    double allowance=(mean<0.0LF ? d[p.anchor+i] : mean*1.e-8LF)+d[p.w+r];
     if(abs(d[p.rhs+r])>allowance || !finite64(allowance)) atomicAdd(control[1],1u);
 #endif
 #elif defined(CONFIRM_PLANE)

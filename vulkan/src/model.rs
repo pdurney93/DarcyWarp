@@ -126,9 +126,6 @@ impl Model {
             }
         }
         let n = ids.len();
-        if directed && fixed.len() != 1 {
-            return Err("directed drain schedule uses external packages only".into());
-        }
         if n == 0 || (fixed.len() == 1 && !directed && !routed) {
             return Err("requires free rows and prescribed heads".into());
         }
@@ -138,7 +135,12 @@ impl Model {
         input[n..n + fixed.len()].copy_from_slice(&fixed);
         let source = n + fixed.len();
         let scale = source + n;
-        let mut doubles = input.len() + if directed { 2 } else { 6 } * n;
+        let mut doubles = input.len()
+            + if directed {
+                2 * (n + fixed.len() - 1)
+            } else {
+                6 * n
+            };
         if lines && convertible {
             // Preserve C0 before the heads. Each trial replaces only the
             // four horizontal fine weights with the current conductances.
@@ -251,7 +253,24 @@ impl Model {
                 indices.copy_within(begin + 3 * count..begin + 5 * count, begin + 2 * count);
                 indices.truncate(begin + 4 * count);
                 if fine {
+                    // Negative faces normally read their neighbour's +x/y
+                    // slot. A prescribed owner has no free row. Give it two
+                    // compact slots, addressed by the same signed link.
+                    let mut prescribed = vec![0.; 2 * (fixed.len() - 1)];
+                    if !prescribed.is_empty() {
+                        for axis in 0..2 {
+                            for i in 0..n {
+                                let j = indices[begin + (2 + axis) * n + i];
+                                if j < -1 {
+                                    prescribed[2 * (-2 - j) as usize + axis] =
+                                        input[scale + (4 + axis) * n + i];
+                                }
+                            }
+                        }
+                    }
                     input.truncate(scale + 3 * n);
+                    input.extend_from_slice(&prescribed);
+                    debug_assert_eq!(input.len(), h as usize);
                 }
             }
             let weight = if fine && !directed {
@@ -388,7 +407,7 @@ impl Model {
             for (r, &t) in indices[..n].iter().enumerate() {
                 let level = input[t as usize];
                 let bottom = s.forcing[n + r];
-                if level <= bottom || s.forcing[2 * n + r] <= 0. {
+                if level <= bottom || s.forcing[2 * n + s.fixed + r] <= 0. {
                     return Err("directed drain start must be wet and convertible".into());
                 }
                 let entries = &s.forcing[start + 5 * n..=start + 6 * n];
