@@ -39,6 +39,13 @@ binding = "PyO3"
 debug = false
 args = ["--locked"]
 
+[[tool.setuptools-rust.ext-modules]]
+target = {dw = "darcywarp._native_dw"}
+path = "rust/dw-cli/Cargo.toml"
+binding = "Exec"
+debug = false
+args = ["--locked"]
+
 [tool.setuptools.packages.find]
 include = ["darcywarp", "DARCY_WARP_PACKAGE", "DARCY_WARP_PACKAGE.*"]
 exclude = ["DARCY_WARP_PACKAGE.data*", "DARCY_WARP_PACKAGE.profiles*", "DARCY_WARP_PACKAGE.canterbury_case_study*"]

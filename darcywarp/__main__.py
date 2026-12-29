@@ -5,6 +5,7 @@ import argparse
 from importlib.util import find_spec
 import os
 from pathlib import Path
+import subprocess
 import sys
 
 from . import __version__
@@ -63,7 +64,19 @@ def _run(args):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="darcywarp", description=__doc__)
+    if argv is None:
+        argv = sys.argv[1:]
+    if argv and str(argv[0]).lower().endswith((".npz", ".npz.lzma", ".npz.xz")):
+        native = Path(__file__).with_name("_native_dw.exe" if os.name == "nt" else "_native_dw")
+        try:
+            return subprocess.call([native, *argv])
+        except OSError as error:
+            print(f"dw: {error}. Install the DarcyWarp wheel to run native archives.", file=sys.stderr)
+            return 1
+    parser = argparse.ArgumentParser(
+        prog="darcywarp", description=__doc__,
+        epilog="For native 2D CPU archives use dw MODEL.npz[.lzma] --check [--output heads.npy].",
+    )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(required=True)
     check = commands.add_parser("check", help="Verify analytical heads and water balance.")

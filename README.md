@@ -61,6 +61,14 @@ Use `--resume` after interruption with a compatible checkpoint or `--overwrite` 
 Vulkan requires the [GPU Execution direct release worker](https://github.com/pdurney93/Gpu-execution#readme).
 Use `dw check --device vulkan` to verify the installation.
 
+For native 2D CPU archives, the wheel includes the existing release Rust
+driver. Its command accepts the same archive and cycle controls as the
+standalone executable built from `rust/dw-cli`.
+
+```bash
+dw tests/fixtures/unconfined_2d/truth_50x50.npz.lzma --device cpu --check --output heads.npy
+```
+
 ## Build your own model
 
 The model below has fixed heads at opposite ends and no recharge. Head

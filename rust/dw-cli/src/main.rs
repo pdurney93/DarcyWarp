@@ -21,7 +21,7 @@ use zip::ZipArchive;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type Archive = ZipArchive<Cursor<Vec<u8>>>;
 const USAGE: &str =
-    "dw MODEL.npz[.lzma] [--threads N] [--cycle v-fcg|v|v-input|k|k-fcg] [--hclose METRES] [--check] [--output HEADS.npy]";
+    "dw MODEL.npz[.lzma] [--device cpu] [--threads N] [--cycle v-fcg|v|v-input|k|k-fcg] [--hclose METRES] [--check] [--output HEADS.npy]";
 const MAX_BYTES: u64 = 4 << 30;
 
 fn open(path: &Path) -> Result<Archive> {
@@ -382,6 +382,10 @@ fn main() -> Result<()> {
     let start = Instant::now();
     let mut args = env::args().skip(1);
     let input = args.next().ok_or(USAGE)?;
+    if input == "--version" {
+        println!("dw-cli {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     if input == "--help" || input == "-h" {
         println!("{USAGE}");
         return Ok(());
@@ -393,6 +397,11 @@ fn main() -> Result<()> {
     let mut hclose = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--device" => {
+                if args.next().as_deref() != Some("cpu") {
+                    return Err("native 2D archives require --device cpu".into());
+                }
+            }
             "--threads" => threads = args.next().ok_or(USAGE)?.parse()?,
             "--hclose" => hclose = Some(args.next().ok_or(USAGE)?.parse::<f64>()?),
             "--cycle" => profile = args.next().ok_or(USAGE)?,
