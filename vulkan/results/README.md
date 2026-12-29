@@ -282,3 +282,59 @@ development export for 1809 differed by up to 2.91e-11 in saturated
 coefficients and the principal scale changed by one low-order byte.
 Its maximum head delta was 6.37e-12 m. The table uses only the audited
 NumPy export.
+
+## Freyberg routed steady and transient series
+
+One leading steady solve and 24 monthly solves on 2,118 free rows
+used 40 connected reaches, period-specific inflows, general heads,
+wells and a convertible upper layer. All runs started from the same
+prepared heads. The four-level packed line V-cycle had 2,118, 546,
+141 and 45 rows. The restart was eight, with steady and transient
+inner forcing of 1e-5 and 1e-8, respectively. Both controls used FP64
+and a final relative tolerance of 1e-11, tighter than the historical
+CUDA importer run at 1e-7. The published 0.800 s CUDA figure therefore
+belongs to a different comparison.
+
+| Executable | Warm repeats | Loop s | Linear s | Recorded dispatches | Submissions |
+|---|---:|---:|---:|---:|---:|
+| [81135cb initial line solver](routed/first.json) | 2 | 1.133 | 0.784 | 120006 | 1144 |
+| [a09a2d5 shared sweeps and parallel tangents](routed/parallel.json) | 3 | 0.761 | 0.620 | 80837 | 1144 |
+| [307a19d native complete restart](routed/paired.json) | 3 | 0.685 | 0.542 | 59489 | 597 |
+| [307a19d graph CUDA](routed/paired.json) | 3 | 1.024 | — | — | — |
+
+Times are medians of complete 25-step loops after run zero. The last
+pair ran sequentially, Vulkan first. CUDA's wider numerical timer was
+1.126 s and its importer wall time 1.685 s. Native export took 1.112 s,
+solver creation 0.201 s and independent verification 0.882 s for the
+last series. The native process took 3.026 s for all four series including
+output. These workflow scopes differ. The native allocation was 12.95 MB
+including 8 MiB of coherent staging and all period data and history. The
+CUDA allocator reported 2.34 MB high water. The last native loop read
+91,520 bytes of convergence data and used 572 scalar downloads.
+
+All three Vulkan output files were identical including the saved reach
+states. GPU routing matched independent host exchange, upstream and
+downstream flow and local derivative on all 1,000 reaches. Maximum depth
+error was 2.78e-17 m. Every net stream budget passed the original 0.001
+absolute and relative MF6 check. All independent physical and local
+checks passed. Maximum relative cell imbalance was 9.63e-12, maximum
+head difference from MF6 was 0.05242 mm and the maximum active-head
+difference between implementations was 1.41e-11 m. Native used 190
+Newton updates, 1,647 Krylov iterations and 167 restarts. Graph CUDA
+used 185 updates, 1,596 iterations and no sparse recovery. The native
+experiment uses the previous endpoint, two complete MGS passes and
+unshifted corrections. CUDA retains its predictor, steady continuation
+and selective reorthogonalisation.
+
+Separate instrumented screens showed line sweeps dropping from about
+550 to 297 ms, then routing from 288 to 83 ms including local derivatives.
+A 256-thread fused Arnoldi column reduced dispatches but gave 0.767 s,
+close to the separate dispatches. With 1,024 threads, retaining an entire
+short column in one group and replaying the whole restart paid off.
+These measurements include device timestamp overhead and are separate
+from the table. For the paired trial the matching Ubuntu 580.196.07 user
+libraries were supplied process-locally after a system package update.
+The paired run used the same kernel driver and GPU, with no thermal slowdown flags
+and a maximum sampled GPU temperature of 84 °C. A separate CPU MF6
+reference was running. Reproduce with `routed.py` as described in the
+[solver guide](../README.md), adding `--repeat 3 --cuda`.
