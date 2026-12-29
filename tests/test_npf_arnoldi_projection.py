@@ -101,8 +101,9 @@ def test_direction_major_arnoldi(device):
         pytest.skip("Warp tiles only")
     rng = np.random.default_rng(714)
     block = gm.BLOCK_SIZE_3D
-    n = 2*block + 17
-    size = 3*block
+    blocks = 259 if device != "cpu" else 3
+    n = (blocks-1)*block + 17
+    size = blocks*block
 
     def data(x):
         return wp.array(np.ascontiguousarray(x), device=device)
@@ -117,7 +118,8 @@ def test_direction_major_arnoldi(device):
     mode, counter = data(np.ones(1, np.int32)), data(np.zeros(1, np.int64))
     x, v, following = [data(rng.normal(size=n)) for _ in range(3)]
     w, ref = wp.empty_like(x), wp.empty_like(x)
-    partials, old = data(np.zeros(3)), data(np.zeros(3))
+    partials, old = data(np.zeros(blocks)), data(np.zeros(blocks))
+    warps = data(np.zeros(blocks*8))
     mask = wp.empty(0, dtype=wp.int32, device=device)
     launch(pk._packed_action, x, ref, links, slopes, mode, counter, dim=n)
     launch(gm.masked_dot_tiles, ref, v, mask, old, block, dim=n)
@@ -132,15 +134,21 @@ def test_direction_major_arnoldi(device):
     col, ref_col = data(np.array([-2.])), data(np.array([-2.]))
     for norm in (False, True):
         launch(gm.project_and_dot, ref, v, following, mask, value, ref_col, 0, norm, norm, old, block, block)
-        launch(gm._project_tiles, w, v, following, value, col, 0, norm, norm, partials)
+        gm._launch_kernel(gm._project_tiles, dim=size, block_dim=32, device=device,
+                          inputs=[w, v, following, value, col, 0, norm, norm, warps])
         assert w.numpy().tobytes() == ref.numpy().tobytes()
         assert col.numpy().tobytes() == ref_col.numpy().tobytes()
         if device != "cpu":
-            assert partials.numpy().tobytes() == old.numpy().tobytes()
+            sums = warps.numpy().reshape(blocks, 8)
+            np.testing.assert_array_equal(np.add.accumulate(sums, axis=1)[:, -1], old.numpy())
+            scalar, expected = wp.empty_like(value), wp.empty_like(value)
+            launch(gm._combine_warps, warps, scalar, blocks, dim=block)
+            launch(gm.combine_scalar_tiled, old, expected, blocks, dim=block)
+            assert scalar.numpy().tobytes() == expected.numpy().tobytes()
 
     # Exercise the actual cached diagonal selection.
     rows = data(np.arange(n, dtype=np.int32)[::-1])
-    level = SimpleNamespace(n=n, b=wp.empty_like(w), column_x=None)
+    level = SimpleNamespace(n=n, b=wp.empty_like(w), column_x=None, stencil=mask)
     mg = SimpleNamespace(device=device, levels=[level], rows=rows, action_slopes=slopes,
                          serial_warp=False, _cycle=lambda *args, **kwargs: None)
     pk.PackedHierarchy.enqueue_normalized(mg, src=v, norm=value, index=0, vector=w, out=x, diagonal=None)

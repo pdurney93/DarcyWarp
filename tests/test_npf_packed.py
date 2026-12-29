@@ -927,7 +927,7 @@ def test_previous_tangent_matches_independent_storage(graded):
 
 
 @pytest.mark.skipif(not wp.is_cuda_available(), reason="CUDA unavailable")
-def test_confined_cuda_product_reuses_fine_faces():
+def test_confined_cuda_product_matches_physical_faces():
     """All signed CHD directions, a hole, a partial tile and refreshed K and storage."""
     from working_tests.validate_npf662_confined import make_gpu_model
 

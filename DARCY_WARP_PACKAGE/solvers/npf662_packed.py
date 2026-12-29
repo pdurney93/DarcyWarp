@@ -125,34 +125,31 @@ def _packed_action(x: F, out: F, adjacent: Links, slopes: Weights,
 
 
 @wp.kernel(enable_backward=False)
-def _confined_product(x: F, out: F, rows: I, stencil: I, adjacent: Links, weights: Weights,
-                      left: Links, right: Links, c0: Weights, tangent: F, scale: F,
-                      mode: I, counter: wp.array(dtype=wp.int64), v: F, partials: F):
-    """Reuse free-face weights. Recover CHD terms in their original FP64 order."""
+def _confined_product(x: F, out: F, rows: I, slots: I, left: Links, right: Links,
+                      c0: Weights, tangent: F, scale: F, mode: I, counter: wp.array(dtype=wp.int64),
+                      v: F, partials: F):
+    """Direct invariant faces with the original FP64 CHD and summation order."""
     row = wp.tid()
     product = wp.float64(0.)
     if row < out.shape[0]:
         i = rows[row]
-        t = stencil[row] if stencil.shape[0] else row
         centre = x[row]
         value = wp.float64(0.)
         for a in range(3):
-            j = adjacent[t, a]
-            if j != row:
-                c = weights[t, a]
+            j = right[i, a]
+            if j >= 0:
+                c = c0[i, a]
                 value += c*centre
-                value -= c*x[j]
-            elif right[i, a] >= 0:
-                value += c0[i, a]*centre
-            k = adjacent[t, a+3]
-            if k != row:
-                c = weights[t, a+3]
+                other = slots[j]
+                if other >= 0:
+                    value -= c*x[other]
+            k = left[i, a]
+            if k >= 0:
+                c = c0[k, a]
                 value += c*centre
-                value -= c*x[k]
-            else:
-                face = left[i, a]
-                if face >= 0:
-                    value += c0[face, a]*centre
+                other = slots[k]
+                if other >= 0:
+                    value -= c*x[other]
         result = (value + tangent[i]*centre)/scale[i]
         out[row] = result
         product = result*v[row]
@@ -354,6 +351,21 @@ def _unscale(vector: F, rows: I, diagonal: F, b: F, out: F, clear: bool):
     # cache owns its scratch and writes out only after the final sweep.
     if clear:
         out[i] = wp.float64(0.)
+
+
+@wp.kernel(enable_backward=False)
+def _normalize_point(src: F, norm: F, index: int, vector: F, rows: I, diagonal: F, b: F, out: F,
+                     stencil: I, red: int, inv: F, compact_scale: bool):
+    """Initialize the first point sweep from zero while forming the RHS."""
+    i = wp.tid()
+    value = wp.float64(0.)
+    if norm[index] > wp.float64(0.):
+        value = src[i] * (wp.float64(1.) / norm[index])
+    vector[i] = value
+    j = i if compact_scale else rows[i]
+    rhs = value * diagonal[j]
+    b[i] = rhs
+    out[i] = rhs * inv[i] if stencil[i] < red else wp.float64(0.)
 
 
 @wp.kernel(enable_backward=False)
@@ -795,10 +807,9 @@ class PackedHierarchy:
     def arnoldi_product(self, w, x, out, v, partials):
         """Fuse the cached CUDA action with the first Arnoldi product."""
         if self.action_links is None:
-            fine = self.levels[0]
             _launch_kernel(_confined_product, dim=partials.size*BLOCK_SIZE_3D, block_dim=BLOCK_SIZE_3D,
                            device=self.device, record_tape=False,
-                           inputs=[x, out, self.rows, fine.stencil, fine.adj, fine.weights, w.left, w.right, w.c0,
+                           inputs=[x, out, self.rows, self.slots, w.left, w.right, w.c0,
                                    w.linear_operator_tangent, w.scale, w.mode, w.jv_counter, v, partials])
             return
         _launch_kernel(_packed_product, dim=partials.size*BLOCK_SIZE_3D, block_dim=BLOCK_SIZE_3D,
@@ -924,7 +935,7 @@ class PackedHierarchy:
             _launch_kernel(_relax, dim=ids.size, device=self.device, record_tape=False,
                       inputs=[x, level.adj, level.weights, level.inv, level.b, ids, offset])
 
-    def _cycle(self, depth, out=None):
+    def _cycle(self, depth, out=None, *, started=False):
         level = self.levels[depth]
         if out is None and level.x is None:
             # Standalone diagnostic cycles have no caller-supplied output.
@@ -934,7 +945,7 @@ class PackedHierarchy:
             x = level.column_x
         if self.lines:
             self._smooth(level, level.red, x, zero=True)
-        elif level.red.size:
+        elif level.red.size and not started:
             _launch_kernel(_start, dim=level.red.size, device=self.device, record_tape=False,
                       inputs=[x, level.inv, level.b, level.red])
         self._smooth(level, level.black, x)
@@ -986,6 +997,12 @@ class PackedHierarchy:
         level = self.levels[0]
         compact = diagonal is None
         scale = self.action_slopes.transpose()[self.action_slopes.shape[1]-1] if compact else diagonal
+        if level.stencil.size:
+            _launch_kernel(_normalize_point, dim=level.n, device=self.device, record_tape=False,
+                           inputs=[src, norm, index, vector, self.rows, scale, level.b, out,
+                                   level.stencil, level.red.size, level.inv, compact])
+            self._cycle(0, out=out, started=True)
+            return
         _launch_kernel(_normalize_rhs, dim=1 if self.serial_warp else level.n, device=self.device, record_tape=False,
                        inputs=[src, norm, index, vector, self.rows, scale, level.b, out,
                                level.n if self.serial_warp else 1, level.column_x is None, compact])

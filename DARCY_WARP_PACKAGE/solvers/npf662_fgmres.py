@@ -349,7 +349,9 @@ def _plane_product(grid: wp.array(dtype=wp.float32), saved: wp.array(dtype=wp.fl
     wp.tile_store(partials, wp.tile_sum(wp.tile(product)), offset=slot // BLOCK_SIZE_3D)
 
 
-@wp.kernel(enable_backward=False)
+# One warp per block avoids two CTA barriers per projection. Compile it
+# separately so the 32-lane launch does not rebuild the solver module.
+@wp.kernel(enable_backward=False, module="unique")
 def _project_tiles(w: wp.array(dtype=wp.float64), basis: wp.array(dtype=wp.float64),
                    following: wp.array(dtype=wp.float64), scalar: wp.array(dtype=wp.float64),
                    column: wp.array(dtype=wp.float64), row: int, norm: bool, accumulate: bool,
@@ -365,12 +367,27 @@ def _project_tiles(w: wp.array(dtype=wp.float64), basis: wp.array(dtype=wp.float
             product = value*value
         else:
             product = value*following[i]
-    wp.tile_store(partials, wp.tile_sum(wp.tile(product)), offset=i//BLOCK_SIZE_3D)
+    wp.tile_store(partials, wp.tile_sum(wp.tile(product)), offset=i//32)
     if i == 0:
         if accumulate:
             column[row] += coefficient
         else:
             column[row] = coefficient
+
+
+@wp.kernel(enable_backward=False)
+def _combine_warps(partials: wp.array(dtype=wp.float64), scalar: wp.array(dtype=wp.float64), count: int):
+    # Match Warp 1.17 tile_sum on a 256-thread tile. Its eight warp
+    # results are added serially, then combine_scalar_tiled sums the
+    # resulting blocks. Keep that order even for a padded final tile.
+    lane = wp.tid()
+    value = wp.float64(0.)
+    for block in range(lane, count, 256):
+        total = partials[8*block]
+        for i in range(1, 8):
+            total += partials[8*block+i]
+        value += total
+    wp.tile_store(scalar, wp.tile_sum(wp.tile(value)), offset=0)
 
 
 @wp.kernel(enable_backward=False)
@@ -747,7 +764,14 @@ class RestartedFGMRES3D:
         # also need an FP64 input during Arnoldi, allocated below.
         self.Ax = wp.zeros_like(src=self.r) if self.cpu else self.V[-1]
         partial_count = (self.vector_size + BLOCK_SIZE_3D - 1) // BLOCK_SIZE_3D
-        self.partials = wp.zeros(shape=partial_count, dtype=wp.float64, device=self.device)
+        self.warp_sums = None
+        if compact and not self.cpu:
+            # A projection and an ordinary dot never overlap.
+            self.warp_sums = wp.empty(8*partial_count, dtype=wp.float64, device=self.device)
+            self.partials = self.warp_sums[:partial_count]
+            _preload_kernels(module=_project_tiles.module, device=self.device, block_dim=32)
+        else:
+            self.partials = wp.zeros(shape=partial_count, dtype=wp.float64, device=self.device)
 
     def _set_corrections(self, preconditioner):
         # A mixed K-cycle produces FP32 corrections. Store their original
@@ -811,11 +835,11 @@ class RestartedFGMRES3D:
         # and true residuals always use the ordinary operator interface.
         cached = fused and self.arnoldi_action is not None
         striped = cached and self.w8 is not None
-        # On confined 3-D grids without pass-through faces the fine stencil
-        # already holds every free-free conductance. Cell type changes
-        # invalidate captures in _bind_faces. Keep the original residual path.
+        # Every confined mode has the same invariant physical conductance.
+        # The physical links include vertical pass-throughs. Cell type
+        # changes invalidate captures in _bind_faces.
         confined = (not self.cpu and fused and self.packed_forward and not cached
-                    and self.owner.confined and self.shape[0] > 1 and not self.owner.has_vertical_links)
+                    and self.owner.confined)
         plane = (not self.cpu and self.packed_forward and self.mixed_corrections
                  and self.shape[0] == 1 and (self.compact or self.owner.device_tiled))
         tiled = (cached and not self.cpu) or confined or plane
@@ -1050,9 +1074,12 @@ class RestartedFGMRES3D:
                                inputs=[self.w4, self.V4[row], self.V4[next_row], self.scalar,
                                        self.column_state, row, norm, sweep != 0, self.partials])
             elif self.compact and not self.cpu:
-                _launch_kernel(_project_tiles, dim=self.partials.size*BLOCK_SIZE_3D, block_dim=BLOCK_SIZE_3D,
+                _launch_kernel(_project_tiles, dim=self.partials.size*BLOCK_SIZE_3D, block_dim=32,
                                device=self.device, inputs=[self.w, self.V[row], self.V[next_row], self.scalar,
-                                                           self.column_state, row, norm, sweep != 0, self.partials])
+                                                           self.column_state, row, norm, sweep != 0, self.warp_sums])
+                _launch_kernel(_combine_warps, dim=256, block_dim=256, device=self.device,
+                               inputs=[self.warp_sums, self.scalar, self.partials.size])
+                continue
             elif fused:
                 _launch_kernel(kernel=project_and_dot, dim=self.partials.size * lanes,
                           block_dim=BLOCK_SIZE_3D, device=self.device,
@@ -1345,6 +1372,7 @@ class RestartedFGMRES3D:
             self.corrections4 = self.delta4 = None
             self.correction_basis = self.state = self.host_settings = self.host_report = None
             self.rows = self.slots = self.grid_rhs = self.grid_solution = self.mask = self.delta = None
+            self.warp_sums = None
             self.r = self.w = self.Ax = self.partials = self.scalar = self.column_state = self.eager_columns = None
             self.active = self.fixed = self.owner = self.arnoldi_action = None
             self.closed = True
