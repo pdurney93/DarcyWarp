@@ -148,6 +148,7 @@ class NPF662Workspace:
         self.maximum=wp.zeros(shape=1,dtype=wp.float64,device=self.device)
         self.correction_limits = wp.zeros(shape=2, dtype=wp.float64, device=self.device)
         self.transition_head = self.transition_original = self.transition_count = None
+        self.open_drain_count = None
         self.mode=wp.ones(shape=1,dtype=wp.int32,device=self.device)
         self.jv_counter=wp.zeros(shape=1,dtype=wp.int64,device=self.device)
         self.preconditioner_counter=wp.zeros(shape=1,dtype=wp.int64,device=self.device)
@@ -1220,6 +1221,7 @@ class NPF662Workspace:
             self.transition_head = wp.empty_like(self.head)
             self.transition_original = wp.empty_like(self.head)
             self.transition_count = wp.zeros(1, dtype=wp.int32, device=self.device)
+            self.open_drain_count = wp.empty_like(self.transition_count)
         self.transition_count.zero_()
 
     def _evaluate_transition_trial(self, *, trial):
@@ -1247,15 +1249,24 @@ class NPF662Workspace:
                     physical_tolerance=physical_tolerance, relative_tolerance=relative_tolerance)):
             return trial, False
         self._prepare_transition_buffers()
-        _launch_kernel(kernel=kernels.rebalance_drain_trial, dim=self.n, device=self.device,
+        # The rollback copy starts only in _evaluate_transition_trial.
+        # Until then its storage can hold one index per cell. The list order
+        # is immaterial since every search reads the same immutable trial.
+        rows = self.transition_original.view(wp.int64)
+        self.open_drain_count.zero_()
+        _launch_kernel(kernel=kernels.collect_open_drains, dim=self.n, device=self.device,
             inputs=[self.head, self.trial, self.residual, self.trial_residual, self.free,
+                self.drn_offsets, self.drn_entry_c, self.drn_entry_elev,
+                max(current['physical_rms'], physical_tolerance),
+                self.transition_head, rows, self.open_drain_count])
+        _launch_kernel(kernel=kernels.rebalance_drain_trial, dim=self.n, device=self.device,
+            inputs=[self.head, self.trial, rows, self.open_drain_count,
                 self.bottom, self.thickness, self.types, self.left, self.right, self.c0, self.source,
                 self.zero if self.ghb_conductance is None else self.ghb_conductance,
                 self.zero if self.ghb_head is None else self.ghb_head,
                 self.drn_offsets, self.drn_entry_c, self.drn_entry_elev,
                 self.riv_offsets, self.riv_entry_c, self.riv_entry_stage, self.riv_entry_bottom,
                 self.well_offsets, self.well_entries, self.evt,
-                max(current['physical_rms'], physical_tolerance),
                 self.transition_head, self.transition_count])
         return self._evaluate_transition_trial(trial=trial)
 
@@ -1398,6 +1409,7 @@ class NPF662Workspace:
         self.closed=True;self.krylov=None
         self.relaxation = None
         self.transition_head = self.transition_original = self.transition_count = None
+        self.open_drain_count = None
         self.commit_graph=None
         self._native_state = self._faces_snapshot = self._types_snapshot = self._right_host = None
         self._resident_session = None

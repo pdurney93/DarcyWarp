@@ -553,9 +553,29 @@ def trial_row_residual(i: int, row_head: wp.float64, trial: wp.array(dtype=wp.fl
 
 
 @wp.kernel
-def rebalance_drain_trial(head: wp.array(dtype=wp.float64), trial: wp.array(dtype=wp.float64),
+def collect_open_drains(head: wp.array(dtype=wp.float64), trial: wp.array(dtype=wp.float64),
     residual: wp.array(dtype=wp.float64), trial_residual: wp.array(dtype=wp.float64),
-    free: wp.array(dtype=wp.int32), bottom: wp.array(dtype=wp.float64),
+    free: wp.array(dtype=wp.int32), drn_offsets: wp.array(dtype=wp.int32),
+    drn_c: wp.array(dtype=wp.float64), elevation: wp.array(dtype=wp.float64), flow_scale: wp.float64,
+    corrected: wp.array(dtype=wp.float64), rows: wp.array(dtype=wp.int64), count: wp.array(dtype=wp.int32)):
+    """Collect each newly active adverse row once, even with multiple drain entries."""
+    i = wp.tid()
+    corrected[i] = trial[i]
+    if free[i] == 0 or trial[i] <= head[i]:
+        return
+    if -trial_residual[i] <= wp.max(wp.abs(residual[i]), flow_scale):
+        return
+    for entry in range(drn_offsets[i], drn_offsets[i + 1]):
+        if drn_c[entry] > wp.float64(0.) and head[i] <= elevation[entry] and trial[i] > elevation[entry]:
+            slot = wp.atomic_add(count, 0, 1)
+            rows[slot] = wp.int64(i)
+            return
+
+
+@wp.kernel
+def rebalance_drain_trial(head: wp.array(dtype=wp.float64), trial: wp.array(dtype=wp.float64),
+    rows: wp.array(dtype=wp.int64), count: wp.array(dtype=wp.int32),
+    bottom: wp.array(dtype=wp.float64),
     thickness: wp.array(dtype=wp.float64), types: wp.array(dtype=wp.int32),
     left: wp.array2d(dtype=wp.int32), right: wp.array2d(dtype=wp.int32),
     c0: wp.array2d(dtype=wp.float64), source: wp.array(dtype=wp.float64),
@@ -564,22 +584,13 @@ def rebalance_drain_trial(head: wp.array(dtype=wp.float64), trial: wp.array(dtyp
     elevation: wp.array(dtype=wp.float64), riv_offsets: wp.array(dtype=wp.int32),
     riv_c: wp.array(dtype=wp.float64), stage: wp.array(dtype=wp.float64),
     bed: wp.array(dtype=wp.float64), well_offsets: wp.array(dtype=wp.int32),
-    well_entries: wp.array(dtype=wp.vec3d), evt: EvtData, flow_scale: wp.float64,
+    well_entries: wp.array(dtype=wp.vec3d), evt: EvtData,
     corrected: wp.array(dtype=wp.float64), changed: wp.array(dtype=wp.int32)):
-    """Resolve the newly active drain branches with trial neighbour heads held."""
-    i = wp.tid()
-    corrected[i] = trial[i]
-    if free[i] == 0 or trial[i] <= head[i]:
+    """Keep the 40-step search on contiguous lanes, holding all trial heads fixed."""
+    slot = wp.tid()
+    if slot >= count[0]:
         return
-    if -trial_residual[i] <= wp.max(wp.abs(residual[i]), flow_scale):
-        return
-    opened = bool(False)
-    for entry in range(drn_offsets[i], drn_offsets[i + 1]):
-        if drn_c[entry] > wp.float64(0.) and head[i] <= elevation[entry] and trial[i] > elevation[entry]:
-            opened = True
-    if not opened:
-        return
-
+    i = wp.int32(rows[slot])
     # With neighbours held, face, drain and river outflows are monotone
     # in the cell head. Search only within the proposed head displacement.
     low = head[i]
