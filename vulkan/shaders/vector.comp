@@ -104,7 +104,13 @@ double action(int t) {
     for (int k=0;k<(DIRECTED==1?4:6);++k) {
         int dir=k/2+(k%2)*3;
         int j=link(t,dir);
-#if CONVERTIBLE
+#if DIRECTED
+        if(j>=0) {
+            val=fma(weight(j,dir<3?dir+3:dir-3),h,val);
+            val=fma(-weight(t,dir),element(j),val);
+        }
+        continue;
+#elif CONVERTIBLE
         if(dir%3!=2) {
             int base=slopeBase(t,dir);
             val=fma(d[base],h,val);
@@ -230,9 +236,9 @@ void main() {
             int dir=k/2+3*(k%2);
             int j=link(i,dir);
 #if DIRECTED
-            // The directed hierarchy has its own weights. The original
-            // saturated C0 faces follow the fine row scaling array.
-            double c=d[p.scale+p.n+dir*p.n+i];
+            // Each positive face owns the shared saturated conductance.
+            int owner=dir<3?i:j;
+            double c=owner>=0?d[p.scale+p.n+(dir%3)*p.n+owner]:0.0LF;
 #else
             double c=weight(i,dir);
 #endif

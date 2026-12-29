@@ -58,10 +58,17 @@ impl Schedule {
         }
         // Two face slopes in each horizontal direction precede h0.
         // Vertical conductances stay saturated in these NPF equations.
-        let base = *doubles + if convertible { 8 * n } else { 0 };
+        // Drain planes have no prescribed heads. Both endpoints are
+        // available through the two opposite preconditioner weights.
+        let base = *doubles + if convertible && !directed { 8 * n } else { 0 };
         let upload = base + 2 * n; // previous head and live operator tangent
         let history = upload + n + (remaining - steps * header) / 8;
-        let end = history + n * steps;
+        // A single-step run can read the actual head buffer at exit.
+        let end = if steps == 1 {
+            history
+        } else {
+            history + n * steps
+        };
         if end > i32::MAX as usize {
             return Err("schedule offset overflow".into());
         }
@@ -182,7 +189,7 @@ impl Schedule {
             steps: records,
             upload,
             forcing,
-            history,
+            history: if steps == 1 { p[18] as usize } else { history },
             fixed,
             convertible,
             directed,

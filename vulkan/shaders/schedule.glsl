@@ -88,9 +88,17 @@ double linearizeFace(int t,int j,int dir,double h,double other,double full) {
         c=full*pair.x;
         extra=full*pair.y*(h-other);
     }
+#if DIRECTED
+    // The reverse row uses the same donor and opposite head difference.
+    // Its coupling gives this row's own derivative by conservation.
+    double w=centre?c:c-extra;
+    if(!finite64(w) || w<0.0LF) atomicOr(control[0],256u);
+    d[p.weight+dir*p.n+t]=w;
+#else
     int base=slopeBase(t,dir);
     d[base]=centre?c+extra:c;
     d[base+p.n]=centre?-c:extra-c;
+#endif
     return c;
 }
 #endif

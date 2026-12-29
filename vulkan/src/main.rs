@@ -205,9 +205,11 @@ impl Graph {
                 p[31] = record.source;
                 cmd.launch("stage", p, p[0] + schedule.fixed as i32);
 
-                let archive = e.record()?;
-                archive.save_heads(f, schedule.history + step * m.rows.len());
-                save.push(archive.finish(false)?);
+                if count > 1 {
+                    let archive = e.record()?;
+                    archive.save_heads(f, schedule.history + step * m.rows.len());
+                    save.push(archive.finish(false)?);
+                }
             }
             if !refresh && !m.directed() {
                 Self::factors(&mut cmd, m);

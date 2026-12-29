@@ -182,7 +182,7 @@ impl Engine {
                     continue
                 }
                 "stage" | "physical" | "jacobian" | "verify" | "metrics" | "trial" | "prolong"
-                | "correction" | "relax" | "residual" | "restrict_grid"
+                | "correction" | "relax" | "residual" | "restrict_grid" | "gather"
                     if directed =>
                 {
                     2

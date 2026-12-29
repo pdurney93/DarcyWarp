@@ -421,3 +421,16 @@ does both phases plus the same three middle pairs. Interpolation uses
 the original positive/negative face order. Set `DW_VK_COARSE=0` to
 retain separate dispatches for all these sweeps. Device floating-point
 contraction can affect the last bits between separately compiled paths.
+
+The plane stores one saturated conductance per positive axis per row,
+four neighbour indices (+x,+y,−x,−y), four live directed couplings and
+four children per parent. A face has the same donor and opposite fluxes
+in the two rows, including the deterministic equal-head tie. The negative
+off-diagonal at one endpoint gives the positive self derivative of the
+other. Every physical trial refreshes those four couplings in the fine
+operator. Grounding, V-cycles, Jacobian actions and true residuals read
+them until the next trial. This representation requires both endpoints
+to be free, so the plane importer rejects prescribed cells. Other
+convertible schedules retain explicit derivatives for both endpoints.
+The fine diagonal also serves as the row scale. A one-step schedule
+reads the live solution directly on exit, without a separate archive.

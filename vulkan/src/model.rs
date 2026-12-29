@@ -137,7 +137,7 @@ impl Model {
         input[n..n + fixed.len()].copy_from_slice(&fixed);
         let source = n + fixed.len();
         let scale = source + n;
-        let mut doubles = input.len() + 6 * n;
+        let mut doubles = input.len() + if directed { 2 } else { 6 } * n;
         let h = offset(&mut doubles, n + fixed.len());
         let rhs = offset(&mut doubles, n);
         let delta = offset(&mut doubles, n);
@@ -237,12 +237,28 @@ impl Model {
                     return Err("ungrounded free component".into());
                 }
             }
+            if directed {
+                // Only +x and +y saturated conductances are required.
+                // Keep +/- x,y indices, packed as x+,y+,x-,y-. Do this
+                // after validating all six directions (including z=0).
+                let begin = adj as usize;
+                indices.copy_within(begin + 3 * count..begin + 5 * count, begin + 2 * count);
+                indices.truncate(begin + 4 * count);
+                if fine {
+                    input.truncate(scale + 3 * n);
+                }
+            }
             let weight = if fine && !directed {
                 (scale + n) as i32
             } else {
                 offset(&mut doubles, 6 * count)
             };
-            let diag = offset(&mut doubles, count);
+            // The fine directed diagonal is also the physical row scale.
+            let diag = if fine && directed {
+                scale as i32
+            } else {
+                offset(&mut doubles, count)
+            };
             let inv = offset(&mut doubles, count);
             let anchor = offset(&mut doubles, count);
             // Anchor sums are dead once the Galerkin coefficients have
@@ -255,7 +271,7 @@ impl Model {
                     indices.push(slots[parent]);
                 }
                 let kids = indices.len();
-                indices.resize(kids + if lines { 4 } else { 8 } * count, -1);
+                indices.resize(kids + if lines || directed { 4 } else { 8 } * count, -1);
                 for (child, &(parent, slot)) in previous.iter().enumerate() {
                     indices[kids + slot * count + slots[parent] as usize] = child as i32;
                 }

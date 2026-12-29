@@ -42,7 +42,15 @@ layout(std430, binding=5) buffer Control { uint control[]; };
 #define H(r,c) s[300+65*(c)+(r)]
 const double tiny=2.2250738585072014e-308LF;
 bool finite64(double x) {return !isnan(x) && !isinf(x);}
-int link(int t,int k) {return indices[p.adj+k*p.n+t];}
+int link(int t,int k) {
+    // Directed planes omit links 2 and 5. Keep the same logical
+    // direction identifiers as the complete DIS operator.
+#if DIRECTED
+    if(k==2 || k==5) return -1;
+    if(k>=3) k--;
+#endif
+    return indices[p.adj+k*p.n+t];
+}
 double weight(int t,int k) {return d[p.weight+k*p.n+t];}
 
 // Only preconditioner stores round down. The Jacobian and the final

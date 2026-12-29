@@ -32,7 +32,7 @@ fn main() {
                 for &width in widths {
                     let variants = match name {
                         "stage" | "physical" | "jacobian" | "verify" => &[0, 1, 2][..],
-                        "metrics" | "trial" | "prolong" | "correction" | "relax" | "residual" | "restrict_grid" => &[0, 2][..],
+                        "metrics" | "trial" | "prolong" | "correction" | "relax" | "residual" | "restrict_grid" | "gather" => &[0, 2][..],
                         _ => &[0][..],
                     };
                     for &variant in variants {
@@ -63,7 +63,10 @@ fn compile(out: &std::path::Path, group: &str, name: &str, mode: &str, width: u3
         .arg(format!("-DMODE_{}=1", mode.to_uppercase()))
         .arg(format!("-DZ_WIDTH={width}"))
         .arg(format!("-DCONVERTIBLE={}", u8::from(variant != 0)))
-        .arg(format!("-DDIRECTED={}", u8::from(variant == 2)))
+        .arg(format!(
+            "-DDIRECTED={}",
+            u8::from(variant == 2 || matches!(group, "plane" | "sweeps"))
+        ))
         .arg(format!("shaders/{group}.comp"))
         .arg("-o")
         .arg(&file)

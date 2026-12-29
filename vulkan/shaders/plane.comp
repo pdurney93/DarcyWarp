@@ -8,7 +8,7 @@
 layout(local_size_x=256) in;
 
 int side(int k) { return k/2+3*(k%2); }
-int slopes(int t,int k) { return p.h0-8*p.n+2*k*p.n+t; }
+
 
 // At equality, take the opening derivative only for the initial inflow
 // deficit. Positive flow here is the negative of dw-core's residual.
@@ -33,8 +33,8 @@ bool dryDatum(int i) {
     if(s[18]!=0.0LF || d[p.src+i]!=0.0LF || d[p.rhs+r]!=0.0LF ||
        d[p.h0+p.n+i]!=0.0LF || d[p.head+i]>d[p.h0+3*p.n+r]) return false;
     for(int k=0;k<4;++k) {
-        int pos=slopes(i,k);
-        if(d[pos]!=0.0LF || d[pos+p.n]!=0.0LF) return false;
+        int j=link(i,side(k));
+        if(weight(i,side(k))!=0.0LF || (j>=0 && weight(j,side(k^1))!=0.0LF)) return false;
     }
     return true;
 }
@@ -82,8 +82,9 @@ void main() {
 #elif defined(JOIN)
     if(i>=p.n) return;
     for(int k=0;k<4;k+=2) {
-        int j=link(i,side(k)), a=slopes(i,k);
-        if(j>=0 && d[a]>0.0LF && d[a+p.n]<0.0LF) connect(uint(i),uint(j));
+        int j=link(i,side(k));
+        if(j>=0 && weight(i,side(k))>0.0LF && weight(j,side(k^1))>0.0LF)
+            connect(uint(i),uint(j));
     }
 #elif defined(LABELS)
     if(i>=p.n) return;
@@ -147,12 +148,6 @@ void main() {
     bool dry=dryDatum(i);
     d[p.anchor+i]=dry?1.0LF:a;
     d[p.weight+5*p.n+i]=dry?1.0LF:0.0LF;
-    for(int k=0;k<4;k++) {
-        int slot=slopes(i,k);
-        double w=-d[slot+p.n];
-        if(!finite64(w) || w<0.0LF) atomicOr(control[0],256u);
-        d[p.weight+side(k)*p.n+i]=w;
-    }
 #elif defined(DIAGONAL_PLANE)
     if(i>=p.n) return;
     // Conservation gives each column a diagonal equal to the sum of
@@ -166,7 +161,6 @@ void main() {
     if(!finite64(diag) || diag<=0.0LF) atomicOr(control[0],512u);
     d[p.diag+i]=diag;
     d[p.inv+i]=1.0LF/diag;
-    if(p.offset==0) d[p.scale+i]=diag;
     d[p.weight+2*p.n+i]=1.0LF; // unused vertical plane holds interpolation
 #elif defined(INTERPOLATE)
     if(i>=p.option) return;
