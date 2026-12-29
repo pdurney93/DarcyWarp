@@ -91,7 +91,9 @@ def build(d, device, *, rust=False, threads=1):
         initial_head=d["top"][None],
         rhs=np.where(active & ~fixed, d["recharge"].astype(float)*dx**2, 0.)[None],
         ghb_conductance=conductance[None], ghb_head=d["gh_head"][None])
-    wp.synchronize_device(device)
+    if str(device).startswith("cuda:"):
+        wp.init()
+        wp.synchronize_device(device)
     return model, k, b, perf_counter()-start
 
 

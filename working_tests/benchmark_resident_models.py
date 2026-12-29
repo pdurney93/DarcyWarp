@@ -10,7 +10,7 @@ from time import perf_counter
 import numpy as np
 
 
-def transient(profile, large):
+def transient(profile, large, acceptance):
     from .validate_npf662_confined import make_case, make_gpu_model
     from DARCY_WARP_PACKAGE.solvers.npf662_kcycle import NPF662KCycleControls
 
@@ -23,7 +23,7 @@ def transient(profile, large):
     case.initial[case.fixed != 0] = case.values[case.fixed != 0]
     types = np.zeros(shape, dtype=np.int32)
     types[0] = 1
-    options = dict(npf_final_relative_tolerance=1.e-11, acceptance_mode="independent",
+    options = dict(npf_final_relative_tolerance=1.e-11, acceptance_mode=acceptance,
                    unconfined=True, npf_cell_type=types, top_elevation=10., ss=1.e-5, sy=.15,
                    head_prev=case.initial, dt=[.5, 1., 2., .75], source_factors=[1., 1.5, .25, 1.])
     if profile == "packed":
@@ -42,10 +42,12 @@ def transient(profile, large):
             rows = info["periods"]
             if not info["converged"] or len(rows) != 4:
                 raise RuntimeError(rows[-1].get("stop_reason"))
-            assert all(r["independent_audit_performed"] for r in rows)
+            if acceptance == "independent":
+                assert all(r["independent_audit_performed"] for r in rows)
             if not trial:
                 cold = elapsed
-    stats = dict(prepare_s=prep, cold_s=cold, warm_s=elapsed, layout=rows[0].get("npf_layout"),
+    stats = dict(acceptance=acceptance, audits=sum(r["independent_audit_performed"] for r in rows),
+                 prepare_s=prep, cold_s=cold, warm_s=elapsed, layout=rows[0].get("npf_layout"),
                  shape=shape, peak_device_bytes=rows[0].get("peak_device_bytes"),
                  max_relative_imbalance=max(r["physical_acceptance"]["relative_cell_imbalance"] for r in rows))
     for key in ("seconds", "numerical_setup_seconds", "solution_retrieval_seconds",
@@ -130,13 +132,14 @@ def main():
     parser.add_argument("case", choices=["solute", "transient", "large"])
     parser.add_argument("profile", choices=["auto", "mixed", "packed", "vulkan"])
     parser.add_argument("out", type=Path)
+    parser.add_argument("--acceptance", choices=("device", "independent"), default="device")
     args = parser.parse_args()
     if args.case == "solute":
         if args.profile not in ("auto", "vulkan"):
             parser.error("Solute supports auto (CUDA) and vulkan only")
         stats, arrays = solute(args.profile)
     else:
-        stats, arrays = transient(args.profile, args.case == "large")
+        stats, arrays = transient(args.profile, args.case == "large", args.acceptance)
     stats.update(profile=args.profile, case=args.case, process_peak_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
     np.savez(args.out, **arrays)
     args.out.with_suffix(".json").write_text(json.dumps(stats, indent=2, default=float)+"\n")
