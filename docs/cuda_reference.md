@@ -1,6 +1,6 @@
 # DarcyWarp CUDA reference on Pascal
 
-Solver revision afee92a on dev. Measurements used a GeForce GTX 1050 (4 GiB, sm_61) and i7-8750H on Linux with driver 580.196.07, Warp 1.17.0, CUDA toolkit 12.9, Python 3.12, NumPy 2.3.5 and SciPy 1.16.3. BLAS and OpenMP used one thread. [Measurements and rejected runs](../benchmark_results/cuda_reference/gtx1050.json) include thermal samples, solver counters, physical checks, per-block residuals and profiling results. [Prior profile](https://github.com/pdurney93/Gpu-execution/tree/f98bbdf/platform/results/darcy-dev-gtx1050) identified the register-heavy Jacobian and bandwidth-limited projection and smoother. No GPU model selection or runtime tuning was added.
+The final CUDA source revision in this historical series is afee92a. The table uses b1bc3e4 for the optimized confined runs. The later graph change addresses transitions. In the JSON, `candidate` means the earlier 76858e7 experiment. See `labels` for the different run groups. Measurements used a GeForce GTX 1050 (4 GiB, sm_61) and i7-8750H on Linux with driver 580.196.07, Warp 1.17.0, CUDA toolkit 12.9, Python 3.12, NumPy 2.3.5 and SciPy 1.16.3. BLAS and OpenMP used one thread. [Measurements and rejected runs](../benchmark_results/cuda_reference/gtx1050.json) include thermal samples, solver counters, physical checks, per-block residuals and profiling results. [Prior profile](https://github.com/pdurney93/Gpu-execution/tree/f98bbdf/platform/results/darcy-dev-gtx1050) identified the register-heavy Jacobian and bandwidth-limited projection and smoother. No GPU model selection or runtime tuning was added.
 
 ## Confined FP64, packed V-cycle and graph FGMRES
 
@@ -16,11 +16,13 @@ Masked DIS, seed 561, conductivity log10 range ±1, or ±2 for the restart stres
 
 The JSON keys for these final measurements are v592, vbig and vh2. Numerical time includes solver setup and retrieval. Input generation, module preloading, model construction, resetting heads and independent verification are separate. Cold means first solve in a process with a populated disk cache. Initial module load is recorded separately. First-use graph capture and any lazy loads inside the solver are included. Regional figures use the importer timers and can include first-use compilation. Do not interpret cold results as pure GPU throughput.
 
-The synthetic solve wall interval including the independent CPU audit went from 1.853 to 1.902 s, 10.865 to 10.881 s and 0.863 to 0.613 s, respectively. The large audit alone rose from 4.735 to 6.967 s. After regional auditing finished, an additional back-to-back 592k pair (wallorig, wallnew) gave 1.168 → 0.679 s numerical and 2.430 → 1.574 s including verification. Host load and temperature varied. Separate smaller-grid repeats with the last specialization ranged from 0.669 to 0.853 s across batches. On the large run the board reached 94 °C with software thermal slowdown in 11 of 131 samples, no hardware thermal flag and 1354–1657 MHz graphics clock. No clock lock. Small timing differences are inconclusive.
+The historical warm wall interval including initial-head restoration and the independent CPU audit went from 1.853 to 1.902 s, 10.865 to 10.881 s and 0.863 to 0.613 s, respectively. The large audit alone rose from 4.735 to 6.967 s. After regional auditing finished, an additional back-to-back 592k pair (wallorig, wallnew) gave 1.168 → 0.679 s numerical and 2.430 → 1.574 s including verification. Host load and temperature varied. Separate smaller-grid repeats with the last specialization ranged from 0.669 to 0.853 s across batches. On the large run the board reached 94 °C with software thermal slowdown in 11 of 131 samples, no hardware thermal flag and 1354–1657 MHz graphics clock. No clock lock. Small timing differences are inconclusive.
 
-On the large grid the last independent physical RMS was 4.75e−15, relative cell imbalance 4.24e−10 and signed imbalance −1.61e−12. The 592k graph run reused the hierarchy with zero new captures after the cold solve, seven graph solves and seven scalar readbacks. Eager execution took 0.967 s with the same counts of Newton and Krylov iterations and the same head bound. Synchronization timers include waiting for actual device work.
+On the large grid the last independent physical RMS was 4.75e−15, relative cell imbalance 4.24e−10 and signed imbalance −1.61e−12. The 592k graph run had 2, 1, 0, 0 new Warp captures and 14, 15, 15, 15 replays across the cold and three warm solves. The first warm solve records a factor refresh on hierarchy reuse. Each solve had seven FGMRES graph solves and seven scalar readbacks. Eager execution took 0.967 s with the same counts of Newton and Krylov iterations and the same head bound. Synchronization timers include waiting for actual device work.
 
 The large pool high-water mark fell from 950.0 to 800.7 bytes per cell (three inactive cells), down 15.7%, or 441 MB. This implies about 19% more cells for the same pool budget at this shape and restart. Display, context, graph and other allocations still need headroom. No 16 GB capacity test was run. Persistent FP64 V and Z cost 16 bytes per free row per restart column. A separate restart-8 diagnostic used 323 MB on 592k with 73 iterations. The default restart policy stays intact. The model is lazily allocated. The JSON reports pre-solve, live and peak Warp pool bytes separately.
+
+The original driver also included model construction in the cold wall interval. Its `setup_s` measures construction on the first run and restoration thereafter. Schema 2 separates module load, inputs, construction, restoration and reference comparison. `wall_s` now covers only the solve call through device synchronization, including independent verification. `numerical_solution_seconds` includes numerical setup, iteration and retrieval. `seconds` is the iteration loop. The benchmark records the imported solver separately from the driver and hashes the Python sources, including when a baseline archive is used.
 
 ## What changed
 
@@ -98,7 +100,7 @@ bench=working_tests/benchmark_cuda_packed.py
 compare_grid() {
     local name=$1
     shift
-    PYTHONPATH="$work/base:$PYTHONPATH" python "$bench" "$work/$name-old.json" --save "$work/$name.npy" "$@"
+    PYTHONPATH="$work/base:$PYTHONPATH" python "$bench" "$work/$name-old.json" --archive-revision "$(git rev-parse b4f4db03)" --save "$work/$name.npy" "$@"
     python "$bench" "$work/$name-new.json" --reference "$work/$name.npy" "$@"
 }
 compare_grid medium
@@ -131,4 +133,4 @@ python working_tests/benchmark_cuda_transient.py "$work/series" --freyberg "$wor
 python working_tests/benchmark_cuda_transient.py "$work/series-packed" --freyberg "$work/model" --packed
 ```
 
-Run one model per process for the reported regional memory scope. Use a unique label for each solve and keep the same input and reference directories. For the Pascal baseline prefix the forward command with the baseline PYTHONPATH and pass `--forward-only`. For the derivative baseline use `--legacy-pascal` instead. The stream derivative case is separately selectable with `--cases streams`.
+Run one model per process for the reported regional memory scope. Use a unique label for each solve and keep the same input and reference directories. For the Pascal baseline prefix the forward command with the baseline PYTHONPATH and pass `--archive-revision "$(git rev-parse b4f4db03)" --forward-only`. For the derivative baseline use `--legacy-pascal` instead. The stream derivative case is separately selectable with `--cases streams`.

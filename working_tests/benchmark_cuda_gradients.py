@@ -6,6 +6,13 @@ from pathlib import Path
 from time import perf_counter
 from unittest.mock import patch
 
+# An exported baseline may also contain an older working_tests package.
+if __package__:
+    from .cuda_receipt import receipt
+else:
+    from cuda_receipt import receipt
+
+
 import numpy as np
 import warp as wp
 
@@ -86,6 +93,7 @@ if __name__ == '__main__':
     parser.add_argument('--legacy-pascal', action='store_true')
     parser.add_argument('--cases', nargs='+', choices=('alternating', 'confined', 'convertible',
                                                          'packages', 'streams'))
+    parser.add_argument('--archive-revision', help='Full commit SHA for an exported solver')
     args = parser.parse_args()
     if args.legacy_pascal:
         # Leave the implicit objective and sensitivity kernels enabled.
@@ -95,7 +103,7 @@ if __name__ == '__main__':
                  convertible=dict(nx=64, ny=32, layout='packed'),
                  packages=dict(packages=True, restore=True),
                  streams=dict(streams=True, storage=True, structures=True))
-    records = {}
+    records = {'environment': receipt(wp, archive_revision=args.archive_revision)}
     with patch('DARCY_WARP_PACKAGE.solvers.npf662_newton.assign_sparse_correction',
                side_effect=AssertionError('Unexpected direct correction')):
         for key in args.cases or ['alternating', *cases]:

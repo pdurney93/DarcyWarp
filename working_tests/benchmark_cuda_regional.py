@@ -14,6 +14,13 @@ import shutil
 from unittest.mock import patch
 from zipfile import ZipFile
 
+# An exported baseline may also contain an older working_tests package.
+if __package__:
+    from .cuda_receipt import save_receipt
+else:
+    from cuda_receipt import save_receipt
+
+
 import numpy as np
 
 from working_tests.benchmark_regional_mf6 import audit, prepare_native_workspace, run_native_workspace
@@ -95,6 +102,8 @@ def run(args, record):
                                    solver_options={'npf_layout': 'packed'} if packed else None,
                                    verbose=True, reference_head_file=next(native.glob('*.hds')),
                                    acceptance_mode='independent')
+        if not rust:
+            save_receipt(wp, output, args)
         step = report['steps'][0]
         if report['accepted_steps'] != 1 or not step['independent_audit_performed']:
             raise RuntimeError(f'Incomplete independent run in {output}')
@@ -132,6 +141,7 @@ if __name__ == '__main__':
     parser.add_argument('--allow-sparse', action='store_true', help='Separate production recovery control')
     parser.add_argument('--label', default='candidate')
     parser.add_argument('--forward-only', action='store_true', help='Pascal control for the original revision')
+    parser.add_argument('--archive-revision', help='Full commit SHA for an exported solver')
     args = parser.parse_args()
     if args.label in ('.', '..', 'native', 'tight') or not args.label or Path(args.label).name != args.label:
         parser.error('Use a separate run name')

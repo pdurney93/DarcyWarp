@@ -6,6 +6,13 @@ from pathlib import Path
 from time import perf_counter
 from unittest.mock import patch
 
+# An exported baseline may also contain an older working_tests package.
+if __package__:
+    from .cuda_receipt import receipt
+else:
+    from cuda_receipt import receipt
+
+
 import numpy as np
 import warp as wp
 
@@ -24,6 +31,7 @@ def benchmark(args):
     from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662NewtonControls
 
     device = wp.get_device('cuda:0')
+    environment = receipt(wp, archive_revision=args.archive_revision)
     start = perf_counter()
     for module in (npf662_kernels, npf662_packed, npf662_fgmres):
         wp.load_module(module=module, device=device)
@@ -44,7 +52,9 @@ def benchmark(args):
     if args.tiled or args.reuse_trial is not None:
         nonlinear = NPF662NewtonControls(tiled_reductions=args.tiled, reuse_trial_state=bool(args.reuse_trial))
     controls = NPF662KCycleControls(levels=9, use_cuda_graph=graph)
-    result = dict(device=device.name, warp=wp.__version__, shape=shape, active=int(active.sum()),
+    result = dict(environment=environment, schema=2, seed=561, fp64=True,
+                  free=int(np.count_nonzero(active & (case.fixed == 0))), levels=9,
+                  final_relative_tolerance=1.e-11, device=device.name, warp=wp.__version__, shape=shape, active=int(active.sum()),
                   restart=args.restart, contrast=args.contrast, graph=graph, tiled=args.tiled, module_load_s=load, inputs_s=inputs, runs=[])
     reference = np.load(args.reference) if args.reference else None
     start = perf_counter()
@@ -53,19 +63,21 @@ def benchmark(args):
         result['build_s'] = perf_counter() - start
         result['model_bytes'] = wp.get_mempool_used_mem_current(device)
         for index in range(args.repeat + 1):
+            restore = 0.
             if index:
                 start = perf_counter()
                 model.update_initial_head(initial.copy())
                 wp.synchronize_device(device)
-            setup = perf_counter() - start
+                restore = perf_counter() - start
             with patch.object(wp, 'ScopedCapture', wraps=wp.ScopedCapture) as capture, \
                  patch.object(wp, 'capture_launch', wraps=wp.capture_launch) as replay:
+                start = perf_counter()
                 heads, info = model.solve(acceptance_mode='independent', npf_preconditioner='kcycle',
                                           npf_final_relative_tolerance=1.e-11, npf_layout='packed',
                                           npf_krylov_method='fgmres', krylov_restart=args.restart,
                                           npf_newton_controls=nonlinear, npf_kcycle_controls=controls)
                 wp.synchronize_device(device)
-            wall = perf_counter() - start
+                wall = perf_counter() - start
             checks = info['independent_acceptance']
             history = info['linear_history']
             if not (info['converged'] and checks['independent_accepted'] and history
@@ -74,17 +86,21 @@ def benchmark(args):
                     and info['sparse_recovery_solves'] == 0
                     and info['npf_layout'] == 'packed' and info['krylov_method'] == 'FGMRES'):
                 raise RuntimeError((info['stop_reason'], checks, history))
+            start = perf_counter()
             values = heads[active]
             if reference is None:
                 reference = values.copy()
                 np.save(args.save, reference)
             np.testing.assert_allclose(values, reference, atol=1.e-8, rtol=0., equal_nan=False)
-            row = select(info, 'numerical_solution_seconds numerical_setup_seconds independent_acceptance_seconds '
+            comparison = perf_counter() - start
+            row = select(info, 'seconds production_acceptance_seconds numerical_solution_seconds numerical_setup_seconds independent_acceptance_seconds '
                          'solution_retrieval_seconds outer_iterations krylov_iterations krylov_restarts '
                          'fallback_count sparse_recovery_solves nonlinear_backtracks fgmres_graph_solves krylov_scalar_readbacks '
                          'krylov_synchronization_seconds workspace_reused jacobian_vector_products')
             row.update(reuse_trial=info["controls"]["reuse_trial_state"],
-                       physical_evaluations=info["nonlinear_residual_evaluations"], wall_s=wall, setup_s=setup, captures=capture.call_count, replays=replay.call_count,
+                       physical_evaluations=info["nonlinear_residual_evaluations"],
+                       wall_s=wall, restore_s=restore, comparison_s=comparison,
+                       captures=capture.call_count, replays=replay.call_count,
                        peak_bytes=wp.get_mempool_used_mem_high(device),
                        live_bytes=wp.get_mempool_used_mem_current(device),
                        max_delta=float(np.max(np.abs(values-reference))),
@@ -102,6 +118,7 @@ def benchmark(args):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--archive-revision', help='Full commit SHA for an exported solver')
     choice = parser.add_mutually_exclusive_group(required=True)
     choice.add_argument('--save', type=Path)
     choice.add_argument('--reference', type=Path)

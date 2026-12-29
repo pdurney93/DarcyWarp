@@ -4,6 +4,13 @@ import argparse
 from pathlib import Path
 from unittest.mock import patch
 
+# An exported baseline may also contain an older working_tests package.
+if __package__:
+    from .cuda_receipt import save_receipt
+else:
+    from cuda_receipt import save_receipt
+
+
 import warp as wp
 
 
@@ -17,6 +24,7 @@ def run(args):
 
     output = args.output.resolve()
     output.mkdir(parents=True)
+    save_receipt(wp, output, args)
     if args.freyberg:
         from freyberg.baseline import compare
         from freyberg.design import HDS
@@ -56,4 +64,5 @@ if __name__ == '__main__':
     parser.add_argument('--freyberg', type=Path, help='Pinned Freyberg directory after native MF6')
     parser.add_argument('--packed', action='store_true')
     parser.add_argument('--forward-only', action='store_true', help='Pascal control for the original revision')
+    parser.add_argument("--archive-revision", help="Full commit SHA for an exported solver")
     run(parser.parse_args())
