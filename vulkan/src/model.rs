@@ -6,6 +6,7 @@ use std::io::Read;
 pub type Params = [i32; 32];
 pub struct Model {
     pub levels: Vec<Params>,
+    pub planes: bool,
     pub indices: Vec<i32>,
     pub input: Vec<f64>,
     pub doubles: usize,
@@ -69,6 +70,17 @@ impl Model {
         }
         let mut state = vec![0u8; cells];
         file.read_exact(&mut state)?;
+        // Equal free masks imply fixed offsets between all three
+        // layers within either colour. Horizontal aggregation preserves
+        // that invariant even when the two colours have different sizes.
+        let planes = lines
+            && shape[2] == 3
+            && state.chunks_exact(cells / 3).skip(1).all(|plane| {
+                plane
+                    .iter()
+                    .zip(&state)
+                    .all(|(&a, &b)| (a == 1) == (b == 1))
+            });
         let mut data = vec![0u8; cells * 8 * 6];
         file.read_exact(&mut data)?;
         let field = |plane: usize, i: usize| {
@@ -308,6 +320,7 @@ impl Model {
         Ok(Self {
             schedule,
             levels,
+            planes,
             indices,
             input,
             doubles,

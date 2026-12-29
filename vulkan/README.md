@@ -221,3 +221,9 @@ The ignored GPU integration test manufactures heads on seven layers
 with internal holes and prescribed cells and checks both Z widths.
 Scheduled fixtures need their own transient line scaling and currently
 reject the line override.
+
+With three layers and identical free masks, the line solver uses
+constant layer strides within each colour. It keeps all three Thomas
+intermediates in registers. This layout is invariant under horizontal
+coarsening. Use `--order segments` or set `DW_VK_PLANES=0` alongside
+`DW_VK_LINES=1` to force linked traversal for direct comparison.

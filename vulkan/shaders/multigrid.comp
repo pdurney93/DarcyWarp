@@ -133,6 +133,26 @@ void main() {
         prior=weight(t,2)*inv;
         d[p.diag+t]=prior;
     }
+#elif defined(SOLVE_TRIPLET)
+    if(i>=p.option) return;
+    // Three equal masks. All three horizontal stencils can issue in
+    // parallel. Elimination stays in registers and uses the same order.
+    int a=3*p.offset+i, b=a+p.option, c=b+p.option;
+    double x=d[p.b+a], y=d[p.b+b], zrhs=d[p.b+c];
+    double hx=0.0LF, hy=0.0LF, hz=0.0LF;
+    if(p.pass==0) {
+        hx=horizontal(a);
+        hy=horizontal(b);
+        hz=horizontal(c);
+    }
+    x=(x+hx)*d[p.inv+a];
+    y=(y+weight(b,5)*x+hy)*d[p.inv+b];
+    zrhs=(zrhs+weight(c,5)*y+hz)*d[p.inv+c];
+    y+=d[p.diag+b]*zrhs;
+    x+=d[p.diag+a]*y;
+    storeZ(p.x+c,zrhs);
+    storeZ(p.x+b,y);
+    storeZ(p.x+a,x);
 #elif defined(SOLVE_LINES)
     if(i>=p.option) return;
     int t=indices[p.row+p.offset+i];

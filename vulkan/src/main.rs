@@ -16,7 +16,7 @@ unsafe fn relax(cmd: &mut Commands<'_>, mut p: Params, red: bool, start: bool) {
         p[28] = i32::from(start);
         p[30] = if red { 0 } else { red_lines };
         p[31] = if red { red_lines } else { total - red_lines };
-        cmd.launch("solve_lines", p, p[31]);
+        cmd.launch(cmd.line_shader(), p, p[31]);
         return;
     }
     p[28] = i32::from(start);
@@ -343,7 +343,8 @@ fn main() -> Result<()> {
         let record = now.elapsed().as_secs_f64();
         let levels: Vec<_> = model.levels.iter().map(|p| p[0]).collect();
         println!(
-            r#"{{"lines":{lines},"z_bits":{},"reencode":{},"reuse":{},"steps":{},"split":{},"coarse":{},"batch":{},"projection_block":{},"device":{:?},"driver":{},"reduction":{:?},"cells":{},"levels":{:?},"restart":{},"allocated_bytes":{},"topology_s":{topology},"pipelines_s":{},"record_s":{record},"setup_s":{}}}"#,
+            r#"{{"lines":{lines},"planes":{},"z_bits":{},"reencode":{},"reuse":{},"steps":{},"split":{},"coarse":{},"batch":{},"projection_block":{},"device":{:?},"driver":{},"reduction":{:?},"cells":{},"levels":{:?},"restart":{},"allocated_bytes":{},"topology_s":{topology},"pipelines_s":{},"record_s":{record},"setup_s":{}}}"#,
+            e.planes,
             e.z_width,
             e.reencode,
             e.reuse,

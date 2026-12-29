@@ -3,16 +3,19 @@
 //! segments, seven layers and partial aggregates on both axes.
 use std::{path::Path, process::Command};
 
-fn fixture(path: &Path) -> Vec<f64> {
-    const SHAPE: [usize; 3] = [11, 5, 7];
-    let n: usize = SHAPE.iter().product();
+fn fixture(path: &Path, layers: usize) -> Vec<f64> {
+    let shape = [11, 5, layers];
+    let n: usize = shape.iter().product();
     let mut data = b"DWVK0001".to_vec();
-    for size in SHAPE {
+    for size in shape {
         data.extend((size as u32).to_le_bytes());
     }
     let state: Vec<u8> = (0..n)
         .map(|i| match (i % 11, (i / 11) % 5, i / 55) {
-            (0, _, _) | (5, 1, 1) | (6, 3, 5) => 2,
+            (0, _, _) => 2,
+            (5, 1, _) if layers == 3 => 0,
+            _ if layers == 3 => 1,
+            (5, 1, 1) | (6, 3, 5) => 2,
             (3, 2, 3) | (6, 3, 1) | (9, 1, 0) => 0,
             _ => 1,
         })
@@ -24,7 +27,7 @@ fn fixture(path: &Path) -> Vec<f64> {
     let mut faces = vec![vec![0.; n]; 3];
     for (k, stride) in [1, 11, 55].into_iter().enumerate() {
         for i in 0..n {
-            if (i / stride) % SHAPE[k] == SHAPE[k] - 1 {
+            if (i / stride) % shape[k] == shape[k] - 1 {
                 continue;
             }
             let j = i + stride;
@@ -63,26 +66,31 @@ fn fixture(path: &Path) -> Vec<f64> {
 #[ignore = "requires a Vulkan device with shaderFloat64"]
 fn segmented_lines_with_interior_ground_and_replay() {
     let input = std::env::temp_dir().join(format!("dw-lines-{}", std::process::id()));
-    let exact = fixture(&input);
     let heads = input.with_extension("out");
-    for width in ["64", "32"] {
-        let result = Command::new(env!("CARGO_BIN_EXE_dw-vulkan"))
-            .env("DW_VK_LINES", "1")
-            .env("DW_VK_Z_BITS", width)
-            .arg(&input)
-            .arg(&heads)
-            .args(["12", "1"])
-            .output()
-            .unwrap();
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-        let values = std::fs::read(&heads).unwrap();
-        assert_eq!(values.len(), exact.len() * 8);
-        for (&bytes, &expected) in values.as_chunks::<8>().0.iter().zip(&exact) {
-            assert!((f64::from_le_bytes(bytes) - expected).abs() < 1e-10);
+    for layers in [3, 7] {
+        let exact = fixture(&input, layers);
+        for width in ["64", "32"] {
+            let result = Command::new(env!("CARGO_BIN_EXE_dw-vulkan"))
+                .env("DW_VK_LINES", "1")
+                .env("DW_VK_PLANES", "1")
+                .env("DW_VK_Z_BITS", width)
+                .arg(&input)
+                .arg(&heads)
+                .args(["12", "1"])
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert!(String::from_utf8_lossy(&result.stdout)
+                .contains(&format!("\"planes\":{}", layers == 3)));
+            let values = std::fs::read(&heads).unwrap();
+            assert_eq!(values.len(), exact.len() * 8);
+            for (&bytes, &expected) in values.as_chunks::<8>().0.iter().zip(&exact) {
+                assert!((f64::from_le_bytes(bytes) - expected).abs() < 1e-10);
+            }
         }
     }
     std::fs::remove_file(input).unwrap();

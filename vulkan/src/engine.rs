@@ -27,6 +27,7 @@ pub struct Engine {
     pub block: u32,
     pub split: bool,
     pub coarse: bool,
+    pub planes: bool,
     pub reencode: bool,
     pub reuse: bool,
     sizes: Vec<u32>,
@@ -162,22 +163,17 @@ impl Engine {
             );
         }
         let lines = model.levels[0][27] != 0;
+        let planes = model.planes && std::env::var("DW_VK_PLANES").as_deref() != Ok("0");
         let mut pipelines = HashMap::new();
-        for &(id, width, blob) in SHADERS {
-            if (!lines && id.ends_with("_lines")) || (width != 0 && width != z_width) {
-                continue;
-            }
-            let name = if let Some(name) = id.strip_suffix(mode) {
-                name
-            } else if id.ends_with("shuffle")
-                || id.ends_with("shared")
-                || id.ends_with("lanes")
-                || id.ends_with("tree")
+        for &(name, reduction, width, blob) in SHADERS {
+            if (!reduction.is_empty() && reduction != mode)
+                || (!lines && name.ends_with("_lines"))
+                || (name == "solve_triplet" && !planes)
+                || (name == "solve_lines" && planes)
+                || (width != 0 && width != z_width)
             {
                 continue;
-            } else {
-                id
-            };
+            }
             let code = ash::util::read_spv(&mut Cursor::new(blob))?;
             let module =
                 d.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&code), None)?;
@@ -216,6 +212,7 @@ impl Engine {
             buffers,
             staging,
             pipelines,
+            planes,
             mode: mode.into(),
             z_width,
             pipeline_s,
@@ -327,6 +324,13 @@ impl Engine {
 impl Commands<'_> {
     pub fn split(&self, n: i32) -> bool {
         self.e.split && n >= 16384
+    }
+    pub fn line_shader(&self) -> &'static str {
+        if self.e.planes {
+            "solve_triplet"
+        } else {
+            "solve_lines"
+        }
     }
     pub fn coarse(&self) -> bool {
         self.e.coarse
@@ -505,6 +509,7 @@ mod tests {
         }));
         let model = Model {
             levels: vec![p],
+            planes: false,
             indices: vec![0],
             input: w.clone(),
             doubles: n + 9 * n.div_ceil(256),
