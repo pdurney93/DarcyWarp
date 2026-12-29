@@ -122,14 +122,14 @@ impl<const D: usize> Stencil<D> {
         rows[j].w[d + D / 2] += w;
     }
 
-    fn coarsen(rows: &[Self], red: usize, parent: &[usize], coarse: &mut Level) {
+    fn coarsen(rows: &[Self], red: usize, parent: &[u32], coarse: &mut Level) {
         for (i, row) in rows.iter().enumerate() {
             // Positive directions count each undirected edge exactly once.
-            let p = parent[i];
+            let p = parent[i] as usize;
             let base = if i < red { red } else { 0 };
             for d in 0..D / 2 {
                 if row.w[d] != 0. {
-                    let q = parent[base + row.nb[d] as usize];
+                    let q = parent[base + row.nb[d] as usize] as usize;
                     if p != q {
                         coarse.edge(p, q, d, row.w[d]);
                     }
@@ -317,6 +317,12 @@ impl Lines {
     }
     // Split only at an uncoupled pair. Forward elimination and back
     // substitution inside a vertical segment remain strictly sequential.
+    fn boundary(line: &[LineRow], mut mid: usize) -> usize {
+        while mid < line.len() && line[mid].above != 0. {
+            mid += 1;
+        }
+        mid.min(line.len())
+    }
     fn batch(
         line: &[LineRow],
         rows: &[Stencil<6>],
@@ -326,10 +332,7 @@ impl Lines {
         work: &mut [f64],
     ) {
         if line.len() > 4096 {
-            let mut mid = line.len() / 2;
-            while mid < line.len() && line[mid].above != 0. {
-                mid += 1;
-            }
+            let mid = Self::boundary(line, line.len() / 2);
             if mid < line.len() {
                 let (left, right) = work.split_at_mut(mid);
                 rayon::join(
@@ -371,22 +374,30 @@ impl Lines {
             }
             return;
         }
-        let mut last = 0.;
-        for u in line {
-            last = Self::eliminate(u, rows, x, b, zero, last);
-            x[u.i as usize] = last;
-        }
-        last = 0.;
-        for u in line.iter().rev() {
-            let i = u.i as usize;
-            last = x[i] + last * u.below;
-            x[i] = last;
+        // Finish back substitution while this tile's pivots are still hot.
+        let mut rest = line;
+        while !rest.is_empty() {
+            let (line, tail) = rest.split_at(Self::boundary(rest, 1024));
+            let mut last = 0.;
+            for u in line {
+                last = Self::eliminate(u, rows, x, b, zero, last);
+                x[u.i as usize] = last;
+            }
+            last = 0.;
+            for u in line.iter().rev() {
+                let i = u.i as usize;
+                last = x[i] + last * u.below;
+                x[i] = last;
+            }
+            rest = tail;
         }
     }
 }
 struct Level {
     anchors: Vec<f64>,
-    parent: Vec<usize>,
+    // Both coarse cell IDs during construction and packed rows fit
+    // the validated i32 grid bound, even for an irregular active mask.
+    parent: Vec<u32>,
     red: usize,
     x: Vec<f64>,
     coarse_rhs: Vec<f64>,
@@ -452,7 +463,7 @@ impl Level {
     fn restrict<const D: usize>(
         coarse: &mut [f64],
         residual: &mut Vec<f64>,
-        parent: &[usize],
+        parent: &[u32],
         b: &[f64],
         red: &[f64],
         black: &[f64],
@@ -470,11 +481,11 @@ impl Level {
             residual.resize(red.len(), 0.);
             assign(residual, value);
             for (&p, &v) in parent.iter().zip(residual.iter()) {
-                coarse[p] += v;
+                coarse[p as usize] += v;
             }
         } else {
             for i in 0..red.len() {
-                coarse[parent[i]] += value(i);
+                coarse[parent[i] as usize] += value(i);
             }
         }
     }
@@ -494,12 +505,12 @@ impl Level {
                 let i = u.i as usize;
                 let r = &rows[i];
                 // Red lines were solved exactly with zero black neighbours.
-                rhs[lev.parent[i]] += Lines::horizontal(x, r, u.base as usize);
+                rhs[lev.parent[i] as usize] += Lines::horizontal(x, r, u.base as usize);
             }
             Self::line_v(rest, rhs);
             for u in &lines.rows[..lines.red] {
                 let i = u.i as usize;
-                x[i] += 1.5 * rest[0].x[lev.parent[i]];
+                x[i] += 1.5 * rest[0].x[lev.parent[i] as usize];
             }
             lines.sweep(rows, x, b, false, false);
         } else {
@@ -539,7 +550,7 @@ impl Level {
             Self::cycle(rest, &lev.coarse_rhs);
             // The reverse sweep overwrites black entries before reading them.
             update(&mut lev.x[..lev.red], |i, v| {
-                v + 1.7 * rest[0].x[lev.parent[i]]
+                v + 1.7 * rest[0].x[lev.parent[i] as usize]
             });
             lev.sweep(b, false);
         } else {
@@ -591,7 +602,7 @@ impl Hierarchy {
                 ny.div_ceil(2),
                 if lines { nz } else { nz.div_ceil(2) },
             );
-            let mut map = vec![usize::MAX; cx * cy * cz];
+            let mut map = vec![u32::MAX; cx * cy * cz];
             lev.parent.reserve_exact(ids.len());
             let mut coarse = Vec::new();
             for i in ids.iter().copied() {
@@ -601,18 +612,18 @@ impl Hierarchy {
                 } else {
                     parent_cell(i, nx, ny, cx, cy)
                 };
-                if map[p] == usize::MAX {
-                    map[p] = coarse.len();
+                if map[p] == u32::MAX {
+                    map[p] = coarse.len() as u32;
                     coarse.push(p);
                 }
-                lev.parent.push(p);
+                lev.parent.push(p as u32);
             }
             coarse.sort_by_key(|&p| colour(p, cx, cy));
             for (i, &p) in coarse.iter().enumerate() {
-                map[p] = i;
+                map[p] = i as u32;
             }
             for p in &mut lev.parent {
-                *p = map[*p];
+                *p = map[*p as usize];
             }
             lev.coarse_rhs = vec![0.; coarse.len()];
             levels.push(lev);
@@ -687,7 +698,7 @@ impl Hierarchy {
                 c.anchors.resize(c.x.len(), 0.);
                 c.anchors.fill(0.);
                 for (&p, &a) in f.parent.iter().zip(&f.anchors) {
-                    c.anchors[p] += a;
+                    c.anchors[p as usize] += a;
                 }
             }
         }
@@ -1118,10 +1129,10 @@ mod tests {
             for pair in mg.levels.windows(2) {
                 let (fine, coarse) = (&pair[0], &pair[1]);
                 let len = coarse.x.len();
-                let prolong: Vec<_> = fine.parent.iter().map(|&p| x[p]).collect();
+                let prolong: Vec<_> = fine.parent.iter().map(|&p| x[p as usize]).collect();
                 let mut ptap = vec![0.; len];
                 for (&j, f) in fine.parent.iter().zip(matrix(fine, &prolong)) {
-                    ptap[j] += f;
+                    ptap[j as usize] += f;
                 }
                 for (a, b) in matrix(coarse, &x[..len]).iter().zip(ptap) {
                     assert!((a - b).abs() < 1e-11);
