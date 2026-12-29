@@ -605,7 +605,8 @@ def test_cached_jacobian_matches_exact_faces(monkeypatch, shape, device, directi
         w.scale.assign(rng.uniform(.1, 5., cells.size))
         w.linear_operator_tangent.assign(rng.random(cells.size))
         mg.prepare_arnoldi(w)
-        assert mg.allocated_bytes() - before == mg.rows.size * (6*4 + 14*8)
+        width = 4 if direction_major and shape[0] == 1 else 6
+        assert mg.allocated_bytes() - before == mg.rows.size * (width*4 + (2*width+2)*8)
         x.assign(rng.normal(size=mg.rows.size))
         actual.fill_(float("nan"))
         if graph is None:

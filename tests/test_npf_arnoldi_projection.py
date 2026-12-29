@@ -170,9 +170,16 @@ def test_plane_product_matches_separate_correction_jacobian_and_first_dot():
     ids = np.flatnonzero(free).astype(np.int32)
     slots = np.full(n, -1, dtype=np.int32)
     slots[ids] = np.arange(ids.size)
-    left = rng.integers(-1, n, size=(n, 3), dtype=np.int32)
-    right = rng.integers(-1, n, size=(n, 3), dtype=np.int32)
-    left[:, 2] = right[:, 2] = -1
+    # A physical face always has distinct endpoints. The packed format
+    # reserves a self index for a fixed or absent neighbour.
+    left = np.full((n, 3), -1, dtype=np.int32)
+    right = left.copy()
+    for axis, stride in enumerate((1, 23)):
+        source_ids = np.arange(n - stride)
+        if axis == 0:
+            source_ids = source_ids[source_ids % 23 != 22]
+        right[source_ids, axis] = source_ids + stride
+        left[source_ids + stride, axis] = source_ids
     fields = [data(free), data(left), data(right)]
     fields.extend(data(rng.normal(size=(n, 3))) for _ in range(4))
     fields.append(data(rng.uniform(.2, 5., n)))
@@ -200,3 +207,17 @@ def test_plane_product_matches_separate_correction_jacobian_and_first_dot():
             np.testing.assert_array_equal(actual.numpy(), expected.numpy())
             np.testing.assert_array_equal(partials.numpy(), reference.numpy())
             assert counter.numpy()[0] == (2 if kind == 1 else 0)
+            if compact:
+                # The FP64 point V-cycle can cache the same four horizontal
+                # links without reserving either vertical direction.
+                links = data(np.empty((4, x.size), np.int32)).transpose()
+                slopes = data(np.empty((10, x.size), np.float64)).transpose()
+                impossible = data(np.zeros(1))
+                launch(pk._jacobian_links, x.size, rows, mapping, fields[1], fields[2], links)
+                launch(pk._pack_jacobian, x.size, rows, fields[1], *fields[3:7], mode, tangent,
+                       fields[7], links, slopes, tangent, impossible, 1)
+                launch(pk._packed_product, partials.size * block, x, actual, links, slopes, mode,
+                       counter, v, partials)
+                np.testing.assert_array_equal(actual.numpy(), expected.numpy())
+                np.testing.assert_array_equal(partials.numpy(), reference.numpy())
+                assert impossible.numpy()[0] == 0.

@@ -46,14 +46,15 @@ def _jacobian_links(rows: I, slots: I, left: Links, right: Links, adjacent: Link
     row = wp.tid()
     i = rows[row]
     for a in range(3):
-        for side in range(2):
-            j = right[i, a] if side == 0 else left[i, a]
-            # Missing and fixed neighbours read the row itself. Only
-            # fixed heads retain the derivative with respect to this row.
-            neighbour = row ^ _MISSING
-            if j >= 0:
-                neighbour = wp.where(slots[j] >= 0, slots[j], row)
-            adjacent[row, 2*a+side] = neighbour
+        if a < 2 or adjacent.shape[1] == 6:
+            for side in range(2):
+                j = right[i, a] if side == 0 else left[i, a]
+                # Missing and fixed neighbours read the row itself. Only
+                # fixed heads retain the derivative with respect to this row.
+                neighbour = row ^ _MISSING
+                if j >= 0:
+                    neighbour = wp.where(slots[j] >= 0, slots[j], row)
+                adjacent[row, 2*a+side] = neighbour
 
 
 @wp.kernel(enable_backward=False)
@@ -70,31 +71,32 @@ def _pack_jacobian(rows: I, left: Links, dl: Weights, dr: Weights,
         diagonal = wp.float64(0.)
         off = wp.float64(0.)
         for a in range(3):
-            for side in range(2):
-                k = 2*a + side
-                link = adjacent[row, k]
-                # Give every lane a valid face address. Select zero for
-                # missing faces, and only the centre term at fixed heads.
-                face = i if side == 0 else wp.max(left[i, a], 0)
-                l = dl[face, a]
-                r = dr[face, a]
-                if kind == 0:
-                    l = c[face, a]
-                    r = -l
-                elif kind == 2:
-                    l = c0[face, a]
-                    r = -l
-                centre = wp.where(link >= 0, l if side == 0 else -r, zero)
-                other = wp.where((link & _ROW_MASK) != row, r if side == 0 else -l, zero)
-                slopes[row, 2*k] = centre
-                slopes[row, 2*k+1] = other
-                diagonal += centre
-                off += wp.abs(other)
+            if a < 2 or adjacent.shape[1] == 6:
+                for side in range(2):
+                    k = 2*a + side
+                    link = adjacent[row, k]
+                    # Give every lane a valid face address. Select zero for
+                    # missing faces, and only the centre term at fixed heads.
+                    face = i if side == 0 else wp.max(left[i, a], 0)
+                    l = dl[face, a]
+                    r = dr[face, a]
+                    if kind == 0:
+                        l = c[face, a]
+                        r = -l
+                    elif kind == 2:
+                        l = c0[face, a]
+                        r = -l
+                    centre = wp.where(link >= 0, l if side == 0 else -r, zero)
+                    other = wp.where((link & _ROW_MASK) != row, r if side == 0 else -l, zero)
+                    slopes[row, 2*k] = centre
+                    slopes[row, 2*k+1] = other
+                    diagonal += centre
+                    off += wp.abs(other)
         # Keep the signed face order and final tangent of impossible_linear_rows.
         # The action uses the same divisor without a rounded reciprocal.
         local = tangent[i]
-        slopes[row, 12] = local
-        slopes[row, 13] = scale[i]
+        slopes[row, 2*adjacent.shape[1]] = local
+        slopes[row, 2*adjacent.shape[1]+1] = scale[i]
         if rhs[i] != zero and wp.abs(diagonal + local) + off == zero:
             wp.atomic_add(impossible, 0, wp.float64(1.))
 
@@ -106,9 +108,11 @@ def _packed_value(x: F, row: int, adjacent: Links, slopes: Weights):
     value = wp.float64(0.)
     # Match jacobian_action's FP64 face order, without forming a summed diagonal.
     for k in range(6):
-        value += slopes[row, 2*k]*centre
-        value += slopes[row, 2*k+1]*x[adjacent[row, k] & _ROW_MASK]
-    return (value + slopes[row, 12]*centre)/slopes[row, 13]
+        if k < 4 or adjacent.shape[1] == 6:
+            value += slopes[row, 2*k]*centre
+            value += slopes[row, 2*k+1]*x[adjacent[row, k] & _ROW_MASK]
+    tail = 2*adjacent.shape[1]
+    return (value + slopes[row, tail]*centre)/slopes[row, tail+1]
 
 
 @wp.kernel(enable_backward=False)
@@ -755,8 +759,11 @@ class PackedHierarchy:
                 if self.direction_major:
                     return wp.empty((width, self.rows.size), dtype=dtype, device=self.device).transpose()
                 return wp.empty((self.rows.size, width), dtype=dtype, device=self.device)
-            self.action_links = table(6, wp.int32)
-            self.action_slopes = table(14, wp.float64)
+            # Keep fixed-width CPU vector views. A single-layer CUDA
+            # product has four links and eight slopes, then tangent and scale.
+            width = 4 if self.direction_major and w.shape[0] == 1 else 6
+            self.action_links = table(width, wp.int32)
+            self.action_slopes = table(2*width + 2, wp.float64)
             # Build from the full face map. The smoother deliberately drops
             # some vertical pass-through connections from its adjacency.
             _launch_kernel(_jacobian_links, dim=self.rows.size, device=self.device, record_tape=False,
@@ -967,7 +974,7 @@ class PackedHierarchy:
         # the compact current scale. Uncached paths gather the full diagonal.
         level = self.levels[0]
         compact = diagonal is None
-        scale = self.action_slopes.transpose()[13] if compact else diagonal
+        scale = self.action_slopes.transpose()[self.action_slopes.shape[1]-1] if compact else diagonal
         _launch_kernel(_normalize_rhs, dim=1 if self.serial_warp else level.n, device=self.device, record_tape=False,
                        inputs=[src, norm, index, vector, self.rows, scale, level.b, out,
                                level.n if self.serial_warp else 1, level.column_x is None, compact])
@@ -1195,12 +1202,13 @@ def prepare_hierarchy(w, controls, method):
         if mg is not None:
             w.flexible.invalidate_graphs()
             mg.close()
-        # Reserve the exact action first (six links and fourteen FP64
-        # entries). Short columns may also cache four links and seven FP64
+        # Reserve the exact action first (96 bytes on one CUDA layer,
+        # 136 elsewhere). Short columns may cache four links and seven FP64
         # factors per row. Three-layer columns need 5 links, 19 FP64
         # coefficients and 3 corrections per column (196 < 3*72 bytes).
         # No coarse grid has more rows than the fine one.
-        spare = _packed_saving(w, controls) - 136*w.free_count
+        row_bytes = 96 if not w.cpu and w.shape[0] == 1 else 136
+        spare = _packed_saving(w, controls) - row_bytes*w.free_count
         short_lines = w.cpu and spare > 72*w.free_count*controls.levels
         mg = w.multigrid = PackedHierarchy(w, controls, short_lines=short_lines)
         # Forward FGMRES needs the same physical faces for every smoother.
