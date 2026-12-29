@@ -4,6 +4,7 @@ mod engine;
 mod model;
 mod schedule;
 mod sensitivity;
+mod streams;
 use engine::{Commands, Engine, Replay, REPORT};
 use model::{Model, Params};
 use std::{env, io::Write, time::Instant};
@@ -146,6 +147,7 @@ impl Graph {
         for (depth, &level) in m.levels.iter().enumerate() {
             let mut p = level;
             p[30] = depth as i32;
+            p[26] = i32::from(p[27] != 0 && m.schedule.as_ref().is_some_and(|s| s.convertible));
             cmd.launch("diagonal", p, p[0]);
             if level[27] != 0 {
                 cmd.launch("factor_lines", level, level[30]);
@@ -189,6 +191,14 @@ impl Graph {
         cmd.restore(f);
         let restore = cmd.finish(false)?;
         let mut assembly = Vec::new();
+        let reaches = m.schedule.as_ref().map_or(0, |s| s.reaches) as i32;
+        let mut physical_params = f;
+        if reaches > 0 {
+            // Staging, stream routing and physical rows use the two
+            // line smoother slots. Never pass them to the V-cycle.
+            physical_params[27] = (m.indices.len() - m.rows.len()) as i32;
+            physical_params[28] = reaches;
+        }
         let refresh = m.schedule.is_some() && f[27] != 0;
         let mut save = Vec::new();
         let count = m
@@ -199,7 +209,13 @@ impl Graph {
             let mut cmd = e.record()?;
             if let Some(schedule) = &m.schedule {
                 let record = &schedule.steps[step];
-                let mut p = f;
+                let mut p = physical_params;
+                if reaches > 0 {
+                    p[30] = record.prescribed + schedule.fixed as i32;
+                    p[26] =
+                        (schedule.exchanges + step * streams::OUTPUTS * schedule.reaches) as i32;
+                    cmd.launch("route", p, p[28]);
+                }
                 p[26] = i32::from(record.transient);
                 p[30] = record.prescribed;
                 p[31] = record.source;
@@ -219,11 +235,15 @@ impl Graph {
         let mut physical = Vec::new();
         for step in 0..3 {
             let mut cmd = e.record()?;
-            let mut p = f;
+            let mut p = physical_params;
             p[31] = step;
             if step != 0 {
                 cmd.launch("trial", p, p[0]);
+                if reaches > 0 {
+                    cmd.launch("route", p, p[28]);
+                }
             }
+            p[26] = i32::from(refresh);
             cmd.launch("physical", p, p[0]);
             if refresh {
                 // Current-coefficient lines depend on the actual DRN/RIV
@@ -481,7 +501,8 @@ fn main() -> Result<()> {
         let record = now.elapsed().as_secs_f64();
         let levels: Vec<_> = model.levels.iter().map(|p| p[0]).collect();
         println!(
-            r#"{{"pairs":{},"directed":{},"convertible":{},"lines":{lines},"planes":{},"z_bits":{},"reencode":{},"reuse":{},"steps":{},"split":{},"coarse":{},"batch":{},"projection_block":{},"device":{:?},"driver":{},"reduction":{:?},"cells":{},"levels":{:?},"restart":{},"allocated_bytes":{},"buffer_bytes":{:?},"max_storage_range":{},"budget_ext":{},"initial_local_bytes":{},"topology_s":{topology},"pipelines_s":{},"record_s":{record},"setup_s":{}}}"#,
+            r#"{{"reaches":{},"pairs":{},"directed":{},"convertible":{},"lines":{lines},"planes":{},"z_bits":{},"reencode":{},"reuse":{},"steps":{},"split":{},"coarse":{},"batch":{},"projection_block":{},"device":{:?},"driver":{},"reduction":{:?},"cells":{},"levels":{:?},"restart":{},"allocated_bytes":{},"buffer_bytes":{:?},"max_storage_range":{},"budget_ext":{},"initial_local_bytes":{},"topology_s":{topology},"pipelines_s":{},"record_s":{record},"setup_s":{}}}"#,
+            model.schedule.as_ref().map_or(0, |s| s.reaches),
             graph.pairs.len(),
             model.directed(),
             model.schedule.as_ref().is_some_and(|s| s.convertible),
@@ -525,6 +546,15 @@ fn main() -> Result<()> {
         for step in heads.chunks_exact(model.rows.len()) {
             for &t in &model.rows {
                 output.write_all(&step[t].to_le_bytes())?;
+            }
+        }
+        if let Some(data) = model.schedule.as_ref().filter(|s| s.reaches > 0) {
+            let exchanges = e.read(
+                data.exchanges,
+                data.steps.len() * data.reaches * streams::OUTPUTS,
+            )?;
+            for v in exchanges {
+                output.write_all(&v.to_le_bytes())?;
             }
         }
         if let Some(data) = &model.sensitivity {

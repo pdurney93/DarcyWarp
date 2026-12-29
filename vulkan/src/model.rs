@@ -53,7 +53,8 @@ impl Model {
         file.read_exact(&mut header)?;
         let derivatives = &header[..8] == b"DWVK0004";
         let directed = &header[..8] == b"DWVK0006";
-        let convertible = directed || &header[..8] == b"DWVK0005";
+        let routed = &header[..8] == b"DWVK0007";
+        let convertible = routed || directed || &header[..8] == b"DWVK0005";
         let periods = convertible || &header[..8] == b"DWVK0003";
         let scheduled = periods || &header[..8] == b"DWVK0002";
         if (!scheduled && !derivatives && &header[..8] != b"DWVK0001")
@@ -68,8 +69,8 @@ impl Model {
         if directed && shape[2] != 1 {
             return Err("directed drain schedule must be a single plane".into());
         }
-        if lines && convertible {
-            return Err("convertible schedules require the saturated point hierarchy".into());
+        if lines && directed {
+            return Err("directed schedules require the plane hierarchy".into());
         }
         if lines && scheduled && !periods {
             return Err("re-export scheduled lines with explicit period types".into());
@@ -128,7 +129,7 @@ impl Model {
         if directed && fixed.len() != 1 {
             return Err("directed drain schedule uses external packages only".into());
         }
-        if n == 0 || (fixed.len() == 1 && !directed) {
+        if n == 0 || (fixed.len() == 1 && !directed && !routed) {
             return Err("requires free rows and prescribed heads".into());
         }
         let mut indices = vec![0; 2 * n];
@@ -138,6 +139,11 @@ impl Model {
         let source = n + fixed.len();
         let scale = source + n;
         let mut doubles = input.len() + if directed { 2 } else { 6 } * n;
+        if lines && convertible {
+            // Preserve C0 before the heads. Each trial replaces only the
+            // four horizontal fine weights with the current conductances.
+            doubles += 4 * n;
+        }
         let h = offset(&mut doubles, n + fixed.len());
         let rhs = offset(&mut doubles, n);
         let delta = offset(&mut doubles, n);
@@ -233,7 +239,7 @@ impl Model {
                 // A drain plane must prove current positive-conductance
                 // connectivity to a physical anchor on device. Its ground
                 // can switch with head, so C0 alone cannot certify the graph.
-                if !directed && grounded.contains(&false) {
+                if !directed && !routed && grounded.contains(&false) {
                     return Err("ungrounded free component".into());
                 }
             }
@@ -354,6 +360,12 @@ impl Model {
             ids = (0..total).filter(|&i| slots[i] >= 0).collect();
             shape = coarse;
         }
+        if lines && convertible {
+            let base = scale + n;
+            input.extend_from_within(base..base + 2 * n);
+            input.extend_from_within(base + 3 * n..base + 5 * n);
+            debug_assert_eq!(input.len(), h as usize);
+        }
         let schedule = if scheduled {
             Some(Schedule::read(
                 &mut file,
@@ -366,6 +378,9 @@ impl Model {
         } else {
             None
         };
+        if routed {
+            crate::streams::bind(schedule.as_ref().unwrap(), &levels[0], &mut indices, &input)?;
+        }
         if directed {
             let s = schedule.as_ref().unwrap();
             let start = s.steps[0].source as usize - s.upload;

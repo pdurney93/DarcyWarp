@@ -6,13 +6,14 @@ struct Boundary {
     double ghb;
     double drain;
     double river;
+    double stream;
     double tangent;
     double gross;
 };
 Boundary boundary(int start,int row,double h) {
     double c=d[start+3*p.n+row];
     double ghb=c*(h-d[start+4*p.n+row]);
-    Boundary value=Boundary(ghb,0.0LF,0.0LF,c,abs(ghb));
+    Boundary value=Boundary(ghb,0.0LF,0.0LF,0.0LF,c,abs(ghb));
     int offsets=start+5*p.n;
     int first=int(d[offsets+row]);
     int end=int(d[offsets+row+1]);
@@ -35,6 +36,15 @@ Boundary boundary(int start,int row,double h) {
             value.gross+=abs(q);
         }
     }
+#if STREAMS
+    int slot=indices[p.row+row];
+    if(slot>=0) {
+        int state=int(s[23])+5*slot;
+        value.stream=d[state+2];
+        value.gross+=abs(value.stream);
+        value.tangent+=d[state+4];
+    }
+#endif
     return value;
 }
 

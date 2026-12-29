@@ -12,6 +12,7 @@ fn main() {
         ),
         ("vector", "physical jacobian verify project combine metrics seed seed_norm scaled_rhs scaled_norm"),
         ("sweeps", "local_sweeps local_interpolate"),
+        ("stream", "route"),
         ("plane", "roots join labels grounded local_plane confirm_plane install_plane diagonal_plane interpolate assemble_plane"),
         ("scalar", "rotate backsolve correction trial gradient check_gradient"),
     ] {
@@ -31,8 +32,9 @@ fn main() {
                 };
                 for &width in widths {
                     let variants = match name {
-                        "stage" | "physical" | "jacobian" | "verify" => &[0, 1, 2][..],
-                        "metrics" | "trial" | "prolong" | "correction" | "relax" | "residual" | "restrict_grid" | "gather" => &[0, 2][..],
+                        "stage" | "physical" | "metrics" => &[0, 1, 2, 3][..],
+                        "jacobian" | "verify" => &[0, 1, 2][..],
+                        "trial" | "prolong" | "correction" | "relax" | "residual" | "restrict_grid" | "gather" => &[0, 2][..],
                         _ => &[0][..],
                     };
                     for &variant in variants {
@@ -62,6 +64,7 @@ fn compile(out: &std::path::Path, group: &str, name: &str, mode: &str, width: u3
         .arg(format!("-D{}=1", name.to_uppercase()))
         .arg(format!("-DMODE_{}=1", mode.to_uppercase()))
         .arg(format!("-DZ_WIDTH={width}"))
+        .arg(format!("-DSTREAMS={}", u8::from(variant == 3)))
         .arg(format!("-DCONVERTIBLE={}", u8::from(variant != 0)))
         .arg(format!(
             "-DDIRECTED={}",

@@ -89,7 +89,7 @@ void main() {
     if (i>=p.n) return;
     double a=0.0LF;
     if (p.offset==0) {
-        if (p.h0!=0) a=d[p.h0+p.n+i];
+        if (p.h0!=0) a=p.col!=0 ? d[p.anchor+i] : d[p.h0+p.n+i];
         for (int k=0;k<3;++k) {
             if (link(i,k)<0) a+=weight(i,k);
             if (link(i,k+3)<0) a+=weight(i,k+3);

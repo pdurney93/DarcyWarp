@@ -4,7 +4,7 @@
 //! DWVK0005 includes layer geometry, convertible cells and specific yield.
 //! Keep every step in DIS free-row order. The GPU performs the permutation
 //! when it installs a new period, without downloading the previous state.
-use crate::{model::Params, Result};
+use crate::{model::Params, streams, Result};
 use std::{
     fs::File,
     io::{Read, Seek},
@@ -18,6 +18,8 @@ pub struct Schedule {
     pub fixed: usize,
     pub convertible: bool,
     pub directed: bool,
+    pub reaches: usize,
+    pub exchanges: usize,
 }
 
 pub struct Step {
@@ -42,17 +44,23 @@ impl Schedule {
         version: u8,
     ) -> Result<Self> {
         let directed = version == b'6';
-        let convertible = directed || version == b'5';
+        let routed = version == b'7';
+        let convertible = routed || directed || version == b'5';
         let periods = convertible || version == b'3';
         let n = principal.len();
         let steps = count(file)?;
+        let reaches = if routed { count(file)? } else { 0 };
+        if routed && !(1..=n).contains(&reaches) {
+            return Err("invalid reach count".into());
+        }
+        let routing = streams::WIDTH * reaches;
         let remaining = usize::try_from(file.metadata()?.len() - file.stream_position()?)?;
         // The total descriptor, all push constants and all shader addresses
         // must fit before allocating any untrusted schedule payload.
         let header = if periods { 8 } else { 4 };
         let geometry = if convertible { 2 * (n + fixed) } else { 0 };
         let yield_count = if convertible { n } else { 0 };
-        let minimum = header + (6 * n + 1 + fixed + yield_count) * 8;
+        let minimum = header + (6 * n + 1 + fixed + yield_count + routing) * 8;
         if steps == 0 || steps > remaining / minimum || remaining / 8 > i32::MAX as usize {
             return Err("invalid schedule size".into());
         }
@@ -64,11 +72,12 @@ impl Schedule {
         let upload = base + 2 * n; // previous head and live operator tangent
         let history = upload + n + (remaining - steps * header) / 8;
         // A single-step run can read the actual head buffer at exit.
-        let end = if steps == 1 {
+        let exchanges = if steps == 1 {
             history
         } else {
             history + n * steps
         };
+        let end = exchanges + streams::OUTPUTS * reaches * steps;
         if end > i32::MAX as usize {
             return Err("schedule offset overflow".into());
         }
@@ -126,10 +135,10 @@ impl Schedule {
             let entries = count(file)?;
             let len = 6 * n + 1 + 4 * entries + fixed + yield_count;
             let begin = forcing.len();
-            if upload + begin + len > history {
+            if upload + begin + len + routing > history {
                 return Err("truncated schedule".into());
             }
-            let mut bytes = vec![0; len * 8];
+            let mut bytes = vec![0; (len + routing) * 8];
             file.read_exact(&mut bytes)?;
             forcing.extend(
                 bytes
@@ -166,7 +175,7 @@ impl Schedule {
                 || offsets
                     .windows(2)
                     .any(|pair| pair[0] > pair[1] || pair[0].fract() != 0.)
-                || step[len - fixed..].iter().any(|v| v.abs() >= 1e20)
+                || step[len - fixed..len].iter().any(|v| v.abs() >= 1e20)
             {
                 return Err("invalid scheduled row or CSR offset".into());
             }
@@ -174,6 +183,9 @@ impl Schedule {
                 if c < 0. || !(kind == 0. || (kind == 1. && stage >= bed)) {
                     return Err("invalid DRN or RIV entry".into());
                 }
+            }
+            if routed {
+                streams::validate(&step[len..], n)?;
             }
             records.push(Step {
                 source: (upload + begin) as i32,
@@ -193,6 +205,8 @@ impl Schedule {
             fixed,
             convertible,
             directed,
+            reaches,
+            exchanges,
         })
     }
 }

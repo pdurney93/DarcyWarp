@@ -172,8 +172,11 @@ impl Engine {
         let mut pipelines = HashMap::new();
         let convertible = model.schedule.as_ref().is_some_and(|s| s.convertible);
         let directed = model.directed();
+        let streams = model.schedule.as_ref().is_some_and(|s| s.reaches > 0);
         for &(name, reduction, width, variant, blob) in SHADERS {
             let select = match name {
+                "route" if !streams => continue,
+                "physical" | "stage" | "metrics" if streams => 3,
                 "roots" | "join" | "labels" | "grounded" | "local_plane" | "confirm_plane"
                 | "install_plane" | "diagonal_plane" | "interpolate" | "assemble_plane"
                 | "scaled_rhs" | "scaled_norm" | "local_sweeps" | "local_interpolate"

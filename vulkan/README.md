@@ -92,7 +92,7 @@ test. The line search caps the initial displacement at 50 m and tests up
 to 20 successive halvings against the dual flow and head merit. The dead
 first Z column holds the last accepted head throughout rejected trials.
 Breakdown, budget exhaustion and unsupported recovery fail closed. It has no sparse
-recovery, SFR or transient adjoint path. Use production DarcyWarp
+recovery or transient adjoint path. Use production DarcyWarp
 for those workloads. Never interpret a failed native run as a qualified solve.
 
 The JSON Lines stream separates topology, pipeline construction, recording and
@@ -447,3 +447,47 @@ The scheduled exporter merges validated drain and river lists by free
 row, preserving duplicate order within each package and processing
 drains first. Run its tests from this directory with
 `PYTHONPATH=.. python -m unittest discover -s tests`.
+
+### Routed streams and current line factors
+
+DWVK0007 adds a reach count following the step count in DWVK0005. Each
+step ends with ten FP64 values per reach in downstream order. These are
+the zero-based free row, chain-start flag, bed top and thickness, bed
+conductance, Manning multiplier including width, inflow, lateral supply,
+depth tolerance and iteration limit. Reaches occupy distinct free rows.
+The loader checks every slot before upload and requires a persistent path
+from every row through confined or vertical faces to a prescribed head
+or a GHB that conducts throughout the schedule. No stream derivative or
+numerical shift contributes to this proof.
+
+The GPU solves independent rectangular chains at the initial state and
+on every trial. The wet polynomial uses a checked discharge bracket and
+falls back to the hybrid Newton and bisection iteration, including supply
+limits. The local 1e-4 m perturbation holds upstream supply fixed. Full
+routing is repeated for the nonlinear residual. The output appends
+upstream flow, depth, exchange positive into the stream, downstream flow
+and the local derivative for each step and reach. The exporter rejects
+branched routing, channel storage, evaporation, nonzero rainfall, inactive
+or fixed stages, diversions and cross sections. Aquifer storage is supported.
+
+For convertible line solves, four immutable horizontal face planes precede
+the head buffer. Every trial rebuilds the line hierarchy from the current
+conductances and adds the nonnegative donor derivative to the diagonal.
+The full Jacobian retains both endpoint derivatives. Failed pivots stop
+the experiment. The saturated point inverse is an explicit control.
+
+Use the pinned MF6 model from the Freyberg benchmark, with heads and CBC
+already generated. The independent checker compares every saved head,
+every net SFR budget and each reach with the DarcyWarp CPU router.
+
+```sh
+python vulkan/routed.py /path/to/model /tmp/series.json \
+    --binary "$PWD/vulkan/target/release/dw-vulkan" --repeat 2
+```
+
+Restart is eight. Steady and transient inner forcing use 1e-5 and 1e-8,
+and final relative tolerance stays at 1e-11. The direct version currently
+starts from the previous endpoint and uses unshifted corrections. Its
+iteration counts can differ from the production predictor and steady
+continuation path. The native timing excludes input preparation, restoring
+initial heads, saving history, output and independent verification.

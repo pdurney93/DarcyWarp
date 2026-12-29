@@ -230,7 +230,7 @@ void main() {
         double through=abs(q), anchor=0.0LF, roundoff=0.0LF;
         gross=abs(q);
 #if CONVERTIBLE
-        precise double wetDiagonal=0.0LF;
+        precise double wetDiagonal=0.0LF, donor=0.0LF;
 #endif
         for(int k=0;k<(DIRECTED==1?4:6);++k){
             int dir=k/2+3*(k%2);
@@ -239,12 +239,24 @@ void main() {
             // Each positive face owns the shared saturated conductance.
             int owner=dir<3?i:j;
             double c=owner>=0?d[p.scale+p.n+(dir%3)*p.n+owner]:0.0LF;
+#elif CONVERTIBLE
+            bool live=p.col!=0 && dir%3!=2;
+            int side=dir%3+2*(dir/3);
+            double c=live ? d[p.head-4*p.n+side*p.n+i] : weight(i,dir);
 #else
             double c=weight(i,dir);
 #endif
             double other=d[p.head+(j>=0?j:p.n-1-j)];
 #if CONVERTIBLE
             if(dir%3!=2) c=linearizeFace(i,j,dir,h,other,c);
+#if !DIRECTED
+            if (live) {
+                // Packed Newton line smoother uses current symmetric
+                // conductances with the donor correction on the diagonal.
+                d[p.weight+dir*p.n+i]=c;
+                donor+=d[slopeBase(i,dir)]-c;
+            }
+#endif
             wetDiagonal+=c;
 #endif
             precise double flux=c*(h-other);
@@ -273,8 +285,14 @@ void main() {
             // Scaling and preconditioning use the step's previous active set.
             d[p.h0+p.n+i]=tangent;
             flow=flow-rate-loads.ghb-loads.drain-loads.river;
+#if STREAMS
+            flow-=loads.stream;
+#endif
 #if CONVERTIBLE
             diag=wetDiagonal+tangent;
+#if !DIRECTED
+            if(p.col!=0) d[p.anchor+i]=tangent+max(donor,0.0LF);
+#endif
 #else
             diag=d[p.h0+2*p.n+i]+tangent;
 #endif
@@ -335,7 +353,12 @@ void main() {
 #endif
     if (lane==0) {
         beta=sqrt(l2);
+#if STREAMS
+        // Packed SFR uses tighter forcing on transient steps.
+        target=max((s[20]==0.0LF ? 1.e-5LF : 1.e-8LF)*beta,tiny);
+#else
         target=max(0.01LF*beta,tiny);
+#endif
         estimate=target;
         iterations=0.0LF;
         if (p.option!=0) alpha*=0.5LF; // next trial only

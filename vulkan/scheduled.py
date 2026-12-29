@@ -13,6 +13,7 @@ from DARCY_WARP_PACKAGE.mf6_setup import PreparedSetup
 from DARCY_WARP_PACKAGE.validation.npf662_reference import NPF662LayeredCase, NPF662Reference
 from DARCY_WARP_PACKAGE.validation.npf662_transient_reference import NPF662TransientReference
 from fixture import export
+from streams import stream_table
 
 FIXTURES = Path(__file__).resolve().parents[1] / 'tests' / 'fixtures' / 'prepared'
 
@@ -23,12 +24,12 @@ def inputs(setup):
     if np.any(model.pass_through):
         raise ValueError('Pass-through cells require a different adjacency layout')
     fixed = None
-    with setup.for_run(routing_backend='auto') as prepared:
+    with setup.for_run(routing_backend='device') as prepared:
         for period, (transient, lengths) in enumerate(model.periods):
             for step, length in enumerate(lengths):
                 f, excluded = prepared.read(kper=period, kstp=step)
                 supported = {'bc_mask', 'bc_values', 'rhs', 'ghb_conductance', 'ghb_head',
-                             'wel_entries', 'drn_entries', 'riv_entries'}
+                             'wel_entries', 'drn_entries', 'riv_entries', 'sfr_packages'}
                 if excluded or any(f[k] is not None and len(f[k]) for k in f.keys() - supported):
                     raise ValueError('Unsupported or excluded boundary entries')
                 if fixed is not None and not np.array_equal(fixed, f['bc_mask']):
@@ -45,7 +46,8 @@ def inputs(setup):
                     fixed=fixed, values=f['bc_values'], source=q, source_gross=np.maximum(gross, np.abs(q)),
                     initial=model.initial, cell_type=model.cell_type, dx=model.dx, dy=model.dy, z_interfaces=model.interfaces,
                     ghb_conductance=f['ghb_conductance'], ghb_head=f['ghb_head'],
-                    drn_entries=f['drn_entries'], riv_entries=f['riv_entries'])
+                    drn_entries=f['drn_entries'], riv_entries=f['riv_entries'],
+                    sfr_packages=f.get('sfr_packages') or ())
                 case.validate()
                 yield case, float(length) if transient else None, f
 
@@ -99,15 +101,23 @@ def write_steps(first, records, count, ss, sy, path, *, directed=False):
     free = (first.active != 0) & ~fixed
     volume = cell_area(first.dx, first.dy, shape) * first.thicknesses
     capacity = volume * (0. if ss is None else ss)
-    convertible = np.any(first.cell_types)
+    routed = bool(first.sfr_packages)
+    if routed and directed:
+        raise ValueError('Directed drain schedules cannot route streams')
+    convertible = routed or np.any(first.cell_types)
     specific_yield = np.where(first.cell_types != 0, 0. if sy is None else sy, 0.)
     with path.open('r+b') as target:
         if directed and (count != 1 or shape[0] != 1 or not convertible or np.any(fixed)):
             raise ValueError('Expected one convertible plane without prescribed heads')
         version = b'DWVK0005' if convertible else b'DWVK0003'
+        if routed:
+            version = b'DWVK0007'
         target.write(b'DWVK0006' if directed else version)
         target.seek(0, 2)
         target.write(struct.pack('<I', count))
+        if routed:
+            reaches = stream_table(first, free)[0].shape[0]
+            target.write(struct.pack('<I', reaches))
         if convertible:
             height = np.where(first.cell_types != 0, first.thicknesses, -first.thicknesses)
             for field in (first.bottoms, height):
@@ -131,7 +141,7 @@ def write_steps(first, records, count, ss, sy, path, *, directed=False):
                 case.validate()
             if any(getattr(case, key, None) is not None for key in (
                     'drn_conductance', 'riv_conductance', 'evt_entries', 'hfb_entries',
-                    'reducing_wel_entries')) or case.sfr_packages:
+                    'reducing_wel_entries')) or bool(case.sfr_packages) != routed:
                 raise ValueError('Unsupported scheduled boundary representation')
             for key in ('active', 'fixed', 'cell_types', 'bottoms', 'thicknesses', 'kx', 'ky', 'kz', 'dx', 'dy'):
                 if not np.array_equal(getattr(first, key), getattr(case, key)):
@@ -152,6 +162,11 @@ def write_steps(first, records, count, ss, sy, path, *, directed=False):
                 release = volume * specific_yield / dt if dt else np.zeros(shape)
                 np.asarray(release[free], dtype='<f8').tofile(target)
             np.asarray(case.values[fixed], dtype='<f8').tofile(target)
+            if routed:
+                streams, _ = stream_table(case, free)
+                if len(streams) != reaches:
+                    raise ValueError('Reach count changed')
+                streams.tofile(target)
         if actual != count:
             raise ValueError('Inconsistent step count')
 
