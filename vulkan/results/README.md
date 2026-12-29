@@ -384,3 +384,48 @@ Discarding that remainder failed strict local acceptance at 1.820e-10
 physical RMS, despite passing the separate tight MF6 comparison.
 Keep both planes for flow and budget work. Two exact dry rows were
 retained. This is an opt-in result, with no wider qualification claim.
+
+## Confined time-series derivatives
+
+The [four-step fixture](sensitivity/fixture.json) and its
+[static log-K run](sensitivity/static-fixture.json) passed all
+independent local and physical gates at each accepted step. Maximum
+head difference from MF6 was 3.58e-12 m. The worst relative tangent
+error from centred independent CPU perturbations of size 1e-4 was
+5.74e-9. Absolute transpose discrepancies were 2.22e-16 and 4.44e-16
+and the loss derivative differed from finite differences by 8.82e-10.
+The analytic test also covers a return to steady flow and verifies
+that the gradient is reset between replays.
+
+The masked 3 × 385 × 513 case below has a steady start and three
+transient steps with changes in source strength, prescribed heads and
+elastic rate. Run `transient_sensitivity.py` as in the [guide](../README.md#confined-transient-derivatives),
+adding `--grid 385 513` and optionally `--shared-k` for the last row.
+Each column covers the complete four-step sweep, median of two warm
+trials after one cold run. The forward timer excludes the separately
+reported history copies, initial restore and bulk download. Derivative
+timers include endpoint restoration, assembly and device output stores.
+Archive export, pipeline creation and independent checks are separate.
+
+| Implementation | Forward s | JVP s | VJP s | Allocated MB | Host topology and load s |
+|---|---:|---:|---:|---:|---:|
+| [Separate fields](sensitivity/primary.json) | 2.046 | 2.510 | 2.512 | 641.04 | 0.520 |
+| [Share identical inputs](sensitivity/fields.json) | 2.085 | 2.529 | 2.567 | 584.36 | 0.911 |
+| [Also sum static log-K on device](sensitivity/static.json) | 2.049 | 2.518 | 2.543 | 556.03 | 0.766 |
+
+All runs used 272, 259 and 264 Krylov iterations respectively. Every
+fresh true residual and physical endpoint passed. Input sharing gave
+byte-identical output. Static accumulation changed the output layout.
+The loss remained 17753.96524172 and the directional derivative was
+6.72265981389 with absolute transpose discrepancy 9.09e-9 or less.
+Only the small cases were checked with finite differences.
+
+Together the changes saved 85 MB (13.3%). No solve speedup was clear.
+On this workload the device spent about seven seconds in the three
+sweeps. Host load includes checking immutable fields. Direct reads
+avoid an extra full derivative input copy. CPU regional jobs were
+running with varying load, so setup differences are illustrative.
+The final run reached 94 °C with three software thermal slowdown
+samples, the earlier two reached 92 °C without flags. These are
+Vulkan-only comparisons. Process-local 580.196.07 libraries matched
+the running driver throughout.
