@@ -349,7 +349,15 @@ fn perched_cell_retains_a_sub_ulp_depth_on_replay() {
 fn paired_dry_trial_tests_grounding_and_rewetting() {
     let path = std::env::temp_dir().join(format!("dwvk-perched-{}", std::process::id()));
     let heads = path.with_extension("heads");
-    for (fixed, ghb, expected) in [(1., 0., 2.), (1., 0.01, 2.5), (3., 0., 3.)] {
+    // The fourth trial starts in the quadratic saturation cap. The
+    // fifth has a higher wet donor and must retain the active equation.
+    for (initial, fixed, ghb, expected) in [
+        (4., 1., 0., 2.),
+        (4., 1., 0.01, 2.5),
+        (4., 3., 0., 3.),
+        (2. + 1e-8, 1., 0., 2.),
+        (2. + 1e-8, 2.1, 0., 2.1),
+    ] {
         let mut bytes = b"DWVK0006".to_vec();
         for n in [4u32, 1, 1] {
             bytes.extend(n.to_le_bytes());
@@ -357,7 +365,7 @@ fn paired_dry_trial_tests_grounding_and_rewetting() {
         // The only horizontal face joins a CHD to a perched free cell.
         // An isolated recharging drain is present in every solve.
         bytes.extend([2, 1, 0, 1]);
-        doubles(&mut bytes, &[fixed, 4., 0., 4., 0., 0., 0., 0.25]);
+        doubles(&mut bytes, &[fixed, initial, 0., 4., 0., 0., 0., 0.25]);
         let face = 8. / 3.;
         doubles(&mut bytes, &[face, face, 0., 0., face, 0., 0., 0.]);
         doubles(&mut bytes, &[0.; 8]);

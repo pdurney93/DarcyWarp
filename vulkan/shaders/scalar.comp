@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #extension GL_GOOGLE_include_directive : require
 #include "common.glsl"
-#if CONVERTIBLE && defined(GRADIENT)
+#if CONVERTIBLE && (defined(GRADIENT) || (defined(TRIAL) && HEAD_PAIR))
 #include "schedule.glsl"
 #endif
 #if defined(ROTATE) || defined(BACKSOLVE)
@@ -106,6 +106,39 @@ void main() {
 #elif defined(CHECK_GRADIENT)
     if(i==0 && control[0]!=0u) s[0]=8.0LF;
 #elif defined(TRIAL)
+#if HEAD_PAIR
+    // The quadratic cap has a double root at zero depth. A dry endpoint
+    // is admissible for an unforced, draining plane row only if every
+    // possible wet donor is strictly below this bottom. b is dead after
+    // the linear solve. Save flags there to avoid racing neighbour reads.
+    if (p.option>=3) {
+        if(i>=p.n) return;
+        int r=indices[p.colour+i];
+        double bottom=bottomAt(r);
+        if(p.option==4) {
+            if(d[p.b+i]!=0.0LF) {
+                d[p.head+i]=bottom;
+                d[p.h0+i]=0.0LF;
+            }
+            return;
+        }
+        precise double depth=(d[p.head+i]-bottom)+d[p.h0+i];
+        bool ready=d[p.src+i]==0.0LF && d[int(s[19])+r]==0.0LF &&
+            d[p.delta+i]<0.0LF && depth>0.0LF && depth<heightAt(r)*1.e-6LF;
+        if(ready) for(int k=0;k<4;k++) {
+            int j=link(i,k/2+3*(k%2));
+            if(j==-1) continue;
+            double other=d[p.head+(j>=0?j:p.n-1-j)];
+            double low=j>=0?d[p.h0+j]:0.0LF;
+            int row=geometryRow(j);
+            precise double above=(other-bottom)+low;
+            precise double wet=(other-bottomAt(row))+low;
+            if(above>=0.0LF && (heightAt(row)<0.0LF || wet>0.0LF)) ready=false;
+        }
+        d[p.b+i]=ready?1.0LF:0.0LF;
+        return;
+    }
+#endif
     if(p.option==0) {
         double m=0.0LF;
         for(int j=lane;j<blocks;j+=256) m=max(m,d[p.part+8*blocks+j]);

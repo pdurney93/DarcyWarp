@@ -279,6 +279,15 @@ impl Graph {
             p[31] = step;
             if step != 0 {
                 cmd.launch("trial", p, p[0]);
+                if e.head_pair {
+                    // Classify against one immutable trial before committing
+                    // any dry endpoints. The next pass evaluates every face.
+                    for phase in [3, 4] {
+                        let mut endpoint = p;
+                        endpoint[31] = phase;
+                        cmd.launch("trial", endpoint, p[0]);
+                    }
+                }
                 if reaches > 0 {
                     cmd.launch("route", p, p[28]);
                     cmd.launch("slope", p, p[28]);
@@ -366,7 +375,11 @@ impl Stats {
                     self.run(e, cmd)?;
                 }
                 if self.report[7] > budget as f64 {
-                    return Err("Krylov budget exhausted".into());
+                    return Err(format!(
+                        "Krylov budget {budget} exhausted, last true norm {:e}, target {:e}",
+                        self.report[1], self.report[2]
+                    )
+                    .into());
                 }
                 if self.report[6] != 0. {
                     if k + 1 < g.columns.len() {
@@ -430,7 +443,17 @@ unsafe fn solve(e: &Engine, g: &Graph, model: &Model, index: usize, step: usize)
     let mut factor_s = 0.;
     let trace = env::var("DW_VK_TRACE").as_deref() == Ok("1");
     let (outer, inner, trials) = if model.directed() {
-        (80, 400, 28)
+        // Only extend work on explicit request. Keep the same forcing,
+        // true checks, restart length, line search and stagnation guard.
+        let limit = match env::var("DW_VK_PLANE_MAX_LINEAR") {
+            Ok(s) => s.parse::<usize>()?,
+            Err(env::VarError::NotPresent) => 400,
+            Err(error) => return Err(error.into()),
+        };
+        if !(400..=4000).contains(&limit) {
+            return Err("plane linear limit must be within 400..4000".into());
+        }
+        (80, limit, 28)
     } else {
         (2000, 2000, 20)
     };

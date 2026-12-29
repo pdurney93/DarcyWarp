@@ -814,3 +814,28 @@ target, and the FP64 right hand side in logical order. Two u32 values
 packed FP64 correction follow. The companion `.jsonl` records residual
 history, timings and submission counts. Use the stencil and cycle
 probes from the same command for portable replay.
+
+### Perched drain endpoints and correction budgets
+
+In a steady directed plane with `DW_VK_HEAD_PAIR=1`, the line search
+can try the exact bottom head for a draining, unforced row within
+the quadratic saturation cap. A wet neighbour at or above the bottom
+blocks that trial, as does a GHB. The two dispatches read a common
+candidate, place flags in the dead fine RHS workspace, then commit
+the selected endpoints. The regular physical, connectivity, line
+search and dry nullspace checks still apply. This follows the
+[paired Rust trial](https://github.com/pdurney93/DarcyWarp/commit/bd7704e3b948f895924ec964da691b0f30aac27d).
+No positive conductance is discarded in residual evaluation.
+
+Directed solves accept `DW_VK_PLANE_MAX_LINEAR` from 400 to 4000.
+The default remains 400. This controls the maximum number of Krylov
+columns per correction. It does not change restart, forcing, true
+residual verification, stagnation detection or acceptance. The
+additional budget is useful for an expensive unshifted final polish.
+On 1504 the original run failed at correction 63. A budget of 2000
+alone reached the 80-step Newton limit, with 13.72 mm head residual
+RMS. Several outlets had almost drained. Their flux decreased with
+depth squared while the ratio to wet conductance stayed large. The
+paired endpoint path reached the mandatory unshifted polish at
+correction 54. That correction required 499 columns. Preserve both
+the head representation and the work limit when reproducing it.
