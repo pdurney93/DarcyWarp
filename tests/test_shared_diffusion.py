@@ -53,7 +53,7 @@ def test_shared_rejects_bad_heads_and_unsupported_controls(monkeypatch):
     model, _ = model_for_test()
     with model:
         with pytest.raises(RuntimeError, match="independent physical"):
-            model.solve()
+            model.solve(acceptance_mode="independent")
         assert created[0].closed
         with pytest.raises(ValueError, match="Shared Vulkan"):
             model.solve(npf_layout="dense")
@@ -67,10 +67,13 @@ def test_real_shared_replay():
     model, expected = model_for_test()
     with model:
         for run in range(2):
-            head, info = model.solve()
+            head, info = model.solve(acceptance_mode="periodic", acceptance_interval=2, acceptance_step=run+1)
             np.testing.assert_allclose(head, expected, atol=1.e-8, rtol=0.)
             assert info["implementation"] == "shared_rust_vulkan"
-            assert info["independent_acceptance"]["local_balance_valid"]
+            assert info["physical_acceptance"]["local_balance_valid"]
+            assert info["independent_audit_performed"] is bool(run)
+            assert (info["independent_acceptance"] is not None) is bool(run)
+            assert (info["independent_acceptance_seconds"] > 0.) is bool(run)
             assert info["workspace_reused"] == bool(run)
         model.update_initial_head(head)
         transient, info = model.solve(transient=True, dt=1., head_prev=head, ss=.1, sy=0.)
@@ -177,7 +180,7 @@ def test_shared_withdrawal_and_segmented_evt():
         assert info["reducing_wel_budget"]["outflow"] == pytest.approx(.1*t*t*(3.-2.*t))
         rate = .2*.45*(head[cell]-4.9)/1.2 + .1*(head[cell]-5.)/2.
         assert info["evt_budget"]["outflow"] == pytest.approx(rate)
-        assert info["independent_acceptance"]["local_balance_valid"]
+        assert info["physical_acceptance"]["local_balance_valid"]
 
 
 @pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
@@ -326,3 +329,13 @@ def test_shared_solute():
         assert abs(actual.budget.mass_error) < 1e-10
     finally:
         backend.close()
+
+def test_device_certificate_rejects_failed_local_row():
+    from types import SimpleNamespace
+    from DARCY_WARP_PACKAGE.solvers.shared_diffusion import _device_budgets
+
+    report = dict(physical_rms=0., head_rms=0., relative=0., signed=0.,
+                  physical_accepted=True, failed_local_rows=1)
+    ref = SimpleNamespace(case=None, free=np.array([True]))
+    with pytest.raises(RuntimeError, match="device physical acceptance"):
+        _device_budgets(ref, np.array([9.]), report, {})

@@ -88,8 +88,8 @@ def _exchanges(drain, river, well, evt, rows):
 def period(case, *, dt=None, ss=None, sy=None):
     """Pack owned stresses without constructing a second physical auditor.
 
-    Every returned endpoint is still audited against the actual preceding
-    accepted head. That head does not exist when preparing future steps.
+    Scheduled audits use the actual preceding accepted head. That head
+    does not exist when preparing future steps.
     """
     from ..physics.drn_riv_3d import csr_from_boundary_field
 
@@ -192,7 +192,62 @@ def _prepare(model, inputs, restart, lines, pair, gradient_only=False, linearize
     return plan, False
 
 
-def _endpoint(plan, i, report, reference, order, tolerances, bulk=None):
+def _device_budgets(reference, head, report, limits):
+    """Consume the worker's final physical reduction and report package fluxes."""
+    from ..physics.wel import signed_rate_budget
+
+    case = reference.case
+    free = reference.free
+    metrics = np.array([report[key] for key in ("physical_rms", "head_rms", "relative", "signed")])
+    rms, equivalent, relative, signed = metrics
+    if not (report.get("physical_accepted") is True and report.get("failed_local_rows") == 0
+            and np.isfinite(metrics).all() and np.all(metrics[:3] >= 0.)
+            and equivalent <= limits["head_tolerance_m"]
+            and (rms <= limits["physical_tolerance"] or relative <= limits["relative_tolerance"])
+            and np.isfinite(head[free]).all() and np.all(np.abs(head[free]) < 1.e20)):
+        raise RuntimeError("Direct Vulkan failed device physical acceptance")
+    checks = dict(head_residual_rms=equivalent, physical_rms=rms, relative_cell_imbalance=relative,
+                  signed_imbalance=signed, local_balance_valid=True, physical_metrics_valid=True,
+                  free_cells=int(free.sum()), final_acceptance_thresholds=final_tolerances(**limits))
+    fields = {}
+
+    def record(name, rates):
+        budget = signed_rate_budget(rates=rates)
+        checks[name+"_inflow"] = budget["inflow"]
+        checks[name+"_outflow"] = budget["outflow"]
+
+    selected = free & (reference.ghb_conductance > 0.)
+    record("ghb", reference.ghb_conductance[selected]*(reference.ghb_head[selected]-head[selected]))
+    fixed = case.fixed.astype(bool)
+    rates = None
+    if np.any(fixed):
+        # The reservoir budget includes fixed-to-fixed connections. Only
+        # evaluate face flow if a prescribed-head reservoir actually exists.
+        conductance = reference.face_terms(head=head)[0]
+        flux = conductance*(head.ravel()[reference.left]-head.ravel()[reference.right])
+        rates = (reference.incidence[fixed.ravel()] @ flux)-case.source[fixed]
+    record("chd", rates)
+    if (case.drn_entries is not None or case.drn_conductance is not None
+            or case.riv_entries is not None or case.riv_conductance is not None):
+        drn, drains, riv, rivers = reference.boundary_terms(head=head)
+        record("drn", -drains.discharge[free] if drn is None else -drn)
+        record("riv", -rivers.discharge[free] if riv is None else -riv)
+    else:
+        record("drn", None)
+        record("riv", None)
+    if case.reducing_wel_entries is not None:
+        record("reducing_wel", -reference.reducing_well_terms(head=head)[0])
+        checks["reducing_wel_requested_outflow"] = float(np.sum(case.reducing_wel_entries.conductance))
+    if case.evt_entries is not None:
+        record("evt", -reference.evt_terms(head=head)[0])
+    if hasattr(reference, "previous"):
+        rate, _ = reference.storage(head=head)
+        fields["storage_rate"] = rate
+        checks["storage_accumulation_m3_day"] = float(rate[free].sum())
+    return checks, fields
+
+
+def _endpoint(plan, i, report, reference, order, tolerances, verify, bulk=None):
     from ..mf6_rust import _stream_report
     from ..physics.drn_riv_3d import drain_preserving_heads
 
@@ -221,17 +276,42 @@ def _endpoint(plan, i, report, reference, order, tolerances, bulk=None):
             data["hds_head"] = exported
             data["hds_audit"] = reference.evaluate(head=exported, **tolerances)[0]
         tolerances = dict(tolerances, head_low=low)
-    checks, fields = reference.evaluate(head=head, **tolerances)
-    if not checks["independent_accepted"] or not checks["local_balance_valid"]:
-        raise RuntimeError(f"Direct Vulkan failed independent physical acceptance: {checks}")
+    # The regular packed graph proves permanent anchoring on its full
+    # topology. Dry convertible faces can disconnect that graph. Directed
+    # planes have a live component pass and do not require this safeguard.
+    # Stream plans prove restraint with all convertible horizontal faces closed.
+    safeguard = None
+    if "head_low" in data:
+        safeguard = "compensated heads"
+    elif hasattr(reference, "drn") and not hasattr(reference, "face_terms") and np.any(case.fixed):
+        safeguard = "directed fixed reservoir budget"
+    elif (not case.sfr_packages and hasattr(reference, "face_terms") and np.any(case.cell_types) and
+          np.any((case.active != 0) & (case.cell_types != 0) & (head <= case.bottoms))):
+        safeguard = "dry component grounding"
+    independent = verify or safeguard is not None
+    if independent:
+        checks, fields = reference.evaluate(head=head, **tolerances)
+        if not checks["independent_accepted"] or not checks["local_balance_valid"]:
+            raise RuntimeError(f"Direct Vulkan failed independent physical acceptance: {checks}")
+    else:
+        checks, fields = _device_budgets(reference, head, report, tolerances)
     data.update(physical_acceptance=dict(checks, production_accepted=True, accepted=True),
-                independent_acceptance=checks, independent_audit_performed=True)
+                independent_acceptance=checks if independent else None, independent_audit_performed=independent,
+                acceptance_safeguard=safeguard)
     if order is not None:
         _stream_report(case, head, data, (), False)
-        for expected, output in zip(fields["sfr_results"], data["sfr_results"], strict=True):
-            for name in ("depth", "upstream", "exchange", "outflow", "evaporation"):
-                if not np.allclose(getattr(output, name), getattr(expected, name), rtol=1.e-8, atol=1.e-8):
-                    raise RuntimeError(f"Direct Vulkan failed independent stream {name} check")
+        if independent:
+            for expected, output in zip(fields["sfr_results"], data["sfr_results"], strict=True):
+                for name in ("depth", "upstream", "exchange", "outflow", "evaporation"):
+                    if not np.allclose(getattr(output, name), getattr(expected, name), rtol=1.e-8, atol=1.e-8):
+                        raise RuntimeError(f"Direct Vulkan failed independent stream {name} check")
+        else:
+            metrics = data["physical_acceptance"]
+            metrics.update(sfr_inflow=data["sfr_budget"]["inflow"], sfr_outflow=data["sfr_budget"]["outflow"])
+            residual = metrics["sfr_physical_acceptance"]["continuity_max"]
+            scale = float(np.max(np.abs(data["streams"][:, 1:4])))
+            if not np.isfinite(residual) or residual > 1.e-8 + 1.e-12*scale:
+                raise RuntimeError("Direct Vulkan failed stream continuity")
     for package in ("ghb", "chd", "drn", "riv"):
         inflow = checks[package + "_inflow"]
         outflow = checks[package + "_outflow"]
@@ -249,14 +329,15 @@ def _endpoint(plan, i, report, reference, order, tolerances, bulk=None):
     for block in report["linear"]:
         if not 0 <= block["residuals"][-1] <= block["target"] < np.inf:
             raise RuntimeError("Direct Vulkan failed a true linear residual check")
-    data.update(solution_retrieval_seconds=audit-start, independent_acceptance_seconds=perf_counter()-audit,
-                production_acceptance_seconds=0., device_final_metrics=dict(
+    elapsed = perf_counter()-audit
+    data.update(solution_retrieval_seconds=audit-start, independent_acceptance_seconds=elapsed if independent else 0.,
+                production_acceptance_seconds=0. if independent else elapsed, device_final_metrics=dict(
                     head_residual_rms=report["head_rms"], physical_rms=report["physical_rms"],
                     relative_cell_imbalance=report["relative"]))
     return head, data
 
 
-def solve(model, case, reference, restart, acceptance_mode, directed, pair, lines, relative, calibration=None, series=None, prescribed=False):
+def solve(model, case, reference, restart, acceptance_mode, directed, pair, lines, relative, calibration=None, series=None, prescribed=False, verify=False):
     """Run one step. The worker always restores the supplied initial field."""
     start = perf_counter()
     if pair and not directed:
@@ -327,7 +408,7 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
                     series["bulk"] = bulk
                     del series["steps"]
         report = reports[index]
-        head, info = _endpoint(plan, index, report, reference, order, limits, bulk)
+        head, info = _endpoint(plan, index, report, reference, order, limits, verify, bulk)
         info["solution_retrieval_seconds"] += download
     except RuntimeError as error:
         if not directed or pair is not None or series is not None:
@@ -337,7 +418,7 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
         plan, reused = _prepare(model, inputs, restart, lines, True)
         setup = perf_counter() - start
         report, = plan.run()
-        head, info = _endpoint(plan, 0, report, reference, order, limits)
+        head, info = _endpoint(plan, 0, report, reference, order, limits, True)
     if series is not None:
         series["index"] += 1
     if calibration is not None and index+1 == plan.settings["steps"]:

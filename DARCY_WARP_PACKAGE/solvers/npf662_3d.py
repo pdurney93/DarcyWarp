@@ -191,7 +191,7 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     """
     from .acceptance import accepted_head_result, verification_due
 
-    verification_due(mode=acceptance_mode, interval=acceptance_interval, step=acceptance_step)
+    verify = verification_due(mode=acceptance_mode, interval=acceptance_interval, step=acceptance_step)
     started = perf_counter()
     if progress_callback is not None and not callable(progress_callback):
         raise ValueError("progress_callback must be callable")
@@ -333,7 +333,7 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
         try:
             head, info = shared_diffusion.solve(model, case, reference, krylov_restart, acceptance_mode,
                                                directed, npf_compensated_head, npf_vulkan_lines, relative_tolerance,
-                                               npf_vulkan_calibration, _vulkan_series, prescribed)
+                                               npf_vulkan_calibration, _vulkan_series, prescribed, verify)
         except Exception:
             shared_diffusion.release_plan(model._session)
             raise
