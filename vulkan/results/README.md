@@ -199,3 +199,28 @@ absolute acceptance test passed, while the relative imbalance of
 8.44e-10 alone would miss the relative target. There is no cross-backend
 head comparison at this size. The capacity example in the
 [driver guide](../README.md) reproduces the run.
+
+## Convertible top layer and rewetting
+
+The [steady](wetsteady.json) and [four-step](wettransient.json) simulations
+on 561 cells started with 90 free cells 0.25 m below the top layer's
+bottom. All 90 rewetted through the saturated vertical connections.
+Every saved endpoint passed independent local and global checks. Maximum
+MF6 differences were 1.18e-11 m and 3.82e-12 m respectively. These runs
+used ff5973b, Warp for static input preparation and a separate MF6 6.6.2
+run for comparison. No MF6 result was used as a starting head.
+
+At 592,515 cells [three native warm runs](wetprimary.json) gave a median
+1.705 s, 447 MB of explicit buffers and independent physical RMS
+1.71e-14. A [separate comparison](wetpair.json) used the same binary,
+source grid and CUDA solver revision ff5973b with the comparison driver
+committed in 8788bf2. The two Vulkan times were 1.761 and 1.668 s and
+the two CUDA times were 2.734 and 2.685 s (545 MB peak pool). The
+maximum free-head difference was 1.78e-15 m. Both took 11 Newton steps,
+191 Krylov iterations and one restart. All 193,928 initially dry free
+cells rewetted. No MF6 reference was run at this size.
+
+Run `convertible.py` as shown in the driver guide with `--dry`. For the
+large comparison use `--grid 385 513 --cuda --repeat 2`. These cases
+use a mixed confined and convertible grid with prescribed heads and a
+single well. They do not exercise dry disconnected components.
