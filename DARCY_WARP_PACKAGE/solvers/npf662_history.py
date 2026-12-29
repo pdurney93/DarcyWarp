@@ -527,15 +527,12 @@ def solve_transient_history(*, model, dt, head_prev, ss, sy,
     model._npf_history_running = True
     try:
         if str(model.device).startswith("vulkan:") and options.get("npf_vulkan") != "importer":
-            from .npf662_3d import independent_reference
             from .shared_diffusion import period as pack_period
             series = dict(index=0, steps=[], orders=[])
             for index, duration in enumerate(times):
                 step_case = replace(base, source=sources.host_source(index),
                     source_gross=sources.host_gross_source(index=index), sfr_packages=stream_steps[index])
-                ref, _ = independent_reference(model=model, case=step_case,
-                    storage=dict(previous=initial, dt=duration, ss=ss, sy=sy))
-                packed, order = pack_period(ref)
+                packed, order = pack_period(step_case, dt=duration, ss=ss, sy=sy)
                 series["steps"].append(packed)
                 series["orders"].append(order)
             heads = np.empty((len(times), *base.active.shape))

@@ -85,21 +85,32 @@ def _exchanges(drain, river, well, evt, rows):
     return data
 
 
-def period(reference):
-    case = reference.case
-    free = reference.free
+def period(case, *, dt=None, ss=None, sy=None):
+    """Pack owned stresses without constructing a second physical auditor.
+
+    Every returned endpoint is still audited against the actual preceding
+    accepted head. That head does not exist when preparing future steps.
+    """
+    from ..physics.drn_riv_3d import csr_from_boundary_field
+
+    free = (case.active != 0) & (case.fixed == 0)
     step = dict(source=case.source[free], prescribed=case.values[case.fixed != 0])
     if case.source_gross is not None:
         step["gross"] = case.source_gross[free]
     if case.ghb_conductance is not None:
-        step.update(transfer=reference.ghb_conductance[free], ambient=reference.ghb_head[free])
-    if hasattr(reference, "dt"):
-        scale = case.thicknesses * (cell_area(case.dx, case.dy, free.shape) / reference.dt)
-        step.update(transient=True, storage=(reference.ss * scale)[free])
+        step.update(transfer=case.ghb_conductance[free], ambient=case.ghb_head[free])
+    if dt is not None:
+        scale = case.thicknesses * (cell_area(case.dx, case.dy, free.shape) / dt)
+        step.update(transient=True, storage=(ss * scale)[free])
         if np.any(case.cell_types):
-            step["yield_rates"] = np.where(case.cell_types != 0, reference.sy * scale, 0.)[free]
-    drain = getattr(reference, "drn_csr", getattr(reference, "drn", None))
-    river = getattr(reference, "riv_csr", getattr(reference, "riv", None))
+            step["yield_rates"] = np.where(case.cell_types != 0, sy * scale, 0.)[free]
+    drain, river = case.drn_entries, case.riv_entries
+    if drain is None and case.drn_conductance is not None:
+        drain = csr_from_boundary_field(conductance=case.drn_conductance,
+                                        levels=[case.drn_elevation], shape=free.shape)
+    if river is None and case.riv_conductance is not None:
+        river = csr_from_boundary_field(conductance=case.riv_conductance,
+                                        levels=[case.riv_stage, case.riv_bottom], shape=free.shape)
     order = None
     boundaries = (drain, river, case.reducing_wel_entries, case.evt_entries)
     has_entries = any(entries is not None for entries in boundaries)
@@ -274,7 +285,8 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
         setup = 0.
     else:
         if series is None:
-            step, order = period(reference)
+            storage = dict(dt=reference.dt, ss=reference.ss, sy=reference.sy) if hasattr(reference, "dt") else {}
+            step, order = period(case, **storage)
             steps = [step]
         else:
             steps = series["steps"]

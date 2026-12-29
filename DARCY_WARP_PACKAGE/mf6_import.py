@@ -1428,14 +1428,14 @@ def _update_forcing(*, solver, forcing, previous, previous_ghb):
 
 
 def _vulkan_periods(*, solver, model, schedules, prepared_steps, forcing, elapsed,
-                    kper, kstp, ignore_inactive_boundaries, initial):
+                    kper, kstp, ignore_inactive_boundaries):
     """Bind one bounded consecutive series with constant topology.
 
     Only the initial field crosses into the solver. Subsequent storage
     states are the worker's accepted endpoints. Retain the original forcing
     for independent auditing, output and the existing restart journal.
     """
-    from .solvers.npf662_3d import case_from_model, independent_reference
+    from .solvers.npf662_3d import case_from_model
     from .solvers.shared_diffusion import directed_plane, period
 
     started = perf_counter()
@@ -1472,9 +1472,7 @@ def _vulkan_periods(*, solver, model, schedules, prepared_steps, forcing, elapse
                 case = case_from_model(model=solver, top=0., cell_type=model.cell_type)
                 if directed_plane(case, transient):
                     break
-                storage = dict(previous=initial, dt=duration, ss=model.ss, sy=model.sy) if transient else None
-                reference, _ = independent_reference(model=solver, case=case, storage=storage)
-                step, order = period(reference)
+                step, order = period(case, dt=duration if transient else None, ss=model.ss, sy=model.sy)
                 series["steps"].append(step)
                 series["orders"].append(order)
                 elapsed += duration
@@ -2500,8 +2498,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                         if resident_history and vulkan_series is None and total_steps-len(steps) > 1:
                             vulkan_series = _vulkan_periods(solver=solver, model=model, schedules=schedules,
                                 prepared_steps=prepared_steps, forcing=forcing, elapsed=elapsed,
-                                kper=kper, kstp=kstp, ignore_inactive_boundaries=ignore_inactive_boundaries,
-                                initial=previous)
+                                kper=kper, kstp=kstp, ignore_inactive_boundaries=ignore_inactive_boundaries)
                         if calibration is not None and not steps and total_steps > 1 and (
                                 vulkan_series is None or len(vulkan_series["steps"]) != total_steps):
                             raise ValueError("MF6 adjoints require one compatible resident schedule")
