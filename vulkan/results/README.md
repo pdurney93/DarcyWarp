@@ -429,3 +429,66 @@ The final run reached 94 °C with three software thermal slowdown
 samples, the earlier two reached 92 °C without flags. These are
 Vulkan-only comparisons. Process-local 580.196.07 libraries matched
 the running driver throughout.
+
+## Drain switches and two-part heads
+
+These additional DEM tests used `DW_VK_HEAD_PAIR=1` and the bounded
+dry trial rule. Only unforced trials qualify for the bound. Incoming
+faces are evaluated again. Both strict physical checks used the full
+head and an independent extended-precision audit. Each row is one warm
+sample under CPU load, with no thermal slowdown flags.
+
+| Model | Free rows | Newton / Krylov / restarts | Warm s | Linear s | MB | Strict RMS | Original max mm | Tight max mm |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| [1801](regional/1801.json) | 2,373,994 | 25 / 295 / 0 | 15.957 | 10.468 | 1,705 | 7.86e-13 | 7.146 | 0.001418 |
+| [1807](regional/1807-bounded.json) | 1,119,702 | 30 / 556 / 8 | 14.000 | 11.101 | 809 | 2.14e-13 | 12.162 | 0.006786 |
+
+Both match the revised Rust iteration counts and pass 31/31 tight
+MF6 gates. Original 1801 missed the maximum head gate and original
+1807 missed both head gates. The bound increased work on 1807 from
+26 to 30 Newton steps. On 1801 an earlier unbounded Rust trial ended
+25.42 m below the tight reference at a dry cell. See the
+[Rust controls](../../benchmark_results/rust_cpu/regional_paired.json).
+
+The nearest FP64 heads failed strict acceptance on both models (RMS
+1.46e-9 and 1.82e-10). On 1801 the nearest HDS also lost the open
+drain state at 92 ties. The HDS export now takes one representable
+step upward only at an exact threshold with positive remainder. It
+passes the independent tight MF6 comparison but still fails the
+strict physical test on its own (1.47e-9). Retain both head planes.
+The 1801 run used local 5429721 and published ca32cb4 has the same
+tree, `03149ea9a39d0b11c746d40565485a6c73061172`.
+
+## Convertible transient calibration
+
+Run `transient_sensitivity.py` with `--convertible --shared-k` and
+`--grid 161 257 --repeat 2` or `--grid 385 513 --repeat 1`. Switch
+to the experimental vertical line preconditioner with `DW_VK_LINES=1`.
+This changes both the relaxation and the aggregation. Each column
+times a complete four-step sweep as above. The two grids have 123,162
+and 590,202 free rows. Results use f69b5b0 on the same GTX 1050.
+
+| Grid and smoother | Forward s | Tangent s | Adjoint s | Iterations in order | Allocated MB | Absolute transpose error |
+|---|---:|---:|---:|---:|---:|---:|
+| [124,131 point](sensitivity/wetadj124.json) | 1.459 | 1.121 | 1.270 | 591 / 461 / 502 | 136.6 | 6.14e-9 |
+| [124,131 line](sensitivity/wetadj124lines.json) | 0.502 | 0.450 | 0.510 | 237 / 181 / 197 | 142.5 | 4.65e-8 |
+| [592,515 point](sensitivity/wetadj592.json) | 6.622 | 5.814 | 6.443 | 705 / 560 / 629 | 622.2 | 9.24e-8 |
+| [592,515 line](sensitivity/wetadj592lines.json) | 2.184 | 2.121 | 2.409 | 253 / 213 / 242 | 650.5 | 5.37e-7 |
+
+All independent physical and local checks passed. The large-grid
+directional derivative was −3582.78082945 with lines. The relative
+transpose difference was 1.50e-10. The two preconditioners agreed
+on that derivative within 1.6e-8 absolute. Lines removed all seven
+and sixteen forward restarts, respectively. The medium grid took
+3.85 versus 1.46 s combined without thermal flags. The large point
+run reached 94 °C with software slowdown in 51 of 159 samples. Lines
+reached 92 °C with no flag. The large timing ratio includes this
+thermal difference and has only one warm observation per variant.
+These are same-device Vulkan comparisons only.
+
+Independent CPU finite differences (`--fd`, step 1e-4) covered
+[1,035 cells with shared log-K](sensitivity/wetadj.json) and
+[561 with per-step log-K and lines](sensitivity/wetlineadj.json).
+The largest relative tangent discrepancy was 4.00e-10 and the
+largest absolute loss derivative discrepancy was 9.29e-10. Neither
+test establishes differentiability exactly at a wet/dry switch.
