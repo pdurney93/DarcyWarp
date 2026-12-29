@@ -1142,6 +1142,9 @@ class NPF662Reference:
                     routed_modes.append((cells, orth(modes[selected_group])))
         return grounded, nullspaces, floating, routed_modes
 
+    def _balance_storage(self, *, head):
+        return None, None
+
     def evaluate(self,*,head,physical_tolerance=1e-12,relative_tolerance=1e-8,
                  head_tolerance_m=1e-6,boundary_tolerance_m=1e-10,roundoff_acceptance=False,
                  verify_sfr_grounding=True):
@@ -1197,6 +1200,12 @@ class NPF662Reference:
             boundary_gross += sfr_gross
         residual=np.where(self.free,c.source-divergence-boundary_exchange,0.)
         diagonal=np.asarray(abs(self.incidence)@conductance).reshape(self.shape)+boundary_tangent
+        # Audit the actual equation once. Transient storage contributes
+        # to local and component restraints as well as to the residual.
+        storage, tangent = self._balance_storage(head=head)
+        if storage is not None:
+            residual = np.where(self.free, residual - storage, 0.)
+            diagonal += tangent
         scaled=np.divide(residual,diagonal,out=np.zeros_like(residual),where=diagonal>0)
         scaled[(diagonal<=0)&(residual!=0)]=np.inf
         boundary=self.free.ravel()[self.left]&c.fixed.ravel()[self.right].astype(bool)
@@ -1233,16 +1242,25 @@ class NPF662Reference:
         gross_source = np.abs(c.source) if c.source_gross is None else np.asarray(c.source_gross)
         throughput=stable_sum(values=np.concatenate([gross_source[self.free],np.abs(free_exchange)]))
         equation_throughput=stable_sum(values=np.concatenate([np.abs(c.source[self.free]),np.abs(free_exchange)]))
+        if storage is not None:
+            accumulation = stable_sum(values=np.abs(storage[self.free]))
+            throughput += accumulation
+            equation_throughput += accumulation
         rms=stable_rms(values=residual[self.free]);hrms=stable_rms(values=scaled[self.free])
         l1=stable_sum(values=np.abs(residual[self.free]));relative=l1/max(equation_throughput,np.finfo(float).tiny)
         acceptance_rms = acceptance_head_rms(case=c, free=self.free, residual=residual,
             diagonal=diagonal, equivalent=scaled, left=self.left, right=self.right,
             conductance=conductance, boundary_tangent=boundary_tangent,
-            boundary_throughput=boundary_gross, physical_tolerance=physical_tolerance)
+            boundary_throughput=boundary_gross, physical_tolerance=physical_tolerance,
+            storage=storage, storage_tangent=tangent)
         active=c.active!=0
         metrics_valid=all(np.all(np.isfinite(value)) for value in
             (flux,conductance,dl,dr,saturation[active],diagonal[active],divergence[active],residual[self.free]))
         metrics_valid=bool(metrics_valid and np.all(np.isfinite([inflow,outflow,throughput,rms,acceptance_rms,l1,relative])))
+        if storage is not None:
+            metrics_valid = bool(metrics_valid and np.isfinite(storage).all() and
+                                 np.isfinite(tangent).all() and np.all(tangent >= 0.) and
+                                 np.isfinite(diagonal).all() and np.isfinite(saturation).all())
         edges = conductance > 0.
         if np.all(edges):
             labels = self.potential_component_labels()
@@ -1255,11 +1273,12 @@ class NPF662Reference:
         # floating components are excluded only after the balanced nullspace
         # check below proves their physical Jacobian has a constant-head mode.
         dry_zero = exact_zero_equation_rows(case=c, head=head, free=self.free,
-            diagonal=diagonal, residual=residual, boundary_throughput=boundary_gross)
+            diagonal=diagonal, residual=residual, boundary_throughput=boundary_gross, storage=storage)
         active_labels=set(labels[active.ravel() & ~dry_zero.ravel()])
         grounded_mask, nullspaces, sfr_floating, sfr_datum_modes = self.component_nullspaces(head=head, labels=labels,
             boundary_tangent=boundary_tangent, boundary_throughput=boundary_gross, sfr_terms=sfr_terms,
-            dl=dl, dr=dr, verify_sfr_grounding=verify_sfr_grounding)
+            dl=dl, dr=dr, storage=storage, storage_tangent=tangent,
+            verify_sfr_grounding=verify_sfr_grounding)
         grounded_labels=set(labels[grounded_mask])
         ungrounded_labels=active_labels-grounded_labels
         balanced_labels=ungrounded_labels & set(nullspaces)
@@ -1297,20 +1316,21 @@ class NPF662Reference:
             # nullspace audit above. Only the boundary weights can differ.
             if not np.all(np.isfinite(conductance)) or np.any(conductance < 0.):
                 raise ValueError("Current face conductances must be finite and nonnegative")
+            restraint = boundary_tangent if tangent is None else boundary_tangent + tangent
             component_anchor = _component_anchor_from_labels(
-                conductance=boundary_tangent, active_grid=active, fixed_grid=fixed,
+                conductance=restraint, active_grid=active, fixed_grid=fixed,
                 labels=labels.reshape(self.shape), component_count=component_count
-            ) if np.any(boundary_tangent) else None
+            ) if np.any(restraint) else None
             result['local_balance_valid'] = local_balance_valid(case=c, free=self.free, left=self.left, right=self.right,
                 head=head, residual=residual, flux=flux, conductance=conductance, ghb_conductance=boundary_tangent,
                 ghb_exchange=boundary_exchange, thresholds=thresholds, component_anchor=component_anchor,
-                boundary_throughput=boundary_gross)
+                boundary_throughput=boundary_gross, storage=storage, tangent=tangent)
             result['independent_accepted'] &= result['local_balance_valid']
         if roundoff_acceptance:
             from .npf662_metrics import apply_roundoff_acceptance
             apply_roundoff_acceptance(checks=result,certificate=self.certify_roundoff(
-                head=head,residual=residual,conductance=conductance))
-        return result,dict(flux=flux,residual=residual,fixed_reservoir_required_inflow=np.where(c.fixed,divergence-c.source,0.),
+                head=head,residual=residual,conductance=conductance,storage=storage,tangent=tangent))
+        fields=dict(flux=flux,residual=residual,fixed_reservoir_required_inflow=np.where(c.fixed,divergence-c.source,0.),
             chd_cell_rate=np.where(fixed,divergence-c.source,0.),
             principal_diagonal=diagonal,saturation=saturation,ghb_outflow=ghb_exchange,
             drn_outflow=drain.discharge,riv_outflow=river.discharge,boundary_throughput=boundary_gross,
@@ -1319,6 +1339,10 @@ class NPF662Reference:
             reducing_wel_outflow=None if well is None else well.discharge,
             evt_outflow=None if evt is None else evt.discharge,
             conductance=conductance,dflux_left=dl,dflux_right=dr)
+        if storage is not None:
+            result['storage_accumulation_m3_day'] = stable_sum(values=storage[self.free])
+            fields.update(storage_rate=storage, storage_tangent=tangent)
+        return result, fields
 
     def apply_nullspace_datum(self, *, head):
         """Retain the original mean head on eligible balanced components.
