@@ -172,6 +172,16 @@ Each physical evaluation refreshes the actual Jacobian tangent, including
 after every rejected trial. Static face conductances, maps, pipelines,
 Krylov storage and the Arnoldi graph survive stress-period changes.
 
+The Rust loader shares immutable, bit-identical input fields across
+steps. It compares complete bit patterns after a fingerprint match
+and compacts validated data before reading the next step. CSR offsets
+and entries stay together, as do specific yield, prescribed heads
+and stream data. The stage command supplies offsets for every field
+in that step. State, history, slopes and corrections never alias
+these fields. A one-step run skips the comparison. The input format
+stays unchanged. `schedule_saved_bytes` counts avoided FP64 payload.
+Use `allocated_bytes` for device allocation including alignment.
+
 Each JSON line reports one step. The first step restores the initial
 state once per simulated history. The per-step output copy on device
 is measured separately in archive_s and costs one extra submission.

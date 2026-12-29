@@ -256,10 +256,7 @@ impl Graph {
                     cmd.launch("route", p, p[28]);
                     cmd.launch("slope", p, p[28]);
                 }
-                p[12] = 0; // stage the previous solution, not a derivative endpoint
-                p[26] = i32::from(record.transient);
-                p[30] = record.prescribed;
-                p[31] = record.source;
+                record.bind(&mut p, 0);
                 cmd.launch("stage", p, p[0] + schedule.fixed as i32);
 
                 if count > 1 {
@@ -545,7 +542,8 @@ fn main() -> Result<()> {
         let record = now.elapsed().as_secs_f64();
         let levels: Vec<_> = model.levels.iter().map(|p| p[0]).collect();
         println!(
-            r#"{{"reaches":{},"pairs":{},"directed":{},"head_pair":{},"convertible":{},"lines":{lines},"planes":{},"z_bits":{},"reencode":{},"reuse":{},"steps":{},"split":{},"column":{},"coarse":{},"batch":{},"projection_block":{},"device":{:?},"driver":{},"reduction":{:?},"cells":{},"levels":{:?},"restart":{},"allocated_bytes":{},"buffer_bytes":{:?},"max_storage_range":{},"budget_ext":{},"initial_local_bytes":{},"topology_s":{topology},"pipelines_s":{},"record_s":{record},"setup_s":{}}}"#,
+            r#"{{"schedule_saved_bytes":{},"reaches":{},"pairs":{},"directed":{},"head_pair":{},"convertible":{},"lines":{lines},"planes":{},"z_bits":{},"reencode":{},"reuse":{},"steps":{},"split":{},"column":{},"coarse":{},"batch":{},"projection_block":{},"device":{:?},"driver":{},"reduction":{:?},"cells":{},"levels":{:?},"restart":{},"allocated_bytes":{},"buffer_bytes":{:?},"max_storage_range":{},"budget_ext":{},"initial_local_bytes":{},"topology_s":{topology},"pipelines_s":{},"record_s":{record},"setup_s":{}}}"#,
+            model.schedule.as_ref().map_or(0, |s| s.shared_bytes),
             model.schedule.as_ref().map_or(0, |s| s.reaches),
             graph.pairs.len() / graph.assembly.len(),
             model.directed(),

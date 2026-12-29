@@ -7,14 +7,18 @@
 //! when it installs a new period, without downloading the previous state.
 use crate::{model::Params, streams, Result};
 use std::{
+    collections::HashMap,
     fs::File,
+    hash::{DefaultHasher, Hasher},
     io::{Read, Seek},
+    ops::Range,
 };
 
 pub struct Schedule {
     pub steps: Vec<Step>,
     pub upload: usize,
     pub forcing: Vec<f64>,
+    pub shared_bytes: usize,
     pub history: usize,
     pub fixed: usize,
     pub convertible: bool,
@@ -25,8 +29,64 @@ pub struct Schedule {
 
 pub struct Step {
     pub source: i32,
+    gross: i32,
+    pub storage: i32,
+    pub ghb: i32,
+    ghb_head: i32,
+    pub offsets: i32,
     pub prescribed: i32,
     pub transient: bool,
+}
+
+impl Step {
+    // Stage borrows otherwise unused parent/child slots for field addresses.
+    // Other commands retain the original level parameters.
+    pub fn bind(&self, p: &mut Params, endpoint: i32) {
+        p[9] = self.gross;
+        p[10] = self.storage;
+        p[11] = self.ghb;
+        p[12] = endpoint;
+        p[13] = self.ghb_head;
+        p[14] = self.offsets;
+        p[26] = i32::from(self.transient);
+        p[30] = self.prescribed;
+        p[31] = self.source;
+    }
+}
+
+// Only immutable inputs may share an address. A matching fingerprint
+// shortlists candidates. Confirm every bit, including the sign of zero.
+// Compact the validated tail in place before reading the next step.
+#[derive(Default)]
+struct Fields(HashMap<(usize, u64), Vec<usize>>);
+impl Fields {
+    fn retain(&mut self, buffer: &mut [f64], region: Range<usize>, cursor: &mut usize) -> usize {
+        let mut fingerprint = DefaultHasher::new();
+        for value in &buffer[region.clone()] {
+            fingerprint.write_u64(value.to_bits());
+        }
+        let candidates = self
+            .0
+            .entry((region.len(), fingerprint.finish()))
+            .or_default();
+        for &position in candidates.iter() {
+            if buffer[position..position + region.len()]
+                .iter()
+                .zip(&buffer[region.clone()])
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+            {
+                return position;
+            }
+        }
+        let position = *cursor;
+        debug_assert!(position <= region.start);
+        *cursor += region.len();
+        if position != region.start {
+            buffer.copy_within(region, position);
+        }
+        candidates.push(position);
+        position
+    }
 }
 
 fn count(file: &mut File) -> Result<usize> {
@@ -120,6 +180,8 @@ impl Schedule {
             }
         }
         let mut records = Vec::new();
+        let mut fields = Fields::default();
+        let mut unshared = forcing.len();
         for _ in 0..steps {
             let transient = if periods {
                 match count(file)? {
@@ -136,7 +198,7 @@ impl Schedule {
             let entries = count(file)?;
             let len = 6 * n + 1 + 4 * entries + fixed + yield_count;
             let begin = forcing.len();
-            if upload + begin + len + routing > history {
+            if upload + unshared + len + routing > history {
                 return Err("truncated schedule".into());
             }
             let mut bytes = vec![0; (len + routing) * 8];
@@ -188,20 +250,56 @@ impl Schedule {
             if routed {
                 streams::validate(&step[len..], n)?;
             }
+            unshared += len + routing;
+            let mut cursor = begin;
+            let bounds = [
+                0,
+                n,
+                2 * n,
+                3 * n,
+                4 * n,
+                5 * n,
+                exchange_end,
+                len + routing,
+            ];
+            let mut addresses = [0; 7];
+            for (slot, pair) in bounds.windows(2).enumerate() {
+                let range = begin + pair[0]..begin + pair[1];
+                // A single plane needs no lookup. In particular its
+                // source immediately follows the three shift parameters.
+                let pos = if steps == 1 {
+                    cursor = range.end;
+                    range.start
+                } else {
+                    fields.retain(&mut forcing, range, &mut cursor)
+                };
+                addresses[slot] = (upload + pos) as i32;
+            }
+            forcing.truncate(cursor);
+            let [source, gross, storage, ghb, ghb_head, offsets, tail] = addresses;
             records.push(Step {
-                source: (upload + begin) as i32,
-                prescribed: (upload + begin + len - fixed) as i32,
+                source,
+                gross,
+                storage,
+                ghb,
+                ghb_head,
+                offsets,
+                prescribed: tail + yield_count as i32,
                 transient,
             });
         }
         if file.stream_position()? != file.metadata()?.len() {
             return Err("unexpected schedule data".into());
         }
-        *doubles = end;
+        let saved = unshared - forcing.len();
+        let history = history - saved;
+        let exchanges = exchanges - saved;
+        *doubles = end - saved;
         Ok(Self {
             steps: records,
             upload,
             forcing,
+            shared_bytes: saved * 8,
             history: if steps == 1 { p[18] as usize } else { history },
             fixed,
             convertible,
@@ -209,5 +307,28 @@ impl Schedule {
             reaches,
             exchanges,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_only_identical_fields_including_signed_zero() {
+        let mut fields = Fields::default();
+        let mut cursor = 0;
+        // A different last bit or negative zero must not alias. Compact
+        // forward in place, then reuse the moved field from a later step.
+        let next = 1.0f64.next_up();
+        let mut data = [1., 0., 1., 0., 1., -0., next, 0., 1., -0.];
+        let mut positions = Vec::new();
+        for i in (0..data.len()).step_by(2) {
+            positions.push(fields.retain(&mut data, i..i + 2, &mut cursor));
+        }
+        assert_eq!(positions, [0, 0, 2, 4, 2]);
+        assert_eq!(cursor, 6);
+        assert!(data[3].is_sign_negative());
+        assert_eq!(data[4], next);
     }
 }

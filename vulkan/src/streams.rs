@@ -37,9 +37,9 @@ pub fn bind(schedule: &Schedule, p: &Params, indices: &mut Vec<i32>, input: &[f6
     indices.resize(slots + n, -1);
     let mut anchored = vec![true; n];
     for (step, record) in schedule.steps.iter().enumerate() {
-        let base = record.source as usize - schedule.upload;
+        let ghb = record.ghb as usize - schedule.upload;
         for (r, anchor) in anchored.iter_mut().enumerate() {
-            *anchor &= schedule.forcing[base + 3 * n + r] > 0.;
+            *anchor &= schedule.forcing[ghb + r] > 0.;
         }
         let streams = record.prescribed as usize + schedule.fixed - schedule.upload;
         for k in 0..schedule.reaches {

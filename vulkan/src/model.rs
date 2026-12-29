@@ -416,6 +416,7 @@ impl Model {
         if directed {
             let s = schedule.as_ref().unwrap();
             let start = s.steps[0].source as usize - s.upload;
+            let offsets = s.steps[0].offsets as usize - s.upload;
             let mut inflow = false;
             for (r, &t) in indices[..n].iter().enumerate() {
                 let level = input[t as usize];
@@ -423,9 +424,9 @@ impl Model {
                 if level <= bottom || s.forcing[2 * n + s.fixed + r] <= 0. {
                     return Err("directed drain start must be wet and convertible".into());
                 }
-                let entries = &s.forcing[start + 5 * n..=start + 6 * n];
+                let entries = &s.forcing[offsets..=offsets + n];
                 for k in entries[r] as usize..entries[r + 1] as usize {
-                    let pos = start + 6 * n + 1 + 4 * k;
+                    let pos = offsets + n + 1 + 4 * k;
                     if s.forcing[pos + 3] != 0. || s.forcing[pos + 1] != level {
                         return Err("expected a drain at the initial head".into());
                     }

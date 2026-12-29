@@ -284,9 +284,8 @@ void main() {
         int dis=indices[p.colour+i];
         bool forced=q!=0.0LF;
         if (p.h0!=0) {
-            int start=int(s[19]);
-            Boundary loads=boundary(start,dis,h);
-            double storage=d[start+2*p.n+dis];
+            Boundary loads=boundary(int(s[19]),int(s[30]),int(s[31]),dis,h);
+            double storage=d[int(s[29])+dis];
 #if CONVERTIBLE
             dvec2 pair=storagePair(dis,h,d[p.h0+i],storage,d[int(s[21])+dis]);
             double rate=pair.x;
@@ -320,7 +319,7 @@ void main() {
             through+=added;
             gross+=added;
             anchor+=tangent;
-            forced=forced || d[start+p.n+dis]>0.0LF || added>0.0LF;
+            forced=forced || d[int(s[28])+dis]>0.0LF || added>0.0LF;
             if(!finite64(diag) || diag<0.0LF || (DIRECTED==0 && diag==0.0LF)) atomicOr(control[0],8u);
         }
 #if DIRECTED

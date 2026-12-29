@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Addressing is independent of the V-cycle permutation. Each step stores
-// five DIS planes, CSR offsets and per-entry (c, level, bed, kind), followed
-// by the prescribed heads. All CSR offsets are checked integers at load.
+// Immutable DIS fields can be shared across steps. Stage publishes
+// their addresses in state slots 19 and 28..31. The CSR offsets and
+// per-entry (c, level, bed, kind) are a single verified block.
 struct Boundary {
     double ghb;
     double drain;
@@ -10,15 +10,14 @@ struct Boundary {
     double tangent;
     double gross;
 };
-Boundary boundary(int start,int row,double h) {
-    double c=d[start+3*p.n+row];
+Boundary boundary(int ghbBase,int ghbHead,int offsets,int row,double h) {
+    double c=d[ghbBase+row];
     double lo=0.0LF;
 #if HEAD_PAIR
     lo=d[p.h0+indices[p.dis+row]];
 #endif
-    double ghb=c*((h-d[start+4*p.n+row])+lo);
+    double ghb=c*((h-d[ghbHead+row])+lo);
     Boundary value=Boundary(ghb,0.0LF,0.0LF,0.0LF,c,abs(ghb));
-    int offsets=start+5*p.n;
     int first=int(d[offsets+row]);
     int end=int(d[offsets+row+1]);
     for(int k=first;k<end;k++) {

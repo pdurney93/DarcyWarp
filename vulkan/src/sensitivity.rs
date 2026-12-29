@@ -111,16 +111,13 @@ impl Pair {
                 if let Some(schedule) = &m.schedule {
                     let record = &schedule.steps[step];
                     let mut stage = m.levels[0];
-                    stage[12] = (schedule.history + step * n) as i32;
-                    stage[26] = i32::from(record.transient);
-                    stage[30] = record.prescribed;
-                    stage[31] = record.source;
+                    record.bind(&mut stage, (schedule.history + step * n) as i32);
                     cmd.launch("stage", stage, p[0] + schedule.fixed as i32);
                     Graph::factors(&mut cmd, m);
                     let future = reverse == 1;
                     let adjacent = step + usize::from(future);
                     if (1..steps).contains(&adjacent) && schedule.steps[adjacent].transient {
-                        p[26] = schedule.steps[adjacent].source + 2 * p[0];
+                        p[26] = schedule.steps[adjacent].storage;
                         let slot = if future {
                             (pair + 1) * 3 + 1
                         } else {

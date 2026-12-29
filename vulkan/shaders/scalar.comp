@@ -138,7 +138,7 @@ void main() {
         double depth=trial-bottom;
         double oldDepth=z[i]-bottom;
 #endif
-        if (d[p.src+i]>0.0LF && d[int(s[19])+3*p.n+r]==0.0LF && depth<=0.0LF && oldDepth>0.0LF) {
+        if (d[p.src+i]>0.0LF && d[int(s[19])+r]==0.0LF && depth<=0.0LF && oldDepth>0.0LF) {
 #if HEAD_PAIR
             twoSum(bottom,0.1LF*oldDepth,trial,lo);
 #else

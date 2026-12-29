@@ -16,7 +16,7 @@ double restraint(int i) {
     double anchor=d[p.h0+p.n+i];
     int r=indices[p.colour+i];
     if(s[27]!=0.0LF && s[14]==0.0LF && d[p.src+i]>0.0LF && d[p.rhs+r]>0.0LF) {
-        int offsets=int(s[19])+5*p.n;
+        int offsets=int(s[31]);
         int first=int(d[offsets+r]), end=int(d[offsets+r+1]);
         for(int k=first;k<end;k++) anchor+=d[offsets+p.n+1+4*k];
     }
