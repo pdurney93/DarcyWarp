@@ -558,7 +558,7 @@ class Level:
     anchor: wp.array
     diag: wp.array
     inv: wp.array
-    x: wp.array
+    x: wp.array | None
     b: wp.array
     stencil: wp.array
     parent: wp.array | None = None
@@ -575,7 +575,7 @@ class Level:
 
     @property
     def n(self):
-        return self.x.size
+        return self.b.size
 
 
 def _indices(values, device):
@@ -583,7 +583,7 @@ def _indices(values, device):
 
 
 def _level(shape, rows, slots, device, direction_major, lines=False, *, prepared=None,
-           short_lines=False, three_layers=False, ordered=False):
+           short_lines=False, three_layers=False, ordered=False, external_output=False):
     """Row-major, four or six neighbours. A missing face points at its own row.
 
     A common zero index would read another thread's update during relaxation,
@@ -629,7 +629,10 @@ def _level(shape, rows, slots, device, direction_major, lines=False, *, prepared
         stencil = np.empty(n, dtype=np.int32)
         stencil[order] = np.arange(n, dtype=np.int32)
         adj = adj[order]
-    x = wp.zeros(n, dtype=wp.float64, device=device)
+    # The CUDA fine solve writes directly to the current Z column.
+    # Coarse corrections and native PCG still need persistent x storage.
+    b = wp.empty(n, dtype=wp.float64, device=device)
+    x = None if external_output else wp.zeros_like(b)
     if direction_major:
         # Retain [cell, direction] semantics, with adjacent lanes reading
         # adjacent cells for each direction. Warp views carry their strides.
@@ -638,12 +641,16 @@ def _level(shape, rows, slots, device, direction_major, lines=False, *, prepared
     else:
         indices = _indices(adj, device)
         weights = wp.zeros(adj.shape, dtype=wp.float64, device=device)
+    # The last consumer of each anchor is the next coarser assembly.
+    # Every V-cycle replaces the whole RHS before a sweep can read it.
+    # CPU keeps distinct arrays for diagnostics and native PCG.
+    anchor = b if wp.get_device(device).is_cuda else wp.empty_like(b)
     level = Level(shape, indices, _indices(red, device),
                  _indices(black, device), weights,
-                 wp.empty_like(x), wp.empty_like(x), wp.empty_like(x), x, wp.empty_like(x), _indices(stencil, device))
+                 anchor, wp.empty_like(b), wp.empty_like(b), x, b, _indices(stencil, device))
     if lines:
         level.red_starts, level.black_starts = red_starts, black_starts
-        level.below = wp.empty_like(x)
+        level.below = wp.empty_like(b)
         if not direction_major and wp.get_device(device).is_cpu and using_warp_cpu():
             level.row_views = (level.adj.view(_RowLinks), level.weights.view(_RowWeights))
             if short_lines and three_layers:
@@ -717,7 +724,8 @@ class PackedHierarchy:
                 prepared = native.warp_packed(shape, rows, slots, more)
             level = _level(shape, rows, slots, w.device, direction_major, lines=self.lines, prepared=prepared,
                            short_lines=short_lines, three_layers=self.three_layers,
-                           ordered=not depth and not self.lines and wp.get_device(w.device).is_cuda)
+                           ordered=not depth and not self.lines and wp.get_device(w.device).is_cuda,
+                           external_output=not depth and wp.get_device(w.device).is_cuda)
             self.levels.append(level)
             if not more:
                 break
@@ -918,6 +926,9 @@ class PackedHierarchy:
 
     def _cycle(self, depth, out=None):
         level = self.levels[depth]
+        if out is None and level.x is None:
+            # Standalone diagnostic cycles have no caller-supplied output.
+            level.x = wp.zeros_like(level.b)
         x = level.x if out is None else out
         if level.column_x is not None:
             x = level.column_x
@@ -1003,7 +1014,8 @@ class PackedHierarchy:
         buffers = [self.rows, self.slots, self.invalid,
                    self.action_links, self.action_slopes]
         for level in self.levels:
-            buffers.extend(vars(level).values())
+            buffers.extend(value for key, value in vars(level).items()
+                           if key != "anchor" or value is not level.b)
         # A transposed view's capacity can be its first-axis span only.
         return sum(x.size*wp.types.type_size_in_bytes(x.dtype)
                    for x in buffers if isinstance(x, wp.array))

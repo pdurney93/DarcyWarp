@@ -737,10 +737,15 @@ class RestartedFGMRES3D:
             self.V = [wp.empty(shape=self.vector_size, dtype=wp.float64, device=self.device)
                       for _ in range(self.restart)]
             self.r = wp.zeros(shape=self.vector_size, dtype=wp.float64, device=self.device)
-            self.w = wp.zeros_like(src=self.r)
+            # The initial residual is dead once V[0] is normalized.
+            # Only the CPU stripe permutation still needs separate storage.
+            self.w = wp.zeros_like(src=self.r) if self.cpu else self.r
         self.correction_basis = self.corrections4 = self.delta4 = None
         self.Z = []
-        self.Ax = wp.zeros_like(src=self.r)
+        # The true residual is formed after the basis has been consumed.
+        # On CUDA its matvec can overwrite the last V column. Mixed cycles
+        # also need an FP64 input during Arnoldi, allocated below.
+        self.Ax = wp.zeros_like(src=self.r) if self.cpu else self.V[-1]
         partial_count = (self.vector_size + BLOCK_SIZE_3D - 1) // BLOCK_SIZE_3D
         self.partials = wp.zeros(shape=partial_count, dtype=wp.float64, device=self.device)
 
@@ -748,6 +753,8 @@ class RestartedFGMRES3D:
         # A mixed K-cycle produces FP32 corrections. Store their original
         # bits, widening to FP64 before every product. Arnoldi stays FP64.
         self.mixed_corrections = getattr(preconditioner, 'fp32_corrections', False)
+        if self.mixed_corrections and self.Ax is self.V[-1]:
+            self.Ax = wp.empty_like(self.r)
         dtype = wp.float32 if self.mixed_corrections else wp.float64
         if self.correction_basis is not None and self.correction_basis.dtype == dtype:
             return

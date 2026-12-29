@@ -927,8 +927,9 @@ def test_confined_cuda_product_reuses_fine_faces():
                 model.update_initial_head(case.initial.copy())
             _, info = model.solve(transient=True, dt=dt, ss=.001, sy=0., head_prev=case.initial,
                                   npf_layout="packed", npf_preconditioner="kcycle",
-                                  npf_krylov_method="fgmres", acceptance_mode="independent")
+                                  npf_krylov_method="fgmres", krylov_restart=4, acceptance_mode="independent")
             assert info["converged"] and info["independent_acceptance"]["independent_accepted"]
+            assert info["krylov_restarts"] > 0 and info["sparse_recovery_solves"] == 0
             w = model._session._npf662_workspace_holder["workspace"]
             mg = w.multigrid
             assert mg.action_links is None and mg.rows.size % 256
