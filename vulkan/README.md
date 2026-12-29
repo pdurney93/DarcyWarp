@@ -453,9 +453,15 @@ GHB and DRN use the same convention. The host independently checks the
 combined iterate in extended precision and records a separate strict
 audit of the rounded high part. A host where NumPy long double has only
 53 bits of precision cannot verify this option. The standard regional
-MF6 comparison always uses the rounded FP64 HDS. A passing comparison
-does not certify strict local closure of the rounded field. CPU reference
-evaluation and HDS writing are outside the numerical timer.
+MF6 comparison uses FP64 HDS. When a positive tail is the only
+difference between a flowing drain and its exact switch elevation,
+the export uses the next higher representable head. This projection
+preserves the active drain branch. It leaves the checkpoint and native
+output unchanged. Receipts report the strict audits for all three
+representations and the adjusted cell count. A passing comparison
+does not certify strict local closure of either FP64 projection. CPU
+reference evaluation and HDS writing are outside the numerical timer.
+Failed endpoint checks are written before the driver exits with an error.
 
 At a drain switch only the first correction uses the open derivative
 for positive source and local inflow deficit. Initial grounding is

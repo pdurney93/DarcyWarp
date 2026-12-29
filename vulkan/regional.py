@@ -13,6 +13,7 @@ import numpy as np
 from benchmark import digest, metadata, timed
 from scheduled import write_schedule
 from DARCY_WARP_PACKAGE.mf6_import import _write_heads
+from DARCY_WARP_PACKAGE.physics.drn_riv_3d import drain_preserving_heads
 from DARCY_WARP_PACKAGE.validation.npf662_matrix_free import NPF662MatrixFreeReference
 from DARCY_WARP_PACKAGE.mf6_setup import PreparedSetup, prepare_mf6_setup
 from working_tests.benchmark_cuda_regional import check_start, SUITE
@@ -66,22 +67,33 @@ def verify(work, archive, model, heads, scratch, case, paired):
         results['max_tail_m'] = float(np.abs(raw[1]).max())
         results['audit_mantissa_bits'] = np.finfo(np.longdouble).nmant + 1
         del precise
+        low = np.zeros_like(head)
+        low[free] = raw[1]
+        head, changed = drain_preserving_heads(head=head, low=low, entries=case.drn_entries)
+        results['hds_open_drain_cells'] = changed
+        results['hds_strict'] = check_balance(case, head) if changed else results['rounded_strict']
+        del low
     else:
         strict = check_balance(case, head)
     if not strict['independent_accepted'] or not strict['local_balance_valid']:
-        raise RuntimeError(f'Failed strict matrix-free balance check: {strict}')
+        return dict(**results, strict=strict, rejection='Failed strict matrix-free balance check')
     dt = float(model.periods[0][1][0])
     with (output / 'darcywarp.hds').open('wb') as stream:
         _write_heads(stream, head, model.active, 1, 1, dt, dt)
     try:
         audit(archive=archive, directory=work/'native'/archive.name, output=output,
               device='cpu', use_darcywarp_heads=True, write_maps=False)
-    except RuntimeError:
+    except RuntimeError as error:
         # Keep every original gate. Only the existing head-only exception
         # can admit a comparison with a previously run, tight reference.
-        if compare_tight(archive=archive, output=output, references=[work/'tight'], tolerances={}) != 'passed':
-            raise
-        return dict(**results, strict=strict, original=summary(output), tight=summary(scratch/'tight_references'/archive.name/'solution'))
+        original = summary(output)
+        status = compare_tight(archive=archive, output=output, references=[work/'tight'], tolerances={})
+        checks = dict(**results, strict=strict, original=original)
+        if status is not None:
+            checks['tight'] = summary(scratch/'tight_references'/archive.name/'solution')
+        if status != 'passed':
+            checks['rejection'] = status or str(error)
+        return checks
     return dict(**results, strict=strict, original=summary(output))
 
 
@@ -125,6 +137,8 @@ def run(args, scratch):
                   prepared=bool(args.setup), export_s=export_s,
                   verification_s=verification_s, checks=checks, settings=settings, runs=runs, **trial)
     args.output.write_text(json.dumps(report, separators=(',', ':'), allow_nan=False)+'\n')
+    if 'rejection' in checks:
+        raise RuntimeError(f"Regional verification failed, see {args.output}. {checks['rejection']}")
 
 
 if __name__ == '__main__':
