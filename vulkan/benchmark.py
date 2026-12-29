@@ -14,6 +14,8 @@ import sys
 import tempfile
 from time import perf_counter
 
+import numpy as np
+
 from fixture import export, problem, verify
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,6 +33,21 @@ def capture(*args):
 def digest(path):
     with path.open('rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def metadata(binary):
+    """Record source and preparation choices before starting any timers."""
+    from DARCY_WARP_PACKAGE._rust.prepare import backend
+    native = backend()
+    return dict(start_utc=datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                revision=capture('git', 'rev-parse', 'HEAD'),
+                changes=capture('git', 'status', '--porcelain', '--', 'vulkan',
+                                'DARCY_WARP_PACKAGE', 'working_tests'),
+                platform=platform.platform(), python=platform.python_version(),
+                numpy=np.__version__, binary_sha256=digest(binary), gpu_fields=GPU_FIELDS,
+                prep_policy=os.environ.get('DARCYWARP_PREP', 'auto'),
+                rust_prep_sha256=digest(Path(native.__file__)) if native else None,
+                environment={k: v for k, v in os.environ.items() if k.startswith('DW_VK_')})
 
 
 def cpu_sample():
@@ -68,22 +85,16 @@ def timed(command, log, overrides=None):
 
 
 def run(args, directory):
+    report = metadata(args.binary)
     grid, contrast, restart = CASES[args.case]
     start = perf_counter()
     case = problem(grid, contrast)
     inputs = directory / 'fixture'
     export(case, inputs)
     elapsed = perf_counter() - start
-    report = dict(start_utc=datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                  revision=capture('git', 'rev-parse', 'HEAD'),
-                  changes=capture('git', 'status', '--porcelain', '--', 'vulkan', 'DARCY_WARP_PACKAGE',
-                                  'working_tests/benchmark_cuda_packed.py'),
-                  platform=platform.platform(), python=platform.python_version(),
-                  binary_sha256=digest(args.binary), fixture_sha256=digest(inputs), export_s=elapsed,
+    report.update(fixture_sha256=digest(inputs), export_s=elapsed,
                   case=args.case, seed=561, grid=grid, contrast=contrast, restart=restart, fp64=True,
-                  physical_tolerance=1.e-12, relative_tolerance=1.e-11, gpu_fields=GPU_FIELDS,
-                  environment={k: v for k, v in os.environ.items() if k.startswith('DW_VK_')},
-                  trials=[])
+                  physical_tolerance=1.e-12, relative_tolerance=1.e-11, trials=[])
     reference = args.reference or directory / 'heads.npy'
     if args.independent_only:
         reference = None

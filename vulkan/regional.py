@@ -10,7 +10,7 @@ from time import perf_counter
 
 import numpy as np
 
-from benchmark import capture, digest, timed
+from benchmark import digest, metadata, timed
 from scheduled import write_schedule
 from DARCY_WARP_PACKAGE.mf6_import import _write_heads
 from DARCY_WARP_PACKAGE.mf6_setup import PreparedSetup, prepare_mf6_setup
@@ -56,6 +56,7 @@ def verify(work, archive, model, heads, scratch):
 
 
 def run(args, scratch):
+    report = metadata(args.binary)
     with (SUITE / 'dem_qualification.csv').open() as stream:
         record = next(row for row in csv.DictReader(stream) if row['model'].split('_')[0] == args.model)
     archive = args.work / record['model']
@@ -87,11 +88,11 @@ def run(args, scratch):
         print(row['run'], row['solve_s'], row['newton'], row['krylov'], row['restarts'], flush=True)
     start = perf_counter()
     checks = verify(args.work, archive, model, heads, scratch)
-    report = dict(model=archive.name, revision=capture('git', 'rev-parse', 'HEAD'),
-                  changes=capture('git', 'status', '--porcelain', '--', 'vulkan', 'DARCY_WARP_PACKAGE'),
+    verification_s = perf_counter()-start
+    report.update(model=archive.name,
                   initial_head_sha256=initial_sha, input_sha256=digest(inputs), heads_sha256=digest(heads),
-                  binary_sha256=digest(args.binary), prepared=bool(args.setup), export_s=export_s,
-                  verification_s=perf_counter()-start, checks=checks, settings=settings, runs=runs, **trial)
+                  prepared=bool(args.setup), export_s=export_s,
+                  verification_s=verification_s, checks=checks, settings=settings, runs=runs, **trial)
     args.output.write_text(json.dumps(report, separators=(',', ':'), allow_nan=False)+'\n')
 
 

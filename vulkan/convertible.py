@@ -9,7 +9,7 @@ from time import perf_counter
 
 import numpy as np
 
-from benchmark import capture, digest, timed
+from benchmark import digest, metadata, timed
 from fixture import problem
 from scheduled import write_steps
 from DARCY_WARP_PACKAGE.validation.npf662_reference import NPF662Reference
@@ -133,6 +133,7 @@ def compare_cuda(case, heads, repeat):
 
 
 def run(args, directory):
+    report = metadata(args.binary)
     start = perf_counter()
     case = make_case(args.grid, args.dry)
     n = len(FACTORS) if args.transient else 1
@@ -155,11 +156,10 @@ def run(args, directory):
         if not passed:
             raise RuntimeError('MF6 comparison failed its independent checks')
     checks = audit(case, args.transient, heads, expected)
-    report = dict(revision=capture('git', 'rev-parse', 'HEAD'),
-        changes=capture('git', 'status', '--porcelain', '--', 'vulkan', 'DARCY_WARP_PACKAGE'),
+    report.update(
         grid=args.grid, dry_start=args.dry, seed=561, steps=n, dt=DT if args.transient else None,
         ss=SS, sy=SY, export_s=export_s, settings=settings, runs=runs, checks=checks,
-        verification_s=perf_counter()-start, input_sha256=digest(inputs), binary_sha256=digest(args.binary),
+        verification_s=perf_counter()-start, input_sha256=digest(inputs),
         mf6_sha256=digest(args.mf6) if args.mf6 else None, heads_sha256=digest(heads), **timings)
     if args.cuda:
         report['cuda'] = compare_cuda(case, heads, args.repeat)

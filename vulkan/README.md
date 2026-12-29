@@ -13,7 +13,7 @@ glslangValidator and spirv-val. Use the same Python environment as
 working_tests/benchmark_cuda_packed.py. From the repository root, run
 
 ```sh
-export DARCY_FLOAT=float64 OPENBLAS_NUM_THREADS=1 PYTHONPATH=.
+export DARCY_FLOAT=float64 OPENBLAS_NUM_THREADS=1 PYTHONPATH=. DARCYWARP_PREP=numpy
 cargo test --release --manifest-path vulkan/Cargo.toml
 cargo build --release --manifest-path vulkan/Cargo.toml
 python vulkan/fixture.py export /tmp/dw.input
@@ -434,3 +434,16 @@ to be free, so the plane importer rejects prescribed cells. Other
 convertible schedules retain explicit derivatives for both endpoints.
 The fine diagonal also serves as the row scale. A one-step schedule
 reads the live solution directly on exit, without a separate archive.
+
+### Reproducible model preparation
+
+Pin `DARCYWARP_PREP=numpy` for the recorded reference fixtures. Auto
+selection can use the optional Rust extension for static geometry, which
+can change the last bit of some face conductances. The benchmark drivers
+record the requested policy, extension hash when loaded, NumPy version,
+source revision, local changes and native binary hash before the solve.
+Check the exported fixture hash before comparing solver revisions.
+The scheduled exporter merges validated drain and river lists by free
+row, preserving duplicate order within each package and processing
+drains first. Run its tests from this directory with
+`PYTHONPATH=.. python -m unittest discover -s tests`.

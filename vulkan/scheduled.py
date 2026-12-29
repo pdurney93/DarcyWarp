@@ -2,6 +2,7 @@
 """Export prepared NPF steps and check every saved native endpoint."""
 import argparse
 import json
+from itertools import chain
 from pathlib import Path
 import struct
 
@@ -53,10 +54,40 @@ def write_schedule(setup, path, directed=False):
     """Write topology once. Each record stores the actual forcing, never results."""
     model = setup.model
     count = sum(len(lengths) for _, lengths in model.periods)
-    first, _, _ = next(inputs(setup))
+    records = inputs(setup)
+    initial = next(records)
     if model.ss is None and any(t for t, _ in model.periods):
         raise ValueError('A transient schedule requires defined specific storage')
-    write_steps(first, inputs(setup), count, model.ss, model.sy, path, directed=directed)
+    write_steps(initial[0], chain([initial], records), count, model.ss, model.sy, path, directed=directed)
+
+
+def boundary_table(case, free):
+    """Merge validated CSR columns, keeping drains first on tied cells."""
+    drn, riv = case.drn_entries, case.riv_entries
+    nd = len(drn) if drn is not None else 0
+    nr = len(riv) if riv is not None else 0
+    data = np.empty((nd+nr, 4), dtype='<f8')
+    offsets = np.zeros(int(free.sum())+1, dtype='<f8')
+    # validate() rebuilt each CSR in stable order. All records belong to
+    # free cells, so selecting the inclusive ends skips only empty rows.
+    for package in (drn, riv):
+        if package is not None:
+            offsets[1:] += package.offsets[1:][free.ravel()]
+    if offsets[-1] != nd+nr:
+        raise ValueError('Boundary entries outside the free rows')
+    if nd:
+        data[:nd, 0] = drn.conductance
+        data[:nd, 1] = drn.first_level
+        data[:nd, 2:] = 0.
+    if nr:
+        data[nd:, 0] = riv.conductance
+        data[nd:, 1] = riv.second_level
+        data[nd:, 2] = riv.third_level
+        data[nd:, 3] = 1.
+    if nd and nr:
+        cells = np.concatenate((drn.flat_cells, riv.flat_cells))
+        data = data[np.argsort(cells, kind='stable')]
+    return offsets, data
 
 
 def write_steps(first, records, count, ss, sy, path, *, directed=False):
@@ -94,31 +125,29 @@ def write_steps(first, records, count, ss, sy, path, *, directed=False):
             controls = (.08*np.median(scale[free]), typical, 5.*np.median(first.thicknesses[free]))
             np.asarray(controls, dtype='<f8').tofile(target)
         actual = 0
-        for case, dt, forcing in records:
+        for case, dt, _ in records:
             actual += 1
+            if case is not first:
+                case.validate()
+            if any(getattr(case, key, None) is not None for key in (
+                    'drn_conductance', 'riv_conductance', 'evt_entries', 'hfb_entries',
+                    'reducing_wel_entries')) or case.sfr_packages:
+                raise ValueError('Unsupported scheduled boundary representation')
             for key in ('active', 'fixed', 'cell_types', 'bottoms', 'thicknesses', 'kx', 'ky', 'kz', 'dx', 'dy'):
                 if not np.array_equal(getattr(first, key), getattr(case, key)):
                     raise ValueError(f'Changed static model field {key}')
             if dt is not None and (not np.isfinite(dt) or dt <= 0. or ss is None):
                 raise ValueError('Invalid transient storage or time step')
             storage = capacity / dt if dt else np.zeros(shape)
-            entries = []
-            for name, kind in (('drn_entries', 0.), ('riv_entries', 1.)):
-                for cell, c, stage, *bed in forcing[name] or ():
-                    entries.append((np.ravel_multi_index(cell, shape), c, stage, bed[0] if bed else 0., kind))
+            offsets, entries = boundary_table(case, free)
             target.write(struct.pack('<II', int(dt is not None), len(entries)))
             gross = np.abs(case.source) if case.source_gross is None else case.source_gross
             for field in (case.source, gross, storage, case.ghb_conductance, case.ghb_head):
                 if field is None:
                     field = np.zeros(shape)
                 np.asarray(field[free], dtype='<f8').tofile(target)
-            cells = np.flatnonzero(free)
-            ids = np.array([r[0] for r in entries], dtype=int)
-            order = np.argsort(ids, kind='stable')
-            offsets = np.searchsorted(ids[order], cells)
-            np.append(offsets, len(entries)).astype('<f8').tofile(target)
-            values = np.array([r[1:] for r in entries], dtype='<f8')
-            values[order].tofile(target)
+            offsets.tofile(target)
+            entries.tofile(target)
             if convertible:
                 release = volume * specific_yield / dt if dt else np.zeros(shape)
                 np.asarray(release[free], dtype='<f8').tofile(target)

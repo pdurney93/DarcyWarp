@@ -10,7 +10,7 @@ from time import perf_counter
 
 import numpy as np
 
-from benchmark import GPU_FIELDS, capture, digest, timed
+from benchmark import digest, metadata, timed
 from fixture import export, problem
 from working_tests.validate_npf662_confined import NPF662Reference, make_gpu_model
 
@@ -148,6 +148,7 @@ def cuda_comparison(case, pairs, rows, repeat):
 
 
 def benchmark(args, folder):
+    report = metadata(args.binary)
     case = problem(args.grid, 1)
     pairs = list(directions(case, args.pairs))
     data, heads, log = folder/'data', folder/'heads', folder/'native.log'
@@ -161,9 +162,7 @@ def benchmark(args, folder):
             if row['residuals'][-1] > row['target']:
                 raise ArithmeticError('true residual failed')
     rows, checks = check(case, pairs, heads, runs, args.fd)
-    report = dict(revision=capture('git', 'rev-parse', 'HEAD'), binary_sha256=digest(args.binary),
-                  changes=capture('git', 'status', '--porcelain', '--', 'vulkan', 'DARCY_WARP_PACKAGE'),
-                  grid=args.grid, seed=732, gpu_fields=GPU_FIELDS, derivative_rtol=1.e-11,
+    report.update(grid=args.grid, seed=732, derivative_rtol=1.e-11,
                   input_sha256=digest(data), output_sha256=digest(heads), checks=checks,
                   settings=settings, runs=runs, **trial)
     if args.cuda:
@@ -184,5 +183,6 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if args.pairs < 1 or args.repeat < 1:
         parser.error('use positive pair and repeat counts')
+    args.binary = args.binary.resolve(strict=True)
     with tempfile.TemporaryDirectory() as temp:
         benchmark(args, Path(temp))
