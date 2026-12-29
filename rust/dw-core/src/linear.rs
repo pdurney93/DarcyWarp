@@ -402,6 +402,9 @@ struct Level {
     x: Vec<f64>,
     coarse_rhs: Vec<f64>,
     red_residual: Vec<f64>,
+    // Only the nonsymmetric drain continuation uses weighted interpolation.
+    interpolation: Vec<f64>,
+    extra_pairs: usize,
     inverse: Vec<f64>,
     ops: Ops,
     lines: Option<Lines>,
@@ -422,6 +425,8 @@ impl Level {
             x: vec![0.; n],
             coarse_rhs: vec![],
             red_residual: vec![],
+            interpolation: Vec::new(),
+            extra_pairs: 0,
             inverse: vec![0.; n],
             ops,
             lines: None,
@@ -429,6 +434,8 @@ impl Level {
     }
     fn clear_edges(&mut self) {
         let n = self.x.len();
+        self.interpolation.clear();
+        self.extra_pairs = 0;
         match &mut self.ops {
             Ops::Plane(rows) => {
                 rows.clear();
@@ -525,6 +532,10 @@ impl Level {
         let (lev, rest) = levels.split_first_mut().unwrap();
         assign(&mut lev.x[..lev.red], |i| b[i] * lev.inverse[i]);
         lev.sweep(b, false);
+        for _ in 0..lev.extra_pairs {
+            lev.sweep(b, true);
+            lev.sweep(b, false);
+        }
         if !rest.is_empty() {
             let (red, black) = lev.x.split_at(lev.red);
             match &lev.ops {
@@ -549,9 +560,15 @@ impl Level {
             }
             Self::cycle(rest, &lev.coarse_rhs);
             // The reverse sweep overwrites black entries before reading them.
-            update(&mut lev.x[..lev.red], |i, v| {
-                v + 1.7 * rest[0].x[lev.parent[i] as usize]
-            });
+            if lev.interpolation.is_empty() {
+                update(&mut lev.x[..lev.red], |i, v| {
+                    v + 1.7 * rest[0].x[lev.parent[i] as usize]
+                });
+            } else {
+                update(&mut lev.x[..lev.red], |i, v| {
+                    v + 1.35 * lev.interpolation[i] * rest[0].x[lev.parent[i] as usize]
+                });
+            }
             lev.sweep(b, false);
         } else {
             for _ in 0..3 {
@@ -560,6 +577,10 @@ impl Level {
             }
         }
         lev.sweep(b, true);
+        for _ in 0..lev.extra_pairs {
+            lev.sweep(b, false);
+            lev.sweep(b, true);
+        }
     }
 }
 
@@ -639,6 +660,108 @@ impl Hierarchy {
     }
     pub fn invalidate(&mut self) {
         self.cached = false;
+    }
+    // Conservative directed Galerkin operator for the upstream Newton
+    // face law. Each flux slope enters its own column once on the diagonal
+    // and once with opposite sign at the other endpoint. Internal faces
+    // cancel exactly on aggregation. Keep the two directions distinct.
+    pub fn prepare_plane(
+        &mut self,
+        mut anchors: Vec<f64>,
+        edges: impl Iterator<Item = (usize, usize, usize, f64, f64)>,
+    ) -> Result<()> {
+        fn add(rows: &mut [Stencil<4>], red: usize, i: usize, j: usize, dir: usize, weight: f64) {
+            debug_assert!((i < red) != (j < red) && dir < 4);
+            rows[i].nb[dir] = (if j < red { j } else { j - red }) as u32;
+            rows[i].w[dir] += weight;
+            rows[j].diag += weight;
+        }
+        self.cached = false;
+        let n = anchors.len();
+        let first = &mut self.levels[0];
+        first.clear_edges();
+        let Ops::Plane(rows) = &mut first.ops else {
+            return Err("directed plane hierarchy required".into());
+        };
+        for (i, j, dir, left, right) in edges {
+            ensure!(
+                left >= 0. && right >= 0. && dir < 2,
+                "invalid directed planar slope"
+            );
+            if i < n && j < n {
+                add(rows, first.red, i, j, dir, right);
+                add(rows, first.red, j, i, dir + 2, left);
+            } else if i < n {
+                anchors[i] += left;
+            } else if j < n {
+                anchors[j] += right;
+            }
+        }
+        first.anchors = anchors;
+        for k in 0..self.levels.len() {
+            let (fine, rest) = self.levels[k..].split_first_mut().unwrap();
+            let Ops::Plane(rows) = &mut fine.ops else {
+                unreachable!()
+            };
+            // Two red-black pairs per side on the plane, four and then
+            // eight on cheaper levels. Leave every other V-cycle as-is.
+            fine.extra_pairs = (2 << k.min(2)) - 1;
+            for ((row, &a), inv) in rows.iter_mut().zip(&fine.anchors).zip(&mut fine.inverse) {
+                row.diag += a;
+                ensure!(
+                    row.diag > 0. && row.diag.is_finite(),
+                    "nonpositive multigrid diagonal"
+                );
+                row.inv = 1. / row.diag;
+                *inv = row.inv;
+            }
+            if let Some(coarse) = rest.first_mut() {
+                coarse.clear_edges();
+                coarse.anchors.resize(coarse.x.len(), 0.);
+                coarse.anchors.fill(0.);
+                // A constant correction is a poor smooth mode for an
+                // upstream Jacobian with unequal slopes. Relax A w = anchor
+                // from unity. It gives unity for a symmetric operator.
+                // Restriction R sums residuals. Use P = diag(w) R^T for
+                // both interpolation and conservative coarse assembly RAP.
+                // The floor applies only to interpolation, never to A.
+                fine.interpolation.resize(fine.x.len(), 1.);
+                for _ in 0..40 {
+                    for (i, row) in rows.iter().enumerate() {
+                        let base = if i < fine.red { fine.red } else { 0 };
+                        let other = &fine.interpolation[base..];
+                        let sum = if other.is_empty() { 0. } else { row.sum(other) };
+                        let val = (fine.anchors[i] + sum) * row.inv;
+                        ensure!(val.is_finite(), "invalid plane interpolation");
+                        fine.interpolation[i] = val.max(1e-10);
+                    }
+                }
+                let Ops::Plane(target) = &mut coarse.ops else {
+                    unreachable!()
+                };
+                for (i, row) in rows.iter().enumerate() {
+                    let p = fine.parent[i] as usize;
+                    coarse.anchors[p] += fine.anchors[i] * fine.interpolation[i];
+                    let base = if i < fine.red { fine.red } else { 0 };
+                    for dir in 0..4 {
+                        if row.w[dir] != 0. {
+                            let q = fine.parent[base + row.nb[dir] as usize] as usize;
+                            if p != q {
+                                add(
+                                    target,
+                                    coarse.red,
+                                    p,
+                                    q,
+                                    dir,
+                                    row.w[dir] * fine.interpolation[base + row.nb[dir] as usize],
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
     }
     pub fn prepare(
         &mut self,
@@ -847,6 +970,10 @@ pub(crate) fn fgmres(
     let mut r = vec![0.; n];
     let mut it = 0;
     let initial = mg.scaled(b);
+    // On the directed hierarchy build Arnoldi in the same scaled norm
+    // used by the true residual test. Undo the left scaling before the
+    // V-cycle. Always verify b - A x using the original action below.
+    let scaled = mg.levels[0].extra_pairs != 0;
     ensure!(initial.is_finite(), "invalid scaled right hand side");
     if initial == 0. {
         return Ok(Solution {
@@ -864,13 +991,19 @@ pub(crate) fn fgmres(
     let mut h = vec![vec![0.; m]; m + 1];
     let mut cs = vec![(0., 0.); m];
     let mut g = vec![0.; m + 1];
-    let mut restart_norm = norm(b);
+    let mut restart_norm = if scaled { initial } else { norm(b) };
     let mut target = tol * restart_norm;
     while it < max {
         g.fill(0.);
         g[0] = restart_norm;
         let residual = if it == 0 { b } else { &r };
-        assign(&mut v[0], |i| residual[i] / restart_norm);
+        if scaled {
+            assign(&mut v[0], |i| {
+                residual[i] * mg.levels[0].inverse[i] / restart_norm
+            });
+        } else {
+            assign(&mut v[0], |i| residual[i] / restart_norm);
+        }
         let mut k = 0;
         for j in 0..m {
             // The next V-cycle overwrites both colours before use. Trade
@@ -878,9 +1011,17 @@ pub(crate) fn fgmres(
             if j == z.len() {
                 z.push(vec![0.; n]);
             }
-            mg.apply(&v[j]);
+            if scaled {
+                assign(&mut r, |i| v[j][i] / mg.levels[0].inverse[i]);
+                mg.apply(&r);
+            } else {
+                mg.apply(&v[j]);
+            }
             std::mem::swap(&mut z[j], &mut mg.levels[0].x);
             action(&z[j], &mut r);
+            if scaled {
+                update(&mut r, |i, value| value * mg.levels[0].inverse[i]);
+            }
             let mut alpha = dot(&v[0], &r);
             for pass in 0..2 {
                 for a in 0..=j {
@@ -951,11 +1092,11 @@ pub(crate) fn fgmres(
         if relative <= tol {
             return Ok(Solution { x, it, relative });
         }
-        // The Arnoldi estimate is unscaled. Once it has passed but the
+        // The estimate can drift from the true residual. Once it passes but the
         // true scaled check has failed, continuing to use the same estimate
         // threshold can force every restart to stop after a single vector.
         if it < max {
-            restart_norm = norm(&r);
+            restart_norm = if scaled { mg.scaled(&r) } else { norm(&r) };
             if g[k].abs() <= target {
                 target = (restart_norm * (tol / relative).min(0.5)).min(target * 0.5);
             }
@@ -1111,10 +1252,47 @@ mod tests {
                     }
                 }
             }
-            mg.prepare(anchors.clone(), edges.iter().copied(), false)
-                .unwrap();
             let x: Vec<_> = (0..size).map(|i| (i as f64).cos()).collect();
             let y: Vec<_> = (0..size).map(|i| (i as f64 * 2.6).sin()).collect();
+            if nz == 1 {
+                // Unequal directional slopes exercise the conservative RAP.
+                // Reuse this allocation for symmetric PCG below to catch
+                // stale weights, extra sweeps or row scaling after a switch.
+                let directed = edges.iter().map(|&(i, j, d, c, _)| (i, j, d, c, c * 1.2));
+                mg.prepare_plane(anchors.clone(), directed).unwrap();
+                let mut expected: Vec<_> = x.iter().zip(&anchors).map(|(v, a)| v * a).collect();
+                for &(i, j, _, c, _) in &edges {
+                    let q = c * x[i] - (c * 1.2) * x[j];
+                    expected[i] += q;
+                    expected[j] -= q;
+                }
+                for (a, b) in matrix(&mg.levels[0], &x).iter().zip(expected) {
+                    assert!((a - b).abs() < 1e-12);
+                }
+                for pair in mg.levels.windows(2) {
+                    let (fine, coarse) = (&pair[0], &pair[1]);
+                    let len = coarse.x.len();
+                    let prolong: Vec<_> = fine
+                        .parent
+                        .iter()
+                        .zip(&fine.interpolation)
+                        .map(|(&p, &w)| x[p as usize] * w)
+                        .collect();
+                    let mut rap = vec![0.; len];
+                    for (&p, value) in fine.parent.iter().zip(matrix(fine, &prolong)) {
+                        rap[p as usize] += value;
+                    }
+                    for (a, b) in matrix(coarse, &x[..len]).iter().zip(rap) {
+                        assert!((a - b).abs() < 1e-11);
+                    }
+                }
+            }
+            mg.prepare(anchors.clone(), edges.iter().copied(), false)
+                .unwrap();
+            assert!(mg
+                .levels
+                .iter()
+                .all(|l| l.extra_pairs == 0 && l.interpolation.is_empty()));
             let mut expected: Vec<_> = x.iter().zip(anchors).map(|(x, a)| x * a).collect();
             for (i, j, _, v, _) in edges {
                 let q = v * (x[i] - x[j]);

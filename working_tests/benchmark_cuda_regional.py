@@ -102,8 +102,7 @@ def run(args, record):
                                    solver_options={'npf_layout': 'packed'} if packed else None,
                                    verbose=True, reference_head_file=next(native.glob('*.hds')),
                                    acceptance_mode='independent')
-        if not rust:
-            save_receipt(wp, output, args)
+        save_receipt(wp, output, args)
         step = report['steps'][0]
         if report['accepted_steps'] != 1 or not step['independent_audit_performed']:
             raise RuntimeError(f'Incomplete independent run in {output}')
