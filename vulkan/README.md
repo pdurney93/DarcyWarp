@@ -92,7 +92,7 @@ test. The line search caps the initial displacement at 50 m and tests up
 to 20 successive halvings against the dual flow and head merit. The dead
 first Z column holds the last accepted head throughout rejected trials.
 Breakdown, budget exhaustion and unsupported recovery fail closed. It has no sparse
-recovery, convertible, SFR or adjoint path. Use production DarcyWarp
+recovery, convertible, SFR or transient adjoint path. Use production DarcyWarp
 for those workloads. Never interpret a failed native run as a qualified solve.
 
 The JSON Lines stream separates topology, pipeline construction, recording and

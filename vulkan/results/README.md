@@ -139,3 +139,44 @@ lines auto` for high contrast. The CPU also compiled the shared runtime.
 No thermal flag was sampled. Total Vulkan buffers for the line
 solver needed 358 and 66 MB respectively for the two grids, compared
 with 348 and 64 MB for the point cases.
+
+## Repeated steps and derivatives
+
+[The three-layer sweep](tripletprimary.json) on 0f342c0 gave 497 ms
+with register-resident Thomas substitution versus 535 ms with general
+segment traversal. All four final head hashes agree. Use saved CUDA
+heads with `--order segments lines lines segments --repeat 2`.
+Both paths used the same vertical line preconditioner. The CPU was
+compiling the general runtime. On f5283e3 the [four-step line
+schedule](schedule-lines.json) passed independent MF6 checks within
+3.47e-12 m. Re-export the scheduled example and use `DW_VK_LINES=1`
+with three warm repeats. A separate seven-layer test exercises multiple
+coarse levels and a transient step with zero elastic storage.
+
+The [directional check](dfd.json) compared two pairs of conductivity
+and source fields on 1,035 cells using an independent centred perturbation
+of 1e-4. Maximum relative head derivative error was 1.58e-8. Maximum
+absolute error in the objective derivative was 1.05e-8. The discrete
+transpose test differed by at most 5.32e-12.
+
+[On 592,515 cells](dlarge.json), each backend ran two directions twice
+after warm-up. Both took 53 forward and 55 or 56 reverse iterations,
+with fresh residuals inside the 1e-11 relative targets. Relative field
+differences from CUDA were at most 1.85e-14. The largest absolute
+transpose error was 2.53e-9 for an objective derivative of -39.23.
+Use `sensitivity.py --cuda` with `--fd` for small or `--grid 385 513`
+for large. The large comparison used CUDA and the transpose identity.
+
+| Warm directional call | Warp CUDA s | Direct Vulkan s |
+|---|---:|---:|
+| Combined head tangent | 0.740 | 0.495 |
+| Weighted objective and gradient | 0.649 | 0.526 |
+
+Both runs used f5283e3 and FP64. The native process ran first.
+These times exclude solving the forward state, setting up the derivative
+inputs and bulk result retrieval. Vulkan computes the combined log-K
+gradient on device. CUDA returns three directional components before
+the host chain rule, which is outside the timer. Native buffers held
+428 MB including all inputs and output history. The CUDA pool peaked
+at 871 MB across the forward and derivative calls. Telemetry in these
+two files covers the native process only.
