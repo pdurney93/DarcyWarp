@@ -75,11 +75,12 @@ impl Model {
         let mut file = std::fs::File::open(path)?;
         let mut header = [0; 20];
         file.read_exact(&mut header)?;
-        let timeline = matches!(&header[..8], b"DWVK0008" | b"DWVK0009");
+        let wet_series = matches!(&header[..8], b"DWVK000A" | b"DWVK000B");
+        let timeline = wet_series || matches!(&header[..8], b"DWVK0008" | b"DWVK0009");
         let derivatives = timeline || &header[..8] == b"DWVK0004";
         let directed = &header[..8] == b"DWVK0006";
         let routed = &header[..8] == b"DWVK0007";
-        let convertible = routed || directed || &header[..8] == b"DWVK0005";
+        let convertible = wet_series || routed || directed || &header[..8] == b"DWVK0005";
         let periods = timeline || convertible || &header[..8] == b"DWVK0003";
         let scheduled = periods || &header[..8] == b"DWVK0002";
         if (!scheduled && !derivatives && &header[..8] != b"DWVK0001")

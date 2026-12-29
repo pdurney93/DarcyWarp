@@ -16,16 +16,20 @@ from scheduled import (FIXTURES, NPF662Reference, NPF662TransientReference, Prep
 from sensitivity import directions
 
 
-def experiment(grid):
+def experiment(grid, convertible=False):
     if grid is None:
         setup = PreparedSetup(path=FIXTURES/'confined-four-steps.dw')
         return list(inputs(setup)), setup.model.ss, setup.model.sy
-    base = problem(grid, 1)
+    if convertible:
+        from convertible import make_case
+        base = make_case(grid, dry=True)
+    else:
+        base = problem(grid, 1)
     records = []
     for dt, strength, shift in [(None, 1., 0.), (1., 1.2, .1), (2., -.5, -.1), (1., .7, 0.)]:
         case = replace(base, values=base.values+shift, source=base.source*strength)
         records.append((case, dt, None))
-    return records, .001, 0.
+    return records, .001, .15 if convertible else 0.
 
 
 def reference(case, previous, dt, ss, sy):
@@ -116,7 +120,7 @@ def verify(records, ss, sy, seeds, heads, runs, fd, mf6, shared_k):
 def benchmark(args, directory):
     report = metadata(args.binary)
     start = perf_counter()
-    records, ss, sy = experiment(args.grid)
+    records, ss, sy = experiment(args.grid, args.convertible)
     first = records[0][0]
     seeds = list(directions(first, len(records)))
     # A single static log-K parameter field, with distinct forcing directions.
@@ -147,10 +151,13 @@ if __name__ == '__main__':
     parser.add_argument('output', type=Path)
     parser.add_argument('--binary', required=True, type=Path)
     parser.add_argument('--grid', nargs=2, type=int, help='use synthetic masked three-layer case')
+    parser.add_argument('--convertible', action='store_true', help='include a dry start and specific yield on the synthetic top layer')
     parser.add_argument('--shared-k', action='store_true', help='accumulate one static gradient on the GPU')
     parser.add_argument('--fd', action='store_true', help='include independent finite differences on synthetic grids')
     parser.add_argument('--repeat', type=int, default=2)
     args = parser.parse_args()
+    if args.convertible and not args.grid:
+        parser.error('--convertible requires a synthetic grid')
     if args.repeat < 1:
         parser.error('need at least one warm run')
     args.binary = args.binary.resolve(strict=True)

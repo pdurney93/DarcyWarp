@@ -4,6 +4,7 @@
 //! DWVK0005 includes layer geometry, convertible cells and specific yield.
 //! DWVK0008 follows a confined derivative payload with a DWVK0003 schedule.
 //! DWVK0009 combines time contributions to one static log-K field.
+//! DWVK000A and DWVK000B add convertible geometry and specific yield to 8 and 9.
 //! Keep every step in DIS free-row order. The GPU performs the permutation
 //! when it installs a new period, without downloading the previous state.
 use crate::{model::Params, streams, Result};
@@ -107,7 +108,7 @@ impl Schedule {
     ) -> Result<Self> {
         let directed = version == b'6';
         let routed = version == b'7';
-        let convertible = routed || directed || version == b'5';
+        let convertible = routed || directed || matches!(version, b'5' | b'A' | b'B');
         let periods = convertible || matches!(version, b'3' | b'8' | b'9');
         let n = principal.len();
         let steps = count(file)?;

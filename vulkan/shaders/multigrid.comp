@@ -158,6 +158,29 @@ void main() {
         // Signed neighbour -1 addresses a zero sentinel before fixed heads.
         d[p.head+i+1]=d[p.offset+i-p.n];
     }
+#elif defined(DIFFERENTIATE)
+    if(i>=p.n) return;
+    double h=d[p.head+i], donor=0.0LF, unused=0.0LF;
+    for(int k=0;k<4;++k) {
+        int dir=k/2+3*(k%2);
+        int j=link(i,dir);
+        double other=d[p.head+(j>=0?j:p.n-1-j)];
+        double full=p.row!=0 ? fullWeight(i,dir) : weight(i,dir);
+        // A donor switch is nonsmooth only for unequal saturations.
+        if(j!=-1 && full>0.0LF && h==other
+            && saturation(geometryRow(i),h,0.0LF).x!=saturation(geometryRow(j),other,0.0LF).x)
+            atomicOr(control[0],64u);
+        double c=linearizeFace(i,j,dir,h,other,h-other,full,unused);
+        int base=slopeBase(i,dir);
+        // Opposite rows share one flux with opposite signs. The
+        // transposed off-diagonal equals minus this row's own slope.
+        if(p.option!=0 && j>=0) d[base+p.n]=-d[base];
+        if(p.row!=0) {
+            d[p.weight+dir*p.n+i]=c;
+            donor+=d[base]-c;
+        }
+    }
+    if(p.row!=0) d[p.anchor+i]=d[p.h0+p.n+i]+max(donor,0.0LF);
 #elif defined(DIAGONAL)
     if (i>=p.n) return;
     double a=0.0LF;

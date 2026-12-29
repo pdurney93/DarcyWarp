@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Confined head derivatives. Each input set requests one combined
+//! Harmonic-face head derivatives. Each input set requests one combined
 //! log-conductivity and source JVP, followed by a weighted loss VJP.
 use crate::{
     engine::{Engine, Replay, REPORT},
@@ -35,7 +35,7 @@ impl Sensitivity {
         let pairs = u32::from_le_bytes(count) as usize;
         let n = p[0] as usize;
         let base = *doubles;
-        let shared_k = version == b'9';
+        let shared_k = matches!(version, b'9' | b'B');
         // Ordinary slots contain log-K, source, observation and weight.
         // A static series supplies log-K once, before the other triples.
         let directions = if shared_k { 1 } else { pairs };
@@ -100,7 +100,9 @@ impl Pair {
             let n = p[0] as usize;
             let steps = m.schedule.as_ref().map_or(1, |v| v.steps.len());
             let step = pair % steps;
-            p[19] = s.base as i32;
+            // Seed and gradient borrow the unused parent slot for
+            // half-resistances. Keep h0 for convertible geometry.
+            p[9] = s.base as i32;
             let stride = if s.shared_k { 2 } else { 3 };
             let seed = s.base + (3 + (stride + 1) * pair) * n;
             p[12] = if s.shared_k {
@@ -122,11 +124,24 @@ impl Pair {
                     let mut stage = m.levels[0];
                     record.bind(&mut stage, (schedule.history + step * n) as i32);
                     cmd.launch("stage", stage, p[0] + schedule.fixed as i32);
+                    if schedule.convertible {
+                        // Archived heads and instantaneous prescribed values
+                        // become visible together after the stage barrier.
+                        cmd.launch("differentiate", p, p[0]);
+                    }
                     Graph::factors(&mut cmd, m);
                     let future = reverse == 1;
                     let adjacent = step + usize::from(future);
                     if (1..steps).contains(&adjacent) && schedule.steps[adjacent].transient {
-                        p[26] = schedule.steps[adjacent].storage;
+                        let coupled = &schedule.steps[adjacent];
+                        p[26] = coupled.storage;
+                        if schedule.convertible {
+                            // Derivative with respect to the old endpoint of
+                            // the coupled step. The reverse sweep uses
+                            // next step rates at this step's accepted head.
+                            p[10] = (schedule.history + (adjacent - 1) * n) as i32;
+                            p[11] = coupled.prescribed - n as i32;
+                        }
                         let slot = if future {
                             (pair + 1) * stride + 1
                         } else {

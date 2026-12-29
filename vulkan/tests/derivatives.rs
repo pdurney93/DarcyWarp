@@ -144,3 +144,101 @@ fn shared_permeability_overwrites_on_replay() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+// Two partially saturated free cells discharge to a prescribed head.
+// J = [[a,-b],[-a,b+c]] is nonsymmetric. Equal half-resistances
+// contribute half the flux to each endpoint's log-K derivative.
+#[test]
+#[ignore = "requires a Vulkan device with shaderFloat64"]
+fn convertible_donor_transpose_and_undefined_switch() {
+    let path = std::env::temp_dir().join(format!("dw-wet-gradient-{}", std::process::id()));
+    let heads = path.with_extension("heads");
+    let slope = 0.5f64 / (1. - 1.0e-6);
+    let b = (1.5 - 1.0e-6) / (1. - 1.0e-6);
+    let a = b + slope;
+    let c = 1. + slope;
+    for tie in [false, true] {
+        let fixed: f64 = if tie { 2. } else { 1. };
+        let q = 2. - fixed - b;
+        let mut data = b"DWVK000B".to_vec();
+        for n in [3u32, 1, 1] {
+            data.extend(n.to_le_bytes());
+        }
+        data.extend([1, 1, 2]);
+        for field in [
+            [3., 2., fixed],
+            [b, q, 0.],
+            [2., 4., 2.],
+            [2., 2., 0.],
+            [0.; 3],
+            [0.; 3],
+        ] {
+            for value in field {
+                data.extend(value.to_le_bytes());
+            }
+        }
+        data.extend(1u32.to_le_bytes());
+        for v in [0.25f64; 6]
+            .into_iter()
+            .chain([0., 0., 1., 0., 2., 2., 1., 1.])
+        {
+            data.extend(v.to_le_bytes());
+        }
+        data.extend(1u32.to_le_bytes());
+        for v in [0.0f64, 0., 0., 4., 4., if tie { 8. } else { 4. }] {
+            data.extend(v.to_le_bytes());
+        }
+        data.extend([0; 8]); // steady with no DRN or RIV entries
+        for v in [
+            b,
+            q,
+            b,
+            q.abs(),
+            0.,
+            0.,
+            0.,
+            0.,
+            0.,
+            0.,
+            0.,
+            0.,
+            0.,
+            0.,
+            0.,
+            fixed,
+        ] {
+            data.extend(v.to_le_bytes());
+        }
+        std::fs::write(&path, data).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_dw-vulkan"))
+            .arg(&path)
+            .arg(&heads)
+            .args(["4", "1"])
+            .output()
+            .unwrap();
+        std::fs::remove_file(&path).unwrap();
+        if tie {
+            assert!(!out.status.success());
+            assert!(String::from_utf8_lossy(&out.stdout).contains("\"solve_s\""));
+            continue;
+        }
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let bytes = std::fs::read(&heads).unwrap();
+        std::fs::remove_file(&heads).unwrap();
+        let u1 = 1. / c;
+        let u0 = (1. + b * u1) / a;
+        let l1 = b / (a * c);
+        let l0 = 1. / a + l1;
+        let g0 = -0.5 * b * (l0 - l1);
+        let expected = [3., 2., u0, u1, l0, l1, g0, g0 - 0.5 * l1];
+        assert_eq!(bytes.len(), 8 * expected.len());
+        for (&chunk, want) in bytes.as_chunks::<8>().0.iter().zip(expected) {
+            let got = f64::from_le_bytes(chunk);
+            assert!((got - want).abs() < 1.0e-10, "got {got} expected {want}");
+        }
+    }
+}

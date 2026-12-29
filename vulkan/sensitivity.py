@@ -30,8 +30,8 @@ def directions(case, count):
 
 def payload(case, pairs, stream, *, shared_k=False):
     """Free-row series in DIS order, after the unmodified model arrays."""
-    if not pairs or np.any(case.cell_types) or case.hfb_entries is not None or case.sfr_packages:
-        raise ValueError('Expected harmonic confined faces and at least one derivative pair')
+    if not pairs or case.hfb_entries is not None or case.sfr_packages:
+        raise ValueError('Expected harmonic faces and at least one derivative pair')
     free = (case.active != 0) & (case.fixed == 0)
     stream.write(struct.pack('<I', len(pairs)))
     dz = case.thicknesses
@@ -52,6 +52,8 @@ def payload(case, pairs, stream, *, shared_k=False):
 
 
 def write(case, pairs, path):
+    if np.any(case.cell_types):
+        raise ValueError('Convertible derivatives require scheduled geometry')
     export(case, path)
     with path.open('r+b') as stream:
         stream.write(b'DWVK0004')

@@ -209,7 +209,13 @@ impl Engine {
                 {
                     2
                 }
-                "stage" | "physical" | "jacobian" | "verify" if convertible => 1,
+                "differentiate" if !convertible || model.sensitivity.is_none() => continue,
+                "differentiate" | "stage" | "physical" | "jacobian" | "verify" | "seed"
+                | "gradient"
+                    if convertible =>
+                {
+                    1
+                }
                 _ => 0,
             };
             if variant != select {

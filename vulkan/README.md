@@ -284,7 +284,7 @@ jump with zero variation on prescribed rows. The physical operator
 is symmetric here. Row scaling is applied after transposition in both
 the matrix and right-hand side. These solves require a recomputed
 relative residual of 1e-11 and cap the iteration count at 500. A zero
-right-hand side clears the correction and skips Arnoldi. Barriers, streams and convertible cells remain outside the derivative path.
+right-hand side clears the correction and skips Arnoldi. This static format requires confined cells and excludes streams and barriers.
 
 ### Confined transient derivatives
 
@@ -333,6 +333,42 @@ its accumulation in reverse step order, starting with an overwrite
 on every replay. This saves two FP64 fields per additional step and
 avoids summing time contributions on the host. Use DWVK0008 when
 separate endpoint contributions are required.
+
+### Convertible transient derivatives
+
+The scheduled derivative formats DWVK000A and DWVK000B pair the derivative
+payloads of DWVK0008 and DWVK0009 with the geometry and specific yield of
+DWVK0005. Both tangent and adjoint use current endpoint coefficients.
+Streams, horizontal flow barriers and directed drain continuation are
+excluded. Use the same persistent point or vertical line hierarchy as
+for forward execution.
+
+```sh
+python vulkan/transient_sensitivity.py /tmp/wet-series.json \
+  --binary vulkan/target/release/dw-vulkan --grid 15 23 --convertible --shared-k --fd
+```
+
+The synthetic test starts dry on part of the upper layer. The first step
+is steady, followed by three changes in forcing and two step lengths.
+Independent Newton solves perturb both sources and log K in both
+directions. The transpose test compares the weighted tangent with the
+sum of the source and log-K gradient products.
+
+The stage kernel restores the endpoint, prescribed heads and current
+boundary slopes. After a barrier one work item per free cell reconstructs
+its four horizontal donor derivatives. Conservation makes each transposed
+off-diagonal the negative of the corresponding local face derivative.
+The diagonal stays unchanged. Apply row scaling after transposition.
+For full harmonic weight C, donor saturation S and half-resistance r,
+the log-K derivative uses C²Sr. Saturation enters once. Vertical faces
+use S = 1. Line smoothing keeps full and current weights separate.
+
+Storage has the form F(h) − F(h_old). The tangent couples to the
+preceding solution with F′ at its accepted head using the current
+step's rates. In reverse use the next step's rates at the current head.
+A steady step still disconnects the two states. The gradient describes
+the accepted branch. An exact donor tie with unequal saturation,
+or an exact active DRN or RIV switch, rejects differentiation.
 
 ### Testing capacity
 

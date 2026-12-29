@@ -126,9 +126,12 @@ def write_steps(first, records, count, ss, sy, path, *, directed=False, derivati
         if routed:
             version = b'DWVK0007'
         if derivatives is not None:
-            if convertible or not count or len(derivatives) % count:
-                raise ValueError('Expected complete derivative sets for a confined schedule')
-            version = b'DWVK0009' if shared_k else b'DWVK0008'
+            if directed or routed or not count or len(derivatives) % count:
+                raise ValueError('Expected complete derivative sets without routing or continuation')
+            if convertible:
+                version = b'DWVK000B' if shared_k else b'DWVK000A'
+            else:
+                version = b'DWVK0009' if shared_k else b'DWVK0008'
         target.write(b'DWVK0006' if directed else version)
         target.seek(0, 2)
         if derivatives is not None:

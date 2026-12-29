@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #extension GL_GOOGLE_include_directive : require
 #include "common.glsl"
+#if CONVERTIBLE && defined(GRADIENT)
+#include "schedule.glsl"
+#endif
 #if defined(ROTATE) || defined(BACKSOLVE)
 layout(local_size_x=1) in;
 #else
@@ -85,8 +88,13 @@ void main() {
             if(j==-1) continue;
             double other=d[p.head+(j>=0?j:p.n-1-j)];
             double jump=j>=0 ? adj-d[p.delta+j] : adj;
+            double resistance=d[p.parent+(k%3)*p.n+i];
+#if CONVERTIBLE
+            grad-=logFactor(t,j,k,h,other)*(h-other)*resistance*jump;
+#else
             double c=weight(t,k);
-            grad-=(c*(h-other))*c*d[p.h0+(k%3)*p.n+i]*jump;
+            grad-=(c*(h-other))*c*resistance*jump;
+#endif
         }
         // One writer per free cell. A static parameter receives all
         // contributions in reverse chronological order on the device.

@@ -179,7 +179,7 @@ void main() {
     if (lane==0) product=value;
 #elif defined(SEED)
     // Forcing and observations use free DIS order. The operator is
-    // symmetric before row scaling. Prescribed heads have zero variation.
+    // transposed before row scaling. Prescribed heads have zero variation.
     double rhs=0.0LF, weighted=0.0LF;
     if(i<p.n) {
         int t=indices[p.dis+i];
@@ -190,15 +190,19 @@ void main() {
             for(int k=0;k<6;k++) {
                 int j=link(t,k);
                 if(j==-1) continue;
-                int base=p.h0+(k%3)*p.n;
+                int base=p.parent+(k%3)*p.n;
                 double dr=d[base+i]*d[p.xc+i];
                 if(j>=0) {
                     int r=indices[p.colour+j];
                     dr+=d[base+r]*d[p.xc+r];
                 }
-                double c=weight(t,k);
                 double other=d[p.head+(j>=0?j:p.n-1-j)];
+#if CONVERTIBLE
+                rhs-=logFactor(t,j,k,h,other)*(h-other)*dr;
+#else
+                double c=weight(t,k);
                 rhs-=(c*(h-other))*c*dr;
+#endif
             }
         } else {
             double w=d[seed+3*p.n+i];
@@ -206,8 +210,17 @@ void main() {
             rhs=w*weighted;
         }
         // C_t u_(t-1) in the forward sweep, C_(t+1) lambda_(t+1)
-        // in reverse. Only the elastic storage rate crosses endpoints.
-        if(p.pass!=0) rhs+=d[p.col+i]*d[p.pass+i];
+        // in reverse. The old endpoint storage derivative has opposite
+        // sign to the current derivative at the same head and rates.
+        if(p.pass!=0) {
+            double rate=d[p.col+i];
+#if CONVERTIBLE
+            double old=d[p.kids+t];
+            rate=storagePair(i,old,old,rate,d[p.nc+i]).y;
+            if(!finite64(rate) || rate<0.0LF) atomicOr(control[0],64u);
+#endif
+            rhs+=rate*d[p.pass+i];
+        }
         rhs/=d[p.scale+t];
         d[p.rhs+i]=rhs;
         d[p.w+i]=rhs;
@@ -246,8 +259,7 @@ void main() {
             else if(owner < -1) c=d[p.scale+3*p.n+2*(-2-owner)+dir%3];
 #elif CONVERTIBLE
             bool live=p.col!=0 && dir%3!=2;
-            int side=dir%3+2*(dir/3);
-            double c=live ? d[p.head-4*p.n+side*p.n+i] : weight(i,dir);
+            double c=live ? fullWeight(i,dir) : weight(i,dir);
 #else
             double c=weight(i,dir);
 #endif

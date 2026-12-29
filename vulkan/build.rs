@@ -8,7 +8,7 @@ fn main() {
     for (group, kernels) in [
         (
             "multigrid",
-            "stage diagonal aggregate initialize relax restrict_grid prolong residual gather coarse factor_lines solve_lines solve_triplet short_triplets restrict_lines",
+            "stage differentiate diagonal aggregate initialize relax restrict_grid prolong residual gather coarse factor_lines solve_lines solve_triplet short_triplets restrict_lines",
         ),
         ("vector", "physical jacobian verify project combine metrics seed seed_norm scaled_rhs scaled_norm"),
         ("sweeps", "local_sweeps local_interpolate"),
@@ -33,6 +33,8 @@ fn main() {
                 };
                 for &width in widths {
                     let variants = match name {
+                        "differentiate" => &[1][..],
+                        "gradient" | "seed" => &[0, 1][..],
                         "stage" | "metrics" => &[0, 1, 2, 3][..],
                         "physical" => &[0, 1, 2, 3, 4][..],
                         "trial" => &[0, 2, 4][..],

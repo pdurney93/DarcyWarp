@@ -93,10 +93,27 @@ dvec2 storagePair(int r,double h,double old,double elastic,double yieldRate) {
     return dvec2(rate,tangent);
 }
 
+// Lines update the horizontal weights in place. Their immutable
+// full-saturation copies are x+, y+, x-, y- immediately before head.
+double fullWeight(int i,int dir) {
+    int side=dir%3+2*(dir/3);
+    return d[p.head-4*p.n+side*p.n+i];
+}
+
 int slopeBase(int t,int dir) {
     // x+, x-, y+, y- in the same order as the physical row.
     int side=2*(dir%3)+dir/3;
     return p.h0-8*p.n+2*side*p.n+t;
+}
+
+// The derivative of a live face conductance with respect to log K
+// uses saturation once. The other factor is the full harmonic weight.
+double logFactor(int t,int j,int dir,double h,double other) {
+    double c=weight(t,dir);
+    if(dir%3==2) return c*c;
+    if(p.row!=0) return fullWeight(t,dir)*c;
+    int donor=h>other?t:j;
+    return (c*c)*saturation(geometryRow(donor),max(h,other),0.0LF).x;
 }
 
 double linearizeFace(int t,int j,int dir,double h,double other,double diff,double full,inout double fixedSlope) {
