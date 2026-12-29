@@ -88,9 +88,12 @@ void main() {
             double c=weight(t,k);
             grad-=(c*(h-other))*c*d[p.h0+(k%3)*p.n+i]*jump;
         }
+        // One writer per free cell. A static parameter receives all
+        // contributions in reverse chronological order on the device.
+        if(p.pass!=0) grad+=d[p.xc+i];
         if (!finite64(grad)) atomicOr(control[0],64u);
         d[p.offset+p.n+i]=adj;
-        d[p.offset+2*p.n+i]=grad;
+        d[p.xc+i]=grad;
     }
 #elif defined(CHECK_GRADIENT)
     if(i==0 && control[0]!=0u) s[0]=8.0LF;

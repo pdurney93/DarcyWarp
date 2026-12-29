@@ -50,10 +50,10 @@ fn harmonic_boundary_and_zero_repeat() {
 
 // The middle step carries an elastic rate of two. The final steady
 // system must neither see the earlier tangent nor affect its adjoint.
-fn timeline(slots: u32) -> std::process::Output {
+fn timeline(slots: u32, shared: bool) -> std::process::Output {
     let path = std::env::temp_dir().join(format!("dw-time-{}-{slots}", std::process::id()));
     let heads = path.with_extension("heads");
-    let mut data = b"DWVK0008".to_vec();
+    let mut data = if shared { b"DWVK0009" } else { b"DWVK0008" }.to_vec();
     for v in [2u32, 1, 1] {
         data.extend(v.to_le_bytes());
     }
@@ -67,7 +67,8 @@ fn timeline(slots: u32) -> std::process::Output {
     }
     let parameters = [[1.0f64, 0.5, 11., 2.], [0., 0., 8., 1.], [0., 2., 4., 1.]];
     for i in 0..slots as usize {
-        for v in parameters.get(i).copied().unwrap_or_default() {
+        let start = usize::from(shared && i > 0);
+        for v in &parameters.get(i).copied().unwrap_or_default()[start..] {
             data.extend(v.to_le_bytes());
         }
     }
@@ -97,18 +98,27 @@ fn timeline(slots: u32) -> std::process::Output {
             .copied()
             .map(f64::from_le_bytes)
             .collect();
-        assert_eq!(
-            &actual[..12],
-            &[12., 10., 6., -0.75, 2.5, -5., -0.375, 0.5, -1., 1., 1., -1.]
-        );
-        assert_eq!(&actual[12..], &[0.; 9]);
+        if shared {
+            // Common log-K perturbation acts on every face. The last
+            // output accumulates -1, -1 and -5, once per replay.
+            assert_eq!(
+                actual,
+                [12., 10., 6., -0.75, 2.5, -0.875, 0.5, 0.5, 1., -7.]
+            );
+        } else {
+            assert_eq!(
+                &actual[..12],
+                &[12., 10., 6., -0.75, 2.5, -5., -0.375, 0.5, -1., 1., 1., -1.]
+            );
+            assert_eq!(&actual[12..], &[0.; 9]);
+        }
     }
     output
 }
 
 #[test]
 fn incomplete_derivative_series_rejected_before_vulkan() {
-    let out = timeline(4);
+    let out = timeline(4, false);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("scheduled endpoint"));
 }
@@ -116,7 +126,18 @@ fn incomplete_derivative_series_rejected_before_vulkan() {
 #[test]
 #[ignore = "requires a Vulkan device with shaderFloat64"]
 fn stored_tangent_and_reverse_storage_reset_between_steady_steps() {
-    let out = timeline(6);
+    let out = timeline(6, false);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+#[ignore = "requires a Vulkan device with shaderFloat64"]
+fn shared_permeability_overwrites_on_replay() {
+    let out = timeline(3, true);
     assert!(
         out.status.success(),
         "{}",

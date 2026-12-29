@@ -52,15 +52,19 @@ def perturb(records, ss, sy, seeds, step, free):
     return np.asarray(heads)
 
 
-def verify(records, ss, sy, seeds, heads, runs, fd, mf6):
+def verify(records, ss, sy, seeds, heads, runs, fd, mf6, shared_k):
     first = records[0][0]
     free = (first.active != 0) & (first.fixed == 0)
     count = len(records)
-    values = np.fromfile(heads, dtype='<f8').reshape(4*count, int(free.sum()))
+    values = np.fromfile(heads, dtype='<f8').reshape(3*count+1 if shared_k else 4*count, int(free.sum()))
     if not np.isfinite(values).all():
         raise ArithmeticError('nonfinite result')
     forward = values[:count]
-    tangent, adjoint, gradient = values[count:].reshape(count, 3, -1).transpose(1, 0, 2)
+    if shared_k:
+        tangent, adjoint = values[count:-1].reshape(count, 2, -1).transpose(1, 0, 2)
+        gradient = values[-1]
+    else:
+        tangent, adjoint, gradient = values[count:].reshape(count, 3, -1).transpose(1, 0, 2)
     fields = np.asarray([[field[free] for field in slot] for slot in seeds])
     log_k, source, observations, weights = fields.transpose(1, 0, 2)
     previous = first.initial
@@ -92,7 +96,7 @@ def verify(records, ss, sy, seeds, heads, runs, fd, mf6):
         if run.get('direction') == 'vjp':
             np.testing.assert_allclose(run['loss'], loss[run['step']], rtol=1.e-12, atol=1.e-12)
     lhs = np.sum(weights**2*(forward-observations)*tangent)
-    rhs = np.sum(source*adjoint + log_k*gradient)
+    rhs = np.sum(source*adjoint) + np.sum((log_k[0] if shared_k else log_k)*gradient)
     np.testing.assert_allclose(lhs, rhs, atol=2.e-9, rtol=5.e-9)
     result = dict(endpoints=report, loss=float(loss.sum()), directional=float(rhs), transpose_error=float(abs(lhs-rhs)))
     if fd:
@@ -118,7 +122,7 @@ def benchmark(args, directory):
     # A single static log-K parameter field, with distinct forcing directions.
     seeds = [(seeds[0][0], q, observed, w) for _, q, observed, w in seeds]
     data, heads, log = directory/'inputs', directory/'heads', directory/'native.log'
-    write_steps(first, records, len(records), ss, sy, data, derivatives=seeds)
+    write_steps(first, records, len(records), ss, sy, data, derivatives=seeds, shared_k=args.shared_k)
     export_s = perf_counter()-start
     trial = timed([args.binary, data, heads, '24', str(args.repeat)], log)
     settings, *runs = [json.loads(row) for row in log.read_text().splitlines()]
@@ -129,7 +133,7 @@ def benchmark(args, directory):
         for row in run.get('linear', [run]):
             if row['residuals'][-1] > row['target']:
                 raise ArithmeticError('true residual failed')
-    checks = verify(records, ss, sy, seeds, heads, runs, args.fd or not args.grid, not args.grid)
+    checks = verify(records, ss, sy, seeds, heads, runs, args.fd or not args.grid, not args.grid, args.shared_k)
     verification_s = perf_counter()-start
     report.update(grid=first.active.shape, seed=732, derivative_rtol=1.e-11, export_s=export_s,
                   verification_s=verification_s, input_sha256=digest(data), output_sha256=digest(heads),
@@ -143,6 +147,7 @@ if __name__ == '__main__':
     parser.add_argument('output', type=Path)
     parser.add_argument('--binary', required=True, type=Path)
     parser.add_argument('--grid', nargs=2, type=int, help='use synthetic masked three-layer case')
+    parser.add_argument('--shared-k', action='store_true', help='accumulate one static gradient on the GPU')
     parser.add_argument('--fd', action='store_true', help='include independent finite differences on synthetic grids')
     parser.add_argument('--repeat', type=int, default=2)
     args = parser.parse_args()

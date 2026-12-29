@@ -3,6 +3,30 @@
 use crate::{schedule::Schedule, sensitivity::Sensitivity, Result};
 use std::io::Read;
 
+// Read directly into aligned storage. Never allocate a second byte copy
+// of a multi-step derivative history. On failure the caller drops the model.
+pub(crate) fn append_f64(
+    file: &mut std::fs::File,
+    values: &mut Vec<f64>,
+    count: usize,
+) -> Result<()> {
+    let start = values.len();
+    values.resize(start + count, 0.);
+    let tail = &mut values[start..];
+    // SAFETY: a mutable f64 slice is initialized, contiguous with no
+    // padding, and all possible byte sequences are valid f64 values.
+    let bytes = unsafe {
+        std::slice::from_raw_parts_mut(tail.as_mut_ptr().cast::<u8>(), std::mem::size_of_val(tail))
+    };
+    file.read_exact(bytes)?;
+    if cfg!(target_endian = "big") {
+        for x in tail {
+            *x = f64::from_bits(u64::from_le(x.to_bits()));
+        }
+    }
+    Ok(())
+}
+
 pub type Params = [i32; 32];
 pub struct Model {
     pub levels: Vec<Params>,
@@ -51,7 +75,7 @@ impl Model {
         let mut file = std::fs::File::open(path)?;
         let mut header = [0; 20];
         file.read_exact(&mut header)?;
-        let timeline = &header[..8] == b"DWVK0008";
+        let timeline = matches!(&header[..8], b"DWVK0008" | b"DWVK0009");
         let derivatives = timeline || &header[..8] == b"DWVK0004";
         let directed = &header[..8] == b"DWVK0006";
         let routed = &header[..8] == b"DWVK0007";
@@ -393,7 +417,7 @@ impl Model {
                 &mut doubles,
                 &indices,
                 &input,
-                timeline,
+                header[7],
             )?)
         } else {
             None
@@ -438,7 +462,9 @@ impl Model {
             }
         }
         if let (Some(data), Some(plan)) = (&sensitivity, &schedule) {
-            if !data.pairs.is_multiple_of(plan.steps.len()) {
+            if (data.shared_k && data.pairs != plan.steps.len())
+                || !data.pairs.is_multiple_of(plan.steps.len())
+            {
                 return Err(
                     "expected one derivative input per scheduled endpoint and direction set".into(),
                 );

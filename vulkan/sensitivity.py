@@ -28,7 +28,7 @@ def directions(case, count):
         yield log_k, source, observed, weights
 
 
-def payload(case, pairs, stream):
+def payload(case, pairs, stream, *, shared_k=False):
     """Free-row series in DIS order, after the unmodified model arrays."""
     if not pairs or np.any(case.cell_types) or case.hfb_entries is not None or case.sfr_packages:
         raise ValueError('Expected harmonic confined faces and at least one derivative pair')
@@ -40,9 +40,13 @@ def payload(case, pairs, stream):
     for width, k in zip(widths, (case.kx, case.ky, case.kz), strict=True):
         half = .5 * np.broadcast_to(width, free.shape)[free]**2
         np.asarray(half / (volume[free] * k[free]), dtype='<f8').tofile(stream)
-    for pair in pairs:
+    for slot, pair in enumerate(pairs):
         if len(pair) != 4 or any(field.shape != free.shape for field in pair):
             raise ValueError('Expected four full-grid fields per derivative pair')
+        if shared_k and slot:
+            if not np.array_equal(pair[0], pairs[0][0]):
+                raise ValueError('Shared log-K direction changed')
+            pair = pair[1:]
         for field in pair:
             np.asarray(field[free], dtype='<f8').tofile(stream)
 

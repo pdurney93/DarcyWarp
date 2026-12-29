@@ -322,6 +322,18 @@ not skip a nonzero contribution from another timestep. The current
 implementation stores every step's inputs, heads and derivative
 outputs, so its memory scales linearly with the number of steps.
 
+When every step uses the same permeability field, pass `--shared-k`
+or set `shared_k=True` in `write_steps`. DWVK0009 accepts one series
+only. The initial derivative count must equal the step count. After
+the three resistance arrays, supply one log-K direction followed by
+a source direction, observation and weight per endpoint. In the
+output the forward heads precede chronological tangent and source
+gradient pairs, then one static log-K gradient. Each free cell owns
+its accumulation in reverse step order, starting with an overwrite
+on every replay. This saves two FP64 fields per additional step and
+avoids summing time contributions on the host. Use DWVK0008 when
+separate endpoint contributions are required.
+
 ### Testing capacity
 
 The native benchmark can run above CUDA pool capacity using a separate

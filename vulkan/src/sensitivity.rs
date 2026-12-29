@@ -17,6 +17,8 @@ pub struct Sensitivity {
     pub input: Vec<f64>,
     pub history: usize,
     pub pairs: usize,
+    pub shared_k: bool,
+    pub output_len: usize,
 }
 
 impl Sensitivity {
@@ -26,33 +28,31 @@ impl Sensitivity {
         doubles: &mut usize,
         indices: &[i32],
         faces: &[f64],
-        timeline: bool,
+        version: u8,
     ) -> Result<Self> {
         let mut count = [0; 4];
         file.read_exact(&mut count)?;
         let pairs = u32::from_le_bytes(count) as usize;
         let n = p[0] as usize;
         let base = *doubles;
-        let len = (3 + 4 * pairs) * n;
+        let shared_k = version == b'9';
+        // Ordinary slots contain log-K, source, observation and weight.
+        // A static series supplies log-K once, before the other triples.
+        let directions = if shared_k { 1 } else { pairs };
+        let len = (3 + directions + 3 * pairs) * n;
         let history = base + len;
-        let end = history + 3 * pairs * n;
+        let output_len = (2 * pairs + directions) * n;
+        let end = history + output_len;
         let remaining = file.metadata()?.len() - file.stream_position()?;
         if pairs == 0
             || end > i32::MAX as usize
             || remaining < (len * 8) as u64
-            || (!timeline && remaining != (len * 8) as u64)
+            || (version == b'4' && remaining != (len * 8) as u64)
         {
             return Err("invalid derivative payload".into());
         }
-        let mut raw = vec![0u8; 8 * len];
-        file.read_exact(&mut raw)?;
-        let input: Vec<_> = raw
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .copied()
-            .map(f64::from_le_bytes)
-            .collect();
+        let mut input = Vec::new();
+        crate::model::append_f64(file, &mut input, len)?;
         if input.iter().any(|x| !x.is_finite()) || input[..3 * n].iter().any(|&r| r <= 0.) {
             return Err("invalid resistance, direction or observation".into());
         }
@@ -78,6 +78,8 @@ impl Sensitivity {
             input,
             history,
             pairs,
+            shared_k,
+            output_len,
         })
     }
 }
@@ -99,7 +101,14 @@ impl Pair {
             let steps = m.schedule.as_ref().map_or(1, |v| v.steps.len());
             let step = pair % steps;
             p[19] = s.base as i32;
-            p[30] = (s.base + (3 + 4 * pair) * n) as i32;
+            let stride = if s.shared_k { 2 } else { 3 };
+            let seed = s.base + (3 + (stride + 1) * pair) * n;
+            p[12] = if s.shared_k {
+                (s.base + 3 * n) as i32
+            } else {
+                seed as i32
+            };
+            p[30] = seed as i32;
             let mut init = Vec::new();
             let mut store = Vec::new();
             for reverse in 0..=1 {
@@ -119,9 +128,9 @@ impl Pair {
                     if (1..steps).contains(&adjacent) && schedule.steps[adjacent].transient {
                         p[26] = schedule.steps[adjacent].storage;
                         let slot = if future {
-                            (pair + 1) * 3 + 1
+                            (pair + 1) * stride + 1
                         } else {
-                            (pair - 1) * 3
+                            (pair - 1) * stride
                         };
                         p[28] = (s.history + slot * n) as i32;
                     }
@@ -131,7 +140,14 @@ impl Pair {
                 init.push(cmd.finish(true)?);
                 let mut cmd = e.record()?;
                 let mut output = p;
-                output[30] = (s.history + 3 * n * pair) as i32;
+                output[30] = (s.history + stride * n * pair) as i32;
+                output[12] = if s.shared_k {
+                    (s.history + 2 * n * steps) as i32
+                } else {
+                    output[30] + 2 * p[0]
+                };
+                // First reverse step overwrites stale values from a previous replay.
+                output[28] = i32::from(s.shared_k && step + 1 < steps);
                 cmd.launch("gradient", output, p[0]);
                 cmd.launch("check_gradient", output, 1);
                 store.push(cmd.finish(true)?);

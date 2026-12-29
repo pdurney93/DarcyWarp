@@ -191,10 +191,10 @@ void main() {
                 int j=link(t,k);
                 if(j==-1) continue;
                 int base=p.h0+(k%3)*p.n;
-                double dr=d[base+i]*d[seed+i];
+                double dr=d[base+i]*d[p.xc+i];
                 if(j>=0) {
                     int r=indices[p.colour+j];
-                    dr+=d[base+r]*d[seed+r];
+                    dr+=d[base+r]*d[p.xc+r];
                 }
                 double c=weight(t,k);
                 double other=d[p.head+(j>=0?j:p.n-1-j)];

@@ -3,6 +3,7 @@
 //! DWVK0003 also distinguishes transient steps with zero elastic storage.
 //! DWVK0005 includes layer geometry, convertible cells and specific yield.
 //! DWVK0008 follows a confined derivative payload with a DWVK0003 schedule.
+//! DWVK0009 combines time contributions to one static log-K field.
 //! Keep every step in DIS free-row order. The GPU performs the permutation
 //! when it installs a new period, without downloading the previous state.
 use crate::{model::Params, streams, Result};
@@ -107,7 +108,7 @@ impl Schedule {
         let directed = version == b'6';
         let routed = version == b'7';
         let convertible = routed || directed || version == b'5';
-        let periods = convertible || matches!(version, b'3' | b'8');
+        let periods = convertible || matches!(version, b'3' | b'8' | b'9');
         let n = principal.len();
         let steps = count(file)?;
         let reaches = if routed { count(file)? } else { 0 };
@@ -148,16 +149,7 @@ impl Schedule {
             if remaining < steps * minimum + geometry * 8 {
                 return Err("truncated convertible geometry".into());
             }
-            let mut bytes = vec![0; geometry * 8];
-            file.read_exact(&mut bytes)?;
-            forcing.extend(
-                bytes
-                    .as_chunks::<8>()
-                    .0
-                    .iter()
-                    .copied()
-                    .map(f64::from_le_bytes),
-            );
+            crate::model::append_f64(file, &mut forcing, geometry)?;
             let fields = &forcing[n..];
             if fields.iter().any(|v| !v.is_finite() || v.abs() >= 1e20)
                 || fields[n + fixed..].contains(&0.)
@@ -201,16 +193,7 @@ impl Schedule {
             if upload + unshared + len + routing > history {
                 return Err("truncated schedule".into());
             }
-            let mut bytes = vec![0; (len + routing) * 8];
-            file.read_exact(&mut bytes)?;
-            forcing.extend(
-                bytes
-                    .as_chunks::<8>()
-                    .0
-                    .iter()
-                    .copied()
-                    .map(f64::from_le_bytes),
-            );
+            crate::model::append_f64(file, &mut forcing, len + routing)?;
             let step = &forcing[begin..];
             let offsets = &step[5 * n..=6 * n];
             let exchange_end = len - fixed - yield_count;
