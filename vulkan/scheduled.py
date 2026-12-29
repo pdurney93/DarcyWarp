@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Export prepared confined steps and check every saved native endpoint."""
+"""Export prepared NPF steps and check every saved native endpoint."""
 import argparse
 import json
 from pathlib import Path
@@ -7,6 +7,7 @@ import struct
 
 import numpy as np
 
+from DARCY_WARP_PACKAGE.grid import cell_area
 from DARCY_WARP_PACKAGE.mf6_setup import PreparedSetup
 from DARCY_WARP_PACKAGE.validation.npf662_reference import NPF662LayeredCase, NPF662Reference
 from DARCY_WARP_PACKAGE.validation.npf662_transient_reference import NPF662TransientReference
@@ -18,8 +19,8 @@ FIXTURES = Path(__file__).resolve().parents[1] / 'tests' / 'fixtures' / 'prepare
 def inputs(setup):
     """Reuse DarcyWarp's checked forcing translation. Require one fixed mask."""
     model = setup.model
-    if np.any(model.cell_type) or np.any(model.pass_through) or np.any(model.sy):
-        raise ValueError('Only confined grids without pass-through cells or yield are supported')
+    if np.any(model.pass_through):
+        raise ValueError('Pass-through cells require a different adjacency layout')
     fixed = None
     with setup.for_run(routing_backend='auto') as prepared:
         for period, (transient, lengths) in enumerate(model.periods):
@@ -41,7 +42,7 @@ def inputs(setup):
                     gross[cell] += abs(rate)
                 case = NPF662LayeredCase(kx=model.kx, ky=model.ky, kz=model.kz, active=model.active,
                     fixed=fixed, values=f['bc_values'], source=q, source_gross=np.maximum(gross, np.abs(q)),
-                    initial=model.initial, dx=model.dx, dy=model.dy, z_interfaces=model.interfaces,
+                    initial=model.initial, cell_type=model.cell_type, dx=model.dx, dy=model.dy, z_interfaces=model.interfaces,
                     ghb_conductance=f['ghb_conductance'], ghb_head=f['ghb_head'],
                     drn_entries=f['drn_entries'], riv_entries=f['riv_entries'])
                 case.validate()
@@ -53,28 +54,49 @@ def write_schedule(setup, path):
     model = setup.model
     count = sum(len(lengths) for _, lengths in model.periods)
     first, _, _ = next(inputs(setup))
-    export(first, path)
-    area = (np.broadcast_to(model.dy, model.shape[1])[:, None] *
-            np.broadcast_to(model.dx, model.shape[2]))
     if model.ss is None and any(t for t, _ in model.periods):
         raise ValueError('A transient schedule requires defined specific storage')
-    ss = 0. if model.ss is None else model.ss
-    capacity = area * ss * (model.interfaces[:-1] - model.interfaces[1:])
+    write_steps(first, inputs(setup), count, model.ss, model.sy, path)
+
+
+def write_steps(first, records, count, ss, sy, path):
+    """Write a single checked DIS geometry and a sequence of boundary fields."""
+    first.validate()
+    export(first, path)
+    shape = first.active.shape
+    fixed = first.fixed != 0
+    free = (first.active != 0) & ~fixed
+    volume = cell_area(first.dx, first.dy, shape) * first.thicknesses
+    capacity = volume * (0. if ss is None else ss)
+    convertible = np.any(first.cell_types)
+    specific_yield = np.where(first.cell_types != 0, 0. if sy is None else sy, 0.)
     with path.open('r+b') as target:
-        target.write(b'DWVK0003')
+        target.write(b'DWVK0005' if convertible else b'DWVK0003')
         target.seek(0, 2)
         target.write(struct.pack('<I', count))
-        for case, dt, forcing in inputs(setup):
-            free = case.active & ~case.fixed
-            storage = capacity / dt if dt else np.zeros(model.shape)
+        if convertible:
+            height = np.where(first.cell_types != 0, first.thicknesses, -first.thicknesses)
+            for field in (first.bottoms, height):
+                for mask in (free, fixed):
+                    np.asarray(field[mask], dtype='<f8').tofile(target)
+        actual = 0
+        for case, dt, forcing in records:
+            actual += 1
+            for key in ('active', 'fixed', 'cell_types', 'bottoms', 'thicknesses', 'kx', 'ky', 'kz', 'dx', 'dy'):
+                if not np.array_equal(getattr(first, key), getattr(case, key)):
+                    raise ValueError(f'Changed static model field {key}')
+            if dt is not None and (not np.isfinite(dt) or dt <= 0. or ss is None):
+                raise ValueError('Invalid transient storage or time step')
+            storage = capacity / dt if dt else np.zeros(shape)
             entries = []
             for name, kind in (('drn_entries', 0.), ('riv_entries', 1.)):
                 for cell, c, stage, *bed in forcing[name] or ():
-                    entries.append((np.ravel_multi_index(cell, model.shape), c, stage, bed[0] if bed else 0., kind))
+                    entries.append((np.ravel_multi_index(cell, shape), c, stage, bed[0] if bed else 0., kind))
             target.write(struct.pack('<II', int(dt is not None), len(entries)))
-            for field in (case.source, case.source_gross, storage, case.ghb_conductance, case.ghb_head):
+            gross = np.abs(case.source) if case.source_gross is None else case.source_gross
+            for field in (case.source, gross, storage, case.ghb_conductance, case.ghb_head):
                 if field is None:
-                    field = np.zeros(model.shape)
+                    field = np.zeros(shape)
                 np.asarray(field[free], dtype='<f8').tofile(target)
             cells = np.flatnonzero(free)
             ids = np.array([r[0] for r in entries], dtype=int)
@@ -83,7 +105,12 @@ def write_schedule(setup, path):
             np.append(offsets, len(entries)).astype('<f8').tofile(target)
             values = np.array([r[1:] for r in entries], dtype='<f8')
             values[order].tofile(target)
-            np.asarray(case.values[case.fixed], dtype='<f8').tofile(target)
+            if convertible:
+                release = volume * specific_yield / dt if dt else np.zeros(shape)
+                np.asarray(release[free], dtype='<f8').tofile(target)
+            np.asarray(case.values[fixed], dtype='<f8').tofile(target)
+        if actual != count:
+            raise ValueError('Inconsistent step count')
 
 
 def verify_steps(setup, path, reference):

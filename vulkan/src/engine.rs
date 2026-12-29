@@ -166,7 +166,13 @@ impl Engine {
         let lines = model.levels[0][27] != 0;
         let planes = model.planes && std::env::var("DW_VK_PLANES").as_deref() != Ok("0");
         let mut pipelines = HashMap::new();
-        for &(name, reduction, width, blob) in SHADERS {
+        let convertible = model.schedule.as_ref().is_some_and(|s| s.convertible);
+        for &(name, reduction, width, nonlinear, blob) in SHADERS {
+            if nonlinear
+                != (convertible && matches!(name, "stage" | "physical" | "jacobian" | "verify"))
+            {
+                continue;
+            }
             if (model.sensitivity.is_none()
                 && matches!(name, "seed" | "seed_norm" | "gradient" | "check_gradient"))
                 || (!reduction.is_empty() && reduction != mode)

@@ -1,6 +1,6 @@
-# Experimental direct Vulkan confined solver
+# Experimental direct Vulkan groundwater solver
 
-This standalone Rust binary implements the confined Cartesian
+This standalone Rust binary implements the Cartesian
 packed FGMRES path. It accepts a masked DIS grid, prescribed heads and a signed
 source. It has no runtime dependency on Warp, Python or a CUDA library.
 DarcyWarp is needed to prepare the benchmark and independently audit results.
@@ -92,7 +92,7 @@ test. The line search caps the initial displacement at 50 m and tests up
 to 20 successive halvings against the dual flow and head merit. The dead
 first Z column holds the last accepted head throughout rejected trials.
 Breakdown, budget exhaustion and unsupported recovery fail closed. It has no sparse
-recovery, convertible, SFR or transient adjoint path. Use production DarcyWarp
+recovery, SFR or transient adjoint path. Use production DarcyWarp
 for those workloads. Never interpret a failed native run as a qualified solve.
 
 The JSON Lines stream separates topology, pipeline construction, recording and
@@ -154,8 +154,8 @@ python vulkan/scheduled.py verify /tmp/series.head
 The prepared fixture starts steady and takes transient steps of 1, 2
 and 1 days. It exercises elastic storage, duplicate signed wells, recharge,
 general heads, drains, rivers and prescribed heads. The exporter rejects
-changes in the prescribed mask, unsupported packages and unconfined
-storage. Every component still requires a prescribed path. Inputs to
+changes in the prescribed mask, pass-through cells and unsupported
+packages. Every component still requires a prescribed path. Inputs to
 `--setup` must be prepared DarcyWarp files. Supply matching double-precision
 heads via `--mf6` for verification. The audit reads the previous native
 solution at each step and independently evaluates the water balance,
@@ -300,3 +300,40 @@ order are FP64 fields and scratch, indices, V, Z plus coarse vectors,
 scalar state and indirect commands. The allocated byte count also
 includes the coherent staging buffer and Vulkan allocation padding. It
 excludes driver-managed pipeline and command-buffer allocations.
+
+### Convertible layers
+
+DWVK0005 extends the step format with bottoms and signed thicknesses
+immediately after the step count, each in free then fixed DIS order.
+A positive thickness selects convertible behaviour. A negative value
+represents a confined cell of that magnitude. Every step also stores
+area × thickness × specific yield / dt before the prescribed heads, with
+zeros on steady or confined rows.
+
+Each trial refreshes horizontal conductances, eight signed face slopes
+and the live storage and boundary tangent. The upstream rule and quadratic
+end caps match DarcyWarp's NPF 6.6.2 kernels. Vertical conductances stay
+saturated. The Jacobian uses both derivatives of a face and the saturated
+point hierarchy retains its step-initial tangent. The true residual uses
+the same live FP64 slopes as Arnoldi. Each transient storage increment
+compares the trial to the last accepted step, including during backtracking.
+Opposing source entries contribute to the gross package accounting and
+the negligible-row test. Relative equation and local flow tolerances use
+the absolute value of their signed sum.
+
+These commands exercise a masked three-layer grid with a convertible top
+layer. Omit `--transient` for steady state, or omit `--dry` for a wet start.
+Provide an approved MODFLOW 6.6.2 executable to check heads and the
+independent native MF6 budgets. Without it the driver checks the native
+Vulkan output against the CPU physical evaluator only.
+
+```sh
+python vulkan/convertible.py wet.json --binary vulkan/target/release/dw-vulkan \
+    --dry --transient --mf6 /path/to/mf6
+```
+
+The synthetic dry cells can rewet through vertical faces. This path
+requires a positive physical diagonal and prescribed restraint in each
+connected component. It cannot certify arbitrary isolated dry rows or
+a change in hydraulic connectivity. Keep the independent verification
+and use the production solver for unsupported cases.

@@ -48,7 +48,8 @@ impl Model {
         let mut header = [0; 20];
         file.read_exact(&mut header)?;
         let derivatives = &header[..8] == b"DWVK0004";
-        let periods = &header[..8] == b"DWVK0003";
+        let convertible = &header[..8] == b"DWVK0005";
+        let periods = convertible || &header[..8] == b"DWVK0003";
         let scheduled = periods || &header[..8] == b"DWVK0002";
         if (!scheduled && !derivatives && &header[..8] != b"DWVK0001")
             || !(1..=64).contains(&restart)
@@ -58,6 +59,9 @@ impl Model {
         let mut shape = [0; 3];
         for (s, bytes) in shape.iter_mut().zip(header[8..].as_chunks::<4>().0) {
             *s = u32::from_le_bytes(*bytes) as usize;
+        }
+        if lines && convertible {
+            return Err("convertible schedules require the saturated point hierarchy".into());
         }
         if lines && scheduled && !periods {
             return Err("re-export scheduled lines with explicit period types".into());
@@ -322,6 +326,7 @@ impl Model {
                 &input[scale..scale + n],
                 fixed.len() - 1,
                 periods,
+                convertible,
             )?)
         } else {
             None

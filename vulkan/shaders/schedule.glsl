@@ -37,3 +37,60 @@ Boundary boundary(int start,int row,double h) {
     }
     return value;
 }
+
+#if CONVERTIBLE
+// Geometry follows the immutable principal diagonal, in free DIS order
+// then prescribed order. Negative thickness denotes a confined cell.
+int geometryCount() { return p.src-1; }
+int geometryRow(int j) { return j>=0 ? indices[p.colour+j] : p.n-2-j; }
+double bottomAt(int r) {return d[p.h0+3*p.n+r];}
+double heightAt(int r) {return d[p.h0+3*p.n+geometryCount()+r];}
+
+// The 1e-6 quadratic end caps match saturation_pair in npf662_kernels.
+dvec2 saturation(int r,double h) {
+    double dz=heightAt(r);
+    if (dz<0.0LF) return dvec2(1.0LF,0.0LF);
+    double t=clamp((h-bottomAt(r))/dz,0.0LF,1.0LF);
+    const double eps=1.e-6LF;
+    const double a=1.0LF/(1.0LF-eps);
+    if(t<eps) return dvec2(a*0.5LF*t*t/eps,a*t/eps/dz);
+    if(t<1.0LF-eps) return dvec2(a*t+0.5LF*(1.0LF-a),a/dz);
+    double u=1.0LF-t;
+    return dvec2(1.0LF-a*0.5LF*u*u/eps,a*u/eps/dz);
+}
+
+// The two coefficients already include area*thickness/dt. Elastic
+// storage is referenced to the layer bottom. The old state is invariant
+// across every Newton trial, including shortened steps.
+dvec2 storagePair(int r,double h,double old,double elastic,double yieldRate) {
+    if(heightAt(r)<0.0LF) return dvec2(elastic*(h-old),elastic);
+    dvec2 now=saturation(r,h);
+    double before=saturation(r,old).x;
+    double change=now.x-before;
+    double dz=heightAt(r);
+    double rate=elastic*(now.x*(h-old)+change*(old-bottomAt(r)-0.5LF*dz*(now.x+before)))
+                +yieldRate*change;
+    double tangent=elastic*(now.x+now.y*(h-bottomAt(r)-dz*now.x))+yieldRate*now.y;
+    return dvec2(rate,tangent);
+}
+
+int slopeBase(int t,int dir) {
+    // x+, x-, y+, y- in the same order as the physical row.
+    int side=2*(dir%3)+dir/3;
+    return p.h0-8*p.n+2*side*p.n+t;
+}
+
+double linearizeFace(int t,int j,int dir,double h,double other,double full) {
+    double c=0.0LF, extra=0.0LF;
+    bool centre=h>other || (h==other && (dir==1 || dir==3));
+    if(full>0.0LF && j!=-1) {
+        dvec2 pair=saturation(geometryRow(centre?t:j),centre?h:other);
+        c=full*pair.x;
+        extra=full*pair.y*(h-other);
+    }
+    int base=slopeBase(t,dir);
+    d[base]=centre?c+extra:c;
+    d[base+p.n]=centre?-c:extra-c;
+    return c;
+}
+#endif

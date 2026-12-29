@@ -95,3 +95,103 @@ fn drain_backtracking_then_storage_and_river_bed() {
         assert_eq!(log.matches("\"step\":1").count(), 2);
     }
 }
+
+// One convertible free cell with a single changing prescribed neighbour.
+// Start below the steady root to exercise relinearisation after rejection.
+// At the next step the upstream donor switches to the prescribed head.
+fn convertible(reverse: bool, height: f64) -> Vec<u8> {
+    let mut bytes = b"DWVK0005".to_vec();
+    for v in [2u32, 1, 1] {
+        bytes.extend(v.to_le_bytes());
+    }
+    bytes.extend(if reverse { [2, 1] } else { [1, 2] });
+    let initial = if reverse { [0.2, 1.] } else { [1., 0.2] };
+    doubles(&mut bytes, &initial);
+    doubles(&mut bytes, &[0., 0., 1., 1., 1., 0., 0., 0., 0., 0.]);
+    bytes.extend(2u32.to_le_bytes());
+    doubles(&mut bytes, &[0., 0., height, 10.]);
+    bytes.extend(0u32.to_le_bytes());
+    bytes.extend(0u32.to_le_bytes());
+    // h=5 gives saturation 1/2 and a steady outflow of 2.4.
+    // A large pair of offsetting sources must not relax the relative
+    // tolerance. Use the same signed rate in both orientations.
+    doubles(
+        &mut bytes,
+        &[
+            2.4,
+            if reverse { 1e15 } else { 2.4 },
+            0.,
+            0.,
+            0.,
+            0.,
+            0.,
+            0.,
+            0.2,
+        ],
+    );
+    bytes.extend(1u32.to_le_bytes());
+    bytes.extend(0u32.to_le_bytes());
+    // h=4 after one day. Evaluate the independent integrated elastic
+    // storage and yield at the known endpoint.
+    let sat = 0.5 - 0.1 / (1. - 1e-6);
+    let donor = 0.5 + 0.3 / (1. - 1e-6);
+    let storage = 0.2 * (-sat + (sat - 0.5) * (5. - 5. * (sat + 0.5))) + 0.75 * (sat - 0.5);
+    let source = -4. * donor + storage;
+    doubles(
+        &mut bytes,
+        &[source, -source, 0.2, 0., 0., 0., 0., 0.75, 8.],
+    );
+    bytes
+}
+
+#[test]
+#[ignore = "requires a Vulkan device with shaderFloat64"]
+fn donor_switch_with_yield_and_replay() {
+    let path = std::env::temp_dir().join(format!("dwvk-{}-wet", std::process::id()));
+    let output = path.with_extension("heads");
+    let mut previous = None;
+    for reverse in [false, true] {
+        std::fs::write(&path, convertible(reverse, 10.)).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_dw-vulkan"))
+            .arg(&path)
+            .arg(&output)
+            .args(["4", "1"])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let log = String::from_utf8(result.stdout).unwrap();
+        assert!(
+            log.contains("\"backtracks\":1") || log.contains("\"backtracks\":2"),
+            "{log}"
+        );
+        let heads = std::fs::read(&output).unwrap();
+        assert_eq!(heads.len(), 16);
+        if let Some(prior) = previous {
+            assert_eq!(heads, prior);
+        }
+        for (bytes, expected) in heads.as_chunks::<8>().0.iter().zip([5., 4.]) {
+            assert!((f64::from_le_bytes(*bytes) - expected).abs() < 1e-10);
+        }
+        previous = Some(heads);
+    }
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_file(output).unwrap();
+}
+
+#[test]
+fn invalid_thickness_fails_before_device_creation() {
+    let path = std::env::temp_dir().join(format!("dwvk-{}-invalid", std::process::id()));
+    std::fs::write(&path, convertible(false, 0.)).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_dw-vulkan"))
+        .arg(&path)
+        .arg(path.with_extension("heads"))
+        .output()
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("signed thickness"));
+}

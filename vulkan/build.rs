@@ -28,31 +28,45 @@ fn main() {
                     _ => &[0],
                 };
                 for &width in widths {
-                    compile(&out, group, name, mode, width);
-                    let id = format!("{name}{mode}");
-                    let file = format!("/{id}{width}.spv");
-                    list.push_str(&format!(
-                        r#"("{name}","{mode}",{width},include_bytes!(concat!(env!("OUT_DIR"),"{file}"))),"#
-                    ));
+                    let variants = match name {
+                        "stage" | "physical" | "jacobian" | "verify" => &[false, true][..],
+                        _ => &[false][..],
+                    };
+                    for &convertible in variants {
+                        compile(&out, group, name, mode, width, convertible);
+                        let id = format!("{name}{mode}");
+                        let file = format!("/{id}{width}{convertible}.spv");
+                        list.push_str(&format!(
+                            r#"("{name}","{mode}",{width},{convertible},include_bytes!(concat!(env!("OUT_DIR"),"{file}"))),"#
+                        ));
+                    }
                 }
             }
         }
     }
     std::fs::write(
         out.join("shaders.rs"),
-        format!("const SHADERS:&[(&str,&str,u32,&[u8])]=&[{list}];"),
+        format!("const SHADERS:&[(&str,&str,u32,bool,&[u8])]=&[{list}];"),
     )
     .unwrap();
 }
 
-fn compile(out: &std::path::Path, group: &str, name: &str, mode: &str, width: u32) {
-    let id = format!("{name}{mode}{width}");
+fn compile(
+    out: &std::path::Path,
+    group: &str,
+    name: &str,
+    mode: &str,
+    width: u32,
+    convertible: bool,
+) {
+    let id = format!("{name}{mode}{width}{convertible}");
     let file = out.join(format!("{id}.spv"));
     let output = Command::new("glslangValidator")
         .args(["--target-env", "vulkan1.1", "-V", "-Ishaders"])
         .arg(format!("-D{}=1", name.to_uppercase()))
         .arg(format!("-DMODE_{}=1", mode.to_uppercase()))
         .arg(format!("-DZ_WIDTH={width}"))
+        .arg(format!("-DCONVERTIBLE={}", u8::from(convertible)))
         .arg(format!("shaders/{group}.comp"))
         .arg("-o")
         .arg(&file)

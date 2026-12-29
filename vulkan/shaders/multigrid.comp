@@ -53,13 +53,21 @@ void main() {
     if(i==0) {
         s[19]=double(start);
         s[20]=double(p.col);
+#if CONVERTIBLE
+        s[21]=double(p.offset-p.n);
+#endif
     }
     if(i<p.n) {
         int r=indices[p.colour+i];
         double previous=d[p.head+i];
         d[p.h0+i]=previous;
         d[p.src+i]=d[start+r];
-        double tangent=d[start+2*p.n+r]+boundary(start,r,previous).tangent;
+        double storage=d[start+2*p.n+r];
+#if CONVERTIBLE
+        storage=storagePair(r,previous,previous,storage,d[p.offset-p.n+r]).y;
+        if (!finite64(storage) || storage<0.0LF) atomicOr(control[0],4u);
+#endif
+        double tangent=storage+boundary(start,r,previous).tangent;
         d[p.h0+p.n+i]=tangent;
         double scale=d[p.h0+2*p.n+i]+tangent;
         if(!finite64(scale) || scale<=0.0LF) atomicOr(control[0],4u);

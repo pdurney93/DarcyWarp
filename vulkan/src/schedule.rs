@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! DWVK0002 extends the static fixture with prescribed heads and forcing.
 //! DWVK0003 also distinguishes transient steps with zero elastic storage.
+//! DWVK0005 includes layer geometry, convertible cells and specific yield.
 //! Keep every step in DIS free-row order. The GPU performs the permutation
 //! when it installs a new period, without downloading the previous state.
 use crate::{model::Params, Result};
@@ -15,6 +16,7 @@ pub struct Schedule {
     pub forcing: Vec<f64>,
     pub history: usize,
     pub fixed: usize,
+    pub convertible: bool,
 }
 
 pub struct Step {
@@ -37,6 +39,7 @@ impl Schedule {
         principal: &[f64],
         fixed: usize,
         periods: bool,
+        convertible: bool,
     ) -> Result<Self> {
         let n = principal.len();
         let steps = count(file)?;
@@ -44,11 +47,15 @@ impl Schedule {
         // The total descriptor, all push constants and all shader addresses
         // must fit before allocating any untrusted schedule payload.
         let header = if periods { 8 } else { 4 };
-        let minimum = header + (6 * n + 1 + fixed) * 8;
+        let geometry = if convertible { 2 * (n + fixed) } else { 0 };
+        let yield_count = if convertible { n } else { 0 };
+        let minimum = header + (6 * n + 1 + fixed + yield_count) * 8;
         if steps == 0 || steps > remaining / minimum || remaining / 8 > i32::MAX as usize {
             return Err("invalid schedule size".into());
         }
-        let base = *doubles;
+        // Two face slopes in each horizontal direction precede h0.
+        // Vertical conductances stay saturated in these NPF equations.
+        let base = *doubles + if convertible { 8 * n } else { 0 };
         let upload = base + 2 * n; // previous head and live operator tangent
         let history = upload + n + (remaining - steps * header) / 8;
         let end = history + n * steps;
@@ -57,6 +64,27 @@ impl Schedule {
         }
         p[19] = base as i32;
         let mut forcing = principal.to_vec();
+        if convertible {
+            if remaining < steps * minimum + geometry * 8 {
+                return Err("truncated convertible geometry".into());
+            }
+            let mut bytes = vec![0; geometry * 8];
+            file.read_exact(&mut bytes)?;
+            forcing.extend(
+                bytes
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(f64::from_le_bytes),
+            );
+            let fields = &forcing[n..];
+            if fields.iter().any(|v| !v.is_finite() || v.abs() >= 1e20)
+                || fields[n + fixed..].contains(&0.)
+            {
+                return Err("invalid bottom or signed thickness".into());
+            }
+        }
         let mut records = Vec::new();
         for _ in 0..steps {
             let transient = if periods {
@@ -69,7 +97,7 @@ impl Schedule {
                 false
             };
             let entries = count(file)?;
-            let len = 6 * n + 1 + 4 * entries + fixed;
+            let len = 6 * n + 1 + 4 * entries + fixed + yield_count;
             let begin = forcing.len();
             if upload + begin + len > history {
                 return Err("truncated schedule".into());
@@ -86,7 +114,22 @@ impl Schedule {
             );
             let step = &forcing[begin..];
             let offsets = &step[5 * n..=6 * n];
-            if step.iter().any(|v| !v.is_finite())
+            let exchange_end = len - fixed - yield_count;
+            if convertible {
+                let bottom = &forcing[n..2 * n + fixed];
+                let height = &forcing[2 * n + fixed..3 * n + 2 * fixed];
+                if (0..n)
+                    .any(|i| height[i] > 0. && step[3 * n + i] > 0. && step[4 * n + i] < bottom[i])
+                    || (0..fixed)
+                        .any(|i| height[n + i] > 0. && step[len - fixed + i] < bottom[n + i])
+                {
+                    return Err("convertible boundary head below cell bottom".into());
+                }
+            }
+            let yield_rates = &step[exchange_end..len - fixed];
+            if yield_rates.iter().enumerate().any(|(i, &rate)| {
+                rate < 0. || (rate != 0. && (!transient || forcing[2 * n + fixed + i] < 0.))
+            }) || step.iter().any(|v| !v.is_finite())
                 || (periods && !transient && step[2 * n..3 * n].iter().any(|&rate| rate != 0.))
                 || (0..n).any(|i| {
                     step[n + i] < step[i].abs() || step[2 * n + i] < 0. || step[3 * n + i] < 0.
@@ -100,7 +143,7 @@ impl Schedule {
             {
                 return Err("invalid scheduled row or CSR offset".into());
             }
-            for &[c, stage, bed, kind] in step[6 * n + 1..len - fixed].as_chunks::<4>().0 {
+            for &[c, stage, bed, kind] in step[6 * n + 1..exchange_end].as_chunks::<4>().0 {
                 if c < 0. || !(kind == 0. || (kind == 1. && stage >= bed)) {
                     return Err("invalid DRN or RIV entry".into());
                 }
@@ -121,6 +164,7 @@ impl Schedule {
             forcing,
             history,
             fixed,
+            convertible,
         })
     }
 }

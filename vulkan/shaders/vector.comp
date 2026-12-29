@@ -104,6 +104,14 @@ double action(int t) {
     for (int k=0;k<6;++k) {
         int dir=k/2+(k%2)*3;
         int j=link(t,dir);
+#if CONVERTIBLE
+        if(dir%3!=2) {
+            int base=slopeBase(t,dir);
+            val=fma(d[base],h,val);
+            if(j>=0) val=fma(d[base+p.n],element(j),val);
+            continue;
+        }
+#endif
         double c=weight(t,dir);
         val=fma(c,h,val);
         if (j>=0) val=fma(-c,element(j),val);
@@ -195,11 +203,18 @@ void main() {
         precise double div=0.0LF;
         double through=abs(q), anchor=0.0LF, roundoff=0.0LF;
         gross=abs(q);
+#if CONVERTIBLE
+        precise double wetDiagonal=0.0LF;
+#endif
         for(int k=0;k<6;++k){
             int dir=k/2+3*(k%2);
             int j=link(i,dir);
             double c=weight(i,dir);
             double other=d[p.head+(j>=0?j:p.n-1-j)];
+#if CONVERTIBLE
+            if(dir%3!=2) c=linearizeFace(i,j,dir,h,other,c);
+            wetDiagonal+=c;
+#endif
             precise double flux=c*(h-other);
             div+=flux;
             through+=abs(flux);
@@ -214,18 +229,30 @@ void main() {
             int start=int(s[19]);
             Boundary loads=boundary(start,dis,h);
             double storage=d[start+2*p.n+dis];
+#if CONVERTIBLE
+            dvec2 pair=storagePair(dis,h,d[p.h0+i],storage,d[int(s[21])+dis]);
+            double rate=pair.x;
+            storage=pair.y;
+#else
             double rate=storage*(h-d[p.h0+i]);
+#endif
             double tangent=storage+loads.tangent;
             // Refresh the live Jacobian on every trial, including retries.
             // Scaling and preconditioning use the step's previous active set.
             d[p.h0+p.n+i]=tangent;
             flow=flow-rate-loads.ghb-loads.drain-loads.river;
+#if CONVERTIBLE
+            diag=wetDiagonal+tangent;
+#else
             diag=d[p.h0+2*p.n+i]+tangent;
-            double added=d[start+p.n+dis]-abs(q)+abs(rate)+loads.gross;
+#endif
+            // Opposing fixed source entries cancel in the equation. Their
+            // gross sum only determines whether a row may be negligible.
+            double added=abs(rate)+loads.gross;
             through+=added;
             gross+=added;
             anchor+=tangent;
-            forced=forced || added>0.0LF;
+            forced=forced || d[start+p.n+dis]>0.0LF || added>0.0LF;
             if(!finite64(diag) || diag<=0.0LF) atomicOr(control[0],8u);
         }
         scaled=flow/d[p.scale+i];
