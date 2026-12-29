@@ -12,6 +12,7 @@ from ..validation.npf662_metrics import final_tolerances
 
 def release_plan(session):
     session._npf662_workspace_holder.pop("vulkan_calibration", None)
+    session._npf662_workspace_holder.pop("vulkan_linearization", None)
     cached = session._npf662_workspace_holder.pop("diffusion", None)
     if cached is not None:
         cached[1].close()
@@ -148,7 +149,7 @@ def directed_plane(case, transient):
     return np.array_equal(case.initial[mask], case.drn_elevation[mask]) and np.any(case.source[mask] > 0.)
 
 
-def _prepare(model, inputs, restart, lines, pair, gradient_only=False):
+def _prepare(model, inputs, restart, lines, pair, gradient_only=False, linearize=False):
     from gpu_execution.finite_volume import Session, executable, write_input
 
     if str(model.device) != "vulkan:0":
@@ -156,7 +157,7 @@ def _prepare(model, inputs, restart, lines, pair, gradient_only=False):
     binary = executable()
     if binary is None:
         raise RuntimeError("Install the GPU Execution direct release wheel or set FINITE_VOLUME_BIN")
-    key = (binary, restart, lines, pair, gradient_only, "calibration" in inputs)
+    key = (binary, restart, lines, pair, gradient_only, linearize, "calibration" in inputs)
     holder = model._session._npf662_workspace_holder
     with TemporaryDirectory() as directory:
         path = Path(directory) / "flow"
@@ -172,7 +173,7 @@ def _prepare(model, inputs, restart, lines, pair, gradient_only=False):
                 return cached[1], True
         release_plan(model._session)
         plan = Session(binary, path, restart, lines=lines, head_pair=pair, gradient_only=gradient_only,
-                       tight_derivatives=True if "calibration" in inputs else None,
+                       tight_derivatives=True if linearize or "calibration" in inputs else None, linearize=linearize,
                        plane_limit=2000 if pair else None)
     holder["diffusion"] = (key, plan)
     return plan, False
@@ -252,6 +253,12 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
         raise ValueError("Direct transient steps require the previous head as the initial iterate")
     holder = model._session._npf662_workspace_holder
     holder.pop("vulkan_calibration", None)
+    holder.pop("vulkan_linearization", None)
+    linearize = calibration is True
+    if linearize:
+        if directed or case.sfr_packages:
+            raise ValueError("Vulkan linearization requires an ordinary schedule without streams")
+        calibration = None
     limits = dict(physical_tolerance=1.e-12, relative_tolerance=min(relative, 1.e-10 if directed else 1.e-11),
                   head_tolerance_m=1.e-8 if directed else 1.e-6)
     retry = None
@@ -282,7 +289,7 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
                 raise ValueError("Directed continuation does not support calibration")
             inputs["calibration"] = _calibration(case, reference.free, calibration)
             rolling = calibration.get("gradient_only", False)
-        plan, reused = _prepare(model, inputs, restart, lines, bool(pair), rolling)
+        plan, reused = _prepare(model, inputs, restart, lines, bool(pair), rolling, linearize)
         setup = perf_counter() - start
     download = 0.
     bulk = None
@@ -318,6 +325,10 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
     if calibration is not None and index+1 == plan.settings["steps"]:
         info["calibration"] = _derivatives(bulk, reference.free, reports[index+1:])
         holder["vulkan_calibration"] = (model._session.revision, plan, reference.free)
+    if linearize and index+1 == plan.settings["steps"]:
+        holder["vulkan_linearization"] = (model._session.revision, plan, reference,
+                                          head.copy() if index == 0 else None)
+        info["linearization_ready"] = True
     settings = plan.settings
     seconds = report["solve_s"]
     thresholds = final_tolerances(**limits)

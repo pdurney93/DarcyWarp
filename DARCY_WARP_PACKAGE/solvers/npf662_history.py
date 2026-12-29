@@ -695,9 +695,9 @@ def solve_transient_history(*, model, dt, head_prev, ss, sy,
         model._session.update_rhs(source_host)
         model.update_initial_head(initial_head=old_initial)
         holder = model._session._npf662_workspace_holder
-        if "vulkan_calibration" in holder and periods and "calibration" in periods[-1]:
-            _, plan, free = holder["vulkan_calibration"]
-            holder["vulkan_calibration"] = (model._session.revision, plan, free)
+        for key, marker in (("vulkan_calibration", "calibration"), ("vulkan_linearization", "linearization_ready")):
+            if key in holder and periods and marker in periods[-1]:
+                holder[key] = (model._session.revision, *holder[key][1:])
     # Restoring the public source schedule above does not modify the accepted
     # workspace. The derivative still represents the final physical period.
     workspace.accepted_revision = model._session.revision

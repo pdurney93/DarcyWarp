@@ -112,3 +112,28 @@ maintenance is closed. Ported main's restart and comparison safeguards
 without replacing native setup, variable spacing or accepted heads.
 A read-only comparison of 2e41980 found no additional Warp code outside
 the independent Vulkan work. No DarcyWarp branches were removed.
+
+## Resident Vulkan derivatives
+
+Use the GPU Execution direct release worker from e9a7f74 or later.
+Pass `npf_vulkan_calibration=True` to a direct 3D solve and construct
+`NPFLinearization(model)` for JVP, VJP or weighted objective gradients.
+The adapter maps physical DIS perturbations and observations with NumPy.
+The same resident FGMRES graph solves for head or adjoint fields. The
+two-layer test checks the transpose identity with face flows, prescribed
+heads, conductivity, HFB, GHB, storage, DRN, RIV, EVT and reducing WEL,
+then compares the anisotropic response with central differences.
+
+For a transient series prepared with the same flag, use
+`model.solve_linearized_vulkan(forcing, transpose=True)` with chronological
+(steps, layers, rows, columns) head seeds. Omit transpose for source
+directions. Only free rows enter these actions. Each returns the field
+history and true residual reports. A steady step breaks storage coupling.
+
+For harmonic faces without HFB, passing a dictionary instead enables
+the fused log-K calibration route. Supply log_direction, observations
+(one source direction, target and inverse standard deviation triple per
+step) and optionally gradient_only. Read info["calibration"]. Use
+model.differentiate_vulkan to change directions without another forward
+solve. A physical update requires a new solve. Stream and directed
+continuation derivatives are outside both paths.

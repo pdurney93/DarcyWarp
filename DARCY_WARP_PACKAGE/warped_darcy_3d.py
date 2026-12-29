@@ -806,6 +806,16 @@ class WarpDarcySolver3D(NativeTransportMethods):
         from DARCY_WARP_PACKAGE.transport_receipts import accepted_water_receipt
         return accepted_water_receipt(model=self, head=head, info=info)
 
+    def solve_linearized_vulkan(self, forcing, *, transpose=False):
+        """Apply the inverse physical Jacobian or transpose along the accepted history.
+
+        Prepare with npf_vulkan_calibration=True. Supply chronological
+        (steps, layers, rows, columns) forcing on free cells. Returns
+        chronological solutions and true residual reports in sweep order.
+        """
+        from .solvers.shared_adjoint import solve_history
+        return solve_history(self, forcing, transpose)
+
     def differentiate_vulkan(self, *, log_direction, observations):
         """Reuse the last direct calibration with new directions and objective data.
 

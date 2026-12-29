@@ -181,3 +181,62 @@ def test_shared_withdrawal_and_segmented_evt():
         rate = .2*.45*(head[cell]-4.9)/1.2 + .1*(head[cell]-5.)/2.
         assert info["evt_budget"]["outflow"] == pytest.approx(rate)
         assert info["independent_acceptance"]["local_balance_valid"]
+
+
+@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+def test_vulkan_npf_linearization():
+    from DARCY_WARP_PACKAGE.solvers.npf662_adjoint import NPFLinearization
+
+    shape = (2, 3, 5)
+    fixed = np.zeros(shape, dtype=int)
+    fixed[:, :, (0, -1)] = 1
+    ones = np.ones(shape)
+    values = np.broadcast_to(np.linspace(7., 5., 5), shape).copy()
+    cell = (0, 1, 2)
+    ghb = np.zeros(shape)
+    ghb[cell] = .5
+    rng = np.random.default_rng(1947)
+    with create_solver(dim=3, nx=5, ny=3, nz=2, dx=2., dz=1., device="vulkan:0") as model:
+        model.build_from_layers(z_interfaces=np.broadcast_to(np.array([10., 3., 0.])[:, None, None], (3, 3, 5)),
+                                kx_field=ones, ky_field=2.*ones, kz_field=.5*ones, active=ones,
+                                bc_mask=fixed, bc_values=values, initial_head=values,
+                                ghb_conductance=ghb, ghb_head=values, ghb_mask=ghb > 0.,
+                                drn_entries=[(cell, .2, 5.7)], riv_entries=[(cell, .1, 7., 5.)],
+                                hfb_entries=[(cell, (0, 1, 3), .4)],
+                                reducing_wel_entries=[(cell, .1, 9., 3.)],
+                                evt_entries=[(cell, .2, 7.9, 3., [.6], [.45], .8)])
+        options = dict(transient=True, head_prev=values, dt=2., ss=.001, sy=.1, unconfined=True, npf_cell_type=1)
+        model.solve(**options, npf_vulkan_calibration=True)
+        op = NPFLinearization(model)
+        direction = {key: rng.normal(size=size) for key, size in op.fields.items()}
+        dh, dq, obs = op.jvp(direction, face_flows=True, boundary_flows=True)
+        seed, flux = rng.normal(size=shape), rng.normal(size=dq.shape)
+        rates = {key: rng.normal(size=value.shape) for key, value in obs.items()}
+        gradient = op.vjp(seed, face_forcing=flux, boundary_forcing=rates)
+        lhs = np.vdot(seed, dh)+np.vdot(flux, dq)+sum(np.vdot(rates[key], obs[key]) for key in obs)
+        rhs = sum(np.vdot(value, gradient[key]) for key, value in direction.items())
+        assert lhs == pytest.approx(rhs, rel=1.e-9, abs=1.e-9)
+        dk = direction["conductivity"]
+        tangent = op.jvp(dict(conductivity=dk))
+        endpoints = []
+        for step in (1.e-5, -1.e-5):
+            model.update_K_fields(kx_field=ones+step*dk[..., 0], ky_field=2.*ones+step*dk[..., 1],
+                                  kz_field=.5*ones+step*dk[..., 2])
+            endpoints.append(model.solve(**options)[0])
+        np.testing.assert_allclose(tangent, (endpoints[0]-endpoints[1])/2.e-5, atol=1.e-6)
+        with pytest.raises(RuntimeError):
+            op.vjp(seed)
+
+
+@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+def test_linearized_history_duality():
+    model, values = model_for_test()
+    with model:
+        heads, _ = model.solve_transient_npf(head_prev=values, ss=.05, sy=0., dt=[1., .5],
+                                             npf_vulkan_calibration=True)
+        source = np.cos(heads)
+        seed = np.sin(heads)
+        tangent, _ = model.solve_linearized_vulkan(source)
+        reverse, reports = model.solve_linearized_vulkan(seed, transpose=True)
+        assert [row["step"] for row in reports] == [1, 0]
+        assert np.vdot(seed, tangent) == pytest.approx(np.vdot(source, reverse), abs=1.e-9)

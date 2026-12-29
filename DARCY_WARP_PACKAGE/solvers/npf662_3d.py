@@ -163,7 +163,7 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     :param krylov_restart: Restart size for GMRES or FGMRES.
     :param npf_newton_controls: Nonlinear recovery and line-search controls.
     :param npf_vulkan: Select auto, shared direct finite volumes or the explicit importer on Vulkan.
-    :param npf_vulkan_calibration: Optional log_direction, observations and gradient_only for direct Vulkan.
+    :param npf_vulkan_calibration: Use True for NPFLinearization, or pass log_direction, observations and gradient_only.
     :param npf_vulkan_lines: Override automatic vertical line relaxation on Vulkan.
     :param npf_compensated_head: Use high/low heads on a steady directed Vulkan drain plane.
     :param npf_layout: 'dense', 'packed' free-row V-cycle or 'auto'. CPU multigrid defaults to auto.

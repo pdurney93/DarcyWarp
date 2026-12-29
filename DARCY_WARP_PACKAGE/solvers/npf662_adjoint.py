@@ -285,6 +285,11 @@ class NPFLinearization:
     """
 
     def __new__(cls, solver=None, **options):
+        if cls is NPFLinearization and str(getattr(solver, "device", "")).startswith("vulkan:"):
+            from .shared_adjoint import VulkanLinearization
+            if options:
+                raise ValueError("Vulkan adjoints use the prepared solver controls")
+            return VulkanLinearization(solver)
         if cls is NPFLinearization and getattr(solver, "backend", None) == "rust":
             if options:
                 raise ValueError("Native adjoints use the accepted solver controls")
