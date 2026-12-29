@@ -907,7 +907,11 @@ class RestartedFGMRES3D:
         wp.capture_if(condition=state.restart_pending, on_true=self._enqueue_true_residual)
 
     def _restart_graph(self, *, preconditioner):
-        if preconditioner not in self.restart_graphs and preconditioner not in self.failed_restart_graphs:
+        # A packed derivative alternates J and J^T on the same workspace.
+        # The direction selects a kernel at capture time. Both graphs share
+        # the basis and state, and are replayed serially on the same stream.
+        key = (preconditioner, getattr(self.owner, 'reverse', False))
+        if key not in self.restart_graphs and preconditioner not in self.failed_restart_graphs:
             if self.compact and not preconditioner.compact_input and self.grid_rhs is None:
                 self.grid_rhs = wp.zeros_like(src=self.owner.rhs)
                 self.grid_solution = wp.zeros_like(src=self.owner.rhs)
@@ -927,10 +931,10 @@ class RestartedFGMRES3D:
                                   inputs=[self.delta, self.owner.delta, self.rows])
                 if capture.graph is None:
                     raise RuntimeError('Empty FGMRES graph')
-                self.restart_graphs[preconditioner] = capture.graph
+                self.restart_graphs[key] = capture.graph
             except RuntimeError as error:
                 self.failed_restart_graphs[preconditioner] = str(error)
-        return self.restart_graphs.get(preconditioner)
+        return self.restart_graphs.get(key)
 
     def _solve_graph(self, *, graph, preconditioner, max_iterations, absolute_tolerance,
                      progress_callback, stagnation_restarts, stagnation_min_reduction):

@@ -541,7 +541,14 @@ class NPFLinearization:
         self.device_arnoldi = self.w.device_arnoldi
         self.fgmres_graphs = packed and self.w.fgmres_graphs and self.streams is None
         if packed:
-            binding = (reverse, self.dl.ptr, self.dr.ptr, self.diagonal.ptr, id(mg))
+            # The two operator directions have separate captures. Invalidate
+            # both on checkpoint/face rebinding or a change in the captured
+            # coarse gain at the steady/transient transition. Values refreshed
+            # in place are read at replay, including the current scale.
+            w = self.w
+            binding = (self.dl.ptr, self.dr.ptr, self.c.ptr, self.diagonal.ptr,
+                       w.c0.ptr, w.left.ptr, w.right.ptr, w.scale.ptr, w.free.ptr,
+                       id(mg), mg.coarse_gain)
             if self.derivative_binding != binding:
                 self.krylov.invalidate_graphs()
                 self.derivative_binding = binding

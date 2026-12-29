@@ -305,6 +305,21 @@ def test_packed_cuda(graphs):
                 assert bool(info["fgmres_graph_solves"]) == graphs
             op = NPFLinearization(model)
             results.append((h, op.jvp(dict(source=case.source)), op.vjp(case.source, fields=["source"])["source"]))
+            if device != "cpu" and graphs and wp.is_conditional_graph_supported():
+                # Replay in both directions with new seeds. Restoring a
+                # checkpoint replaces the derivative arrays under both.
+                captures = op.krylov.restart_graphs.copy()
+                assert len(captures) == 2
+                for restored in (False, True):
+                    if restored:
+                        op.restore(op.checkpoint())
+                    tangent = op.jvp(dict(source=-case.source))
+                    gradient = op.vjp(-case.source, fields=["source"])["source"]
+                    np.testing.assert_allclose(tangent, -results[-1][1], atol=1.e-10, rtol=1.e-9)
+                    np.testing.assert_allclose(gradient, -results[-1][2], atol=1.e-10, rtol=1.e-9)
+                    assert op.krylov.restart_graphs.keys() == captures.keys()
+                    for key, graph in captures.items():
+                        assert (op.krylov.restart_graphs[key] is graph) != restored
             op.close()
     for cpu, gpu in zip(*results, strict=True):
         np.testing.assert_allclose(cpu, gpu, atol=5.e-8, rtol=1.e-6)
