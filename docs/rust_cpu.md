@@ -699,6 +699,16 @@ depths and head differences in extended precision before accumulating
 flows in double. Both the paired and rounded audits are recorded in
 `steps[0]["compensated_head"]`. Neither tolerance changes.
 
+In this mode, an initially wet free cell with zero net source and
+no GHB tests the bottom as its lowest trial head. On this steady
+plane a dry donor cannot discharge through horizontal faces. A
+drain at or above bottom stays shut. Lifting a dry trial to bottom
+can only decrease wet inflow. If a higher wet neighbour supplies
+water, the cell still has to solve that equation. All fluxes, slopes,
+grounding and acceptance checks are recomputed before returning a
+solution. Only the existing exact zero-row and column test can assign
+a dry datum. Pumping, recharge and GHB rows retain their own controls.
+
 Keep both `head` and `head_low` in `darcywarp_checkpoint.npz`.
 For example, evaluate depth as `(head - bottom) + head_low`.
 The ordinary HDS export stores only the leading term. It can fail
