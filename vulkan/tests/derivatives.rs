@@ -47,3 +47,79 @@ fn harmonic_boundary_and_zero_repeat() {
     assert_eq!(log.matches("\"loss\":2,").count(), 2);
     assert_eq!(log.matches("\"iterations\":0,").count(), 4);
 }
+
+// The middle step carries an elastic rate of two. The final steady
+// system must neither see the earlier tangent nor affect its adjoint.
+fn timeline(slots: u32) -> std::process::Output {
+    let path = std::env::temp_dir().join(format!("dw-time-{}-{slots}", std::process::id()));
+    let heads = path.with_extension("heads");
+    let mut data = b"DWVK0008".to_vec();
+    for v in [2u32, 1, 1] {
+        data.extend(v.to_le_bytes());
+    }
+    data.extend([1, 2]);
+    for v in [10.0f64, 10., 4., 0., 2., 2., 2., 0., 0., 0., 0., 0.] {
+        data.extend(v.to_le_bytes());
+    }
+    data.extend(slots.to_le_bytes());
+    for v in [0.25f64, 0.25, 0.25] {
+        data.extend(v.to_le_bytes());
+    }
+    let parameters = [[1.0f64, 0.5, 11., 2.], [0., 0., 8., 1.], [0., 2., 4., 1.]];
+    for i in 0..slots as usize {
+        for v in parameters.get(i).copied().unwrap_or_default() {
+            data.extend(v.to_le_bytes());
+        }
+    }
+    data.extend(3u32.to_le_bytes());
+    for (q, rate, fixed) in [(4.0f64, 0., 10.), (0., 2., 8.), (2., 0., 5.)] {
+        data.extend(u32::from(rate != 0.).to_le_bytes());
+        data.extend(0u32.to_le_bytes());
+        for v in [q, q, rate, 0., 0., 0., 0., fixed] {
+            data.extend(v.to_le_bytes());
+        }
+    }
+    std::fs::write(&path, data).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_dw-vulkan"))
+        .arg(&path)
+        .arg(&heads)
+        .args(["4", "1"])
+        .output()
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+    if output.status.success() {
+        let bytes = std::fs::read(&heads).unwrap();
+        std::fs::remove_file(heads).unwrap();
+        let actual: Vec<_> = bytes
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .copied()
+            .map(f64::from_le_bytes)
+            .collect();
+        assert_eq!(
+            &actual[..12],
+            &[12., 10., 6., -0.75, 2.5, -5., -0.375, 0.5, -1., 1., 1., -1.]
+        );
+        assert_eq!(&actual[12..], &[0.; 9]);
+    }
+    output
+}
+
+#[test]
+fn incomplete_derivative_series_rejected_before_vulkan() {
+    let out = timeline(4);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("scheduled endpoint"));
+}
+
+#[test]
+#[ignore = "requires a Vulkan device with shaderFloat64"]
+fn stored_tangent_and_reverse_storage_reset_between_steady_steps() {
+    let out = timeline(6);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

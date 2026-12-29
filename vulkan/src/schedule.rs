@@ -2,6 +2,7 @@
 //! DWVK0002 extends the static fixture with prescribed heads and forcing.
 //! DWVK0003 also distinguishes transient steps with zero elastic storage.
 //! DWVK0005 includes layer geometry, convertible cells and specific yield.
+//! DWVK0008 follows a confined derivative payload with a DWVK0003 schedule.
 //! Keep every step in DIS free-row order. The GPU performs the permutation
 //! when it installs a new period, without downloading the previous state.
 use crate::{model::Params, streams, Result};
@@ -46,7 +47,7 @@ impl Schedule {
         let directed = version == b'6';
         let routed = version == b'7';
         let convertible = routed || directed || version == b'5';
-        let periods = convertible || version == b'3';
+        let periods = convertible || matches!(version, b'3' | b'8');
         let n = principal.len();
         let steps = count(file)?;
         let reaches = if routed { count(file)? } else { 0 };

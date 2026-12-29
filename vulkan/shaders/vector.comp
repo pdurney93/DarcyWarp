@@ -205,6 +205,9 @@ void main() {
             weighted=w*(h-d[seed+2*p.n+i]);
             rhs=w*weighted;
         }
+        // C_t u_(t-1) in the forward sweep, C_(t+1) lambda_(t+1)
+        // in reverse. Only the elastic storage rate crosses endpoints.
+        if(p.pass!=0) rhs+=d[p.col+i]*d[p.pass+i];
         rhs/=d[p.scale+t];
         d[p.rhs+i]=rhs;
         d[p.w+i]=rhs;

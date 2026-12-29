@@ -12,6 +12,7 @@ import numpy as np
 
 from benchmark import digest, metadata, timed
 from fixture import export, problem
+from DARCY_WARP_PACKAGE.grid import cell_area
 from working_tests.validate_npf662_confined import NPF662Reference, make_gpu_model
 
 
@@ -27,20 +28,31 @@ def directions(case, count):
         yield log_k, source, observed, weights
 
 
+def payload(case, pairs, stream):
+    """Free-row series in DIS order, after the unmodified model arrays."""
+    if not pairs or np.any(case.cell_types) or case.hfb_entries is not None or case.sfr_packages:
+        raise ValueError('Expected harmonic confined faces and at least one derivative pair')
+    free = (case.active != 0) & (case.fixed == 0)
+    stream.write(struct.pack('<I', len(pairs)))
+    dz = case.thicknesses
+    volume = cell_area(case.dx, case.dy, free.shape) * dz
+    widths = (case.dx, np.asarray(case.dy).reshape(-1, 1), dz)
+    for width, k in zip(widths, (case.kx, case.ky, case.kz), strict=True):
+        half = .5 * np.broadcast_to(width, free.shape)[free]**2
+        np.asarray(half / (volume[free] * k[free]), dtype='<f8').tofile(stream)
+    for pair in pairs:
+        if len(pair) != 4 or any(field.shape != free.shape for field in pair):
+            raise ValueError('Expected four full-grid fields per derivative pair')
+        for field in pair:
+            np.asarray(field[free], dtype='<f8').tofile(stream)
+
+
 def write(case, pairs, path):
     export(case, path)
-    free = (case.active != 0) & (case.fixed == 0)
     with path.open('r+b') as stream:
         stream.write(b'DWVK0004')
         stream.seek(0, 2)
-        stream.write(struct.pack('<I', len(pairs)))
-        volume = case.dx * case.dy * case.dz
-        for width, k in zip((case.dx, case.dy, case.dz), (case.kx, case.ky, case.kz), strict=True):
-            resistance = .5 * width**2 / (volume * k[free])
-            np.asarray(resistance, dtype='<f8').tofile(stream)
-        for pair in pairs:
-            for field in pair:
-                np.asarray(field[free], dtype='<f8').tofile(stream)
+        payload(case, pairs, stream)
 
 
 def perturb(case, pair, step):

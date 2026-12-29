@@ -131,7 +131,10 @@ void main() {
     }
     if(i<p.n) {
         int r=indices[p.colour+i];
-        double previous=d[p.head+i];
+        // For a confined derivative, reconstruct the tangent at the
+        // archived endpoint, including its current DRN/RIV active set.
+        double previous=d[(p.xc!=0 ? p.xc : p.head)+i];
+        if (p.xc!=0) d[p.head+i]=previous;
         // Directed planes are steady. Reuse the old storage head for
         // the optional low part of the iterate and reset it on replay.
         d[p.h0+i]=DIRECTED==1 ? 0.0LF : previous;

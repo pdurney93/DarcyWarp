@@ -51,11 +51,12 @@ impl Model {
         let mut file = std::fs::File::open(path)?;
         let mut header = [0; 20];
         file.read_exact(&mut header)?;
-        let derivatives = &header[..8] == b"DWVK0004";
+        let timeline = &header[..8] == b"DWVK0008";
+        let derivatives = timeline || &header[..8] == b"DWVK0004";
         let directed = &header[..8] == b"DWVK0006";
         let routed = &header[..8] == b"DWVK0007";
         let convertible = routed || directed || &header[..8] == b"DWVK0005";
-        let periods = convertible || &header[..8] == b"DWVK0003";
+        let periods = timeline || convertible || &header[..8] == b"DWVK0003";
         let scheduled = periods || &header[..8] == b"DWVK0002";
         if (!scheduled && !derivatives && &header[..8] != b"DWVK0001")
             || !(1..=64).contains(&restart)
@@ -385,6 +386,18 @@ impl Model {
             input.extend_from_within(base + 3 * n..base + 5 * n);
             debug_assert_eq!(input.len(), h as usize);
         }
+        let sensitivity = if derivatives {
+            Some(Sensitivity::read(
+                &mut file,
+                levels[0],
+                &mut doubles,
+                &indices,
+                &input,
+                timeline,
+            )?)
+        } else {
+            None
+        };
         let schedule = if scheduled {
             Some(Schedule::read(
                 &mut file,
@@ -423,17 +436,13 @@ impl Model {
                 return Err("missing positive source on drain switch".into());
             }
         }
-        let sensitivity = if derivatives {
-            Some(Sensitivity::read(
-                &mut file,
-                levels[0],
-                &mut doubles,
-                &indices,
-                &input,
-            )?)
-        } else {
-            None
-        };
+        if let (Some(data), Some(plan)) = (&sensitivity, &schedule) {
+            if !data.pairs.is_multiple_of(plan.steps.len()) {
+                return Err(
+                    "expected one derivative input per scheduled endpoint and direction set".into(),
+                );
+            }
+        }
         Ok(Self {
             sensitivity,
             schedule,

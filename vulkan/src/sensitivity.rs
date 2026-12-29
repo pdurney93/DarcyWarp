@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Static confined head derivatives. Each input set requests one combined
+//! Confined head derivatives. Each input set requests one combined
 //! log-conductivity and source JVP, followed by a weighted loss VJP.
 use crate::{
     engine::{Engine, Replay, REPORT},
@@ -26,6 +26,7 @@ impl Sensitivity {
         doubles: &mut usize,
         indices: &[i32],
         faces: &[f64],
+        timeline: bool,
     ) -> Result<Self> {
         let mut count = [0; 4];
         file.read_exact(&mut count)?;
@@ -35,9 +36,11 @@ impl Sensitivity {
         let len = (3 + 4 * pairs) * n;
         let history = base + len;
         let end = history + 3 * pairs * n;
+        let remaining = file.metadata()?.len() - file.stream_position()?;
         if pairs == 0
             || end > i32::MAX as usize
-            || file.metadata()?.len() - file.stream_position()? != (len * 8) as u64
+            || remaining < (len * 8) as u64
+            || (!timeline && remaining != (len * 8) as u64)
         {
             return Err("invalid derivative payload".into());
         }
@@ -93,6 +96,8 @@ impl Pair {
         for pair in 0..s.pairs {
             let mut p = m.levels[0];
             let n = p[0] as usize;
+            let steps = m.schedule.as_ref().map_or(1, |v| v.steps.len());
+            let step = pair % steps;
             p[19] = s.base as i32;
             p[30] = (s.base + (3 + 4 * pair) * n) as i32;
             let mut init = Vec::new();
@@ -100,6 +105,30 @@ impl Pair {
             for reverse in 0..=1 {
                 p[31] = reverse;
                 let mut cmd = e.record()?;
+                // Seed reads the derivative at the adjacent endpoint
+                // directly from output storage, in free DIS order.
+                p[28] = 0;
+                if let Some(schedule) = &m.schedule {
+                    let record = &schedule.steps[step];
+                    let mut stage = m.levels[0];
+                    stage[12] = (schedule.history + step * n) as i32;
+                    stage[26] = i32::from(record.transient);
+                    stage[30] = record.prescribed;
+                    stage[31] = record.source;
+                    cmd.launch("stage", stage, p[0] + schedule.fixed as i32);
+                    Graph::factors(&mut cmd, m);
+                    let future = reverse == 1;
+                    let adjacent = step + usize::from(future);
+                    if (1..steps).contains(&adjacent) && schedule.steps[adjacent].transient {
+                        p[26] = schedule.steps[adjacent].source + 2 * p[0];
+                        let slot = if future {
+                            (pair + 1) * 3 + 1
+                        } else {
+                            (pair - 1) * 3
+                        };
+                        p[28] = (s.history + slot * n) as i32;
+                    }
+                }
                 cmd.launch("seed", p, p[0]);
                 cmd.launch("seed_norm", p, 256);
                 init.push(cmd.finish(true)?);
@@ -117,37 +146,44 @@ impl Pair {
         }
         Ok(pairs)
     }
-    pub unsafe fn run(
-        &self,
-        e: &Engine,
-        g: &Graph,
-        m: &Model,
-        run: usize,
-        pair: usize,
-    ) -> Result<()> {
+}
+
+// Parameter slots are series-major and chronological. Each complete
+// tangent sweep precedes its reverse sweep. A steady step cuts history.
+pub unsafe fn run(e: &Engine, g: &Graph, m: &Model, run: usize) -> Result<()> {
+    let steps = g.assembly.len();
+    for (pair, series) in g.pairs.chunks_exact(steps).enumerate() {
         for (reverse, direction) in ["jvp", "vjp"].into_iter().enumerate() {
-            let mut stats = Stats::default();
-            let start = Instant::now();
-            stats.run(e, &self.init[reverse])?;
-            let residuals = if stats.report[1] == 0. {
-                vec![0.]
-            } else {
-                stats.linear(e, g, m, 500)?
-            };
-            let r: [f64; REPORT] = stats.report;
-            stats.run(e, &self.store[reverse])?;
-            let seconds = start.elapsed().as_secs_f64();
-            println!(
-                r#"{{"run":{run},"pair":{pair},"direction":"{direction}","seconds":{seconds},"target":{},"residuals":{residuals:?},"iterations":{},"loss":{},"gpu_ns":{},"submissions":{},"dispatches":{},"download_bytes":{}}}"#,
-                r[2],
-                r[7],
-                r[15],
-                stats.gpu_ns,
-                stats.submits,
-                stats.dispatches,
-                8 * REPORT * stats.downloads as usize
-            );
+            for ordinal in 0..steps {
+                let step = if reverse == 0 {
+                    ordinal
+                } else {
+                    steps - 1 - ordinal
+                };
+                let action = &series[step];
+                let mut stats = Stats::default();
+                let start = Instant::now();
+                stats.run(e, &action.init[reverse])?;
+                let residuals = if stats.report[1] == 0. {
+                    vec![0.]
+                } else {
+                    stats.linear(e, g, m, 500)?
+                };
+                let r: [f64; REPORT] = stats.report;
+                stats.run(e, &action.store[reverse])?;
+                let seconds = start.elapsed().as_secs_f64();
+                println!(
+                    r#"{{"run":{run},"pair":{pair},"step":{step},"direction":"{direction}","seconds":{seconds},"target":{},"residuals":{residuals:?},"iterations":{},"loss":{},"gpu_ns":{},"submissions":{},"dispatches":{},"download_bytes":{}}}"#,
+                    r[2],
+                    r[7],
+                    r[15],
+                    stats.gpu_ns,
+                    stats.submits,
+                    stats.dispatches,
+                    8 * REPORT * stats.downloads as usize
+                );
+            }
         }
-        Ok(())
     }
+    Ok(())
 }

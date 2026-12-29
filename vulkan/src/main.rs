@@ -256,6 +256,7 @@ impl Graph {
                     cmd.launch("route", p, p[28]);
                     cmd.launch("slope", p, p[28]);
                 }
+                p[12] = 0; // stage the previous solution, not a derivative endpoint
                 p[26] = i32::from(record.transient);
                 p[30] = record.prescribed;
                 p[31] = record.source;
@@ -546,7 +547,7 @@ fn main() -> Result<()> {
         println!(
             r#"{{"reaches":{},"pairs":{},"directed":{},"head_pair":{},"convertible":{},"lines":{lines},"planes":{},"z_bits":{},"reencode":{},"reuse":{},"steps":{},"split":{},"column":{},"coarse":{},"batch":{},"projection_block":{},"device":{:?},"driver":{},"reduction":{:?},"cells":{},"levels":{:?},"restart":{},"allocated_bytes":{},"buffer_bytes":{:?},"max_storage_range":{},"budget_ext":{},"initial_local_bytes":{},"topology_s":{topology},"pipelines_s":{},"record_s":{record},"setup_s":{}}}"#,
             model.schedule.as_ref().map_or(0, |s| s.reaches),
-            graph.pairs.len(),
+            graph.pairs.len() / graph.assembly.len(),
             model.directed(),
             e.head_pair,
             model.schedule.as_ref().is_some_and(|s| s.convertible),
@@ -577,10 +578,8 @@ fn main() -> Result<()> {
         for index in 0..=repeats {
             for step in 0..graph.assembly.len() {
                 solve(&e, &graph, &model, index, step)?;
-                for (pair, actions) in graph.pairs.iter().enumerate() {
-                    actions.run(&e, &graph, &model, index, pair)?;
-                }
             }
+            sensitivity::run(&e, &graph, &model, index)?;
         }
         let first = model
             .schedule

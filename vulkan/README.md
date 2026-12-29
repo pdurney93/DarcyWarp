@@ -91,9 +91,7 @@ restart stagnation and enforces the true target and the physical acceptance
 test. The line search caps the initial displacement at 50 m and tests up
 to 20 successive halvings against the dual flow and head merit. The dead
 first Z column holds the last accepted head throughout rejected trials.
-Breakdown, budget exhaustion and unsupported recovery fail closed. It has no sparse
-recovery or transient adjoint path. Use production DarcyWarp
-for those workloads. Never interpret a failed native run as a qualified solve.
+Breakdown, budget exhaustion and unsupported recovery fail closed. Use production DarcyWarp for sparse recovery. Never interpret a failed native run as a qualified solve.
 
 The JSON Lines stream separates topology, pipeline construction, recording and
 restoration from solve time. Run zero is cold. Subsequent runs restore the same
@@ -276,9 +274,43 @@ jump with zero variation on prescribed rows. The physical operator
 is symmetric here. Row scaling is applied after transposition in both
 the matrix and right-hand side. These solves require a recomputed
 relative residual of 1e-11 and cap the iteration count at 500. A zero
-right-hand side clears the correction and skips Arnoldi. This path
-does not implement derivatives of schedules, barriers or convertible
-cells.
+right-hand side clears the correction and skips Arnoldi. Barriers, streams and convertible cells remain outside the derivative path.
+
+### Confined transient derivatives
+
+Run the four-step prepared MF6 fixture, including a steady start, GHB,
+DRN, RIV, changing forcing and two timestep lengths.
+
+```sh
+python vulkan/transient_sensitivity.py /tmp/series.json --binary vulkan/target/release/dw-vulkan
+```
+
+The driver checks every endpoint against MF6 and the independent
+physical evaluator. It verifies the full trajectory using two independent
+perturbed CPU solves and a transpose test. Use `--grid 15 23 --fd` for
+a masked three-layer check. Larger synthetic grids omit finite differences
+by default but retain forward checks, weighted loss and transpose checks.
+
+DWVK0008 places the DWVK0004 derivative payload before the DWVK0003
+step count. Each complete series has one input quartet per endpoint,
+in chronological order. Call `scheduled.write_steps` with `derivatives`
+set to the flattened list of quartets. The output starts with every
+forward head, then one derivative triplet per quartet. Each log-K
+gradient is the contribution of that endpoint. Sum over time for
+a parameter shared across steps. Changing prescribed values are allowed,
+with zero variation in prescribed heads and K. Storage is fixed.
+
+With elastic rate C at a transient step, the tangent RHS gains
+C times the preceding tangent. The adjoint RHS gains the **next**
+step's C times the next adjoint. A steady step cuts this coupling.
+Every accepted endpoint stays on device. In each sweep the stage
+kernel restores its prescribed heads and active DRN/RIV slopes and
+rebuilds the corresponding hierarchy. An exact switch rejects the
+derivative. This differentiates the local branch only. The same
+true residual check applies at every endpoint. A zero input does
+not skip a nonzero contribution from another timestep. The current
+implementation stores every step's inputs, heads and derivative
+outputs, so its memory scales linearly with the number of steps.
 
 ### Testing capacity
 

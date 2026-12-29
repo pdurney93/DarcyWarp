@@ -1,0 +1,153 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Audit chronological tangents and reverse adjoints against an independent time series."""
+import argparse
+from dataclasses import replace
+import json
+from pathlib import Path
+import tempfile
+from time import perf_counter
+
+import numpy as np
+
+from benchmark import digest, metadata, timed
+from fixture import problem
+from scheduled import (FIXTURES, NPF662Reference, NPF662TransientReference, PreparedSetup,
+                       inputs, write_steps)
+from sensitivity import directions
+
+
+def experiment(grid):
+    if grid is None:
+        setup = PreparedSetup(path=FIXTURES/'confined-four-steps.dw')
+        return list(inputs(setup)), setup.model.ss, setup.model.sy
+    base = problem(grid, 1)
+    records = []
+    for dt, strength, shift in [(None, 1., 0.), (1., 1.2, .1), (2., -.5, -.1), (1., .7, 0.)]:
+        case = replace(base, values=base.values+shift, source=base.source*strength)
+        records.append((case, dt, None))
+    return records, .001, 0.
+
+
+def reference(case, previous, dt, ss, sy):
+    if dt is None:
+        return NPF662Reference(case=case)
+    return NPF662TransientReference(case=case, previous=previous, dt=dt, ss=ss, sy=sy)
+
+
+def perturb(records, ss, sy, seeds, step, free):
+    previous = records[0][0].initial
+    heads = []
+    for (case, dt, _), (log_k, source, _, _) in zip(records, seeds, strict=True):
+        factor = np.exp(step*log_k)
+        load = case.source + step*source
+        gross = None if case.source_gross is None else np.maximum(np.abs(load), case.source_gross+abs(step)*np.abs(source))
+        trial = replace(case, kx=case.kx*factor, ky=case.ky*factor, kz=case.kz*factor,
+                        source=load, source_gross=gross, initial=previous)
+        solver = reference(trial, previous, dt, ss, sy)
+        head, audit, _ = solver.solve_newton(max_outer=200)
+        if not audit['independent_accepted'] or not audit['local_balance_valid']:
+            raise ArithmeticError('independent perturbed trajectory failed')
+        heads.append(head[free])
+        previous = head
+    return np.asarray(heads)
+
+
+def verify(records, ss, sy, seeds, heads, runs, fd, mf6):
+    first = records[0][0]
+    free = (first.active != 0) & (first.fixed == 0)
+    count = len(records)
+    values = np.fromfile(heads, dtype='<f8').reshape(4*count, int(free.sum()))
+    if not np.isfinite(values).all():
+        raise ArithmeticError('nonfinite result')
+    forward = values[:count]
+    tangent, adjoint, gradient = values[count:].reshape(count, 3, -1).transpose(1, 0, 2)
+    fields = np.asarray([[field[free] for field in slot] for slot in seeds])
+    log_k, source, observations, weights = fields.transpose(1, 0, 2)
+    previous = first.initial
+    report = []
+    expected = None
+    if mf6:
+        import flopy
+        with flopy.utils.HeadFile(FIXTURES/'confined-four-steps.mf6-heads', precision='double') as f:
+            expected = f.get_alldata()
+        if len(expected) != count:
+            raise ValueError('unexpected MF6 trajectory length')
+    for i, (case, dt, _) in enumerate(records):
+        head = np.where(case.fixed, case.values, previous)
+        head[free] = forward[i]
+        solver = reference(case, previous, dt, ss, sy)
+        audit, _ = solver.evaluate(head=head, physical_tolerance=1.e-12, relative_tolerance=1.e-11)
+        if not audit['independent_accepted'] or not audit['local_balance_valid']:
+            raise ArithmeticError('independent physical check failed')
+        item = {k: float(audit[k]) for k in ('physical_rms', 'signed_imbalance', 'relative_cell_imbalance')}
+        if expected is not None:
+            active = case.active != 0
+            item['max_mf6_m'] = float(np.max(np.abs(head[active]-expected[i][active])))
+            if not item['max_mf6_m'] < 1.e-7:
+                raise ArithmeticError(item)
+        report.append(item)
+        previous = head
+    loss = .5*np.sum((weights*(forward-observations))**2, axis=1)
+    for run in runs:
+        if run.get('direction') == 'vjp':
+            np.testing.assert_allclose(run['loss'], loss[run['step']], rtol=1.e-12, atol=1.e-12)
+    lhs = np.sum(weights**2*(forward-observations)*tangent)
+    rhs = np.sum(source*adjoint + log_k*gradient)
+    np.testing.assert_allclose(lhs, rhs, atol=2.e-9, rtol=5.e-9)
+    result = dict(endpoints=report, loss=float(loss.sum()), directional=float(rhs), transpose_error=float(abs(lhs-rhs)))
+    if fd:
+        step = 1.e-4
+        plus = perturb(records, ss, sy, seeds, step, free)
+        minus = perturb(records, ss, sy, seeds, -step, free)
+        estimate = (plus-minus)/(2*step)
+        errors = np.linalg.norm(tangent-estimate, axis=1)/np.linalg.norm(estimate, axis=1)
+        objective = .5*np.sum(weights**2*(plus+minus-2*observations)*estimate)
+        if not np.all(errors < 1.e-5):
+            raise ArithmeticError(errors)
+        np.testing.assert_allclose(rhs, objective, atol=1.e-7, rtol=1.e-5)
+        result.update(epsilon=step, relative_fd_errors=errors.tolist(), loss_fd_error=float(abs(rhs-objective)))
+    return result
+
+
+def benchmark(args, directory):
+    report = metadata(args.binary)
+    start = perf_counter()
+    records, ss, sy = experiment(args.grid)
+    first = records[0][0]
+    seeds = list(directions(first, len(records)))
+    # A single static log-K parameter field, with distinct forcing directions.
+    seeds = [(seeds[0][0], q, observed, w) for _, q, observed, w in seeds]
+    data, heads, log = directory/'inputs', directory/'heads', directory/'native.log'
+    write_steps(first, records, len(records), ss, sy, data, derivatives=seeds)
+    export_s = perf_counter()-start
+    trial = timed([args.binary, data, heads, '24', str(args.repeat)], log)
+    settings, *runs = [json.loads(row) for row in log.read_text().splitlines()]
+    if len(runs) != 3*len(records)*(args.repeat+1):
+        raise RuntimeError('incomplete time series')
+    start = perf_counter()
+    for run in runs:
+        for row in run.get('linear', [run]):
+            if row['residuals'][-1] > row['target']:
+                raise ArithmeticError('true residual failed')
+    checks = verify(records, ss, sy, seeds, heads, runs, args.fd or not args.grid, not args.grid)
+    verification_s = perf_counter()-start
+    report.update(grid=first.active.shape, seed=732, derivative_rtol=1.e-11, export_s=export_s,
+                  verification_s=verification_s, input_sha256=digest(data), output_sha256=digest(heads),
+                  settings=settings, runs=runs, checks=checks, **trial)
+    args.output.write_text(json.dumps(report, allow_nan=False, separators=(',', ':'))+'\n')
+    print(checks)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('output', type=Path)
+    parser.add_argument('--binary', required=True, type=Path)
+    parser.add_argument('--grid', nargs=2, type=int, help='use synthetic masked three-layer case')
+    parser.add_argument('--fd', action='store_true', help='include independent finite differences on synthetic grids')
+    parser.add_argument('--repeat', type=int, default=2)
+    args = parser.parse_args()
+    if args.repeat < 1:
+        parser.error('need at least one warm run')
+    args.binary = args.binary.resolve(strict=True)
+    with tempfile.TemporaryDirectory() as temp:
+        benchmark(args, Path(temp))

@@ -103,7 +103,7 @@ def boundary_table(case, free):
     return offsets, data
 
 
-def write_steps(first, records, count, ss, sy, path, *, directed=False):
+def write_steps(first, records, count, ss, sy, path, *, directed=False, derivatives=None):
     """Write a single checked DIS geometry and a sequence of boundary fields."""
     first.validate()
     export(first, path)
@@ -123,8 +123,15 @@ def write_steps(first, records, count, ss, sy, path, *, directed=False):
         version = b'DWVK0005' if convertible else b'DWVK0003'
         if routed:
             version = b'DWVK0007'
+        if derivatives is not None:
+            if convertible or not count or len(derivatives) % count:
+                raise ValueError('Expected complete derivative sets for a confined schedule')
+            version = b'DWVK0008'
         target.write(b'DWVK0006' if directed else version)
         target.seek(0, 2)
+        if derivatives is not None:
+            from sensitivity import payload
+            payload(first, derivatives, target)
         target.write(struct.pack('<I', count))
         if routed:
             reaches = stream_table(first, free)[0].shape[0]

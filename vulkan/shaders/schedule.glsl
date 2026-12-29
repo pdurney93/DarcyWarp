@@ -26,6 +26,11 @@ Boundary boundary(int start,int row,double h) {
         c=d[entry];
         double level=d[entry+1];
         double bottom=d[entry+2];
+#ifdef STAGE
+        // At an exact switch the implicit derivative is undefined.
+        if(p.xc!=0 && c>0.0LF && h==(d[entry+3]==0.0LF?level:bottom))
+            atomicOr(control[0],64u);
+#endif
         if (d[entry+3]==0.0LF) {
             double rise=(h-level)+lo;
             if (rise>0.0LF) {
