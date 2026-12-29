@@ -84,7 +84,7 @@ class NPF662MatrixFreeReference:
         return (np.bincount(self.left, weights=flux, minlength=n)-
                 np.bincount(self.right, weights=flux, minlength=n)).reshape(self.shape)
 
-    def boundary_terms(self, *, head):
+    def boundary_terms(self, *, head, low=None):
         """Evaluate sparse DRN/RIV entries without assembling a flow matrix."""
         # Preserve compensated submissions through DRN level subtraction.
         flat = np.asarray(head, dtype=np.result_type(np.asarray(head), np.float64)).ravel()
@@ -94,7 +94,7 @@ class NPF662MatrixFreeReference:
             drn = (np.zeros(shape), np.zeros(shape), np.zeros(shape))
         else:
             drn_entries, terms = csr_entry_terms(head_flat=flat, entries=self.drn,
-                package='DRN', shape=shape)
+                package='DRN', shape=shape, drain_low=low)
             drn = (terms.discharge, terms.diagonal, np.bincount(self.drn.flat_cells,
                 weights=np.abs(drn_entries), minlength=flat.size).reshape(shape))
         if self.riv is None:
@@ -108,23 +108,40 @@ class NPF662MatrixFreeReference:
         return drn_entries, drn, riv_entries, riv
 
     def evaluate(self, *, head, physical_tolerance=1e-12, relative_tolerance=1e-8,
-                 head_tolerance_m=1e-6, boundary_tolerance_m=1e-10, roundoff_acceptance=False):
+                 head_tolerance_m=1e-6, boundary_tolerance_m=1e-10, roundoff_acceptance=False, head_low=None):
         case = self.case
         thresholds = final_tolerances(physical_tolerance=physical_tolerance, relative_tolerance=relative_tolerance,
             head_tolerance_m=head_tolerance_m, boundary_tolerance_m=boundary_tolerance_m)
         checks = inspect_heads(head=head, active=case.active, fixed=case.fixed,
             values=case.values, boundary_tolerance_m=boundary_tolerance_m)
         h = np.where(case.active, head, 0.).ravel()
-        saturation, derivative = quadratic_saturation_derivative(head=head, bottom=case.bottoms,
+        # A small remainder can disappear even in long double if added
+        # to an absolute head. Subtract the local datum first, including
+        # for donor selection on faces whose high terms are identical.
+        delta = h[self.left] - h[self.right]
+        depth = np.asarray(head) - case.bottoms
+        low = None
+        if head_low is not None:
+            if (case.active.shape[0] != 1 or self.riv is not None or case.sfr_packages
+                    or case.evt_entries is not None or case.reducing_wel_entries is not None
+                    or roundoff_acceptance):
+                raise ValueError("Paired audit requires a steady drain plane")
+            tail = np.asarray(head_low, dtype=float)
+            if tail.shape != self.shape or not np.all(np.isfinite(tail)) or np.any(tail[~self.free]):
+                raise ValueError("Invalid head remainder")
+            low = tail.ravel()
+            delta += low[self.left] - low[self.right]
+            depth += tail
+        saturation, derivative = quadratic_saturation_derivative(head=depth, bottom=0.,
             thickness=case.thicknesses, cell_type=case.cell_types)
-        choose_left = (h[self.left] > h[self.right])|((h[self.left] == h[self.right])&(self.axes == 1))
+        choose_left = (delta > 0.) | ((delta == 0.) & (self.axes == 1))
         donor = np.where(choose_left, self.left, self.right)
         variable = (self.axes != 0)&((case.cell_types.ravel()[self.left] != 0)|(case.cell_types.ravel()[self.right] != 0))
         conductance = self.c0*np.where(variable, saturation.ravel()[donor], 1.)
-        extra = np.where(variable, self.c0*derivative.ravel()[donor]*(h[self.left]-h[self.right]), 0.)
+        extra = np.where(variable, self.c0*derivative.ravel()[donor]*delta, 0.)
         dl = conductance+np.where(choose_left, extra, 0.)
         dr = -conductance+np.where(~choose_left, extra, 0.)
-        flux = conductance*(h[self.left]-h[self.right])
+        flux = conductance*delta
         # A compensated iterate may arrive in long double. Keep its extra
         # bits through depth and face subtraction. NumPy's weighted
         # bincount takes double inputs, including for the local audit.
@@ -134,8 +151,11 @@ class NPF662MatrixFreeReference:
         divergence = self.divergence(flux=flux)
         ghb_exchange = np.zeros(self.shape)
         selected = self.ghb_conductance > 0.
-        ghb_exchange[selected] = self.ghb_conductance[selected]*(np.asarray(head)[selected]-self.ghb_head[selected])
-        drn_entries, drain, riv_entries, river = self.boundary_terms(head=head)
+        difference = np.asarray(head)[selected] - self.ghb_head[selected]
+        if low is not None:
+            difference += tail[selected]
+        ghb_exchange[selected] = self.ghb_conductance[selected] * difference
+        drn_entries, drain, riv_entries, river = self.boundary_terms(head=head, low=low)
         boundary_exchange = ghb_exchange + drain[0] + river[0]
         boundary_tangent = self.ghb_conductance + drain[1] + river[1]
         boundary_gross = np.abs(ghb_exchange) + drain[2] + river[2]

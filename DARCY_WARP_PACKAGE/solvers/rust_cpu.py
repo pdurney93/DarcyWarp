@@ -576,8 +576,6 @@ class RustDarcySolver3D:
         if npf_compensated_head:
             if transient or _schedule is not None or not independent or not return_info:
                 raise ValueError("Compensated heads require one steady solve with independent acceptance and return_info")
-            if np.finfo(np.longdouble).nmant <= 52:
-                raise RuntimeError("Compensated head verification requires extended precision")
         records, packages = _channels(packages, self._history, duration, independent)
         types = _parameter(
             int(unconfined) if npf_cell_type is None else npf_cell_type,
@@ -690,14 +688,13 @@ class RustDarcySolver3D:
                     if transient
                     else NPF662MatrixFreeReference(case=case)
                 )
-                checked_head = head
+                low = None
                 if npf_compensated_head:
                     low = result["head_low"].reshape(self.shape)
                     if not np.all(np.isfinite(low)) or np.any(np.abs(low) > 0.5 * np.abs(np.spacing(head))):
                         raise RuntimeError("Invalid compensated head remainder")
                     result["head_low"] = low
                     settings["npf_compensated_head"] = True
-                    checked_head = head.astype(np.longdouble) + low
                 thresholds = dict(
                     relative_tolerance=settings["npf_final_relative_tolerance"],
                     physical_tolerance=npf_final_physical_tolerance,
@@ -714,7 +711,8 @@ class RustDarcySolver3D:
                         projected, fields = ref.evaluate(head=exported, **thresholds)
                         del fields
                         result["hds_audit"] = projected
-                checks, _fields = ref.evaluate(head=checked_head, **thresholds)
+                    thresholds["head_low"] = low
+                checks, _fields = ref.evaluate(head=head, **thresholds)
                 if not checks["independent_accepted"]:
                     raise RuntimeError(
                         f"Independent residual failed, RMS {checks['physical_rms']:.5g}, relative {checks['relative_cell_imbalance']:.5g}"

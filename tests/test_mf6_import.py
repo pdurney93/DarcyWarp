@@ -2018,8 +2018,6 @@ def test_compensated_output_preserves_drain_switches():
 def test_compensated_steady_drain_checkpoint(tmp_path):
     """An absolute FP64 head alone rounds away the required flow correction."""
     pytest.importorskip('darcywarp_rust')
-    if np.finfo(np.longdouble).nmant <= 52:
-        pytest.skip('independent extended-precision check unavailable')
     folder = tmp_path / 'source'
     sim = flopy.mf6.MFSimulation(sim_name='depth', sim_ws=str(folder))
     flopy.mf6.ModflowTdis(sim, time_units='DAYS', perioddata=[(1., 1, 1.)])
@@ -2048,11 +2046,10 @@ def test_compensated_steady_drain_checkpoint(tmp_path):
     assert abs(factor * ((hi - 740.) + low)**2 - 0.125) < 1.e-13
 
 
-def test_open_drain_smaller_than_half_a_head_increment(tmp_path):
+@pytest.mark.parametrize("exponent", [18, 42])
+def test_open_drain_smaller_than_half_a_head_increment(tmp_path, exponent):
     """A one-term export must keep the open side of a drain threshold."""
     pytest.importorskip('darcywarp_rust')
-    if np.finfo(np.longdouble).nmant <= 52:
-        pytest.skip('independent extended-precision check unavailable')
     folder = tmp_path / 'source'
     sim = flopy.mf6.MFSimulation(sim_name='open', sim_ws=str(folder))
     flopy.mf6.ModflowTdis(sim, time_units='DAYS', perioddata=[(1., 1, 1.)])
@@ -2062,7 +2059,7 @@ def test_open_drain_smaller_than_half_a_head_increment(tmp_path):
                             top=1024., botm=1023.)
     flopy.mf6.ModflowGwfic(gwf, strt=1024.)
     flopy.mf6.ModflowGwfnpf(gwf, icelltype=1, k=1.)
-    flopy.mf6.ModflowGwfdrn(gwf, stress_period_data=[((0, 0, 0), 1024., 2.**18)])
+    flopy.mf6.ModflowGwfdrn(gwf, stress_period_data=[((0, 0, 0), 1024., 2.**exponent)])
     flopy.mf6.ModflowGwfrcha(gwf, recharge=2.**-28)
     sim.write_simulation(silent=True)
     out = tmp_path / 'result'
@@ -2075,6 +2072,6 @@ def test_open_drain_smaller_than_half_a_head_increment(tmp_path):
     assert not receipt['hds_audit']['independent_accepted']
     with np.load(out / 'darcywarp_checkpoint.npz') as saved:
         assert saved['head'].item() == 1024.
-        assert saved['head_low'].item() == pytest.approx(2.**-46, abs=1.e-18)
+        assert saved["head_low"].item() * 2.**exponent == pytest.approx(2.**-28, abs=1.e-12)
     with flopy.utils.HeadFile(out / 'darcywarp.hds', precision='double') as reader:
         assert reader.get_data().item() == np.nextafter(1024., np.inf)

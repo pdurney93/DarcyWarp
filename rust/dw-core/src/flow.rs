@@ -1208,8 +1208,13 @@ impl Model {
                 if low.is_empty() {
                     trial[i] += length * x;
                 } else {
+                    // Backtracking lengths are powers of two unless capped.
+                    // Keep both the multiplication and summation errors.
+                    let update = length * x;
+                    let product_error = length.mul_add(x, -update);
+                    let (high, error) = continuation::two_sum(a.head[i], update);
                     (trial[i], low[i]) =
-                        continuation::two_sum(a.head[i], length.mul_add(x, low[i]));
+                        continuation::two_sum(high, error + (low[i] + product_error));
                 }
                 // An initially wet, unforced, steady plane cell below
                 // bottom cannot export water. Incoming wet flow can only

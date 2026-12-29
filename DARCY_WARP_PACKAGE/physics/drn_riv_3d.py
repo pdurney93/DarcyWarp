@@ -294,10 +294,11 @@ def drain_preserving_heads(*, head, low, entries):
     return projected, selected.size
 
 
-def csr_entry_terms(*, head_flat, entries, package, shape):
+def csr_entry_terms(*, head_flat, entries, package, shape, drain_low=None):
     """Evaluate every entry's flux independently and sum the cell contributions.
 
     :param head_flat: C-order flat groundwater heads.
+    :param drain_low: Optional FP64 head remainders for a steady drain audit.
     :param entries: Owned :class:`BoundaryEntryList`.
     :param package: ``"DRN"``, ``"RIV"`` or ``"WEL"`` flux law.
     :param shape: Owning (nz, ny, nx) grid shape.
@@ -314,8 +315,11 @@ def csr_entry_terms(*, head_flat, entries, package, shape):
     enabled = c > 0.
     if package == "DRN":
         threshold = entries.first_level
-        active = enabled & (h > threshold)
-        entry_discharge[active] = c[active] * (h[active] - threshold[active])
+        rise = h - threshold
+        if drain_low is not None:
+            rise += drain_low[entries.flat_cells]
+        active = enabled & (rise > 0.)
+        entry_discharge[active] = c[active] * rise[active]
         entry_tangent[active] = c[active]
         entry_rhs[active] = c[active] * threshold[active]
     elif package == "WEL":

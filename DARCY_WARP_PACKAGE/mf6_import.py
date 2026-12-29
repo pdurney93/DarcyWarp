@@ -2355,7 +2355,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                             timing["compensated_head"] = dict(
                                 remainder="darcywarp_checkpoint.npz:head_low",
                                 max_abs_m=float(np.max(np.abs(info["head_low"]))),
-                                audit_mantissa_bits=int(np.finfo(np.longdouble).nmant)+1,
+                                audit_representation="two FP64 terms",
                                 rounded_head_audit=info["rounded_head_audit"],
                                 hds_open_drain_cells=info["hds_open_drain_cells"],
                                 hds_audit=info.get("hds_audit", info["rounded_head_audit"]),
