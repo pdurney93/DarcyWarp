@@ -199,3 +199,25 @@ DW_VK_REENCODE=1 enables the encoding control. Its encode_ns is included
 in linear_s and solve_s. DW_VK_REUSE=1 only applies to an immutable
 DWVK0001 fixture within one process. Scheduled problems always rebuild
 anchors and factors. Default reference timings include numerical assembly.
+
+### Vertical line control
+
+For multilayer steady DWVK0001 fixtures select `--order lines` in the
+benchmark or `DW_VK_LINES=1` on the executable. This is a different
+established preconditioner and may change the iteration count. It is
+separate from the matched point-smoother reference. The grid coarsens
+only horizontally. Adjacent vertical rows share a colour and each
+negative upward link starts a new free segment. Within a segment the
+Thomas recurrence follows the two vertical links. Negative links
+stop substitution, including at internal prescribed heads.
+
+The factor shader overwrites dead diagonal storage with multipliers,
+rejects invalid pivots and leaves the anchors intact for aggregation.
+One invocation owns each segment. Forward elimination reuses Arnoldi
+scratch in FP64. Only red rows contribute to the residual after a
+black sweep, by horizontal coupling at up to two corners per aggregate.
+The coarse gain is 1.5. The reverse sweep replaces every black value.
+The ignored GPU integration test manufactures heads on seven layers
+with internal holes and prescribed cells and checks both Z widths.
+Scheduled fixtures need their own transient line scaling and currently
+reject the line override.

@@ -41,7 +41,7 @@ fn coords(i: usize, shape: [usize; 3]) -> [usize; 3] {
 }
 
 impl Model {
-    pub fn load(path: &str, restart: usize) -> Result<Self> {
+    pub fn load(path: &str, restart: usize, lines: bool) -> Result<Self> {
         let mut file = std::fs::File::open(path)?;
         let mut header = [0; 20];
         file.read_exact(&mut header)?;
@@ -52,6 +52,9 @@ impl Model {
         let mut shape = [0; 3];
         for (s, bytes) in shape.iter_mut().zip(header[8..].as_chunks::<4>().0) {
             *s = u32::from_le_bytes(*bytes) as usize;
+        }
+        if lines && (scheduled || shape[2] < 2) {
+            return Err("vertical lines require a steady multilayer fixture".into());
         }
         let cells = shape
             .iter()
@@ -116,7 +119,7 @@ impl Model {
             for parity in 0..2 {
                 for (dis, &id) in ids.iter().enumerate() {
                     let [x, y, z] = coords(id, shape);
-                    if (x + y + z) % 2 == parity {
+                    if (x + y + if lines { 0 } else { z }) % 2 == parity {
                         let t = order.len();
                         order.push(id);
                         slots[id] = t as i32;
@@ -211,11 +214,27 @@ impl Model {
                     indices.push(slots[parent]);
                 }
                 let kids = indices.len();
-                indices.resize(kids + 8 * count, -1);
+                indices.resize(kids + if lines { 4 } else { 8 } * count, -1);
                 for (child, &(parent, slot)) in previous.iter().enumerate() {
                     indices[kids + slot * count + slots[parent] as usize] = child as i32;
                 }
                 prev[10..16].copy_from_slice(&[kids as i32, count as i32, x, b, anchor, weight]);
+            }
+            // Vertical links already encode the successive free rows. A
+            // negative upward link starts a segment, including after CHDs
+            // or holes. Stable colour order partitions this compact list.
+            let mut starts = 0;
+            let mut red_lines = 0;
+            let mut nlines = 0;
+            if lines {
+                starts = indices.len() as i32;
+                for i in 0..count {
+                    if indices[adj as usize + 5 * count + i] < 0 {
+                        indices.push(i as i32);
+                        nlines += 1;
+                        red_lines += i32::from(i < red);
+                    }
+                }
             }
             levels.push([
                 count as i32,
@@ -245,26 +264,30 @@ impl Model {
                 work,
                 partials,
                 0,
-                0,
-                0,
+                starts,
+                red_lines,
                 restart as i32,
-                0,
+                nlines,
                 0,
             ]);
             if fine {
                 rows = indices[..n].iter().map(|&i| i as usize).collect();
             }
-            if count < 128 || levels.len() == 9 {
+            if count < 128 || levels.len() == 9 || (lines && shape[..2] == [1, 1]) {
                 break;
             }
-            let coarse = shape.map(|v| v.div_ceil(2));
+            let mut coarse = shape.map(|v| v.div_ceil(2));
+            if lines {
+                coarse[2] = shape[2];
+            }
             let total = coarse.iter().product();
             slots = vec![-1; total];
             previous.clear();
             for &id in &order {
                 let [x, y, z] = coords(id, shape);
-                let parent = x / 2 + coarse[0] * (y / 2 + coarse[1] * (z / 2));
-                let slot = (x & 1) + 2 * (y & 1) + 4 * (z & 1);
+                let layer = if lines { z } else { z / 2 };
+                let parent = x / 2 + coarse[0] * (y / 2 + coarse[1] * layer);
+                let slot = (x & 1) + 2 * (y & 1) + if lines { 0 } else { 4 * (z & 1) };
                 previous.push((parent, slot));
                 slots[parent] = 0;
             }
@@ -326,7 +349,7 @@ mod tests {
                 }
             }
             std::fs::write(path, payload)?;
-            let result = Model::load(path, 24);
+            let result = Model::load(path, 24, false);
             if connected {
                 let m = result?;
                 assert_eq!(m.rows, [1, 0, 2]);

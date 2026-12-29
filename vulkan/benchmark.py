@@ -91,6 +91,7 @@ def run(args, directory):
         raise ValueError('Start with cuda or provide --reference')
     variants = {
         'direct': {'DW_VK_BATCH': '1'},
+        'lines': {'DW_VK_LINES': '1'},
         'compact': {'DW_VK_Z_BITS': '32'},
         'restart_block': {'DW_VK_BATCH': str(restart)},
         'encode': {'DW_VK_REENCODE': '1'},

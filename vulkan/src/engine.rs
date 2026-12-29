@@ -73,7 +73,7 @@ impl Engine {
         }
         let mut groups = vec![1, projection];
         for p in &model.levels {
-            for count in [p[0], p[1], p[0] - p[1]] {
+            for count in [p[0], p[1], p[0] - p[1], p[28], p[30] - p[28]] {
                 let width = (count as u32).div_ceil(256);
                 if width != 0 && !groups.contains(&width) {
                     groups.push(width);
@@ -161,9 +161,10 @@ impl Engine {
                 &[],
             );
         }
+        let lines = model.levels[0][27] != 0;
         let mut pipelines = HashMap::new();
         for &(id, width, blob) in SHADERS {
-            if width != 0 && width != z_width {
+            if (!lines && id.ends_with("_lines")) || (width != 0 && width != z_width) {
                 continue;
             }
             let name = if let Some(name) = id.strip_suffix(mode) {
@@ -220,8 +221,8 @@ impl Engine {
             pipeline_s,
             batch,
             block,
-            split: std::env::var("DW_VK_SPLIT").as_deref() != Ok("0"),
-            coarse: std::env::var("DW_VK_COARSE").as_deref() != Ok("0"),
+            split: !lines && std::env::var("DW_VK_SPLIT").as_deref() != Ok("0"),
+            coarse: !lines && std::env::var("DW_VK_COARSE").as_deref() != Ok("0"),
             reencode: std::env::var("DW_VK_REENCODE").as_deref() == Ok("1"),
             reuse: model.schedule.is_none() && std::env::var("DW_VK_REUSE").as_deref() == Ok("1"),
             sizes: table,

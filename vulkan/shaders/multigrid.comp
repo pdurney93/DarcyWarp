@@ -9,6 +9,9 @@ double term(int t,int k) {
     int j=link(t,k);
     return j>=0 ? weight(t,k)*z[p.x+j] : 0.0LF;
 }
+double horizontal(int t) {
+    return term(t,0)+term(t,1)+term(t,3)+term(t,4);
+}
 double neighbours(int t) {
     double a=term(t,0)+term(t,1)+term(t,2)+term(t,3);
     return a+(term(t,4)+term(t,5));
@@ -91,7 +94,7 @@ void main() {
     if (i>=p.nc) return;
     double a=0.0LF;
     dvec3 c=dvec3(0.0LF);
-    for (int j=0;j<8;++j) {
+    for (int j=0;j<(p.row==0 ? 8 : 4);++j) {
         int t=indices[p.kids+j*p.nc+i];
         if (t<0) continue;
         a+=d[p.anchor+t];
@@ -113,7 +116,51 @@ void main() {
     if(p.col==0 && i==0) {g(0)=beta;stopped=0.0LF;columns=0.0LF;}
     double rhs=q*d[p.scale+i];
     d[p.b+i]=rhs;
-    if (i<p.red) storeZ(p.x+i,rhs*d[p.inv+i]);
+    if (p.row==0 && i<p.red) storeZ(p.x+i,rhs*d[p.inv+i]);
+#elif defined(FACTOR_LINES)
+    if(i>=p.offset) return;
+    // One invocation per contiguous segment. The Thomas multipliers
+    // replace the now dead diagonal. Galerkin reads anchors and faces.
+    double prior=0.0LF;
+    for(int t=indices[p.row+i];t>=0;t=link(t,2)) {
+        double pivot=d[p.diag+t]-weight(t,5)*prior;
+        double inv=1.0LF/pivot;
+        if (pivot<=0.0LF || !finite64(pivot) || !finite64(inv)) {
+            atomicOr(control[0],32u);
+            return;
+        }
+        d[p.inv+t]=inv;
+        prior=weight(t,2)*inv;
+        d[p.diag+t]=prior;
+    }
+#elif defined(SOLVE_LINES)
+    if(i>=p.option) return;
+    int t=indices[p.row+p.offset+i];
+    double prior=0.0LF;
+    // The Arnoldi work vector is dead during the cycle. Keep both
+    // triangular passes in FP64 even with compact correction storage.
+    for(;;) {
+        double rhs=d[p.b+t]+weight(t,5)*prior;
+        if(p.pass==0) rhs+=horizontal(t);
+        prior=rhs*d[p.inv+t];
+        int next=link(t,2);
+        if(next<0) break;
+        d[p.w+t]=prior;
+        t=next;
+    }
+    storeZ(p.x+t,prior);
+    for(t=link(t,5);t>=0;t=link(t,5)) {
+        prior=d[p.w+t]+d[p.diag+t]*prior;
+        storeZ(p.x+t,prior);
+    }
+#elif defined(RESTRICT_LINES)
+    if(i>=p.nc) return;
+    // Initial red solves saw zero black values. After solving black
+    // the only new residual is horizontal coupling at two red corners.
+    int a=indices[p.kids+i], b=indices[p.kids+3*p.nc+i];
+    double sum=a<0 ? 0.0LF : horizontal(a);
+    if(b>=0) sum+=horizontal(b);
+    d[p.bc+i]=sum;
 #elif defined(RELAX)
     int t=i+p.offset;
     if (i>=p.option) return;
@@ -140,6 +187,6 @@ void main() {
     }
     d[p.bc+i]=sum;
 #elif defined(PROLONG)
-    if (i<p.red) storeZ(p.x+i,z[p.x+i]+1.7LF*z[p.xc+indices[p.parent+i]]);
+    if (i<p.red) storeZ(p.x+i,z[p.x+i]+(p.row==0?1.7LF:1.5LF)*z[p.xc+indices[p.parent+i]]);
 #endif
 }

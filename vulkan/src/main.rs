@@ -9,6 +9,16 @@ use std::{env, io::Write, time::Instant};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 unsafe fn relax(cmd: &mut Commands<'_>, mut p: Params, red: bool, start: bool) {
+    if p[27] != 0 {
+        // Rebind row/pass/offset from line metadata to this dispatch.
+        let red_lines = p[28];
+        let total = p[30];
+        p[28] = i32::from(start);
+        p[30] = if red { 0 } else { red_lines };
+        p[31] = if red { red_lines } else { total - red_lines };
+        cmd.launch("solve_lines", p, p[31]);
+        return;
+    }
     p[28] = i32::from(start);
     p[30] = if red { 0 } else { p[1] };
     p[31] = if red { p[1] } else { p[0] - p[1] };
@@ -20,10 +30,14 @@ unsafe fn cycle(cmd: &mut Commands<'_>, levels: &[Params], col: i32) {
         cmd.launch("coarse", p, 256);
         return;
     }
+    let lines = p[27] != 0;
     if p[8] == 0 {
         p[26] = col;
         p[8] = p[0] * col;
         cmd.launch("initialize", p, p[0]);
+        if lines {
+            relax(cmd, p, true, true);
+        }
     } else {
         relax(cmd, p, true, true);
     }
@@ -31,7 +45,9 @@ unsafe fn cycle(cmd: &mut Commands<'_>, levels: &[Params], col: i32) {
     if levels.len() > 1 {
         // During a V-cycle no Arnoldi product is live. Reuse its storage
         // for coalesced residuals, then gather four red children per parent.
-        if cmd.split(p[0]) {
+        if lines {
+            cmd.launch("restrict_lines", p, p[11]);
+        } else if cmd.split(p[0]) {
             cmd.launch("residual", p, p[1]);
             cmd.launch("gather", p, p[11]);
         } else {
@@ -118,6 +134,9 @@ impl Graph {
                 let mut p = level;
                 p[30] = depth as i32;
                 cmd.launch("diagonal", p, p[0]);
+                if level[27] != 0 {
+                    cmd.launch("factor_lines", level, level[30]);
+                }
                 cmd.launch("aggregate", p, p[11]);
             }
             assembly.push(cmd.finish(false)?);
@@ -312,7 +331,8 @@ fn main() -> Result<()> {
     let restart = args.get(3).map_or(Ok(24), |v| v.parse())?;
     let repeats = args.get(4).map_or(Ok(2), |v| v.parse::<usize>())?;
     let mode = args.get(5).map_or("auto", String::as_str);
-    let model = Model::load(&args[1], restart)?;
+    let lines = env::var("DW_VK_LINES").as_deref() == Ok("1");
+    let model = Model::load(&args[1], restart, lines)?;
     let topology = start.elapsed().as_secs_f64();
     // SAFETY: all indices and buffer sizes derive from the validated fixed
     // topology. The sole queue is fenced before every replay and host access.
@@ -323,7 +343,7 @@ fn main() -> Result<()> {
         let record = now.elapsed().as_secs_f64();
         let levels: Vec<_> = model.levels.iter().map(|p| p[0]).collect();
         println!(
-            r#"{{"z_bits":{},"reencode":{},"reuse":{},"steps":{},"split":{},"coarse":{},"batch":{},"projection_block":{},"device":{:?},"driver":{},"reduction":{:?},"cells":{},"levels":{:?},"restart":{},"allocated_bytes":{},"topology_s":{topology},"pipelines_s":{},"record_s":{record},"setup_s":{}}}"#,
+            r#"{{"lines":{lines},"z_bits":{},"reencode":{},"reuse":{},"steps":{},"split":{},"coarse":{},"batch":{},"projection_block":{},"device":{:?},"driver":{},"reduction":{:?},"cells":{},"levels":{:?},"restart":{},"allocated_bytes":{},"topology_s":{topology},"pipelines_s":{},"record_s":{record},"setup_s":{}}}"#,
             e.z_width,
             e.reencode,
             e.reuse,
