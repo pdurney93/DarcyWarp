@@ -133,6 +133,12 @@ python working_tests/benchmark_cuda_transient.py "$work/series" --freyberg "$wor
 python working_tests/benchmark_cuda_transient.py "$work/series-packed" --freyberg "$work/model" --packed
 ```
 
+For long MF6 runs the `solve` stage accepts `--defer-comparison`.
+It reads no MF6 heads and still requires independent physical acceptance.
+Run `audit` using the same profile, label and work directory after MF6
+finishes. A pending solve alone never establishes head parity. The
+default immediate comparison still requires a populated original HDS.
+
 Run one model per process for the reported regional memory scope. Use a unique label for each solve and keep the same input and reference directories. For the Pascal baseline prefix the forward command with the baseline PYTHONPATH and pass `--archive-revision "$(git rev-parse b4f4db03)" --forward-only`. For the derivative baseline use `--legacy-pascal` instead. The stream derivative case is separately selectable with `--cases streams`.
 
 ## Matched reference and regional diagnostics after the Rust transfers

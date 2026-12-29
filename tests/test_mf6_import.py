@@ -1956,6 +1956,21 @@ def test_native_packed_default_and_explicit_options(tmp_path, monkeypatch):
     assert other["backend"] == "warp" and other["backend_reason"] == "mixed precision"
 
 
+def test_regional_comparison_can_wait_for_mf6(tmp_path):
+    from working_tests.benchmark_cuda_regional import reference_heads
+
+    path = tmp_path / 'original.hds'
+    assert reference_heads(tmp_path, True) is None
+    with pytest.raises(FileNotFoundError, match='native stage'):
+        reference_heads(tmp_path, False)
+    path.touch()
+    with pytest.raises(FileNotFoundError, match='native stage'):
+        reference_heads(tmp_path, False)
+    path.write_bytes(b'populated')
+    assert reference_heads(tmp_path, False) == path
+    assert reference_heads(tmp_path, True) is None
+
+
 def test_regional_dem_preserves_archived_fixed_heads(tmp_path):
     import hashlib
     from zipfile import ZipFile
