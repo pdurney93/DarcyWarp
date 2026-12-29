@@ -1902,7 +1902,7 @@ class _ImportProgress:
               f"{event}{': ' + suffix if suffix else ''}", flush=True)
 
 
-def _prepare_run_outputs(output, *, overwrite, resume=False, existing_heads=None, reference_head_file=None, setup_file=None):
+def _prepare_run_outputs(output, *, overwrite, calibration=False, resume=False, existing_heads=None, reference_head_file=None, setup_file=None):
     """Prepare the files owned by the import driver.
 
     :param output: Resolved output directory.
@@ -1916,6 +1916,8 @@ def _prepare_run_outputs(output, *, overwrite, resume=False, existing_heads=None
     paths = tuple(output / name for name in
                   ("darcywarp.hds", "darcywarp.hds.partial", "darcywarp_report.json",
                    "darcywarp_rejected.npz", "darcywarp_checkpoint.npz", "darcywarp_steps.jsonl"))
+    if calibration:
+        paths += (output / "darcywarp_calibration.npz",)
     from DARCY_WARP_PACKAGE.file_identity import distinct_paths
     distinct_paths(setup=setup_file, **{"Reference head file": reference_head_file, "Existing head prefix": existing_heads},
                    **{path.name: path for path in paths})
@@ -1939,7 +1941,7 @@ def _prepare_run_outputs(output, *, overwrite, resume=False, existing_heads=None
             raise IsADirectoryError(path)
     for path in existing:
         path.unlink()
-    return paths
+    return paths[:6]
 
 
 def _recover_head_prefix(*, path, model, channel_count, stream, journal, checkpoint):
@@ -2084,7 +2086,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
         older run of the same inputs. Supported when SFR channel storage is disabled.
     :param resident_history: Keep accepted groundwater heads, storage state,
         and SFR endpoints on CUDA with bounded head-output staging. Defaults
-        to enabled on CUDA with device routing.
+        to enabled on CUDA with device routing and on direct Vulkan.
+        False requests individual Vulkan plans.
     :param head_output_interval: Write every Nth accepted head and the final head.
     :param output_buffer_steps: Selected heads per resident staging buffer.
     :param outer_head_change_limit: Optional override of the outer stopping threshold
@@ -2093,7 +2096,9 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
         accepts a complete unshifted groundwater Newton correction within
         OUTER_DVCLOSE. SFR continues to use the coupled physical checks.
     :param checkpoint_interval: Resident checkpoint interval in accepted steps.
-        None disables resident checkpoints. The direct path checkpoints each step.
+        None disables CUDA resident checkpoints. Direct Vulkan defaults to
+        output_buffer_steps and always commits the final accepted endpoint.
+        Use 1 for per-step durability.
     :param detailed_diagnostics: Include per-reach output. Defaults to compact
         reporting with resident history and detailed reporting with direct output.
     :param ignore_inactive_boundaries: Explicitly omit non-CHD list stress
@@ -2140,19 +2145,21 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
 
     verification_due(mode=acceptance_mode, interval=acceptance_interval, step=1)
     if resident_history is None:
-        resident_history = str(device).startswith('cuda') and sfr_routing_backend == 'device'
+        resident_history = direct or (str(device).startswith('cuda') and sfr_routing_backend == 'device')
     head_output_interval = positive_integer(value=head_output_interval, name="head_output_interval")
     output_buffer_steps = positive_integer(value=output_buffer_steps, name="output_buffer_steps")
     if checkpoint_interval is not None:
         checkpoint_interval = positive_integer(value=checkpoint_interval, name="checkpoint_interval")
         if not resident_history:
             raise ValueError("checkpoint_interval applies to resident history")
+    if direct and checkpoint_interval is None:
+        checkpoint_interval = output_buffer_steps if resident_history else 1
     nonlinear_diagnostics = detailed_diagnostics is True
     if detailed_diagnostics is None:
-        detailed_diagnostics = not resident_history
+        detailed_diagnostics = direct or not resident_history
     if sfr_routing_backend not in ('device', 'cpu'):
         raise ValueError('sfr_routing_backend must be device or cpu')
-    if resident_history and not str(device).startswith('cuda'):
+    if resident_history and not direct and not str(device).startswith('cuda'):
         raise ValueError('Resident history requires CUDA groundwater')
     reserved = {"unconfined", "npf_cell_type", "transient", "dt", "head_prev",
                 "ss", "sy", "return_info", "top_elevation", "progress_callback",
@@ -2274,7 +2281,15 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
             # retains its own initial head, shift and nonlinear controls.
             steady_newton = replace(steady_newton, steady_initial_shift=shift)
     del convertible
-    resolved = _serialisable_controls(options)
+    calibration = options.get("npf_vulkan_calibration")
+    if calibration is not None:
+        if not direct or not isinstance(calibration, dict) or resume or existing_heads is not None:
+            raise ValueError("MF6 calibration requires a fresh direct Vulkan run with observation fields")
+        if len(calibration.get("observations", ())) != total_steps or "log_direction" not in calibration:
+            raise ValueError("Provide a log direction and one observation triple per MF6 step")
+    resolved = _serialisable_controls({k: v for k, v in options.items() if k != "npf_vulkan_calibration"})
+    if calibration is not None:
+        resolved["npf_vulkan_calibration"] = dict(steps=total_steps, gradient_only=calibration.get("gradient_only", False))
     resolved["closure"] = closure
     if closure == "mf6":
         resolved["authored_outer_dvclose"] = authored_outer_dvclose
@@ -2312,7 +2327,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
             raise ValueError("Existing head history belongs to a different physical model")
         prefix_scope = verify_history(path=prefix, report=origin)
     head_path, partial_path, report_path, rejected_path, _, _ = _prepare_run_outputs(
-        output, overwrite=overwrite, resume=resume, existing_heads=existing_heads,
+        output, overwrite=overwrite, calibration=calibration is not None, resume=resume, existing_heads=existing_heads,
         reference_head_file=reference_head_file, setup_file=source if prepared is not None else None)
     checkpoint = RunCheckpoint(output=output, model=model, physical_id=physical_id,
                                stream_settings=stream_settings, head_interval=head_output_interval)
@@ -2351,7 +2366,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
             elapsed = steps[-1]["totim"]
             progress("Recovered accepted state", accepted_steps=len(steps), totim=elapsed,
                      next_period=start_period + 1, next_step=start_step + 1)
-        if resident_history:
+        if resident_history and not direct:
             history = _CudaHeadHistory(capacity=output_buffer_steps, active=model.active,
                                        device=device, stream=stream)
             if detailed_diagnostics:
@@ -2482,11 +2497,14 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                             controls["npf_newton_controls"] = steady_newton
                         controls.pop("npf_device_native", None)
                     if direct:
-                        if vulkan_series is None and total_steps-len(steps) > 1:
+                        if resident_history and vulkan_series is None and total_steps-len(steps) > 1:
                             vulkan_series = _vulkan_periods(solver=solver, model=model, schedules=schedules,
                                 prepared_steps=prepared_steps, forcing=forcing, elapsed=elapsed,
                                 kper=kper, kstp=kstp, ignore_inactive_boundaries=ignore_inactive_boundaries,
                                 initial=previous)
+                        if calibration is not None and not steps and total_steps > 1 and (
+                                vulkan_series is None or len(vulkan_series["steps"]) != total_steps):
+                            raise ValueError("MF6 adjoints require one compatible resident schedule")
                         if vulkan_series is not None:
                             controls["_vulkan_series"] = vulkan_series
                     if verbose and not native:
@@ -2522,6 +2540,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                             production_acceptance_seconds=info["production_acceptance_seconds"],
                             independent_acceptance_seconds=info["independent_acceptance_seconds"])
                     if direct:
+                        timing["numerical_setup_seconds"] += info["reference_setup_seconds"]
                         timing.update(resident_steps=info["resident_steps"], resident_index=info["resident_index"],
                                       peak_device_bytes=info["peak_device_bytes"],
                                       krylov_restarts=info["krylov_restarts"])
@@ -2717,6 +2736,13 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                             steps[-1]["solution_retrieval_seconds"] += retention_seconds
                     else:
                         previous = head.copy()
+                    if direct and checkpoint_interval > 1:
+                        if step_number % checkpoint_interval == 0 or step_number == total_steps:
+                            checkpoint.save_batch(stream=stream, journal=journal,
+                                records=_serialisable_controls(steps[checkpointed_steps:]), head=previous,
+                                channel_states=solver.sfr_state(), head_low=info.get("head_low"))
+                            checkpointed_steps = step_number
+                        continue
                     checkpoint.save(stream=stream, journal=journal,
                                     record=_serialisable_controls(steps[-1]), head=previous,
                                     channel_states=solver.sfr_state(), head_low=info.get("head_low"))
@@ -2747,6 +2773,18 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                   head_output_interval=head_output_interval,
                   detailed_diagnostics=detailed_diagnostics,
                   output_scope="MF6 binary heads and scalar package budgets")
+    if direct:
+        report["checkpoint_interval"] = checkpoint_interval
+        report["resident_history"] = dict(
+            schedules=sum(row.get("resident_index") == 0 for row in steps[recovered_step_count:]),
+            maximum_steps=max((row.get("resident_steps", 1) for row in steps[recovered_step_count:]), default=0))
+    if calibration is not None:
+        derivative = info["calibration"]
+        destination = output / "darcywarp_calibration.npz"
+        with destination.open("xb") as handle:
+            np.savez(handle, **{key: value for key, value in derivative.items() if isinstance(value, np.ndarray)})
+        report["calibration"] = dict(file=str(destination), loss=derivative["loss"],
+                                     seconds=derivative["seconds"], reports=derivative["reports"])
     if history is not None:
         report['resident_history'] = dict(
             device_storage_steps=resident_storage_steps, accepted_device_heads=history.accepted,

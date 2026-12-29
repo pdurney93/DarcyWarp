@@ -137,3 +137,12 @@ step) and optionally gradient_only. Read info["calibration"]. Use
 model.differentiate_vulkan to change directions without another forward
 solve. A physical update requires a new solve. Stream and directed
 continuation derivatives are outside both paths.
+
+Direct MF6 runs retain compatible periods on the device by default.
+Durable checkpoints cover four accepted steps by default (the
+output_buffer_steps setting) and the last step. Set checkpoint_interval=1
+for durability at every accepted endpoint. Independent acceptance still
+runs per step. For a fresh MF6 calibration pass the log-K dictionary
+through solver_options. The report contains the loss, derivative times,
+residual histories and path to darcywarp_calibration.npz. All periods
+must fit one compatible schedule for temporal gradients.

@@ -122,19 +122,19 @@ def test_prepared_resident_restart(tmp_path, monkeypatch):
     root = Path(__file__).parent / "fixtures/prepared"
     setup = root / "confined-four-steps.dw"
     output = tmp_path / "run"
-    save = RunCheckpoint.save
+    save = RunCheckpoint.save_batch
     saved = []
 
     def interrupt_after_two(self, **kwargs):
         if len(saved) == 2:
             raise InterruptedError("interrupt after second checkpoint")
         save(self, **kwargs)
-        saved.append(kwargs["record"])
+        saved.extend(kwargs["records"])
 
     with monkeypatch.context() as patch:
-        patch.setattr(RunCheckpoint, "save", interrupt_after_two)
+        patch.setattr(RunCheckpoint, "save_batch", interrupt_after_two)
         with pytest.raises(InterruptedError, match="second checkpoint"):
-            run_mf6_model(setup, output, device="vulkan:0", verbose=False)
+            run_mf6_model(setup, output, device="vulkan:0", verbose=False, checkpoint_interval=2)
     assert saved[0]["resident_steps"] == 4
     report = run_mf6_model(setup, output, device="vulkan:0", verbose=False, resume=True,
                            reference_head_file=root / "confined-four-steps.mf6-heads")
@@ -240,3 +240,21 @@ def test_linearized_history_duality():
         reverse, reports = model.solve_linearized_vulkan(seed, transpose=True)
         assert [row["step"] for row in reports] == [1, 0]
         assert np.vdot(seed, tangent) == pytest.approx(np.vdot(source, reverse), abs=1.e-9)
+
+
+@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+def test_mf6_calibration_output(tmp_path):
+    from pathlib import Path
+    from DARCY_WARP_PACKAGE.mf6_import import run_mf6_model
+
+    setup = Path(__file__).parent / "fixtures/prepared/confined-four-steps.dw"
+    calibration = dict(log_direction=np.array(0.), observations=[(.5, 0., 1.)]*4)
+    report = run_mf6_model(setup, tmp_path, device="vulkan:0", verbose=False,
+                           solver_options=dict(npf_vulkan_calibration=calibration))
+    assert report["resident_history"] == dict(schedules=1, maximum_steps=4)
+    assert report["checkpoint_interval"] == 4
+    assert report["calibration"]["loss"] > 0.
+    with np.load(report["calibration"]["file"]) as fields:
+        assert fields["source_gradient"].shape == (4, *report["shape"])
+        assert np.isfinite(fields["log_gradient"]).all()
+        assert np.any(fields["tangent"])
