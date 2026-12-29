@@ -2,6 +2,12 @@
 import warp as wp
 
 
+# Only the forward equations and diagnostics live here. Implicit derivatives
+# use npf662_adjoint. Generating unused backward kernels adds substantial JIT
+# work and the DRN/RIV reduction exceeds Pascal's 4 KiB parameter limit.
+wp.set_module_options({"enable_backward": False})
+
+
 PHYSICAL_METRIC_COUNT = 10
 NPFRowMetrics = wp.types.vector(length=PHYSICAL_METRIC_COUNT, dtype=wp.float64)
 
