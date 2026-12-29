@@ -536,6 +536,7 @@ def audit(*, archive, directory, output, device, use_darcywarp_heads=False,
         np.add.at(native_drn, drn_records["node"]-1, drn_records["q"])
         gpu_drn_grid = np.bincount(reference.drn_csr.flat_cells, weights=-gpu_drn,
                                    minlength=head.size)
+        head_difference = describe(values=(head-native_head)[raw["active"]])
         report = dict(shape=list(head.shape), active=int(raw["active"].sum()),
                       spacing_m=[case.dx, case.dy], translation_seconds=imported_seconds,
                       operator_seconds=build_seconds, translation=translation, packages=packages,
@@ -543,7 +544,7 @@ def audit(*, archive, directory, output, device, use_darcywarp_heads=False,
                       physical_acceptance_thresholds=metrics["final_acceptance_thresholds"],
                       native_residual=describe(values=native_residual[free]),
                       native_residual_reassembly=describe(values=(reassembled_native-native_residual)[free]),
-                      head_difference=describe(values=(head-native_head)[raw["active"]]),
+                      head_difference=head_difference,
                       datum_aligned_head_difference=describe(
                           values=(datum_head-datum_native_head)[raw["active"]]),
                       native_datum_adjustments=native_datum_records,
@@ -551,8 +552,7 @@ def audit(*, archive, directory, output, device, use_darcywarp_heads=False,
                       raw_head_gates=dict(
                           maximum=comparison_gate(actual=head[raw["active"]],
                               expected=native_head[raw["active"]], atol=head_gate),
-                          rms=comparison_gate(actual=(head-native_head)[raw["active"]],
-                              expected=np.zeros(int(raw["active"].sum())),
+                          rms=comparison_gate(actual=head_difference["rms"], expected=0.,
                               atol=head_rmse_gate)),
                       face_antisymmetry=describe(values=native_flows[pos]+native_flows[rev]),
                       cpu_face_difference=describe(values=face_delta),

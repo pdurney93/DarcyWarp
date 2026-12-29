@@ -21,24 +21,31 @@ def benchmark(args):
     wp.init()
     from DARCY_WARP_PACKAGE.solvers import npf662_fgmres, npf662_kernels, npf662_packed
     from DARCY_WARP_PACKAGE.solvers.npf662_kcycle import NPF662KCycleControls
+    from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662NewtonControls
 
     device = wp.get_device('cuda:0')
     start = perf_counter()
     for module in (npf662_kernels, npf662_packed, npf662_fgmres):
         wp.load_module(module=module, device=device)
+    projection = npf662_fgmres._project_tiles
+    if projection.module.name != npf662_fgmres.__name__:
+        wp.load_module(module=projection.module, device=device, block_dim=32)
     wp.synchronize_device(device)
     load = perf_counter() - start
     shape = (3, *args.grid)
     start = perf_counter()
     case = make_case(shape=shape, spacing=(2., 3., 1.), variant='masked', end_heads=(12., 9.),
-                     contrast=(-1., 1.), source=-.2, seed=561, layer_kz=(.1, .2, 3.))
+                     contrast=(-args.contrast, args.contrast), source=-.2, seed=561, layer_kz=(.1, .2, 3.))
     active = case.active != 0
     initial = case.initial.copy()
     inputs = perf_counter() - start
     graph = not args.eager
+    nonlinear = None
+    if args.tiled or args.reuse_trial is not None:
+        nonlinear = NPF662NewtonControls(tiled_reductions=args.tiled, reuse_trial_state=bool(args.reuse_trial))
     controls = NPF662KCycleControls(levels=9, use_cuda_graph=graph)
     result = dict(device=device.name, warp=wp.__version__, shape=shape, active=int(active.sum()),
-                  restart=args.restart, graph=graph, module_load_s=load, inputs_s=inputs, runs=[])
+                  restart=args.restart, contrast=args.contrast, graph=graph, tiled=args.tiled, module_load_s=load, inputs_s=inputs, runs=[])
     reference = np.load(args.reference) if args.reference else None
     start = perf_counter()
     with make_gpu_model(case=case, device=str(device)) as model:
@@ -56,7 +63,7 @@ def benchmark(args):
                 heads, info = model.solve(acceptance_mode='independent', npf_preconditioner='kcycle',
                                           npf_final_relative_tolerance=1.e-11, npf_layout='packed',
                                           npf_krylov_method='fgmres', krylov_restart=args.restart,
-                                          npf_kcycle_controls=controls)
+                                          npf_newton_controls=nonlinear, npf_kcycle_controls=controls)
                 wp.synchronize_device(device)
             wall = perf_counter() - start
             checks = info['independent_acceptance']
@@ -64,6 +71,7 @@ def benchmark(args):
             if not (info['converged'] and checks['independent_accepted'] and history
                     and all(row['true_residual'] <= row['target'] for row in history)
                     and info['fgmres_graph_solves'] == (len(history) if graph else 0)
+                    and info['sparse_recovery_solves'] == 0
                     and info['npf_layout'] == 'packed' and info['krylov_method'] == 'FGMRES'):
                 raise RuntimeError((info['stop_reason'], checks, history))
             values = heads[active]
@@ -73,9 +81,10 @@ def benchmark(args):
             np.testing.assert_allclose(values, reference, atol=1.e-8, rtol=0., equal_nan=False)
             row = select(info, 'numerical_solution_seconds numerical_setup_seconds independent_acceptance_seconds '
                          'solution_retrieval_seconds outer_iterations krylov_iterations krylov_restarts '
-                         'fallback_count nonlinear_backtracks fgmres_graph_solves krylov_scalar_readbacks '
+                         'fallback_count sparse_recovery_solves nonlinear_backtracks fgmres_graph_solves krylov_scalar_readbacks '
                          'krylov_synchronization_seconds workspace_reused jacobian_vector_products')
-            row.update(wall_s=wall, setup_s=setup, captures=capture.call_count, replays=replay.call_count,
+            row.update(reuse_trial=info["controls"]["reuse_trial_state"],
+                       physical_evaluations=info["nonlinear_residual_evaluations"], wall_s=wall, setup_s=setup, captures=capture.call_count, replays=replay.call_count,
                        peak_bytes=wp.get_mempool_used_mem_high(device),
                        live_bytes=wp.get_mempool_used_mem_current(device),
                        max_delta=float(np.max(np.abs(values-reference))),
@@ -96,8 +105,11 @@ if __name__ == '__main__':
     choice = parser.add_mutually_exclusive_group(required=True)
     choice.add_argument('--save', type=Path)
     choice.add_argument('--reference', type=Path)
+    parser.add_argument("--contrast", type=float, default=1., help="Log10 conductivity half range")
     parser.add_argument('--grid', type=int, nargs=2, default=(385, 513))
     parser.add_argument('--repeat', type=int, default=3)
     parser.add_argument('--restart', type=int, default=24)
     parser.add_argument('--eager', action='store_true')
+    parser.add_argument('--tiled', action='store_true', help='Use the existing tiled physical reduction')
+    parser.add_argument('--reuse-trial', action=argparse.BooleanOptionalAction, default=None)
     benchmark(parser.parse_args())

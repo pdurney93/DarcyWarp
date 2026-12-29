@@ -1,0 +1,141 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Reproduce a DEM-start subset of the existing Zell–Sanford qualification.
+
+Stages use separate folders under a private work directory. Supply original
+models.NN.zip archives in --archives. See docs/cuda_reference.md for commands.
+"""
+import argparse
+from contextlib import nullcontext
+import csv
+import hashlib
+import json
+from pathlib import Path
+import shutil
+from unittest.mock import patch
+from zipfile import ZipFile
+
+import numpy as np
+
+from working_tests.benchmark_regional_mf6 import audit, prepare_native_workspace, run_native_workspace
+from working_tests.run_usgs_full_suite import compare_tight
+
+
+SUITE = Path(__file__).resolve().parents[1] / 'benchmark_results/usgs_full_suite_dem_4036cb8_cached_01'
+
+
+def prepare(archives, folder, record):
+    """Extract one flat MF6 input folder and replace only the starting heads."""
+    name = folder.name
+    with ZipFile(archives / f'models.{name[:2]}.zip') as archive:
+        folder.mkdir(parents=True, exist_ok=False)
+        for entry in archive.namelist():
+            path = Path(entry)
+            if path.parent == Path(name) and path.suffix.lower() != '.bat' and path.name != '..':
+                with archive.open(entry) as source, (folder / path.name).open('xb') as dest:
+                    shutil.copyfileobj(source, dest)
+    top = np.fromfile(folder / f'{name}.top', sep=' ')
+    active = np.fromfile(folder / f'{name}.idomain', sep=' ') > 0
+    grid = (int(record['rows']), int(record['columns']))
+    heads = np.where(active.reshape(grid), top.reshape(grid), 0.)
+    np.savetxt(folder / f'{name}.startheads', heads, fmt='%.17g')
+
+
+def check_start(folder, record):
+    start = folder / f'{folder.name}.startheads'
+    if start.name not in start.with_suffix('.ic').read_text().split():
+        raise ValueError(f'Check STRT in {folder}')
+    heads = np.fromfile(start, sep=' ')
+    digest = hashlib.sha256(heads.astype('<f8', copy=False).tobytes()).hexdigest()
+    if digest != record['initial_head_sha256']:
+        raise ValueError(f'DEM receipt mismatch in {folder}')
+    return digest
+
+
+def run(args, record):
+    folder = args.work / record['model']
+    native = args.work / 'native' / folder.name
+    output = args.work / args.label / folder.name
+    if args.stage == 'prepare':
+        prepare(args.archives, folder, record)
+    digest = check_start(folder, record)
+    print(folder.name, digest, flush=True)
+    if args.stage == 'prepare':
+        (folder / 'dem_start.json').write_text(json.dumps(dict(initial_head_sha256=digest)))
+    elif args.stage in ('native', 'tight'):
+        tolerance = 1.e-6 if args.stage == 'tight' else None
+        directory = args.work / args.stage / folder.name
+        prepare_native_workspace(archive=folder, directory=directory, save_saturation=True,
+                                 ims_dvclose=tolerance, profile=False)
+        run_native_workspace(directory=directory, executable=args.mf6, ims_dvclose=tolerance, profile=False)
+    elif args.stage == 'solve':
+        import warp as wp
+        if args.forward_only:
+            wp.config.enable_backward = False
+        from DARCY_WARP_PACKAGE.mf6_import import run_mf6_model
+        if output.exists():
+            raise FileExistsError(output)
+        rust = args.profile == 'rust'
+        packed = args.profile == 'packed'
+        guard = nullcontext()
+        if not (args.allow_sparse or rust):
+            # Abort before any direct factorization. Production recovery is
+            # unchanged outside this iterative-only benchmark.
+            guard = patch('DARCY_WARP_PACKAGE.solvers.npf662_newton.assign_sparse_correction',
+                          side_effect=AssertionError('Direct correction requested on iterative-only run'))
+        hierarchy = nullcontext()
+        if packed:
+            # An invalid packed diagonal normally selects dense multigrid.
+            # Record the ineligible case before timing a different algorithm.
+            hierarchy = patch('DARCY_WARP_PACKAGE.solvers.npf662_kcycle.NPF662KCycleWorkspace.__init__',
+                              side_effect=AssertionError('Dense hierarchy requested on packed-only run'))
+        with guard, hierarchy:
+            report = run_mf6_model(folder, output, device='cpu' if rust else 'cuda:0',
+                                   backend='rust' if rust else 'warp', threads=1 if rust else None,
+                                   precision='mixed_fast' if args.profile == 'mixed' else 'float64',
+                                   solver_options={'npf_layout': 'packed'} if packed else None,
+                                   verbose=True, reference_head_file=next(native.glob('*.hds')),
+                                   acceptance_mode='independent')
+        step = report['steps'][0]
+        if report['accepted_steps'] != 1 or not step['independent_audit_performed']:
+            raise RuntimeError(f'Incomplete independent run in {output}')
+        if not args.allow_sparse and step.get('sparse_recovery_solves', 0):
+            raise RuntimeError(f'Direct solve in {output}')
+        if (packed or rust) and step['npf_layout'] != 'packed':
+            raise RuntimeError(f'Packed layout unavailable in {output}')
+        if packed and (step['krylov_method'] != 'FGMRES' or step['multigrid_cycle'] != 'v'):
+            raise RuntimeError(f'Unexpected iterative solver in {output}')
+        print(report['head_comparison'], step['solve_seconds'],
+              None if rust else wp.get_mempool_used_mem_high('cuda:0'), flush=True)
+    elif args.stage == 'audit':
+        checks = dict(archive=folder, directory=native, output=output, device='cpu', write_maps=False)
+        audit(**checks)
+        try:
+            audit(**checks, use_darcywarp_heads=True)
+        except RuntimeError as error:
+            # The suite permits a diagnostic reference only for head-only
+            # misses after independent acceptance. Preserve both receipts.
+            print(error, flush=True)
+            if compare_tight(archive=folder, output=output, references=[args.work / 'tight'],
+                             tolerances={}) != 'passed':
+                raise
+            print('Passed with tight reference', flush=True)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('stage', choices=('prepare', 'native', 'tight', 'solve', 'audit'))
+    parser.add_argument('work', type=Path)
+    parser.add_argument('models', nargs='+', help='Four-digit model identifiers')
+    parser.add_argument('--archives', type=Path, default=Path.cwd())
+    parser.add_argument('--mf6', default='mf6')
+    parser.add_argument('--profile', choices=('rust', 'packed', 'mixed'), default='packed')
+    parser.add_argument('--allow-sparse', action='store_true', help='Separate production recovery control')
+    parser.add_argument('--label', default='candidate')
+    parser.add_argument('--forward-only', action='store_true', help='Pascal control for the original revision')
+    args = parser.parse_args()
+    if args.label in ('.', '..', 'native', 'tight') or not args.label or Path(args.label).name != args.label:
+        parser.error('Use a separate run name')
+    with (SUITE / 'dem_qualification.csv').open() as stream:
+        inventory = {row['model'].split('_')[0]: row for row in csv.DictReader(stream)}
+    for model in args.models:
+        run(args, inventory[model])
