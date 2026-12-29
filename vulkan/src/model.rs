@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Static topology. Numerical Galerkin sums, diagonal checks and solves run on the device.
-use crate::{schedule::Schedule, Result};
+use crate::{schedule::Schedule, sensitivity::Sensitivity, Result};
 use std::io::Read;
 
 pub type Params = [i32; 32];
@@ -15,6 +15,7 @@ pub struct Model {
     pub cells: usize,
     pub restart: usize,
     pub schedule: Option<Schedule>,
+    pub sensitivity: Option<Sensitivity>,
 }
 
 fn offset(size: &mut usize, count: usize) -> i32 {
@@ -46,9 +47,12 @@ impl Model {
         let mut file = std::fs::File::open(path)?;
         let mut header = [0; 20];
         file.read_exact(&mut header)?;
+        let derivatives = &header[..8] == b"DWVK0004";
         let periods = &header[..8] == b"DWVK0003";
         let scheduled = periods || &header[..8] == b"DWVK0002";
-        if (!scheduled && &header[..8] != b"DWVK0001") || !(1..=64).contains(&restart) {
+        if (!scheduled && !derivatives && &header[..8] != b"DWVK0001")
+            || !(1..=64).contains(&restart)
+        {
             return Err("invalid fixture or restart".into());
         }
         let mut shape = [0; 3];
@@ -67,7 +71,7 @@ impl Model {
             .ok_or("size overflow")?;
         if cells == 0
             || cells > 16_000_000
-            || (!scheduled && file.metadata()?.len() != 20 + 49 * cells as u64)
+            || (!scheduled && !derivatives && file.metadata()?.len() != 20 + 49 * cells as u64)
             || file.metadata()?.len() < 20 + 49 * cells as u64
         {
             return Err("invalid dimensions or payload size".into());
@@ -322,7 +326,19 @@ impl Model {
         } else {
             None
         };
+        let sensitivity = if derivatives {
+            Some(Sensitivity::read(
+                &mut file,
+                levels[0],
+                &mut doubles,
+                &indices,
+                &input,
+            )?)
+        } else {
+            None
+        };
         Ok(Self {
+            sensitivity,
             schedule,
             levels,
             planes,

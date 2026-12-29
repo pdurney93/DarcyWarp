@@ -57,6 +57,31 @@ void main() {
         if(lane<step) limits[lane]=max(limits[lane],limits[lane+step]);
     }
     if (lane==0) d[p.part+8*blocks+group]=limits[0];
+#elif defined(GRADIENT)
+    if(i>=p.n) return;
+    int t=indices[p.dis+i];
+    double adj=d[p.delta+t];
+    if (!finite64(adj)) atomicOr(control[0],64u);
+    if(p.option==0) {
+        d[p.offset+i]=adj;
+    } else {
+        // Each free cell owns its log-K derivative. Its three principal
+        // conductivities vary together. No FP64 scatter is needed.
+        double grad=0.0LF, h=d[p.head+t];
+        for(int k=0;k<6;++k) {
+            int j=link(t,k);
+            if(j==-1) continue;
+            double other=d[p.head+(j>=0?j:p.n-1-j)];
+            double jump=j>=0 ? adj-d[p.delta+j] : adj;
+            double c=weight(t,k);
+            grad-=(c*(h-other))*c*d[p.h0+(k%3)*p.n+i]*jump;
+        }
+        if (!finite64(grad)) atomicOr(control[0],64u);
+        d[p.offset+p.n+i]=adj;
+        d[p.offset+2*p.n+i]=grad;
+    }
+#elif defined(CHECK_GRADIENT)
+    if(i==0 && control[0]!=0u) s[0]=8.0LF;
 #elif defined(TRIAL)
     if(p.option==0) {
         double m=0.0LF;

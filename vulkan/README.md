@@ -235,3 +235,47 @@ constant layer strides within each colour. It keeps all three Thomas
 intermediates in registers. This layout is invariant under horizontal
 coarsening. Use `--order segments` or set `DW_VK_PLANES=0` alongside
 `DW_VK_LINES=1` to force linked traversal for direct comparison.
+
+## Confined directional derivatives
+
+Use a weighted head objective with one log multiplier for all three
+conductivities of each free cell, plus an additive source. In the
+following example two unrelated directions and observation fields
+reuse an accepted forward solve, the unchanged hierarchy, the two
+Krylov bases and the recorded Arnoldi commands.
+
+```sh
+python vulkan/sensitivity.py /tmp/check.json --binary vulkan/target/release/dw-vulkan --fd --cuda
+```
+
+The finite-difference check solves independent perturbed CPU systems
+and checks the tangent and objective derivative. Reserve it for small
+grids. The optional CUDA check runs after the native process exits and
+compares the three fields to Warp's JVP and VJP. Inputs are resident
+during both timings. CUDA returns three directional conductivity
+components and the Python check applies the log transform after timing.
+Vulkan writes the combined log gradient directly. Native timing includes
+archiving the results on device. Both exclude final bulk download.
+
+DWVK0004 extends the steady harmonic fixture with a little-endian u32
+pair count, three free-row FP64 half-resistances in x, y, z order and
+four free-row FP64 fields per pair. The fields are log-K direction,
+source direction, observed head and inverse standard deviation. All
+arrays follow free DIS order. Fixed heads and their conductivities are
+constant. Each pair appends three arrays to the forward head output,
+in tangent, source gradient and log-K gradient order. The device retains
+the inputs and outputs for the entire run. The extra storage is
+`8 * (3 + 7 * pairs)` bytes per free row.
+
+For harmonic conductance C and cell half-resistance r, the derivative
+of C with respect to that cell's log multiplier is C²r. The forward
+sensitivity subtracts the induced flux divergence from the perturbed
+source. The reverse pass solves the transpose of the **physical**
+operator, then applies the same face derivative using the adjoint
+jump with zero variation on prescribed rows. The physical operator
+is symmetric here. Row scaling is applied after transposition in both
+the matrix and right-hand side. These solves require a recomputed
+relative residual of 1e-11 and cap the iteration count at 500. A zero
+right-hand side clears the correction and skips Arnoldi. This path
+does not implement derivatives of schedules, barriers or convertible
+cells.

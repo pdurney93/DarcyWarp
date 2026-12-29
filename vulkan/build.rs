@@ -10,8 +10,8 @@ fn main() {
             "multigrid",
             "stage diagonal aggregate initialize relax restrict_grid prolong residual gather coarse factor_lines solve_lines solve_triplet restrict_lines",
         ),
-        ("vector", "physical jacobian verify project combine metrics"),
-        ("scalar", "rotate backsolve correction trial"),
+        ("vector", "physical jacobian verify project combine metrics seed seed_norm"),
+        ("scalar", "rotate backsolve correction trial gradient check_gradient"),
     ] {
         for name in kernels.split_whitespace() {
             for mode in if group == "vector" {

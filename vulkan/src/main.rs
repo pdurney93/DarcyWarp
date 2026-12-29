@@ -3,6 +3,7 @@ mod context;
 mod engine;
 mod model;
 mod schedule;
+mod sensitivity;
 use engine::{Commands, Engine, Replay, REPORT};
 use model::{Model, Params};
 use std::{env, io::Write, time::Instant};
@@ -71,6 +72,7 @@ struct Graph {
     physical: [Replay; 3],
     columns: Vec<Replay>,
     correct: Replay,
+    pairs: Vec<sensitivity::Pair>,
 }
 impl Graph {
     unsafe fn arnoldi(
@@ -183,11 +185,13 @@ impl Graph {
             physical: physical.try_into().ok().unwrap(),
             columns,
             correct,
+            pairs: sensitivity::Pair::record(e, m)?,
         })
     }
 }
 #[derive(Default)]
 struct Stats {
+    encode_ns: u128,
     kernels: std::collections::BTreeMap<&'static str, (usize, f64)>,
     gpu_ns: f64,
     submit_ns: u128,
@@ -198,6 +202,47 @@ struct Stats {
     report: [f64; REPORT],
 }
 impl Stats {
+    // Reuse identical Arnoldi, correction and fresh residual commands.
+    // For confined faces A is symmetric before row scaling, so the
+    // adjoint also solves D^-1 A u = D^-1 g.
+    unsafe fn linear(
+        &mut self,
+        e: &Engine,
+        g: &Graph,
+        model: &Model,
+        budget: usize,
+    ) -> Result<Vec<f64>> {
+        let mut residuals = vec![self.report[1]];
+        loop {
+            for (k, cmd) in g.columns.iter().enumerate() {
+                if e.reencode {
+                    let record = Instant::now();
+                    let fresh = Graph::arnoldi(e.rerecord(cmd)?, model, k * e.batch, e.batch)?;
+                    self.encode_ns += record.elapsed().as_nanos();
+                    self.run(e, &fresh)?;
+                } else {
+                    self.run(e, cmd)?;
+                }
+                if self.report[7] > budget as f64 {
+                    return Err("Krylov budget exhausted".into());
+                }
+                if self.report[6] != 0. {
+                    break;
+                }
+            }
+            self.run(e, &g.correct)?;
+            let r = self.report;
+            residuals.push(r[1]);
+            if r[1] <= r[2] {
+                break;
+            }
+            if residuals.len() >= 5 && r[1] >= 0.999 * residuals[residuals.len() - 5] {
+                return Err("true residual stagnation".into());
+            }
+        }
+        Ok(residuals)
+    }
+
     unsafe fn run(&mut self, e: &Engine, r: &Replay) -> Result<()> {
         let t = e.run(r, &mut self.report)?;
         if !r.labels.is_empty() {
@@ -232,7 +277,7 @@ unsafe fn solve(e: &Engine, g: &Graph, model: &Model, index: usize, step: usize)
     if rebuilt {
         stats.run(e, &g.assembly[step])?;
     }
-    let mut encode_ns = 0;
+
     stats.run(e, &g.physical[0])?;
     let mut history = Vec::new();
     let mut krylov = 0;
@@ -244,35 +289,8 @@ unsafe fn solve(e: &Engine, g: &Graph, model: &Model, index: usize, step: usize)
         }
         let now = Instant::now();
         let previous = stats.report;
-        let mut residuals = vec![previous[1]];
-        loop {
-            for (k, cmd) in g.columns.iter().enumerate() {
-                if e.reencode {
-                    let record = Instant::now();
-                    let fresh = Graph::arnoldi(e.rerecord(cmd)?, model, k * e.batch, e.batch)?;
-                    encode_ns += record.elapsed().as_nanos();
-                    stats.run(e, &fresh)?;
-                } else {
-                    stats.run(e, cmd)?;
-                }
-                if stats.report[7] > 2000. {
-                    return Err("Krylov budget exhausted".into());
-                }
-                if stats.report[6] != 0. {
-                    break;
-                }
-            }
-            stats.run(e, &g.correct)?;
-            let r = stats.report;
-            residuals.push(r[1]);
-            if r[1] <= r[2] {
-                break;
-            }
-            if residuals.len() >= 5 && r[1] >= 0.999 * residuals[residuals.len() - 5] {
-                return Err("true residual stagnation".into());
-            }
-            restarts += 1;
-        }
+        let residuals = stats.linear(e, g, model, 2000)?;
+        restarts += residuals.len() - 2;
         linear += now.elapsed().as_secs_f64();
         let r = stats.report;
         krylov += r[7] as u32;
@@ -298,6 +316,7 @@ unsafe fn solve(e: &Engine, g: &Graph, model: &Model, index: usize, step: usize)
             r[7], r[2], residuals, r[17], r[16]*0.5_f64.powi(backtracks)
         ));
     }
+    let encode_ns = stats.encode_ns;
     let elapsed = start.elapsed().as_secs_f64();
     let archive = if let Some(cmd) = g.save.get(step) {
         let now = Instant::now();
@@ -355,7 +374,8 @@ fn main() -> Result<()> {
         let record = now.elapsed().as_secs_f64();
         let levels: Vec<_> = model.levels.iter().map(|p| p[0]).collect();
         println!(
-            r#"{{"lines":{lines},"planes":{},"z_bits":{},"reencode":{},"reuse":{},"steps":{},"split":{},"coarse":{},"batch":{},"projection_block":{},"device":{:?},"driver":{},"reduction":{:?},"cells":{},"levels":{:?},"restart":{},"allocated_bytes":{},"topology_s":{topology},"pipelines_s":{},"record_s":{record},"setup_s":{}}}"#,
+            r#"{{"pairs":{},"lines":{lines},"planes":{},"z_bits":{},"reencode":{},"reuse":{},"steps":{},"split":{},"coarse":{},"batch":{},"projection_block":{},"device":{:?},"driver":{},"reduction":{:?},"cells":{},"levels":{:?},"restart":{},"allocated_bytes":{},"topology_s":{topology},"pipelines_s":{},"record_s":{record},"setup_s":{}}}"#,
+            graph.pairs.len(),
             e.planes,
             e.z_width,
             e.reencode,
@@ -378,6 +398,9 @@ fn main() -> Result<()> {
         for index in 0..=repeats {
             for step in 0..graph.assembly.len() {
                 solve(&e, &graph, &model, index, step)?;
+                for (pair, actions) in graph.pairs.iter().enumerate() {
+                    actions.run(&e, &graph, &model, index, pair)?;
+                }
             }
         }
         let first = model
@@ -389,6 +412,12 @@ fn main() -> Result<()> {
         for step in heads.chunks_exact(model.rows.len()) {
             for &t in &model.rows {
                 output.write_all(&step[t].to_le_bytes())?;
+            }
+        }
+        if let Some(data) = &model.sensitivity {
+            let derivatives = e.read(data.history, model.rows.len() * data.pairs * 3)?;
+            for v in derivatives {
+                output.write_all(&v.to_le_bytes())?;
             }
         }
         output.flush()?;

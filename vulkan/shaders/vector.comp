@@ -67,7 +67,7 @@ double tile(double value) {
 #endif
 }
 void partialSum(int channel,double value) {
-#if defined(MODE_LANES) && !defined(PHYSICAL)
+#if defined(MODE_LANES) && !defined(PHYSICAL) && !defined(SEED)
     precise double x=value;
     for(int step=16;step>0;step/=2)
         x+=packDouble2x32(subgroupShuffleDown(unpackDouble2x32(x),step));
@@ -143,6 +143,51 @@ void main() {
 #elif defined(COMBINE)
     double value=finalSum(0);
     if (lane==0) product=value;
+#elif defined(SEED)
+    // Forcing and observations use free DIS order. The operator is
+    // symmetric before row scaling. Prescribed heads have zero variation.
+    double rhs=0.0LF, weighted=0.0LF;
+    if(i<p.n) {
+        int t=indices[p.dis+i];
+        int seed=p.offset;
+        double h=d[p.head+t];
+        if(p.option==0) {
+            rhs=d[seed+p.n+i];
+            for(int k=0;k<6;k++) {
+                int j=link(t,k);
+                if(j==-1) continue;
+                int base=p.h0+(k%3)*p.n;
+                double dr=d[base+i]*d[seed+i];
+                if(j>=0) {
+                    int r=indices[p.colour+j];
+                    dr+=d[base+r]*d[seed+r];
+                }
+                double c=weight(t,k);
+                double other=d[p.head+(j>=0?j:p.n-1-j)];
+                rhs-=(c*(h-other))*c*dr;
+            }
+        } else {
+            double w=d[seed+3*p.n+i];
+            weighted=w*(h-d[seed+2*p.n+i]);
+            rhs=w*weighted;
+        }
+        rhs/=d[p.scale+t];
+        d[p.rhs+i]=rhs;
+        d[p.w+i]=rhs;
+        d[p.delta+t]=0.0LF;
+    }
+    partialSum(0,rhs*rhs);
+    partialSum(1,weighted*weighted);
+#elif defined(SEED_NORM)
+    double l2=finalSum(0), loss=0.5LF*finalSum(1);
+    if(lane==0) {
+        beta=sqrt(l2);
+        target=1.e-11LF*beta;
+        estimate=target;
+        iterations=0.0LF;
+        s[15]=loss;
+        if(!finite64(beta) || !finite64(loss) || control[0]!=0u) s[0]=7.0LF;
+    }
 #elif defined(PHYSICAL)
     double flow=0.0LF, scaled=0.0LF, head2=0.0LF, gross=0.0LF, failed=0.0LF;
     if (i<p.n) {

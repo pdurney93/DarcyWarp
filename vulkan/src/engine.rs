@@ -166,7 +166,9 @@ impl Engine {
         let planes = model.planes && std::env::var("DW_VK_PLANES").as_deref() != Ok("0");
         let mut pipelines = HashMap::new();
         for &(name, reduction, width, blob) in SHADERS {
-            if (!reduction.is_empty() && reduction != mode)
+            if (model.sensitivity.is_none()
+                && matches!(name, "seed" | "seed_norm" | "gradient" | "check_gradient"))
+                || (!reduction.is_empty() && reduction != mode)
                 || (!lines && name.ends_with("_lines"))
                 || (name == "solve_triplet" && !planes)
                 || (name == "solve_lines" && planes)
@@ -226,6 +228,9 @@ impl Engine {
         };
         e.upload(0, bytes(&model.input))?;
         e.upload(1, bytes(&model.indices))?;
+        if let Some(data) = &model.sensitivity {
+            e.upload_at(0, data.base * 8, bytes(&data.input))?;
+        }
         if let Some(schedule) = &model.schedule {
             e.upload_at(0, schedule.upload * 8, bytes(&schedule.forcing))?;
         }
@@ -518,6 +523,7 @@ mod tests {
             rows: (0..n).collect(),
             restart: 4,
             schedule: None,
+            sensitivity: None,
         };
         let factor = 1.125;
         let wanted: Vec<_> = w
