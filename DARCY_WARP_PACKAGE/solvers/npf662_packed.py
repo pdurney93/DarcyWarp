@@ -121,7 +121,7 @@ def _packed_action(x: F, out: F, adjacent: Links, slopes: Weights,
 
 
 @wp.kernel(enable_backward=False)
-def _confined_product(x: F, out: F, rows: I, adjacent: Links, weights: Weights,
+def _confined_product(x: F, out: F, rows: I, stencil: I, adjacent: Links, weights: Weights,
                       left: Links, right: Links, c0: Weights, tangent: F, scale: F,
                       mode: I, counter: wp.array(dtype=wp.int64), v: F, partials: F):
     """Reuse free-face weights. Recover CHD terms in their original FP64 order."""
@@ -129,19 +129,20 @@ def _confined_product(x: F, out: F, rows: I, adjacent: Links, weights: Weights,
     product = wp.float64(0.)
     if row < out.shape[0]:
         i = rows[row]
+        t = stencil[row] if stencil.shape[0] else row
         centre = x[row]
         value = wp.float64(0.)
         for a in range(3):
-            j = adjacent[row, a]
+            j = adjacent[t, a]
             if j != row:
-                c = weights[row, a]
+                c = weights[t, a]
                 value += c*centre
                 value -= c*x[j]
             elif right[i, a] >= 0:
                 value += c0[i, a]*centre
-            k = adjacent[row, a+3]
+            k = adjacent[t, a+3]
             if k != row:
-                c = weights[row, a+3]
+                c = weights[t, a+3]
                 value += c*centre
                 value -= c*x[k]
             else:
@@ -191,7 +192,7 @@ def _row_action(x: F, out: F, adjacent: wp.array(dtype=_RowLinks),
 
 
 @wp.kernel(enable_backward=False)
-def _fine(rows: I, slots: I, left: Links, right: Links, c: Weights, restraint: F,
+def _fine(rows: I, slots: I, left: Links, right: Links, c: Weights, restraint: F, stencil: I,
           adj: Links, weights: Weights, anchor: F, diag: F, inv: F, invalid: I,
           newton: bool, dl: Weights, dr: Weights, span: int):
     """Retain CHD terms and both ends of long vertical links on the diagonal.
@@ -203,6 +204,7 @@ def _fine(rows: I, slots: I, left: Links, right: Links, c: Weights, restraint: F
     start = wp.tid()*span
     for p in range(start, start+span):
         i = rows[p]
+        t = stencil[p] if stencil.shape[0] else p
         value = restraint[i]
         if newton:
             # Same donor correction as add_newton_diagonal, on free rows only.
@@ -218,24 +220,24 @@ def _fine(rows: I, slots: I, left: Links, right: Links, c: Weights, restraint: F
             j = right[i, a]
             outgoing = wp.float64(0.)
             if j >= 0:
-                if slots[j] == adj[p, a]:
+                if slots[j] == adj[t, a]:
                     outgoing = c[i, a]
                 else:
                     value += c[i, a]
             k = left[i, a]
             incoming = wp.float64(0.)
             if k >= 0:
-                if slots[k] == adj[p, a + axes]:
+                if slots[k] == adj[t, a + axes]:
                     incoming = c[k, a]
                 else:
                     value += c[k, a]
-            weights[p, a] = outgoing
-            weights[p, a + axes] = incoming
+            weights[t, a] = outgoing
+            weights[t, a + axes] = incoming
         anchor[p] = value
         # Finish the diagonal after summing all restraint terms, in the
         # original axis order. Every slot above is written on every refresh.
         for a in range(axes):
-            value += weights[p, a] + weights[p, a + axes]
+            value += weights[t, a] + weights[t, a + axes]
         diag[p] = value
         if value <= wp.float64(0.) or not wp.isfinite(value):
             wp.atomic_add(invalid, 0, 1)
@@ -244,17 +246,18 @@ def _fine(rows: I, slots: I, left: Links, right: Links, c: Weights, restraint: F
 
 
 @wp.kernel(enable_backward=False)
-def _aggregate(parent: I, adj: Links, weights: Weights, anchor: F,
+def _aggregate(parent: I, stencil: I, adj: Links, weights: Weights, anchor: F,
                coarse_weights: Weights, coarse_anchor: F, horizontal_scale: wp.float64, span: int):
     """Sum the anchor and each crossing face once. Only horizontal spacing can change."""
     start = wp.tid()*span
     for i in range(start, start+span):
         p = parent[i]
+        t = stencil[i] if stencil.shape[0] else i
         wp.atomic_add(coarse_anchor, p, anchor[i])
         for a in range(weights.shape[1] // 2):
-            q = parent[adj[i, a]]
+            q = parent[adj[t, a]]
             if p != q:
-                value = weights[i, a]
+                value = weights[t, a]
                 if a < 2:
                     value *= horizontal_scale
                 wp.atomic_add(coarse_weights, p, a, value)
@@ -296,16 +299,18 @@ def _start(x: F, inv: F, b: F, ids: I):
 
 
 @wp.kernel(enable_backward=False)
-def _relax(x: F, adj: Links, w: Weights, inv: F, b: F, ids: I):
+def _relax(x: F, adj: Links, w: Weights, inv: F, b: F, ids: I, offset: int):
     i = ids[wp.tid()]
-    x[i] = (b[i] + _neighbours(i, x, adj, w))*inv[i]
+    t = wp.tid() + offset if offset >= 0 else i
+    x[i] = (b[i] + _neighbours(t, x, adj, w))*inv[i]
 
 
 @wp.kernel(enable_backward=False)
-def _restrict(x: F, adj: Links, w: Weights, diag: F, b: F, ids: I, parent: I, out: F):
+def _restrict(x: F, adj: Links, w: Weights, diag: F, b: F, ids: I, parent: I, out: F, ordered: bool):
     # The most recently relaxed colour has zero residual in exact arithmetic.
     i = ids[wp.tid()]
-    wp.atomic_add(out, parent[i], b[i] + _neighbours(i, x, adj, w) - diag[i]*x[i])
+    t = wp.tid() if ordered else i
+    wp.atomic_add(out, parent[i], b[i] + _neighbours(t, x, adj, w) - diag[i]*x[i])
 
 
 @wp.func
@@ -551,6 +556,7 @@ class Level:
     inv: wp.array
     x: wp.array
     b: wp.array
+    stencil: wp.array
     parent: wp.array | None = None
     red_children: wp.array | None = None
     red_starts: wp.array | None = None
@@ -572,7 +578,8 @@ def _indices(values, device):
     return wp.array(np.ascontiguousarray(values, dtype=np.int32), dtype=wp.int32, device=device)
 
 
-def _level(shape, rows, slots, device, direction_major, lines=False, *, prepared=None, short_lines=False, three_layers=False):
+def _level(shape, rows, slots, device, direction_major, lines=False, *, prepared=None,
+           short_lines=False, three_layers=False, ordered=False):
     """Row-major, four or six neighbours. A missing face points at its own row.
 
     A common zero index would read another thread's update during relaxation,
@@ -610,6 +617,14 @@ def _level(shape, rows, slots, device, direction_major, lines=False, *, prepared
 
         red, red_starts = segments(red)
         black, black_starts = segments(black)
+    # Only the fine stencil moves to sweep order. The neighbour IDs,
+    # Krylov vectors, reduction blocks and parent maps retain DIS order.
+    stencil = np.empty(0, dtype=np.int32)
+    if ordered:
+        order = np.concatenate((red, black))
+        stencil = np.empty(n, dtype=np.int32)
+        stencil[order] = np.arange(n, dtype=np.int32)
+        adj = adj[order]
     x = wp.zeros(n, dtype=wp.float64, device=device)
     if direction_major:
         # Retain [cell, direction] semantics, with adjacent lanes reading
@@ -621,7 +636,7 @@ def _level(shape, rows, slots, device, direction_major, lines=False, *, prepared
         weights = wp.zeros(adj.shape, dtype=wp.float64, device=device)
     level = Level(shape, indices, _indices(red, device),
                  _indices(black, device), weights,
-                 wp.empty_like(x), wp.empty_like(x), wp.empty_like(x), x, wp.empty_like(x))
+                 wp.empty_like(x), wp.empty_like(x), wp.empty_like(x), x, wp.empty_like(x), _indices(stencil, device))
     if lines:
         level.red_starts, level.black_starts = red_starts, black_starts
         level.below = wp.empty_like(x)
@@ -697,7 +712,8 @@ class PackedHierarchy:
             if native is not None:
                 prepared = native.warp_packed(shape, rows, slots, more)
             level = _level(shape, rows, slots, w.device, direction_major, lines=self.lines, prepared=prepared,
-                           short_lines=short_lines, three_layers=self.three_layers)
+                           short_lines=short_lines, three_layers=self.three_layers,
+                           ordered=not depth and not self.lines and wp.get_device(w.device).is_cuda)
             self.levels.append(level)
             if not more:
                 break
@@ -767,7 +783,7 @@ class PackedHierarchy:
             fine = self.levels[0]
             _launch_kernel(_confined_product, dim=partials.size*BLOCK_SIZE_3D, block_dim=BLOCK_SIZE_3D,
                            device=self.device, record_tape=False,
-                           inputs=[x, out, self.rows, fine.adj, fine.weights, w.left, w.right, w.c0,
+                           inputs=[x, out, self.rows, fine.stencil, fine.adj, fine.weights, w.left, w.right, w.c0,
                                    w.linear_operator_tangent, w.scale, w.mode, w.jv_counter, v, partials])
             return
         _launch_kernel(_packed_product, dim=partials.size*BLOCK_SIZE_3D, block_dim=BLOCK_SIZE_3D,
@@ -783,7 +799,7 @@ class PackedHierarchy:
                 level.anchor.zero_()
                 child = self.levels[depth-1]
                 _launch_kernel(_aggregate, dim=1 if self.serial_warp else child.n, device=self.device,
-                               inputs=[child.parent, child.adj, child.weights, child.anchor,
+                               inputs=[child.parent, child.stencil, child.adj, child.weights, child.anchor,
                                        level.weights, level.anchor, .5 if self.transient_lines else 1.,
                                        child.n if self.serial_warp else 1])
                 _launch_kernel(_finish_coefficients, dim=1 if self.serial_warp else level.n, device=self.device,
@@ -828,7 +844,7 @@ class PackedHierarchy:
             coefficients = w.c0
         fine = self.levels[0]
         _launch_kernel(_fine, dim=1 if self.serial_warp else fine.n, device=self.device,
-                       inputs=[self.rows, self.slots, w.left, w.right, coefficients, restraint,
+                       inputs=[self.rows, self.slots, w.left, w.right, coefficients, restraint, fine.stencil,
                                fine.adj, fine.weights, fine.anchor, fine.diag, fine.inv, self.invalid,
                                newton, w.dl if newton else coefficients, w.dr if newton else coefficients,
                                fine.n if self.serial_warp else 1])
@@ -887,8 +903,11 @@ class PackedHierarchy:
                           inputs=[starts, ids, level.adj, level.weights, level.inv,
                                   level.below, level.b, x, int(zero)])
         else:
+            offset = -1
+            if level.stencil.size:
+                offset = 0 if ids is level.red else level.red.size
             _launch_kernel(_relax, dim=ids.size, device=self.device, record_tape=False,
-                      inputs=[x, level.adj, level.weights, level.inv, level.b, ids])
+                      inputs=[x, level.adj, level.weights, level.inv, level.b, ids, offset])
 
     def _cycle(self, depth, out=None):
         level = self.levels[depth]
@@ -915,7 +934,7 @@ class PackedHierarchy:
                 if level.red.size:
                     _launch_kernel(_restrict, dim=level.red.size, device=self.device, record_tape=False,
                                    inputs=[x, level.adj, level.weights, level.diag, level.b,
-                                           level.red, level.parent, coarse.b])
+                                           level.red, level.parent, coarse.b, bool(level.stencil.size)])
             self._cycle(depth+1)
             if level.column_x is not None:
                 _launch_kernel(columns.prolong_columns, dim=1, device=self.device, record_tape=False,
@@ -1111,7 +1130,8 @@ def _packed_saving(w, controls):
     # vectors, colour and parent indices, and one index/weight per face.
     nz, ny, nx = w.shape
     lines = w.has_head_dependent_boundary and nz > 1
-    hierarchy_bytes = 0
+    # CUDA point sweeps map each fine row to one red/black stencil.
+    hierarchy_bytes = 4*w.free_count if not w.cpu and not lines else 0
     for depth in range(controls.levels if controls is not None else 9):
         rows = min(w.free_count, nz*ny*nx)
         hierarchy_bytes += rows * (120 if nz > 1 else 96)

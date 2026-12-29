@@ -10,8 +10,11 @@ from DARCY_WARP_PACKAGE.solvers.npf662_packed import PackedHierarchy
 
 
 def _action(level, vector):
-    neighbours = vector[level.adj.numpy()]
-    return level.diag.numpy()*vector - np.sum(level.weights.numpy()*neighbours, axis=1)
+    adj, weights = level.adj.numpy(), level.weights.numpy()
+    if level.stencil.size:
+        order = level.stencil.numpy()
+        adj, weights = adj[order], weights[order]
+    return level.diag.numpy()*vector - np.sum(weights*vector[adj], axis=1)
 
 
 def test_matrix_and_exact_actions(subtests):
@@ -27,7 +30,13 @@ def test_matrix_and_exact_actions(subtests):
         _check_pass_through_link_keeps_exact_action()
 
 
-def _check_galerkin_and_symmetric_inverse(nz, direction_major, *, lines=False, short=False):
+@pytest.mark.skipif(not wp.is_cuda_available(), reason="CUDA unavailable")
+def test_cuda_point_sweeps_preserve_galerkin_and_symmetry():
+    for nz in (1, 3):
+        _check_galerkin_and_symmetric_inverse(nz, True, device="cuda:0")
+
+
+def _check_galerkin_and_symmetric_inverse(nz, direction_major, *, lines=False, short=False, device="cpu"):
     # Odd extents, holes, two separate components, anisotropy, CHD rows.
     shape = (nz, 19, 27)
     grid = np.arange(np.prod(shape)).reshape(shape)
@@ -46,9 +55,9 @@ def _check_galerkin_and_symmetric_inverse(nz, direction_major, *, lines=False, s
         both = active.ravel()[a] & active.ravel()[b]
         right[a[both], axis] = b[both]
         left[b[both], axis] = a[both]
-    w = SimpleNamespace(active_snapshot=active, fixed_snapshot=fixed, shape=shape, device="cpu",
-                        c0=wp.array(c, device="cpu"), left=wp.array(left, device="cpu"),
-                        right=wp.array(right, device="cpu"), previous_operator_tangent=wp.array(anchor, device="cpu"))
+    w = SimpleNamespace(active_snapshot=active, fixed_snapshot=fixed, shape=shape, device=device,
+                        c0=wp.array(c, device=device), left=wp.array(left, device=device),
+                        right=wp.array(right, device=device), previous_operator_tangent=wp.array(anchor, device=device))
     controls = NPF662KCycleControls(coefficient_state="current" if lines else "saturated")
     mg = PackedHierarchy(w, controls, direction_major=direction_major, short_lines=short)
     assert mg.invalid_count == 0
