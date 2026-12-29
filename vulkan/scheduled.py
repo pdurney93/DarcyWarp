@@ -61,7 +61,7 @@ def write_schedule(setup, path):
     ss = 0. if model.ss is None else model.ss
     capacity = area * ss * (model.interfaces[:-1] - model.interfaces[1:])
     with path.open('r+b') as target:
-        target.write(b'DWVK0002')
+        target.write(b'DWVK0003')
         target.seek(0, 2)
         target.write(struct.pack('<I', count))
         for case, dt, forcing in inputs(setup):
@@ -71,7 +71,7 @@ def write_schedule(setup, path):
             for name, kind in (('drn_entries', 0.), ('riv_entries', 1.)):
                 for cell, c, stage, *bed in forcing[name] or ():
                     entries.append((np.ravel_multi_index(cell, model.shape), c, stage, bed[0] if bed else 0., kind))
-            target.write(struct.pack('<I', len(entries)))
+            target.write(struct.pack('<II', int(dt is not None), len(entries)))
             for field in (case.source, case.source_gross, storage, case.ghb_conductance, case.ghb_head):
                 if field is None:
                     field = np.zeros(model.shape)

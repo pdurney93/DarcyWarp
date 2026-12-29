@@ -50,7 +50,10 @@ void main() {
     int i=id;
 #if defined(STAGE)
     int start=p.option;
-    if(i==0) s[19]=double(start);
+    if(i==0) {
+        s[19]=double(start);
+        s[20]=double(p.col);
+    }
     if(i<p.n) {
         int r=indices[p.colour+i];
         double previous=d[p.head+i];
@@ -100,7 +103,11 @@ void main() {
         a+=d[p.anchor+t];
         for (int k=0;k<3;++k) {
             int q=link(t,k);
-            if (q>=0 && indices[p.parent+q]!=i) c[k]+=weight(t,k);
+            if (q>=0 && indices[p.parent+q]!=i) {
+                double value=weight(t,k);
+                if(p.row!=0 && s[20]!=0.0LF && k<2) value*=0.5LF;
+                c[k]+=value;
+            }
         }
     }
     d[p.ac+i]=a;
@@ -207,6 +214,7 @@ void main() {
     }
     d[p.bc+i]=sum;
 #elif defined(PROLONG)
-    if (i<p.red) storeZ(p.x+i,z[p.x+i]+(p.row==0?1.7LF:1.5LF)*z[p.xc+indices[p.parent+i]]);
+    double gain=p.row==0 ? 1.7LF : (s[20]==0.0LF ? 1.5LF : 1.0LF);
+    if (i<p.red) storeZ(p.x+i,z[p.x+i]+gain*z[p.xc+indices[p.parent+i]]);
 #endif
 }

@@ -46,7 +46,8 @@ impl Model {
         let mut file = std::fs::File::open(path)?;
         let mut header = [0; 20];
         file.read_exact(&mut header)?;
-        let scheduled = &header[..8] == b"DWVK0002";
+        let periods = &header[..8] == b"DWVK0003";
+        let scheduled = periods || &header[..8] == b"DWVK0002";
         if (!scheduled && &header[..8] != b"DWVK0001") || !(1..=64).contains(&restart) {
             return Err("invalid fixture or restart".into());
         }
@@ -54,8 +55,11 @@ impl Model {
         for (s, bytes) in shape.iter_mut().zip(header[8..].as_chunks::<4>().0) {
             *s = u32::from_le_bytes(*bytes) as usize;
         }
-        if lines && (scheduled || shape[2] < 2) {
-            return Err("vertical lines require a steady multilayer fixture".into());
+        if lines && scheduled && !periods {
+            return Err("re-export scheduled lines with explicit period types".into());
+        }
+        if lines && shape[2] < 2 {
+            return Err("vertical lines require a multilayer fixture".into());
         }
         let cells = shape
             .iter()
@@ -313,6 +317,7 @@ impl Model {
                 &mut doubles,
                 &input[scale..scale + n],
                 fixed.len() - 1,
+                periods,
             )?)
         } else {
             None

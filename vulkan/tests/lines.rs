@@ -55,11 +55,45 @@ fn fixture(path: &Path, layers: usize) -> Vec<f64> {
             data.extend(value.to_le_bytes());
         }
     }
+    let free: Vec<_> = (0..n).filter(|&i| state[i] == 1).collect();
+    let mut expected = Vec::new();
+    if layers == 7 {
+        // Shift every head and the prescribed values by the same
+        // amount. Face fluxes are unchanged. Only elastic storage
+        // changes the required source in the first transient step.
+        data[..8].copy_from_slice(b"DWVK0003");
+        data.extend(3u32.to_le_bytes());
+        let mut previous = 0.;
+        for (kind, shift, storage) in [(0u32, 0.0f64, 0.0f64), (1, 0.25, 2.), (1, -0.125, 0.)] {
+            data.extend(kind.to_le_bytes());
+            data.extend(0u32.to_le_bytes());
+            let rates: Vec<_> = free
+                .iter()
+                .map(|&i| source[i] + storage * (shift - previous))
+                .collect();
+            for &rate in &rates {
+                data.extend(rate.to_le_bytes());
+            }
+            for &rate in &rates {
+                data.extend(rate.abs().to_le_bytes());
+            }
+            for _ in &free {
+                data.extend(storage.to_le_bytes());
+            }
+            data.resize(data.len() + 8 * (3 * free.len() + 1), 0);
+            for i in 0..n {
+                if state[i] == 2 {
+                    data.extend((exact[i] + shift).to_le_bytes());
+                }
+            }
+            expected.extend(free.iter().map(|&i| exact[i] + shift));
+            previous = shift;
+        }
+    } else {
+        expected.extend(free.iter().map(|&i| exact[i]));
+    }
     std::fs::write(path, data).unwrap();
-    (0..n)
-        .filter(|&i| state[i] == 1)
-        .map(|i| exact[i])
-        .collect()
+    expected
 }
 
 #[test]

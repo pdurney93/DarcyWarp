@@ -106,12 +106,24 @@ impl Graph {
         }
         cmd.finish(true)
     }
+    unsafe fn factors(cmd: &mut Commands<'_>, m: &Model) {
+        for (depth, &level) in m.levels.iter().enumerate() {
+            let mut p = level;
+            p[30] = depth as i32;
+            cmd.launch("diagonal", p, p[0]);
+            if level[27] != 0 {
+                cmd.launch("factor_lines", level, level[30]);
+            }
+            cmd.launch("aggregate", p, p[11]);
+        }
+    }
     unsafe fn record(e: &Engine, m: &Model) -> Result<Self> {
         let f = m.levels[0];
         let cmd = e.record()?;
         cmd.restore(f);
         let restore = cmd.finish(false)?;
         let mut assembly = Vec::new();
+        let refresh = m.schedule.is_some() && f[27] != 0;
         let mut save = Vec::new();
         let count = m
             .schedule
@@ -120,24 +132,19 @@ impl Graph {
         for step in 0..count {
             let mut cmd = e.record()?;
             if let Some(schedule) = &m.schedule {
-                let (src, fixed) = schedule.steps[step];
+                let record = &schedule.steps[step];
                 let mut p = f;
-                p[30] = fixed;
-                p[31] = src;
+                p[26] = i32::from(record.transient);
+                p[30] = record.prescribed;
+                p[31] = record.source;
                 cmd.launch("stage", p, p[0] + schedule.fixed as i32);
 
                 let archive = e.record()?;
                 archive.save_heads(f, schedule.history + step * m.rows.len());
                 save.push(archive.finish(false)?);
             }
-            for (depth, &level) in m.levels.iter().enumerate() {
-                let mut p = level;
-                p[30] = depth as i32;
-                cmd.launch("diagonal", p, p[0]);
-                if level[27] != 0 {
-                    cmd.launch("factor_lines", level, level[30]);
-                }
-                cmd.launch("aggregate", p, p[11]);
+            if !refresh {
+                Self::factors(&mut cmd, m);
             }
             assembly.push(cmd.finish(false)?);
         }
@@ -150,6 +157,11 @@ impl Graph {
                 cmd.launch("trial", p, p[0]);
             }
             cmd.launch("physical", p, p[0]);
+            if refresh {
+                // Current-coefficient lines depend on the actual DRN/RIV
+                // active set. A rejected trial never leaves stale factors.
+                Self::factors(&mut cmd, m);
+            }
             cmd.launch("metrics", p, 256);
             physical.push(cmd.finish(true)?);
         }

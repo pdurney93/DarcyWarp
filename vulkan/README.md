@@ -161,8 +161,9 @@ heads via `--mf6` for verification. The audit reads the previous native
 solution at each step and independently evaluates the water balance,
 including local closure, before comparing all active heads.
 
-DWVK0002 starts with the same grid data as DWVK0001. A u32 step count
-follows. Each step contains a u32 entry count, free-row FP64 arrays for
+DWVK0003 starts with the same grid data as DWVK0001. A u32 step count
+follows. Each step starts with a u32 period type (0 steady, 1 transient)
+and a u32 entry count, then free-row FP64 arrays for
 signed and gross source, integrated storage capacity divided by dt,
 GHB conductance and stage, then n+1 CSR offsets encoded as exact FP64
 integers. Each entry stores conductance, level, bed and kind (0 for DRN
@@ -202,7 +203,7 @@ anchors and factors. Default reference timings include numerical assembly.
 
 ### Vertical line control
 
-For multilayer steady DWVK0001 fixtures select `--order lines` in the
+For multilayer steady or scheduled fixtures select `--order lines` in the
 benchmark or `DW_VK_LINES=1` on the executable. This is a different
 established preconditioner and may change the iteration count. It is
 separate from the matched point-smoother reference. The grid coarsens
@@ -219,8 +220,15 @@ black sweep, by horizontal coupling at up to two corners per aggregate.
 The coarse gain is 1.5. The reverse sweep replaces every black value.
 The ignored GPU integration test manufactures heads on seven layers
 with internal holes and prescribed cells and checks both Z widths.
-Scheduled fixtures need their own transient line scaling and currently
-reject the line override.
+For scheduled lines, each trial rebuilds the hierarchy from the current
+Jacobian tangent before the physical decision. This keeps the factors
+consistent across DRN and RIV switches and rejected trials. The column
+graph reads the period type from device state. Transient steps halve
+each aggregate's horizontal face contributions and use unit prolongation
+gain. Steady steps recover full horizontal scaling and gain 1.5.
+A period with zero storage is still transient when tagged as such.
+Older DWVK0002 schedules lack period types and remain supported by point
+smoothing. Re-export them to enable lines.
 
 With three layers and identical free masks, the line solver uses
 constant layer strides within each colour. It keeps all three Thomas
