@@ -1,0 +1,606 @@
+{
+  "compiler": "rustc 1.101.0 (4fe83d837 2026-12-22)",
+  "mode": "Rust release, one thread. Independent acceptance. MF6 comparisons use the leading FP64 HDS file. Single trials during development, no timing guarantees.",
+  "models": [
+    {
+      "model": "1606_MF6_SS_Unconfined_250",
+      "environment": {
+        "solver": {
+          "revision": "8721f55a9e808a05707dd93a2cb802a6f2fb8d6f",
+          "dirty": false,
+          "python_sha256": "6dbbe438e8adfe6127c4cdc493819954336aea875003351c1ba9a6119c68283c"
+        },
+        "driver": {
+          "revision": "8721f55a9e808a05707dd93a2cb802a6f2fb8d6f",
+          "dirty": false
+        },
+        "python": "3.12.1",
+        "numpy": "2.3.5",
+        "warp": "1.17.0",
+        "cpu": "Intel(R) Core(TM) i7-8750H CPU @ 2.20GHz",
+        "rust": {
+          "revision": "8721f55a9e808a05707dd93a2cb802a6f2fb8d6f",
+          "dirty": false
+        },
+        "binary_sha256": "2067c8e92b7e5cfab43db421312dd46f2853fd5f38e789c947cc40a1650b7b58"
+      },
+      "profile": "rust",
+      "initial_head_sha256": "e2c1f92bbe5e244377b3561f12c04923227d80c1b8c9383c477ebd4bde50373e",
+      "heads_sha256": "566d3db1f607b99d6896dde57e1d837af6dad099e32d7b3ded92494b05e7e43f",
+      "active_cells": 1977683,
+      "import_seconds": 52.8927723189845,
+      "model_construction_seconds": 53.01288494498294,
+      "run_seconds": 410.9136972879933,
+      "accepted_steps": 1,
+      "recovered_step_count": 0,
+      "solve_seconds": 339.53309070999967,
+      "numerical_solution_seconds": 346.1911320049985,
+      "numerical_setup_seconds": 5.832273724998231,
+      "operator_assembly_seconds": 5.820312302996172,
+      "solution_retrieval_seconds": 0.8257675700006075,
+      "independent_acceptance_seconds": 11.091061875995365,
+      "outer_iterations": 33,
+      "krylov_iterations": 860,
+      "shifted_corrections": 32,
+      "dry_zero_rows": 0,
+      "stalled_linear_solves": 0,
+      "effective_solver_settings": {
+        "npf_profile": "strict",
+        "npf_krylov_method": "auto",
+        "linear_tolerance": 1e-10,
+        "krylov_restart": 24,
+        "max_cycles": 400,
+        "max_outer": 80,
+        "polish_fraction": 0.9,
+        "npf_final_relative_tolerance": 1e-10,
+        "npf_final_physical_tolerance": 1e-12,
+        "npf_final_head_tolerance_m": 1e-08
+      },
+      "threads": 1,
+      "krylov_method": "FGMRES",
+      "preconditioner": "packed point V-cycle",
+      "physical": {
+        "physical_rms": 2.473415957481154e-09,
+        "relative_cell_imbalance": 2.8941775202294246e-11,
+        "signed_imbalance": 7.256805472631828e-07,
+        "max_cell_residual": 6.206537364050746e-07,
+        "independent_accepted": true,
+        "head_residual_rms": 6.807483172524189e-10
+      },
+      "native_mf6": {
+        "seconds": 1147.8879235740023,
+        "version": "mf6: 6.6.2 05/12/2025",
+        "ims_dvclose": null
+      },
+      "native": {
+        "gates_passed": false,
+        "failed_gates": {
+          "datum-aligned head maximum": {
+            "passed": false,
+            "max_abs": 0.010044210261185071,
+            "atol": 0.005,
+            "rtol": 0.0
+          },
+          "datum-aligned head RMS": {
+            "passed": false,
+            "max_abs": 0.00023672177919417404,
+            "atol": 0.0001,
+            "rtol": 0.0
+          }
+        },
+        "cpu": {
+          "physical_rms": 2.473415736334697e-09,
+          "head_residual_rms": 6.807483229211696e-10,
+          "acceptance_head_residual_rms": 6.807483229211696e-10,
+          "relative_cell_imbalance": 2.8941776949775513e-11,
+          "signed_imbalance": 7.257254892218977e-07,
+          "independent_accepted": true,
+          "ungrounded_current_components": 0,
+          "exact_dry_zero_rows": 0
+        },
+        "head_m": {
+          "max_abs": 0.010044210261185071,
+          "rms": 0.00023672177919417404,
+          "count": 1977683
+        },
+        "aligned_m": {
+          "max_abs": 0.010044210261185071,
+          "rms": 0.00023672177919417404,
+          "count": 1977683
+        },
+        "gates": {
+          "datum-aligned head maximum": {
+            "passed": false,
+            "max_abs": 0.010044210261185071,
+            "atol": 0.005,
+            "rtol": 0.0
+          },
+          "datum-aligned head RMS": {
+            "passed": false,
+            "max_abs": 0.00023672177919417404,
+            "atol": 0.0001,
+            "rtol": 0.0
+          }
+        }
+      },
+      "tight_mf6": {
+        "seconds": 1861.2170334550028,
+        "version": "mf6: 6.6.2 05/12/2025",
+        "ims_dvclose": 1e-06
+      },
+      "tight": {
+        "gates_passed": true,
+        "failed_gates": {},
+        "cpu": {
+          "physical_rms": 2.473415736334697e-09,
+          "head_residual_rms": 6.807483229211696e-10,
+          "acceptance_head_residual_rms": 6.807483229211696e-10,
+          "relative_cell_imbalance": 2.8941776949775513e-11,
+          "signed_imbalance": 7.257254892218977e-07,
+          "independent_accepted": true,
+          "ungrounded_current_components": 0,
+          "exact_dry_zero_rows": 0
+        },
+        "head_m": {
+          "max_abs": 5.052708274888573e-06,
+          "rms": 1.529967907113383e-07,
+          "count": 1977683
+        },
+        "aligned_m": {
+          "max_abs": 5.052708274888573e-06,
+          "rms": 1.529967907113383e-07,
+          "count": 1977683
+        },
+        "gates": {
+          "datum-aligned head maximum": {
+            "passed": true,
+            "max_abs": 5.052708274888573e-06,
+            "atol": 0.005,
+            "rtol": 0.0
+          },
+          "datum-aligned head RMS": {
+            "passed": true,
+            "max_abs": 1.529967907113383e-07,
+            "atol": 0.0001,
+            "rtol": 0.0
+          }
+        }
+      }
+    },
+    {
+      "model": "1805_1806_MF6_SS_Unconfined_250",
+      "environment": {
+        "solver": {
+          "revision": "eb441f3fa275dc1913a055143eafd9b5032593c9",
+          "dirty": false,
+          "python_sha256": "6dbbe438e8adfe6127c4cdc493819954336aea875003351c1ba9a6119c68283c"
+        },
+        "driver": {
+          "revision": "eb441f3fa275dc1913a055143eafd9b5032593c9",
+          "dirty": false
+        },
+        "python": "3.12.1",
+        "numpy": "2.3.5",
+        "warp": "1.17.0",
+        "cpu": "Intel(R) Core(TM) i7-8750H CPU @ 2.20GHz",
+        "rust": {
+          "revision": "eb441f3fa275dc1913a055143eafd9b5032593c9",
+          "dirty": false
+        },
+        "binary_sha256": "f8fa2b894d97bb8ab0f406e6e7c7c0e4447d6b0f54ada113a98e9b7a399dd392"
+      },
+      "profile": "rust",
+      "initial_head_sha256": "e6887fd42dc1a47e31f797302a67aaec835fe1edd3d696c838bf42e0c816e7f3",
+      "heads_sha256": "1215bbf8b68b4d91373ecac4f00dcdd78a5fefe3b5ead9997b923b77bdf9067d",
+      "active_cells": 646274,
+      "import_seconds": 40.370896038002684,
+      "model_construction_seconds": 40.514475651987595,
+      "run_seconds": 117.41361274399969,
+      "accepted_steps": 1,
+      "recovered_step_count": 0,
+      "solve_seconds": 68.44129680999322,
+      "numerical_solution_seconds": 71.32520088899764,
+      "numerical_setup_seconds": 2.590152200005832,
+      "operator_assembly_seconds": 2.5828320489963517,
+      "solution_retrieval_seconds": 0.29375187899859156,
+      "independent_acceptance_seconds": 5.383704462001333,
+      "outer_iterations": 30,
+      "krylov_iterations": 502,
+      "shifted_corrections": 28,
+      "dry_zero_rows": 0,
+      "stalled_linear_solves": 0,
+      "effective_solver_settings": {
+        "npf_profile": "strict",
+        "npf_krylov_method": "auto",
+        "linear_tolerance": 1e-10,
+        "krylov_restart": 24,
+        "max_cycles": 400,
+        "max_outer": 80,
+        "polish_fraction": 0.9,
+        "npf_final_relative_tolerance": 1e-10,
+        "npf_final_physical_tolerance": 1e-12,
+        "npf_final_head_tolerance_m": 1e-08
+      },
+      "threads": 1,
+      "krylov_method": "FGMRES",
+      "preconditioner": "packed point V-cycle",
+      "physical": {
+        "physical_rms": 3.3514772158856454e-11,
+        "relative_cell_imbalance": 1.1463209355210593e-13,
+        "signed_imbalance": -6.016301283284414e-08,
+        "max_cell_residual": 2.7604274421832997e-09,
+        "independent_accepted": true,
+        "head_residual_rms": 4.740471875843837e-12
+      },
+      "earlier_ordinary_attempt": {
+        "binary_sha256": "2067c8e92b7e5cfab43db421312dd46f2853fd5f38e789c947cc40a1650b7b58",
+        "note": "Pre-polish Rust extension from 1738c7a, working checkout. No successful receipt.",
+        "rejection": "Independent residual failed, RMS 3.3655e-11, relative 1.1785e-13"
+      },
+      "native_mf6": {
+        "seconds": 136.92870855299407,
+        "version": "mf6: 6.6.2 05/12/2025",
+        "ims_dvclose": null
+      },
+      "native": {
+        "gates_passed": false,
+        "failed_gates": {
+          "datum-aligned head maximum": {
+            "passed": false,
+            "max_abs": 0.022441823570602537,
+            "atol": 0.005,
+            "rtol": 0.0
+          },
+          "datum-aligned head RMS": {
+            "passed": false,
+            "max_abs": 0.000599045066387539,
+            "atol": 0.0001,
+            "rtol": 0.0
+          }
+        },
+        "cpu": {
+          "physical_rms": 3.3515066681306535e-11,
+          "head_residual_rms": 4.7404620520720856e-12,
+          "acceptance_head_residual_rms": 4.740462051799823e-12,
+          "relative_cell_imbalance": 1.1463779167015236e-13,
+          "signed_imbalance": -6.033343729652078e-08,
+          "independent_accepted": true,
+          "ungrounded_current_components": 0,
+          "exact_dry_zero_rows": 0
+        },
+        "head_m": {
+          "max_abs": 0.022441823570602537,
+          "rms": 0.000599045066387539,
+          "count": 646274
+        },
+        "aligned_m": {
+          "max_abs": 0.022441823570602537,
+          "rms": 0.000599045066387539,
+          "count": 646274
+        },
+        "gates": {
+          "datum-aligned head maximum": {
+            "passed": false,
+            "max_abs": 0.022441823570602537,
+            "atol": 0.005,
+            "rtol": 0.0
+          },
+          "datum-aligned head RMS": {
+            "passed": false,
+            "max_abs": 0.000599045066387539,
+            "atol": 0.0001,
+            "rtol": 0.0
+          }
+        }
+      },
+      "tight_mf6": {
+        "seconds": 562.4680167790066,
+        "version": "mf6: 6.6.2 05/12/2025",
+        "ims_dvclose": 1e-06
+      },
+      "tight": {
+        "gates_passed": true,
+        "failed_gates": {},
+        "cpu": {
+          "physical_rms": 3.3515066681306535e-11,
+          "head_residual_rms": 4.7404620520720856e-12,
+          "acceptance_head_residual_rms": 4.740462051799823e-12,
+          "relative_cell_imbalance": 1.1463779167015236e-13,
+          "signed_imbalance": -6.033343729652078e-08,
+          "independent_accepted": true,
+          "ungrounded_current_components": 0,
+          "exact_dry_zero_rows": 0
+        },
+        "head_m": {
+          "max_abs": 1.5611419712513452e-08,
+          "rms": 9.668522036717668e-10,
+          "count": 646274
+        },
+        "aligned_m": {
+          "max_abs": 1.5611419712513452e-08,
+          "rms": 9.668522036717668e-10,
+          "count": 646274
+        },
+        "gates": {
+          "datum-aligned head maximum": {
+            "passed": true,
+            "max_abs": 1.5611419712513452e-08,
+            "atol": 0.005,
+            "rtol": 0.0
+          },
+          "datum-aligned head RMS": {
+            "passed": true,
+            "max_abs": 9.668522036717668e-10,
+            "atol": 0.0001,
+            "rtol": 0.0
+          }
+        }
+      }
+    },
+    {
+      "model": "1807_1810_MF6_SS_Unconfined_250",
+      "environment": {
+        "solver": {
+          "revision": "7eb30dc32137bdb92ce0acefdfa2ca1a255f3f39",
+          "dirty": false,
+          "python_sha256": "0fdabda7a4c8e6fc42baa514d3be459317c23078b7a1bdb8e3e1c0cf5e281b77"
+        },
+        "driver": {
+          "revision": "7eb30dc32137bdb92ce0acefdfa2ca1a255f3f39",
+          "dirty": false
+        },
+        "python": "3.12.1",
+        "numpy": "2.3.5",
+        "warp": "1.17.0",
+        "cpu": "Intel(R) Core(TM) i7-8750H CPU @ 2.20GHz",
+        "rust": {
+          "revision": "7eb30dc32137bdb92ce0acefdfa2ca1a255f3f39",
+          "dirty": false
+        },
+        "binary_sha256": "526b36c659db3af5ec9fe6ebf0216ee8cfa0d16878a9992277948b2b9609e018"
+      },
+      "profile": "rust-pair",
+      "initial_head_sha256": "9cc8d5618f7e13f9c86286873f57ae475aa65c707af25085380710325518430a",
+      "heads_sha256": "029087e23941e7c9b5c874fc7f6c98ffbf39271bc3ccb6e614fb84202e8891b0",
+      "active_cells": 1121010,
+      "import_seconds": 27.229963300997042,
+      "model_construction_seconds": 27.313499630996375,
+      "run_seconds": 129.4626999119937,
+      "accepted_steps": 1,
+      "recovered_step_count": 0,
+      "solve_seconds": 91.3387711809919,
+      "numerical_solution_seconds": 94.7445548609976,
+      "numerical_setup_seconds": 3.045502391003538,
+      "operator_assembly_seconds": 3.0378007690014783,
+      "solution_retrieval_seconds": 0.3602812890021596,
+      "independent_acceptance_seconds": 7.157900050005992,
+      "outer_iterations": 26,
+      "krylov_iterations": 513,
+      "shifted_corrections": 25,
+      "dry_zero_rows": 2,
+      "stalled_linear_solves": 0,
+      "effective_solver_settings": {
+        "npf_profile": "strict",
+        "npf_krylov_method": "auto",
+        "linear_tolerance": 1e-10,
+        "krylov_restart": 24,
+        "max_cycles": 400,
+        "max_outer": 80,
+        "polish_fraction": 0.9,
+        "npf_final_relative_tolerance": 1e-10,
+        "npf_final_physical_tolerance": 1e-12,
+        "npf_final_head_tolerance_m": 1e-08,
+        "npf_compensated_head": true
+      },
+      "threads": 1,
+      "krylov_method": "FGMRES",
+      "preconditioner": "packed point V-cycle",
+      "physical": {
+        "physical_rms": 7.533292810624802e-14,
+        "relative_cell_imbalance": 9.683293850878259e-16,
+        "signed_imbalance": -9.046645864044527e-11,
+        "max_cell_residual": 2.0309975923282764e-11,
+        "independent_accepted": true,
+        "head_residual_rms": 1.8185987664018214e-15
+      },
+      "compensated_head": {
+        "remainder": "darcywarp_checkpoint.npz:head_low",
+        "max_abs_m": 2.2736378855982566e-13,
+        "audit_mantissa_bits": 64,
+        "rounded_head_audit": {
+          "prescribed_cells_checked": 1308,
+          "prescribed_head_error_max_m": 0.0,
+          "prescribed_head_tolerance_m": 1e-10,
+          "boundary_condition_valid": true,
+          "invalid_active_heads": 0,
+          "inactive_marker_cells": 0,
+          "active_cells_checked": 1121010,
+          "input_valid": true,
+          "head_residual_rms": 1.8988939955626828e-10,
+          "acceptance_head_residual_rms": 1.8988939955329116e-10,
+          "physical_rms": 1.8189016276313226e-10,
+          "physical_max": 7.18685555511911e-08,
+          "residual_l1": 1.2399291480338095e-05,
+          "relative_cell_imbalance": 8.019988705469189e-13,
+          "gross_throughput": 15460484.965374658,
+          "signed_imbalance": 5.173356767036015e-08,
+          "boundary_inflow": 2544882.0931265145,
+          "boundary_outflow": 7730242.482687303,
+          "ghb_inflow": 2544882.0931265145,
+          "ghb_outflow": 1127859.7023522444,
+          "drn_inflow": 0.0,
+          "drn_outflow": 5604496.8797347685,
+          "riv_inflow": 0.0,
+          "riv_outflow": 0.0,
+          "fixed_cell_source_total": 0.0,
+          "free_cells": 1119702,
+          "fixed_reservoir_required_inflow": -997885.9006002898,
+          "ungrounded_current_components": 0,
+          "balanced_nullspace_components": 0,
+          "balanced_nullspace_cells": 0,
+          "exact_zero_equation_rows": 2,
+          "exact_dry_zero_rows": 2,
+          "physical_metrics_valid": true,
+          "final_acceptance_thresholds": {
+            "physical_rms_m3_day": 1e-12,
+            "relative_cell_imbalance": 1e-10,
+            "head_equivalent_rms_m": 1e-08,
+            "prescribed_head_error_m": 1e-10
+          },
+          "evaluator": "matrix-free physical incidence; connectivity graph only",
+          "independent_accepted": false,
+          "local_balance_valid": false
+        },
+        "audit": {
+          "prescribed_cells_checked": 1308,
+          "prescribed_head_error_max_m": 0.0,
+          "prescribed_head_tolerance_m": 1e-10,
+          "boundary_condition_valid": true,
+          "invalid_active_heads": 0,
+          "inactive_marker_cells": 0,
+          "active_cells_checked": 1121010,
+          "input_valid": true,
+          "head_residual_rms": 1.0177486561418677e-13,
+          "acceptance_head_residual_rms": 1.017748649414625e-13,
+          "physical_rms": 1.1410599039826122e-13,
+          "physical_max": 2.9103830456733704e-11,
+          "residual_l1": 2.1937675337776467e-08,
+          "relative_cell_imbalance": 1.4189513063081857e-15,
+          "gross_throughput": 15460484.96537468,
+          "signed_imbalance": -4.0756157940245e-11,
+          "boundary_inflow": 2544882.0931264996,
+          "boundary_outflow": 7730242.482687339,
+          "ghb_inflow": 2544882.0931264996,
+          "ghb_outflow": 1127859.7023522817,
+          "drn_inflow": 0.0,
+          "drn_outflow": 5604496.8797347685,
+          "riv_inflow": 0.0,
+          "riv_outflow": 0.0,
+          "fixed_cell_source_total": 0.0,
+          "free_cells": 1119702,
+          "fixed_reservoir_required_inflow": -997885.9006002899,
+          "ungrounded_current_components": 0,
+          "balanced_nullspace_components": 0,
+          "balanced_nullspace_cells": 0,
+          "exact_zero_equation_rows": 2,
+          "exact_dry_zero_rows": 2,
+          "physical_metrics_valid": true,
+          "final_acceptance_thresholds": {
+            "physical_rms_m3_day": 1e-12,
+            "relative_cell_imbalance": 1e-10,
+            "head_equivalent_rms_m": 1e-08,
+            "prescribed_head_error_m": 1e-10
+          },
+          "evaluator": "matrix-free physical incidence; connectivity graph only",
+          "independent_accepted": true,
+          "local_balance_valid": true
+        }
+      },
+      "checkpoint_sha256": "5efa7d2605d0173ae89eaa02317bba4e6cd0f8859c11d57b9299216f5d445cc2",
+      "earlier_ordinary_attempt": {
+        "binary_sha256": "2067c8e92b7e5cfab43db421312dd46f2853fd5f38e789c947cc40a1650b7b58",
+        "note": "Pre-polish Rust extension from 1738c7a, working checkout. No successful receipt.",
+        "rejection": "Independent residual failed, RMS 1.8197e-10, relative 8.0218e-13"
+      },
+      "native_mf6": {
+        "seconds": 331.49552809599845,
+        "version": "mf6: 6.6.2 05/12/2025",
+        "ims_dvclose": null
+      },
+      "native": {
+        "gates_passed": false,
+        "failed_gates": {
+          "datum-aligned head maximum": {
+            "passed": false,
+            "max_abs": 0.012161709633858209,
+            "atol": 0.005,
+            "rtol": 0.0
+          },
+          "datum-aligned head RMS": {
+            "passed": false,
+            "max_abs": 0.0005912834759048973,
+            "atol": 0.0001,
+            "rtol": 0.0
+          }
+        },
+        "cpu": {
+          "physical_rms": 1.8189018058499883e-10,
+          "head_residual_rms": 1.8988940465666666e-10,
+          "acceptance_head_residual_rms": 1.8988940465369072e-10,
+          "relative_cell_imbalance": 8.020004520275272e-13,
+          "signed_imbalance": 5.1704616662023034e-08,
+          "independent_accepted": true,
+          "ungrounded_current_components": 0,
+          "exact_dry_zero_rows": 2
+        },
+        "head_m": {
+          "max_abs": 0.012161709633858209,
+          "rms": 0.0005912834759048973,
+          "count": 1121010
+        },
+        "aligned_m": {
+          "max_abs": 0.012161709633858209,
+          "rms": 0.0005912834759048973,
+          "count": 1121010
+        },
+        "gates": {
+          "datum-aligned head maximum": {
+            "passed": false,
+            "max_abs": 0.012161709633858209,
+            "atol": 0.005,
+            "rtol": 0.0
+          },
+          "datum-aligned head RMS": {
+            "passed": false,
+            "max_abs": 0.0005912834759048973,
+            "atol": 0.0001,
+            "rtol": 0.0
+          }
+        }
+      },
+      "tight_mf6": {
+        "seconds": 1011.5200883689977,
+        "version": "mf6: 6.6.2 05/12/2025",
+        "ims_dvclose": 1e-06
+      },
+      "tight": {
+        "gates_passed": true,
+        "failed_gates": {},
+        "cpu": {
+          "physical_rms": 1.8189018058499883e-10,
+          "head_residual_rms": 1.8988940465666666e-10,
+          "acceptance_head_residual_rms": 1.8988940465369072e-10,
+          "relative_cell_imbalance": 8.020004520275272e-13,
+          "signed_imbalance": 5.1704616662023034e-08,
+          "independent_accepted": true,
+          "ungrounded_current_components": 0,
+          "exact_dry_zero_rows": 2
+        },
+        "head_m": {
+          "max_abs": 6.785781387463885e-06,
+          "rms": 3.882284737439947e-07,
+          "count": 1121010
+        },
+        "aligned_m": {
+          "max_abs": 6.785781387463885e-06,
+          "rms": 3.882284737439947e-07,
+          "count": 1121010
+        },
+        "gates": {
+          "datum-aligned head maximum": {
+            "passed": true,
+            "max_abs": 6.785781387463885e-06,
+            "atol": 0.005,
+            "rtol": 0.0
+          },
+          "datum-aligned head RMS": {
+            "passed": true,
+            "max_abs": 3.882284737439947e-07,
+            "atol": 0.0001,
+            "rtol": 0.0
+          }
+        }
+      }
+    }
+  ]
+}

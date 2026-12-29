@@ -578,6 +578,46 @@ fn isolated_dry_equation_preserves_flux_and_has_no_unique_gradient() {
 }
 
 #[test]
+fn compensated_perched_trial_preserves_inflow_and_head_restraint() {
+    // A dry free row can take a range of heads when the only wet
+    // neighbour is below its bottom. A weak GHB still
+    // supplies water above the bottom. A higher wet CHD must rewet the cell.
+    let (_, mut s) = system(vec![2, 1, 0, 1], 1);
+    let grid = Grid {
+        shape: [1, 1, 4],
+        dx: vec![1.; 4],
+        dy: vec![1.],
+        interfaces: vec![4., 4., 4., 4., 0., 2., 0., 0.],
+        status: vec![2, 1, 0, 1],
+        barriers: vec![],
+    };
+    let mut m = Model::new(grid, vec![1.; 12], 1).unwrap();
+    s.initial.fill(4.);
+    s.convertible.fill(1);
+    s.source[3] = 0.25;
+    s.stresses.push(Stress {
+        cell: 3,
+        kind: 0,
+        values: [1., 4., 0., 0.],
+        knots: vec![],
+    });
+    for (fixed, ghb, want, dry) in [(1., 0., 2., 1), (1., 0.01, 2.5, 0), (3., 0., 3., 0)] {
+        s.fixed[0] = fixed;
+        s.ghb[1] = ghb;
+        s.ghb_head[1] = 2.5;
+        let report = m.solve_compensated(s.clone(), Controls::default()).unwrap();
+        let a = m.state().unwrap();
+        assert_eq!(report.dry_zero_rows, dry);
+        if ghb > 0. {
+            assert!(a.head[1] > 2. && a.head[1] < want);
+        } else {
+            assert!((a.head[1] - want).abs() < 1e-9);
+        }
+        assert!(a.residual[1].abs() < 1e-11);
+    }
+}
+
+#[test]
 fn polish_weak_chd_row_even_after_global_convergence() {
     let (mut m, mut s) = system(vec![2, 1, 1], 1);
     s.convertible.fill(1);

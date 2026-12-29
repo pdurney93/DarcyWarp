@@ -1194,6 +1194,18 @@ impl Model {
                     (trial[i], low[i]) =
                         continuation::two_sum(a.head[i], length.mul_add(x, low[i]));
                 }
+                // An initially wet, unforced, steady plane cell below
+                // bottom cannot export water. Incoming wet flow can only
+                // decrease as its trial head rises to bottom. Use that
+                // endpoint of the dry interval in compensated solves.
+                // Recompute the full equations, including inbound faces.
+                if !low.is_empty() && s.source[i] == 0. && s.ghb[i] == 0. {
+                    let bottom = self.grid.interfaces[self.size() + i];
+                    if s.initial[i] > bottom && (trial[i] - bottom) + low[i] < 0. {
+                        trial[i] = bottom;
+                        low[i] = 0.;
+                    }
+                }
                 // A dry plane cell under positive recharge cannot discharge
                 // through a dry upstream face or an above-bottom drain.
                 // Dampen just this trial, then evaluate the full equations.

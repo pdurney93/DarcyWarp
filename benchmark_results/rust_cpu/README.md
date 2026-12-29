@@ -323,3 +323,68 @@ python "$regional" audit "$work" $cases --profile rust --label nativecpu
 The per-model environment receipt fingerprints the loaded extension
 separately from the source checkout. The historical Rust controls have
 no extension fingerprint. This subset does not qualify the full corpus.
+
+## Three more DEM starts
+
+[Individual receipts](regional_extended.json) include the clean revision,
+binary hash, original and tight MF6 comparisons, timings and failures.
+The table reports single release runs on the same i7-8750H during
+development. The solve column covers the native solve alone. Numerical
+time adds setup and retrieval. Neither includes independent verification.
+
+| Model | Active | Newton / Krylov | Solve s | Numerical s | Original max mm | Tight max mm |
+|---|---:|---:|---:|---:|---:|---:|
+| 1606 | 1,977,683 | 33 / 860 | 339.53 | 346.19 | 10.044 | 0.005053 |
+| 1805 | 646,274 | 30 / 502 | 68.44 | 71.33 | 22.442 | 0.0000156 |
+| 1807, paired | 1,121,010 | 26 / 513 | 91.34 | 94.74 | 12.162 | 0.006786 |
+
+All three missed only the original head maximum and RMS gates. All
+passed the existing tight-reference adjudication. Prescribed heads
+take precedence over coincident package entries. The archived starting
+array, including its fixed rows, is hashed before applying CHDs.
+
+Use the same commands with `--profile rust` for 1606 and 1805.
+The earlier 1805 endpoint missed one cell's local flow tolerance.
+The prescribed-head component check now requires another unshifted
+correction. On 1807 use `--profile rust-pair` and keep the
+[two-part output](../../docs/rust_cpu.md#optional-two-part-heads-for-shallow-saturated-cells).
+The strict independent physical RMS was 1.141e-13 with both terms
+and 1.819e-10 after rounding. The latter failed local balance.
+The separate MF6 comparison uses HDS and cannot certify strict local
+closure. Ordinary 1807 remains unqualified. No solver profile or
+acceptance threshold was relaxed.
+
+## Paired DEM solves and dry heads
+
+The [paired results](regional_paired.json) include earlier failures,
+source tree IDs, measured binary hashes and both MF6 references.
+These are additional single CPU trials. Run the regional commands
+above with `--profile rust-pair`. Only the full two-part checkpoint
+passes the strict independent flow test on both models.
+
+| Model | Newton / Krylov | Solve s | Numerical s | Original max mm | Tight max mm |
+|---|---:|---:|---:|---:|---:|
+| 1801 | 25 / 295 | 149.07 | 155.67 | 7.146 | 0.001418 |
+| 1807 | 30 / 556 | 89.00 | 92.23 | 12.162 | 0.006786 |
+
+Both HDS files passed all 31 gates against the tight reference after
+head-only misses against the supplied IMS controls. This comparison
+uses the existing regional allowances. It does not establish strict
+local closure after reducing the heads to a single FP64 field.
+
+On 1801 ordinary Newton stalled. Before bounding unforced trials,
+the two-part solve balanced but chose a dry head 25.424 m below MF6
+at zero-based cell (0, 1070, 755). A wet neighbour was below this
+cell's bottom. Testing bottom and re-evaluating inflows recovered the
+upper dry datum. The checkpoint then passed strict independent checks
+but rounding to nearest closed flowing drains and failed regional
+physical acceptance. Preserving the open side of 92 drain switches
+in HDS passed that check. Both checkpoint fields remained bitwise
+identical. The recorded nearest export failed and received no
+head-only exception. See the [export convention](../../docs/rust_cpu.md#optional-two-part-heads-for-shallow-saturated-cells).
+
+On 1807 the bounded trials cost four extra Newton corrections and
+43 more Krylov steps. The maximum change in leading heads was
+2.29e-12 m. No drain switch needed directed rounding there. The
+runtime difference between the two 1807 trials cannot establish a
+speedup. Ordinary Rust and CUDA defaults remain unchanged.

@@ -272,6 +272,28 @@ def _reducing_wel_rates(*, head, withdrawal, upper, lower):
     return rate, tangent
 
 
+def drain_preserving_heads(*, head, low, entries):
+    """Project a validated FP64 pair to one FP64 array for output only.
+
+    Keep the nearest value except where rounding closes a flowing drain.
+    When high equals a drain elevation and low is positive, the closest
+    representable head on the open side is its successor. Since elevations
+    are also FP64, this cannot open a second, higher drain on the same cell.
+    Neither the nonlinear state nor the checkpoint uses this projection.
+    """
+    if entries is None:
+        return head, 0
+    cells = entries.flat_cells
+    open_tie = ((entries.conductance > 0.) & (head.ravel()[cells] == entries.first_level)
+                & (low.ravel()[cells] > 0.))
+    selected = np.unique(cells[open_tie])
+    if not selected.size:
+        return head, 0
+    projected = head.copy(order='C')
+    projected.flat[selected] = np.nextafter(head.ravel()[selected], np.inf)
+    return projected, selected.size
+
+
 def csr_entry_terms(*, head_flat, entries, package, shape):
     """Evaluate every entry's flux independently and sum the cell contributions.
 

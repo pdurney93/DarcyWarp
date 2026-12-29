@@ -2357,6 +2357,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                                 max_abs_m=float(np.max(np.abs(info["head_low"]))),
                                 audit_mantissa_bits=int(np.finfo(np.longdouble).nmant)+1,
                                 rounded_head_audit=info["rounded_head_audit"],
+                                hds_open_drain_cells=info["hds_open_drain_cells"],
+                                hds_audit=info.get("hds_audit", info["rounded_head_audit"]),
                                 audit=info["independent_acceptance"])
                         for name in ("dry_source_cells", "seeded_cells", "stalled_seeds",
                                      "shifted_corrections", "dry_zero_rows"):
@@ -2439,7 +2441,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                                       (np.abs(head[model.active]) < 1e20)):
                             raise RuntimeError("Solver returned invalid active heads")
                         if write_head:
-                            _write_heads(stream, head, model.active, kstp + 1, kper + 1, pertim, elapsed)
+                            exported = info.get("hds_head", head) if native else head
+                            _write_heads(stream, exported, model.active, kstp + 1, kper + 1, pertim, elapsed)
                         output_seconds += perf_counter() - output_started
                     else:
                         history.capture(head=head, kstp=kstp + 1, kper=kper + 1,
