@@ -40,7 +40,7 @@ void solveCoarse(int t) {
             coarseX[t]=rhs*inv;
         }
     }
-    if (t<p.n) z[p.x+t]=coarseX[t];
+    if (t<p.n) storeZ(p.x+t,coarseX[t]);
 }
 #endif
 void main() {
@@ -113,13 +113,13 @@ void main() {
     if(p.col==0 && i==0) {g(0)=beta;stopped=0.0LF;columns=0.0LF;}
     double rhs=q*d[p.scale+i];
     d[p.b+i]=rhs;
-    if (i<p.red) z[p.x+i]=rhs*d[p.inv+i];
+    if (i<p.red) storeZ(p.x+i,rhs*d[p.inv+i]);
 #elif defined(RELAX)
     int t=i+p.offset;
     if (i>=p.option) return;
     double rhs=d[p.b+t];
     if (p.pass==0) rhs+=neighbours(t);
-    z[p.x+t]=rhs*d[p.inv+t];
+    storeZ(p.x+t,rhs*d[p.inv+t]);
 #elif defined(COARSE)
     solveCoarse(i);
 #elif defined(RESIDUAL)
@@ -140,6 +140,6 @@ void main() {
     }
     d[p.bc+i]=sum;
 #elif defined(PROLONG)
-    if (i<p.red) z[p.x+i]+=1.7LF*z[p.xc+indices[p.parent+i]];
+    if (i<p.red) storeZ(p.x+i,z[p.x+i]+1.7LF*z[p.xc+indices[p.parent+i]]);
 #endif
 }

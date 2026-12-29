@@ -21,6 +21,7 @@ pub struct Engine {
     staging: vk::Buffer,
     pipelines: HashMap<&'static str, vk::Pipeline>,
     pub mode: String,
+    pub z_width: u32,
     pub pipeline_s: f64,
     pub batch: usize,
     pub block: u32,
@@ -94,11 +95,20 @@ impl Engine {
         if model.rows.len().div_ceil(256) > c.limit as usize {
             return Err("dispatch exceeds limit".into());
         }
+        let z_width = std::env::var("DW_VK_Z_BITS")
+            .unwrap_or_else(|_| "64".into())
+            .parse::<u32>()?;
+        if !matches!(z_width, 32 | 64) {
+            return Err("select 32 or 64 bits for preconditioned storage".into());
+        }
+        // Trial commands see the same buffer as FP64. They run after
+        // correction, when no Z column is live, even for restart one.
+        let z_bytes = (model.z_size * (z_width as usize / 8)).max(8 * model.rows.len());
         let sizes = [
             8 * model.doubles,
             4 * model.indices.len(),
             8 * model.rows.len() * model.restart,
-            8 * model.z_size,
+            z_bytes,
             8 * 4608,
             4096,
         ];
@@ -152,7 +162,10 @@ impl Engine {
             );
         }
         let mut pipelines = HashMap::new();
-        for &(id, blob) in SHADERS {
+        for &(id, width, blob) in SHADERS {
+            if width != 0 && width != z_width {
+                continue;
+            }
             let name = if let Some(name) = id.strip_suffix(mode) {
                 name
             } else if id.ends_with("shuffle")
@@ -203,6 +216,7 @@ impl Engine {
             staging,
             pipelines,
             mode: mode.into(),
+            z_width,
             pipeline_s,
             batch,
             block,

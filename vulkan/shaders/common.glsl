@@ -9,7 +9,11 @@ layout(push_constant) uniform Config {
 layout(std430, binding=0) buffer Doubles { double d[]; };
 layout(std430, binding=1) readonly buffer Indices { int indices[]; };
 layout(std430, binding=2) buffer Basis { double v[]; };
+#if Z_WIDTH == 32
+layout(std430, binding=3) buffer Preconditioned { float z[]; };
+#else
 layout(std430, binding=3) buffer Preconditioned { double z[]; };
+#endif
 layout(std430, binding=4) buffer State { double s[]; };
 layout(std430, binding=5) buffer Control { uint control[]; };
 #define id int(gl_GlobalInvocationID.x)
@@ -35,3 +39,15 @@ const double tiny=2.2250738585072014e-308LF;
 bool finite64(double x) {return !isnan(x) && !isinf(x);}
 int link(int t,int k) {return indices[p.adj+k*p.n+t];}
 double weight(int t,int k) {return d[p.weight+k*p.n+t];}
+
+// Only preconditioner stores round down. The Jacobian and the final
+// correction must consume identical promoted Z entries.
+void storeZ(int pos,double value) {
+#if Z_WIDTH == 32
+    float rounded=float(value);
+    if(isinf(rounded) || isnan(rounded)) atomicOr(control[0],16u);
+    z[pos]=rounded;
+#else
+    z[pos]=value;
+#endif
+}

@@ -44,6 +44,22 @@ For the restart case add `--grid 161 257 --contrast 2` to all Python commands,
 `--restart 16` to the CUDA command and replace 24 with 16 in the native
 command. Use `--grid 961 1025` and restart 24 for the large case.
 
+### Optional FP32 preconditioner storage
+
+Use `DW_VK_Z_BITS=32` or the `compact` benchmark variant to store only the
+V-cycle corrections and completed Z columns in FP32. The default remains
+64 bits. All coefficient arithmetic, V, projection, true residuals, head
+updates and physical acceptance stay FP64. The Jacobian and the final
+correction both promote the same stored Z entries. Stores during smoothing
+also round, so iteration histories may differ. A non-finite stored value
+invalidates the solve. Rerun in FP64 on failure.
+
+The Z allocation must hold at least one full FP64 head vector even for
+restart one. The line search reuses that memory after correction, with an
+FP64 descriptor interpretation and a barrier before the next cycle. Each
+additional Krylov column needs 12 bytes per free row in compact mode,
+including the FP64 V vector. This is an experimental memory option.
+
 ## Contract and scope
 
 The little-endian DWVK0001 file contains three u32 dimensions (x fastest),

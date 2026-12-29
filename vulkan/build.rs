@@ -19,39 +19,56 @@ fn main() {
             } else {
                 &[""][..]
             } {
-                let id = format!("{name}{mode}");
-                let file = out.join(format!("{id}.spv"));
-                let output = Command::new("glslangValidator")
-                    .args(["--target-env", "vulkan1.1", "-V", "-Ishaders"])
-                    .arg(format!("-D{}=1", name.to_uppercase()))
-                    .arg(format!("-DMODE_{}=1", mode.to_uppercase()))
-                    .arg(format!("shaders/{group}.comp"))
-                    .arg("-o")
-                    .arg(&file)
-                    .output()
-                    .expect("install glslangValidator");
-                assert!(
-                    output.status.success(),
-                    "{} {} {}",
-                    name,
-                    String::from_utf8_lossy(&output.stdout),
-                    String::from_utf8_lossy(&output.stderr)
-                );
-                let status = Command::new("spirv-val")
-                    .args(["--target-env", "vulkan1.1"])
-                    .arg(file)
-                    .status()
-                    .expect("install SPIR-V Tools");
-                assert!(status.success());
-                list.push_str(&format!(
-                    "(\"{id}\",include_bytes!(concat!(env!(\"OUT_DIR\"),\"/{id}.spv\"))),\n"
-                ));
+                // Only shaders that access live preconditioned vectors
+                // need a storage variant. The trial always backs up FP64
+                // heads in the dead Z allocation.
+                let widths: &[u32] = match name {
+                    "initialize" | "relax" | "coarse" | "residual" | "restrict_grid"
+                    | "prolong" | "jacobian" | "correction" => &[32, 64],
+                    _ => &[0],
+                };
+                for &width in widths {
+                    compile(&out, group, name, mode, width);
+                    let id = format!("{name}{mode}");
+                    let file = format!("/{id}{width}.spv");
+                    list.push_str(&format!(
+                        r#"("{id}",{width},include_bytes!(concat!(env!("OUT_DIR"),"{file}"))),"#
+                    ));
+                }
             }
         }
     }
     std::fs::write(
         out.join("shaders.rs"),
-        format!("const SHADERS:&[(&str,&[u8])]=&[{list}];"),
+        format!("const SHADERS:&[(&str,u32,&[u8])]=&[{list}];"),
     )
     .unwrap();
+}
+
+fn compile(out: &std::path::Path, group: &str, name: &str, mode: &str, width: u32) {
+    let id = format!("{name}{mode}{width}");
+    let file = out.join(format!("{id}.spv"));
+    let output = Command::new("glslangValidator")
+        .args(["--target-env", "vulkan1.1", "-V", "-Ishaders"])
+        .arg(format!("-D{}=1", name.to_uppercase()))
+        .arg(format!("-DMODE_{}=1", mode.to_uppercase()))
+        .arg(format!("-DZ_WIDTH={width}"))
+        .arg(format!("shaders/{group}.comp"))
+        .arg("-o")
+        .arg(&file)
+        .output()
+        .expect("install glslangValidator");
+    assert!(
+        output.status.success(),
+        "{} {} {}",
+        name,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let status = Command::new("spirv-val")
+        .args(["--target-env", "vulkan1.1"])
+        .arg(file)
+        .status()
+        .expect("install SPIR-V Tools");
+    assert!(status.success());
 }
