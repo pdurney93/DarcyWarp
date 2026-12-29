@@ -27,10 +27,18 @@ VK_EXT_pci_bus_info. Otherwise a discrete GPU is preferred. Vulkan 1.2,
 shaderFloat64, robustBufferAccess, six storage bindings and 256 invocations
 per workgroup are required. Use VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
 for correctness runs only. Append `shared` to the binary invocation for the
-portable shared-memory ordered reduction. The auto path selects 32-lane
-shuffle reduction where supported. Both use descending 16, 8, 4, 2, 1 sums,
-eight leaders added in order and the 256-lane strided final sum. Compare
-shared and shuffle results on each new adapter before trusting this fast path.
+portable shared-memory ordered reduction. The auto path selects `lanes` on devices
+with 32-wide subgroup shuffle support. It writes one FP64 value per subgroup
+and folds each eight-leader sequence in the final kernel. `shuffle` instead
+combines the leaders in the first kernel. All three use descending offsets
+16, 8, 4, 2, 1 followed by serial leader sums and the 256-lane strided final
+sum. `tree` explicitly requests a different reduction order for experiments.
+Validate the ordered paths on every new adapter with
+`cargo test --release --manifest-path vulkan/Cargo.toml -- --ignored`.
+This compares a complete projection and norm against an independent ordered
+CPU calculation, including cancellation, a partial tile and over 256 tiles.
+For `lanes`, DW_VK_BLOCK selects 32, 64, 128 or 256 threads per projection
+workgroup. Logical tiles always contain 256 elements, with zero padding.
 
 For the restart case add `--grid 161 257 --contrast 2` to all Python commands,
 `--restart 16` to the CUDA command and replace 24 with 16 in the native
@@ -64,8 +72,10 @@ fuses the vector update with the next dot or norm. Givens rotations,
 triangular solves, accumulation and the fresh scaled true residual run on
 device. A failed estimate tightens only the subsequent estimate. Rust checks
 restart stagnation and enforces the true target and the physical acceptance
-test. The initial implementation rejects a step requiring backtracking,
-breakdown, budget exhaustion or unsupported recovery. It has no sparse
+test. The line search caps the initial displacement at 50 m and tests up
+to 20 successive halvings against the dual flow and head merit. The dead
+first Z column holds the last accepted head throughout rejected trials.
+Breakdown, budget exhaustion and unsupported recovery fail closed. It has no sparse
 recovery, convertible, transient, SFR or adjoint path. Use production DarcyWarp
 for those workloads. Never interpret a failed native run as a qualified solve.
 
@@ -90,7 +100,17 @@ restart length to record the entire block. Each batch resets a small table
 of indirect dispatch sizes. Givens rotation zeros those sizes on exit.
 The first column uses direct dispatch. The remaining columns read the table,
 including barriers from compute writes to indirect reads. Dispatch counts
-include zero-group commands. The default of one uses direct dispatch only.
+include zero-group commands. The default is four, limited to restart length.
+Use DW_VK_BATCH=1 for direct dispatch only.
+
+Large levels compute red residuals in contiguous order into the unused
+Arnoldi work buffer before gathering them by parent. DW_VK_SPLIT=0 restores
+the direct stencil gather. The last level runs all 15 colour sweeps in
+one workgroup with shared memory when it fits and has a parent. Set
+DW_VK_COARSE=0 to replay separate sweeps. The anchor and RHS arrays share
+storage because assembly finishes before the first cycle. Column zero
+initialises the correction only at the first iteration of a new solve.
+Restarts retain its value for the next triangular correction.
 
 `DW_VK_PROFILE=1` adds per-dispatch timestamps where supported. Each
 kernels_ns entry gives count and cumulative nanoseconds up to that dispatch,

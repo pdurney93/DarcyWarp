@@ -8,14 +8,14 @@ fn main() {
     for (group, kernels) in [
         (
             "multigrid",
-            "diagonal aggregate initialize relax restrict_grid prolong",
+            "diagonal aggregate initialize relax restrict_grid prolong residual gather coarse",
         ),
         ("vector", "physical jacobian verify project combine metrics"),
-        ("scalar", "normalize rotate backsolve correction trial"),
+        ("scalar", "rotate backsolve correction trial"),
     ] {
         for name in kernels.split_whitespace() {
             for mode in if group == "vector" {
-                &["shared", "shuffle"][..]
+                &["shared", "shuffle", "lanes", "tree"][..]
             } else {
                 &[""][..]
             } {

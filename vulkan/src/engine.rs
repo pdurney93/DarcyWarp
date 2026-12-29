@@ -23,6 +23,9 @@ pub struct Engine {
     pub mode: String,
     pub pipeline_s: f64,
     pub batch: usize,
+    pub block: u32,
+    pub split: bool,
+    pub coarse: bool,
     sizes: Vec<u32>,
 }
 pub struct Commands<'a> {
@@ -50,12 +53,22 @@ impl Engine {
         }
         let mut c = Context::open(pci)?;
         let batch = std::env::var("DW_VK_BATCH")
-            .unwrap_or_else(|_| "1".into())
+            .unwrap_or_else(|_| model.restart.min(4).to_string())
             .parse::<usize>()?;
         if !(1..=model.restart).contains(&batch) {
             return Err("invalid column batch".into());
         }
-        let mut groups = vec![1];
+        let block = std::env::var("DW_VK_BLOCK")
+            .unwrap_or_else(|_| "256".into())
+            .parse::<u32>()?;
+        if !matches!(block, 32 | 64 | 128 | 256) || (block != 256 && mode != "lanes") {
+            return Err("select lanes for projection blocks of 32, 64 or 128".into());
+        }
+        let projection = (model.rows.len() as u32).div_ceil(256) * (256 / block);
+        if projection > c.limit {
+            return Err("projection block count exceeds device limit".into());
+        }
+        let mut groups = vec![1, projection];
         for p in &model.levels {
             for count in [p[0], p[1], p[0] - p[1]] {
                 let width = (count as u32).div_ceil(256);
@@ -70,9 +83,10 @@ impl Engine {
         }
 
         let mode = match mode {
-            "auto" if c.shuffle32 => "shuffle",
+            "auto" if c.shuffle32 => "lanes",
             "auto" | "shared" => "shared",
-            "shuffle" if c.shuffle32 => "shuffle",
+            "shuffle" | "lanes" if c.shuffle32 => mode,
+            "tree" => "tree",
             _ => return Err("unsupported reduction mode".into()),
         };
         if model.rows.len().div_ceil(256) > c.limit as usize {
@@ -81,7 +95,7 @@ impl Engine {
         let sizes = [
             8 * model.doubles,
             4 * model.indices.len(),
-            8 * model.rows.len() * (model.restart + 1),
+            8 * model.rows.len() * model.restart,
             8 * model.z_size,
             8 * 4608,
             4096,
@@ -139,7 +153,11 @@ impl Engine {
         for &(id, blob) in SHADERS {
             let name = if let Some(name) = id.strip_suffix(mode) {
                 name
-            } else if id.ends_with("shuffle") || id.ends_with("shared") {
+            } else if id.ends_with("shuffle")
+                || id.ends_with("shared")
+                || id.ends_with("lanes")
+                || id.ends_with("tree")
+            {
                 continue;
             } else {
                 id
@@ -147,10 +165,21 @@ impl Engine {
             let code = ash::util::read_spv(&mut Cursor::new(blob))?;
             let module =
                 d.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&code), None)?;
-            let stage = vk::PipelineShaderStageCreateInfo::default()
+            let entries = [vk::SpecializationMapEntry::default()
+                .constant_id(0)
+                .offset(0)
+                .size(4)];
+            let val = block.to_ne_bytes();
+            let spec = vk::SpecializationInfo::default()
+                .map_entries(&entries)
+                .data(&val);
+            let mut stage = vk::PipelineShaderStageCreateInfo::default()
                 .stage(vk::ShaderStageFlags::COMPUTE)
                 .module(module)
                 .name(c"main");
+            if name == "project" && mode == "lanes" {
+                stage = stage.specialization_info(&spec);
+            }
             let result = d.create_compute_pipelines(
                 c.cache,
                 &[vk::ComputePipelineCreateInfo::default()
@@ -174,6 +203,9 @@ impl Engine {
             mode: mode.into(),
             pipeline_s,
             batch,
+            block,
+            split: std::env::var("DW_VK_SPLIT").as_deref() != Ok("0"),
+            coarse: std::env::var("DW_VK_COARSE").as_deref() != Ok("0"),
             sizes: table,
         };
         e.upload(0, bytes(&model.input))?;
@@ -260,6 +292,12 @@ impl Engine {
     }
 }
 impl Commands<'_> {
+    pub fn split(&self, n: i32) -> bool {
+        self.e.split && n >= 16384
+    }
+    pub fn coarse(&self) -> bool {
+        self.e.coarse
+    }
     pub unsafe fn restore(&self, p: Params) {
         let c = &self.e.c;
         c.barrier(self.cmd, COMPUTE | Stage::TRANSFER, Stage::TRANSFER);
@@ -296,6 +334,11 @@ impl Commands<'_> {
             1
         } else {
             (threads as u32).div_ceil(256)
+                * if name == "project" {
+                    256 / self.e.block
+                } else {
+                    1
+                }
         };
         c.device.cmd_bind_pipeline(
             self.cmd,
@@ -365,5 +408,97 @@ impl Commands<'_> {
             labels: self.labels,
             download,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tile(values: &[f64]) -> f64 {
+        let mut partial = [0.; 256];
+        partial[..values.len()].copy_from_slice(values);
+        let mut sum = 0.;
+        for subgroup in partial.as_chunks_mut::<32>().0 {
+            for distance in [16, 8, 4, 2, 1] {
+                for i in 0..distance {
+                    subgroup[i] += subgroup[i + distance];
+                }
+            }
+            sum += subgroup[0];
+        }
+        sum
+    }
+
+    fn ordered(values: &[f64]) -> f64 {
+        let mut partial = [0.; 256];
+        for (i, block) in values.chunks(256).enumerate() {
+            partial[i % 256] += tile(block);
+        }
+        tile(&partial)
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device with shaderFloat64"]
+    fn ordered_projection_and_norm() -> Result<()> {
+        // More than 256 partials plus a tail of 19. Include cancellation
+        // large enough to distinguish a different reduction tree.
+        let n: usize = 256 * 258 + 19;
+        let mut p = [0; 32];
+        p[0] = n as i32;
+        p[25] = n as i32;
+        p[30] = 1;
+        let w: Vec<_> = (0..n).map(|i| (i % 49) as f64 - 21.1).collect();
+        let mut v: Vec<_> = (0..n).map(|i| (i % 31) as f64 * 0.3).collect();
+        v.extend((0..n).map(|i| match i % 17 {
+            0 => -1e12,
+            1 => 1e12,
+            _ => (i % 5) as f64 / 3.,
+        }));
+        let model = Model {
+            levels: vec![p],
+            indices: vec![0],
+            input: w.clone(),
+            doubles: n + 9 * n.div_ceil(256),
+            z_size: n,
+            cells: n,
+            rows: (0..n).collect(),
+            restart: 4,
+        };
+        let factor = 1.125;
+        let wanted: Vec<_> = w
+            .iter()
+            .zip(&v)
+            .map(|(&q, &b)| b.mul_add(-factor, q))
+            .collect();
+        let pci = std::env::var("DW_VK_PCI").unwrap_or_default();
+        for mode in ["shared", "auto"] {
+            // SAFETY: all scratch, basis and scalar buffers cover the ranges
+            // touched by both kernels and each read waits for its fence.
+            unsafe {
+                let e = Engine::new(&model, mode, &pci)?;
+                e.upload(2, bytes(&v))?;
+                for norm in [false, true] {
+                    let mut report = [0.; REPORT];
+                    report[4] = factor;
+                    e.upload(4, bytes(&report))?;
+                    e.upload(0, bytes(&w))?;
+                    p[31] = i32::from(norm);
+                    let mut cmd = e.record()?;
+                    cmd.launch("project", p, p[0]);
+                    cmd.launch("combine", p, 256);
+                    e.run(&cmd.finish(true)?, &mut report)?;
+                    let rhs = if norm { &wanted[..] } else { &v[n..] };
+                    let terms: Vec<_> = wanted.iter().zip(rhs).map(|(x, y)| x * y).collect();
+                    assert_eq!(
+                        ordered(&terms).to_bits(),
+                        report[4].to_bits(),
+                        "{mode} norm={norm}"
+                    );
+                    assert!(e.read(0, n)?.iter().eq(wanted.iter()));
+                }
+            }
+        }
+        Ok(())
     }
 }

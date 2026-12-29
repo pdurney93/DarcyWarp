@@ -10,15 +10,7 @@ layout(local_size_x=256) in;
 shared double limits[256];
 void main() {
     int i=id;
-#if defined(NORMALIZE)
-    if (i>=p.n) return;
-    if (p.col==0) {
-        v[i]=d[p.w+i]/beta;
-        if (i==0) {g(0)=beta;stopped=0.0LF;columns=0.0LF;}
-    } else if (stopped==0.0LF) {
-        v[p.col*p.n+i]=d[p.w+i]/norm;
-    }
-#elif defined(ROTATE)
+#if defined(ROTATE)
     int j=p.col;
     double r=sqrt(product), square=0.0LF;
     iterations+=1.0LF;
@@ -64,11 +56,11 @@ void main() {
         barrier();
         if(lane<step) limits[lane]=max(limits[lane],limits[lane+step]);
     }
-    if (lane==0) d[p.part+7*blocks+group]=limits[0];
+    if (lane==0) d[p.part+8*blocks+group]=limits[0];
 #elif defined(TRIAL)
     if(p.option==0) {
         double m=0.0LF;
-        for(int j=lane;j<blocks;j+=256) m=max(m,d[p.part+7*blocks+j]);
+        for(int j=lane;j<blocks;j+=256) m=max(m,d[p.part+8*blocks+j]);
         limits[lane]=m;
         for(int step=128;step>0;step/=2) {
             barrier();
@@ -82,7 +74,10 @@ void main() {
             alpha=maxDelta>50.0LF ? 50.0LF/maxDelta : 1.0LF;
         }
     } else if (i<p.n) {
-        d[p.head+i]+=alpha*d[p.delta+i];
+        // The first Z column is dead after back substitution. A rejected
+        // trial must never become the starting point for a shorter step.
+        if (p.option==1) z[i]=d[p.head+i];
+        d[p.head+i]=z[i]+alpha*d[p.delta+i];
     }
 #endif
 }

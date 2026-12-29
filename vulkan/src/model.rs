@@ -98,7 +98,7 @@ impl Model {
         let rhs = offset(&mut doubles, n);
         let delta = offset(&mut doubles, n);
         let work = offset(&mut doubles, n);
-        let partials = offset(&mut doubles, n.div_ceil(256) * 8);
+        let partials = offset(&mut doubles, n.div_ceil(256) * 9);
         let mut z_size = restart * n;
         let mut levels: Vec<Params> = Vec::new();
         let mut previous = Vec::new();
@@ -195,7 +195,9 @@ impl Model {
             let diag = offset(&mut doubles, count);
             let inv = offset(&mut doubles, count);
             let anchor = offset(&mut doubles, count);
-            let b = offset(&mut doubles, count);
+            // Anchor sums are dead once the Galerkin coefficients have
+            // been built. Every cycle then replaces the complete RHS.
+            let b = anchor;
             let x = if fine { 0 } else { offset(&mut z_size, count) };
             if let Some(prev) = levels.last_mut() {
                 prev[9] = indices.len() as i32;

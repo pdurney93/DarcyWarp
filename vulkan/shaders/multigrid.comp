@@ -12,6 +12,36 @@ double neighbours(int t) {
     double a=term(t,0)+term(t,1)+term(t,2)+term(t,3);
     return a+(term(t,4)+term(t,5));
 }
+#ifdef COARSE
+// Coarsest packed point solve in a single workgroup. Only opposite
+// colours are read. All lanes participate in every barrier.
+shared double coarseX[256];
+void solveCoarse(int t) {
+    int j[6];
+    double c[6];
+    double b=0.0LF, inv=0.0LF;
+    if(t<p.n) {
+        for(int k=0;k<6;++k) {
+            j[k]=link(t,k);
+            c[k]=weight(t,k);
+        }
+        b=d[p.b+t];
+        inv=d[p.inv+t];
+    }
+    coarseX[t]=(t<p.red)?b*inv:0.0LF;
+    for(int sweep=1;sweep<=14;++sweep) {
+        barrier();
+        if (t<p.n && (t>=p.red)==((sweep&1)==1)) {
+            double terms[6];
+            for (int k=0;k<6;++k) terms[k]=j[k]<0 ? 0.0LF : c[k]*coarseX[j[k]];
+            double a=terms[0]+terms[1]+terms[2]+terms[3];
+            double rhs=b+(a+(terms[4]+terms[5]));
+            coarseX[t]=rhs*inv;
+        }
+    }
+    if (t<p.n) z[p.x+t]=coarseX[t];
+}
+#endif
 void main() {
     int i=id;
 #if defined(DIAGONAL)
@@ -55,7 +85,14 @@ void main() {
     for (int k=0;k<3;++k) d[p.wc+k*p.nc+i]=c[k];
 #elif defined(INITIALIZE)
     if (i>=p.n) return;
-    double rhs=v[p.col*p.n+indices[p.colour+i]]*d[p.scale+i];
+    // Normalize and unscale in one pass. All DIS slots are unique. The
+    // following dispatch may overwrite Arnoldi scratch after the barrier.
+    if (p.col==0 && iterations==0.0LF) d[p.delta+i]=0.0LF;
+    int r=indices[p.colour+i];
+    double q=d[p.w+r]/(p.col==0?beta:norm);
+    v[p.col*p.n+r]=q;
+    if(p.col==0 && i==0) {g(0)=beta;stopped=0.0LF;columns=0.0LF;}
+    double rhs=q*d[p.scale+i];
     d[p.b+i]=rhs;
     if (i<p.red) z[p.x+i]=rhs*d[p.inv+i];
 #elif defined(RELAX)
@@ -64,7 +101,11 @@ void main() {
     double rhs=d[p.b+t];
     if (p.pass==0) rhs+=neighbours(t);
     z[p.x+t]=rhs*d[p.inv+t];
-#elif defined(RESTRICT_GRID)
+#elif defined(COARSE)
+    solveCoarse(i);
+#elif defined(RESIDUAL)
+    if(i<p.red) d[p.w+i]=d[p.b+i]+neighbours(i)-d[p.diag+i]*z[p.x+i];
+#elif defined(RESTRICT_GRID) || defined(GATHER)
     if (i>=p.nc) return;
     // Even child corners have parity 0. The last black sweep has zero
     // algebraic residual, as in the production red-only restriction.
@@ -72,7 +113,11 @@ void main() {
     double sum=0.0LF;
     for (int j=0;j<4;++j) {
         int t=indices[p.kids+corners[j]*p.nc+i];
+#ifdef GATHER
+        if (t>=0) sum+=d[p.w+t];
+#else
         if (t>=0) sum+=d[p.b+t]+neighbours(t)-d[p.diag+t]*z[p.x+t];
+#endif
     }
     d[p.bc+i]=sum;
 #elif defined(PROLONG)

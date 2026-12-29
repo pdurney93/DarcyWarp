@@ -15,6 +15,10 @@ unsafe fn relax(cmd: &mut Commands<'_>, mut p: Params, red: bool, start: bool) {
 }
 unsafe fn cycle(cmd: &mut Commands<'_>, levels: &[Params], col: i32) {
     let mut p = levels[0];
+    if levels.len() == 1 && p[0] <= 256 && p[8] != 0 && cmd.coarse() {
+        cmd.launch("coarse", p, 256);
+        return;
+    }
     if p[8] == 0 {
         p[26] = col;
         p[8] = p[0] * col;
@@ -24,7 +28,14 @@ unsafe fn cycle(cmd: &mut Commands<'_>, levels: &[Params], col: i32) {
     }
     relax(cmd, p, false, false);
     if levels.len() > 1 {
-        cmd.launch("restrict_grid", p, p[11]);
+        // During a V-cycle no Arnoldi product is live. Reuse its storage
+        // for coalesced residuals, then gather four red children per parent.
+        if cmd.split(p[0]) {
+            cmd.launch("residual", p, p[1]);
+            cmd.launch("gather", p, p[11]);
+        } else {
+            cmd.launch("restrict_grid", p, p[11]);
+        }
         cycle(cmd, &levels[1..], col);
         cmd.launch("prolong", p, p[1]);
         relax(cmd, p, false, false);
@@ -39,7 +50,7 @@ unsafe fn cycle(cmd: &mut Commands<'_>, levels: &[Params], col: i32) {
 struct Graph {
     restore: Replay,
     assembly: Replay,
-    physical: [Replay; 2],
+    physical: [Replay; 3],
     columns: Vec<Replay>,
     correct: Replay,
 }
@@ -58,11 +69,11 @@ impl Graph {
         }
         let assembly = cmd.finish(false)?;
         let mut physical = Vec::new();
-        for step in 0..2 {
+        for step in 0..3 {
             let mut cmd = e.record()?;
             let mut p = f;
             p[31] = step;
-            if step == 1 {
+            if step != 0 {
                 cmd.launch("trial", p, p[0]);
             }
             cmd.launch("physical", p, p[0]);
@@ -80,7 +91,6 @@ impl Graph {
                 let mut p = f;
                 p[26] = j;
                 p[8] = j * p[0];
-                cmd.launch("normalize", p, p[0]);
                 cycle(&mut cmd, &m.levels, j);
                 cmd.launch("jacobian", p, p[0]);
                 cmd.launch("combine", p, 256);
@@ -158,7 +168,7 @@ unsafe fn solve(e: &Engine, g: &Graph, index: usize) -> Result<()> {
     let mut restarts = 0;
     let mut linear = 0.;
     while stats.report[14] == 0. {
-        if history.len() >= 100 {
+        if history.len() >= 2000 {
             return Err("Newton budget exhausted".into());
         }
         let now = Instant::now();
@@ -167,7 +177,7 @@ unsafe fn solve(e: &Engine, g: &Graph, index: usize) -> Result<()> {
         loop {
             for cmd in &g.columns {
                 stats.run(e, cmd)?;
-                if stats.report[7] > 400. {
+                if stats.report[7] > 2000. {
                     return Err("Krylov budget exhausted".into());
                 }
                 if stats.report[6] != 0. {
@@ -188,17 +198,27 @@ unsafe fn solve(e: &Engine, g: &Graph, index: usize) -> Result<()> {
         linear += now.elapsed().as_secs_f64();
         let r = stats.report;
         krylov += r[7] as u32;
-        history.push(format!(
-            r#"{{"iterations":{},"target":{},"residuals":{:?},"max_change":{}}}"#,
-            r[7], r[2], residuals, r[17]
-        ));
-        stats.run(e, &g.physical[1])?;
-        let r = stats.report;
-        let old = (previous[9] / previous[9].max(1e-12)).max(previous[10] / previous[10].max(1e-6));
-        let new = (r[9] / previous[9].max(1e-12)).max(r[10] / previous[10].max(1e-6));
-        if r[14] == 0. && new >= old {
-            return Err(format!("full step requires backtracking {r:?}").into());
+        let merit = |trial: &[f64; REPORT]| {
+            let flow = trial[9] / previous[9].max(1e-12);
+            let head = trial[10] / previous[10].max(1e-6);
+            flow.max(head).powi(2)
+        };
+        let old = merit(&previous);
+        let mut backtracks = 0;
+        loop {
+            stats.run(e, &g.physical[if backtracks == 0 { 1 } else { 2 }])?;
+            if stats.report[14] != 0. || merit(&stats.report) < old {
+                break;
+            }
+            backtracks += 1;
+            if backtracks >= 20 {
+                return Err("dual merit line search failed".into());
+            }
         }
+        history.push(format!(
+            r#"{{"iterations":{},"target":{},"residuals":{:?},"max_change":{},"alpha":{},"backtracks":{backtracks}}}"#,
+            r[7], r[2], residuals, r[17], r[16]*0.5_f64.powi(backtracks)
+        ));
     }
     let elapsed = start.elapsed().as_secs_f64();
     let r = stats.report;
@@ -230,7 +250,10 @@ fn main() -> Result<()> {
     let start = Instant::now();
     let args: Vec<_> = env::args().collect();
     if args.len() < 3 || args.len() > 6 {
-        return Err("dw-vulkan INPUT HEADS [RESTART [WARM_REPEATS [auto|shuffle|shared]]]".into());
+        return Err(
+            "dw-vulkan INPUT HEADS [RESTART [WARM_REPEATS [auto|shuffle|shared|lanes|tree]]]"
+                .into(),
+        );
     }
     let restart = args.get(3).map_or(Ok(24), |v| v.parse())?;
     let repeats = args.get(4).map_or(Ok(2), |v| v.parse::<usize>())?;
@@ -246,8 +269,11 @@ fn main() -> Result<()> {
         let record = now.elapsed().as_secs_f64();
         let levels: Vec<_> = model.levels.iter().map(|p| p[0]).collect();
         println!(
-            r#"{{"batch":{},"device":{:?},"driver":{},"reduction":{:?},"cells":{},"levels":{:?},"restart":{},"allocated_bytes":{},"topology_s":{topology},"pipelines_s":{},"record_s":{record},"setup_s":{}}}"#,
+            r#"{{"split":{},"coarse":{},"batch":{},"projection_block":{},"device":{:?},"driver":{},"reduction":{:?},"cells":{},"levels":{:?},"restart":{},"allocated_bytes":{},"topology_s":{topology},"pipelines_s":{},"record_s":{record},"setup_s":{}}}"#,
+            e.split,
+            e.coarse,
             e.batch,
+            e.block,
             e.c.name,
             e.c.driver,
             e.mode,

@@ -1,17 +1,44 @@
 #version 450
 // SPDX-License-Identifier: AGPL-3.0-only
 #extension GL_GOOGLE_include_directive : require
+#ifdef MODE_LANES
+#define MODE_SHUFFLE
+#endif
 #ifdef MODE_SHUFFLE
+#extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_shuffle_relative : require
 #endif
 #include "common.glsl"
+#if defined(PROJECT) && defined(MODE_LANES)
+layout(local_size_x=256, local_size_x_id=0) in;
+#else
 layout(local_size_x=256) in;
+#endif
+// Do not assume the mapping between local invocation IDs and subgroup
+// lanes. Give the reduction a logical lane order on 32-wide subgroups.
+#ifdef MODE_SHUFFLE
+#undef lane
+#undef id
+#define lane int(32u*gl_SubgroupID+gl_SubgroupInvocationID)
+#define id (group*int(gl_WorkGroupSize.x)+lane)
+#endif
 shared double scratch[256];
 
 // Match Warp 1.17 tile_sum. Eight groups of 32 use descending offsets,
 // followed by a serial sum of their eight leaders. No partial group exits.
 double tile(double value) {
     precise double x=value;
+#ifdef MODE_TREE
+    scratch[lane]=x;
+    for(int step=128;step>0;step/=2) {
+        barrier();
+        if (lane<step) scratch[lane]+=scratch[lane+step];
+    }
+    barrier();
+    x=scratch[0];
+    barrier();
+    return x;
+#else
 #ifdef MODE_SHUFFLE
     for(int step=16; step>0; step/=2)
         x+=packDouble2x32(subgroupShuffleDown(unpackDouble2x32(x),step));
@@ -36,14 +63,30 @@ double tile(double value) {
     }
     barrier();
     return x;
+#endif
 }
 void partialSum(int channel,double value) {
+#if defined(MODE_LANES) && !defined(PHYSICAL)
+    precise double x=value;
+    for(int step=16;step>0;step/=2)
+        x+=packDouble2x32(subgroupShuffleDown(unpackDouble2x32(x),step));
+    if ((lane&31)==0) d[p.part+id/32]=x;
+#else
     double total=tile(value);
     if (lane==0) d[p.part+channel*blocks+group]=total;
+#endif
 }
 double finalSum(int channel) {
     precise double sum=0.0LF;
-    for(int k=lane;k<blocks;k+=256) sum+=d[p.part+channel*blocks+k];
+    for(int k=lane;k<blocks;k+=256) {
+#if defined(MODE_LANES) && defined(COMBINE)
+        precise double total=d[p.part+8*k];
+        for(int j=1;j<8;++j) total+=d[p.part+8*k+j];
+        sum+=total;
+#else
+        sum+=d[p.part+channel*blocks+k];
+#endif
+    }
     return tile(sum);
 }
 
@@ -126,7 +169,6 @@ void main() {
         int dis=indices[p.colour+i];
         d[p.rhs+dis]=scaled;
         d[p.w+dis]=scaled;
-        d[p.delta+i]=0.0LF;
     }
     partialSum(0,scaled*scaled);
     partialSum(1,flow*flow);
@@ -143,6 +185,7 @@ void main() {
         target=max(0.01LF*beta,tiny);
         estimate=target;
         iterations=0.0LF;
+        if (p.option!=0) alpha*=0.5LF; // next trial only
         s[9]=sqrt(flow/double(p.n));
         s[10]=sqrt(head2/double(p.n));
         s[11]=l1/max(tiny,gross);
