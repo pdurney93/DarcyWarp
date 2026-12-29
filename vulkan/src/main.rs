@@ -25,9 +25,14 @@ unsafe fn relax(cmd: &mut Commands<'_>, mut p: Params, red: bool, start: bool) {
     p[31] = if red { p[1] } else { p[0] - p[1] };
     cmd.launch("relax", p, p[31]);
 }
-unsafe fn cycle(cmd: &mut Commands<'_>, levels: &[Params], col: i32) {
+unsafe fn cycle(cmd: &mut Commands<'_>, levels: &[Params], col: i32, depth: usize) {
     let mut p = levels[0];
-    if levels.len() == 1 && p[0] <= 256 && p[8] != 0 && cmd.coarse() {
+    let extra = if cmd.directed() {
+        (2 << depth.min(2)) - 1
+    } else {
+        0
+    };
+    if !cmd.directed() && levels.len() == 1 && p[0] <= 256 && p[8] != 0 && cmd.coarse() {
         cmd.launch("coarse", p, 256);
         return;
     }
@@ -43,6 +48,10 @@ unsafe fn cycle(cmd: &mut Commands<'_>, levels: &[Params], col: i32) {
         relax(cmd, p, true, true);
     }
     relax(cmd, p, false, false);
+    for _ in 0..extra {
+        relax(cmd, p, true, false);
+        relax(cmd, p, false, false);
+    }
     if levels.len() > 1 {
         // During a V-cycle no Arnoldi product is live. Reuse its storage
         // for coalesced residuals, then gather four red children per parent.
@@ -54,22 +63,27 @@ unsafe fn cycle(cmd: &mut Commands<'_>, levels: &[Params], col: i32) {
         } else {
             cmd.launch("restrict_grid", p, p[11]);
         }
-        cycle(cmd, &levels[1..], col);
+        cycle(cmd, &levels[1..], col, depth + 1);
         cmd.launch("prolong", p, p[1]);
         relax(cmd, p, false, false);
     } else {
-        for _ in 0..6 {
+        for _ in 0..if cmd.directed() { 3 } else { 6 } {
             relax(cmd, p, true, false);
             relax(cmd, p, false, false);
         }
     }
     relax(cmd, p, true, false);
+    for _ in 0..extra {
+        relax(cmd, p, false, false);
+        relax(cmd, p, true, false);
+    }
 }
 struct Graph {
     restore: Replay,
     assembly: Vec<Replay>,
     save: Vec<Replay>,
     physical: [Replay; 3],
+    directed: Option<Replay>,
     columns: Vec<Replay>,
     correct: Replay,
     pairs: Vec<sensitivity::Pair>,
@@ -90,7 +104,7 @@ impl Graph {
             let mut p = f;
             p[26] = j;
             p[8] = j * p[0];
-            cycle(&mut cmd, &m.levels, j);
+            cycle(&mut cmd, &m.levels, j, 0);
             cmd.launch("jacobian", p, p[0]);
             cmd.launch("combine", p, 256);
             for pass in 0..2 {
@@ -119,6 +133,32 @@ impl Graph {
             cmd.launch("aggregate", p, p[11]);
         }
     }
+    // The correction uses the directed operator on the accepted state only.
+    // Interpolation solves A w = anchor with 40 ordered red/black pairs.
+    unsafe fn directed_factors(e: &Engine, m: &Model) -> Result<Replay> {
+        let mut cmd = e.record()?;
+        let f = m.levels[0];
+        cmd.launch("install_plane", f, f[0]);
+        for (depth, &level) in m.levels.iter().enumerate() {
+            let mut p = level;
+            p[30] = depth as i32;
+            cmd.launch("diagonal_plane", p, p[0]);
+            if p[11] == 0 {
+                break;
+            }
+            for _ in 0..40 {
+                for (offset, count) in [(0, p[1]), (p[1], p[0] - p[1])] {
+                    p[30] = offset;
+                    p[31] = count;
+                    cmd.launch("interpolate", p, count);
+                }
+            }
+            cmd.launch("assemble_plane", p, p[11]);
+        }
+        cmd.launch("scaled_rhs", f, f[0]);
+        cmd.launch("scaled_norm", f, 256);
+        cmd.finish(true)
+    }
     unsafe fn record(e: &Engine, m: &Model) -> Result<Self> {
         let f = m.levels[0];
         let cmd = e.record()?;
@@ -145,7 +185,7 @@ impl Graph {
                 archive.save_heads(f, schedule.history + step * m.rows.len());
                 save.push(archive.finish(false)?);
             }
-            if !refresh {
+            if !refresh && !m.directed() {
                 Self::factors(&mut cmd, m);
             }
             assembly.push(cmd.finish(false)?);
@@ -165,8 +205,19 @@ impl Graph {
                 Self::factors(&mut cmd, m);
             }
             cmd.launch("metrics", p, 256);
+            if m.directed() {
+                for name in ["roots", "join", "labels", "grounded", "local_plane"] {
+                    cmd.launch(name, p, p[0]);
+                }
+                cmd.launch("confirm_plane", p, 1);
+            }
             physical.push(cmd.finish(true)?);
         }
+        let directed = if m.directed() {
+            Some(Self::directed_factors(e, m)?)
+        } else {
+            None
+        };
         let mut columns = Vec::new();
         for first in (0..m.restart).step_by(e.batch) {
             columns.push(Self::arnoldi(e.record()?, m, first, e.batch)?);
@@ -183,6 +234,7 @@ impl Graph {
             assembly,
             save,
             physical: physical.try_into().ok().unwrap(),
+            directed,
             columns,
             correct,
             pairs: sensitivity::Pair::record(e, m)?,
@@ -283,13 +335,36 @@ unsafe fn solve(e: &Engine, g: &Graph, model: &Model, index: usize, step: usize)
     let mut krylov = 0;
     let mut restarts = 0;
     let mut linear = 0.;
+    let mut factor_s = 0.;
+    let trace = env::var("DW_VK_TRACE").as_deref() == Ok("1");
+    let (outer, inner, trials) = if model.directed() {
+        (80, 400, 28)
+    } else {
+        (2000, 2000, 20)
+    };
     while stats.report[14] == 0. {
-        if history.len() >= 2000 {
+        if history.len() >= outer {
             return Err("Newton budget exhausted".into());
         }
-        let now = Instant::now();
         let previous = stats.report;
-        let residuals = stats.linear(e, g, model, 2000)?;
+        if trace {
+            eprintln!(
+                "Newton {} physical {:e} relative {:e} head {:e} failed {} shift {:e}",
+                history.len(),
+                previous[9],
+                previous[11],
+                previous[10],
+                previous[13],
+                previous[18]
+            );
+        }
+        if let Some(cmd) = &g.directed {
+            let start = Instant::now();
+            stats.run(e, cmd)?;
+            factor_s += start.elapsed().as_secs_f64();
+        }
+        let now = Instant::now();
+        let residuals = stats.linear(e, g, model, inner)?;
         restarts += residuals.len() - 2;
         linear += now.elapsed().as_secs_f64();
         let r = stats.report;
@@ -303,17 +378,22 @@ unsafe fn solve(e: &Engine, g: &Graph, model: &Model, index: usize, step: usize)
         let mut backtracks = 0;
         loop {
             stats.run(e, &g.physical[if backtracks == 0 { 1 } else { 2 }])?;
-            if stats.report[14] != 0. || merit(&stats.report) < old {
+            let improved = if model.directed() {
+                stats.report[9] < previous[9] && (previous[3] == 0. || stats.report[3] != 0.)
+            } else {
+                stats.report[14] != 0. || merit(&stats.report) < old
+            };
+            if improved {
                 break;
             }
             backtracks += 1;
-            if backtracks >= 20 {
-                return Err("dual merit line search failed".into());
+            if backtracks >= trials {
+                return Err("line search failed".into());
             }
         }
         history.push(format!(
-            r#"{{"iterations":{},"target":{},"residuals":{:?},"max_change":{},"alpha":{},"backtracks":{backtracks}}}"#,
-            r[7], r[2], residuals, r[17], r[16]*0.5_f64.powi(backtracks)
+            r#"{{"iterations":{},"target":{},"residuals":{:?},"max_change":{},"alpha":{},"shift":{},"backtracks":{backtracks}}}"#,
+            r[7], r[2], residuals, r[17], r[16]*0.5_f64.powi(backtracks),r[18]
         ));
     }
     let encode_ns = stats.encode_ns;
@@ -333,7 +413,7 @@ unsafe fn solve(e: &Engine, g: &Graph, model: &Model, index: usize, step: usize)
         .collect::<Vec<_>>()
         .join(",");
     println!(
-        r#"{{"run":{index},"assembly":{rebuilt},"encode_ns":{encode_ns},"step":{step},"archive_s":{archive},"kernels_ns":{{{kernels}}},"restore_s":{restore},"solve_s":{elapsed},"linear_s":{linear},"gpu_ns":{},"submit_ns":{},"wait_ns":{},"dispatches":{},"submissions":{},"downloads":{},"download_bytes":{},"newton":{},"krylov":{krylov},"restarts":{restarts},"physical_rms":{},"head_rms":{},"relative":{},"signed":{},"linear":[{}]}}"#,
+        r#"{{"run":{index},"assembly":{rebuilt},"encode_ns":{encode_ns},"step":{step},"archive_s":{archive},"kernels_ns":{{{kernels}}},"restore_s":{restore},"solve_s":{elapsed},"linear_s":{linear},"directed_factors_s":{factor_s},"gpu_ns":{},"submit_ns":{},"wait_ns":{},"dispatches":{},"submissions":{},"downloads":{},"download_bytes":{},"newton":{},"krylov":{krylov},"restarts":{restarts},"dry_zero_rows":{},"physical_rms":{},"head_rms":{},"relative":{},"signed":{},"linear":[{}]}}"#,
         stats.gpu_ns,
         stats.submit_ns,
         stats.wait_ns,
@@ -342,6 +422,7 @@ unsafe fn solve(e: &Engine, g: &Graph, model: &Model, index: usize, step: usize)
         stats.downloads,
         stats.downloads * REPORT as u32 * 8,
         history.len(),
+        r[15],
         r[9],
         r[10],
         r[11],
@@ -374,8 +455,9 @@ fn main() -> Result<()> {
         let record = now.elapsed().as_secs_f64();
         let levels: Vec<_> = model.levels.iter().map(|p| p[0]).collect();
         println!(
-            r#"{{"pairs":{},"convertible":{},"lines":{lines},"planes":{},"z_bits":{},"reencode":{},"reuse":{},"steps":{},"split":{},"coarse":{},"batch":{},"projection_block":{},"device":{:?},"driver":{},"reduction":{:?},"cells":{},"levels":{:?},"restart":{},"allocated_bytes":{},"buffer_bytes":{:?},"max_storage_range":{},"budget_ext":{},"initial_local_bytes":{},"topology_s":{topology},"pipelines_s":{},"record_s":{record},"setup_s":{}}}"#,
+            r#"{{"pairs":{},"directed":{},"convertible":{},"lines":{lines},"planes":{},"z_bits":{},"reencode":{},"reuse":{},"steps":{},"split":{},"coarse":{},"batch":{},"projection_block":{},"device":{:?},"driver":{},"reduction":{:?},"cells":{},"levels":{:?},"restart":{},"allocated_bytes":{},"buffer_bytes":{:?},"max_storage_range":{},"budget_ext":{},"initial_local_bytes":{},"topology_s":{topology},"pipelines_s":{},"record_s":{record},"setup_s":{}}}"#,
             graph.pairs.len(),
+            model.directed(),
             model.schedule.as_ref().is_some_and(|s| s.convertible),
             e.planes,
             e.z_width,

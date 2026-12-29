@@ -8,7 +8,12 @@ layout(push_constant) uniform Config {
 } p;
 layout(std430, binding=0) buffer Doubles { double d[]; };
 layout(std430, binding=1) readonly buffer Indices { int indices[]; };
+#ifdef GROUNDING
+// Before Arnoldi starts the V buffer is dead and can hold 2*n uints.
+layout(std430, binding=2) buffer Connectivity { uint root[]; };
+#else
 layout(std430, binding=2) buffer Basis { double v[]; };
+#endif
 #if Z_WIDTH == 32
 layout(std430, binding=3) buffer Preconditioned { float z[]; };
 #else

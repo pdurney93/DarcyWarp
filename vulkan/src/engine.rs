@@ -28,6 +28,7 @@ pub struct Engine {
     pub block: u32,
     pub split: bool,
     pub coarse: bool,
+    pub directed: bool,
     pub planes: bool,
     pub reencode: bool,
     pub reuse: bool,
@@ -114,6 +115,9 @@ impl Engine {
             8 * 4608,
             4096,
         ];
+        if model.directed() && z_width != 64 {
+            return Err("directed planes require FP64 basis storage".into());
+        }
         let mut buffers = Vec::new();
         for &size in &sizes {
             buffers.push(c.allocate(size as u64, false)?);
@@ -167,10 +171,26 @@ impl Engine {
         let planes = model.planes && std::env::var("DW_VK_PLANES").as_deref() != Ok("0");
         let mut pipelines = HashMap::new();
         let convertible = model.schedule.as_ref().is_some_and(|s| s.convertible);
-        for &(name, reduction, width, nonlinear, blob) in SHADERS {
-            if nonlinear
-                != (convertible && matches!(name, "stage" | "physical" | "jacobian" | "verify"))
-            {
+        let directed = model.directed();
+        for &(name, reduction, width, variant, blob) in SHADERS {
+            let select = match name {
+                "roots" | "join" | "labels" | "grounded" | "local_plane" | "confirm_plane"
+                | "install_plane" | "diagonal_plane" | "interpolate" | "assemble_plane"
+                | "scaled_rhs" | "scaled_norm"
+                    if !directed =>
+                {
+                    continue
+                }
+                "stage" | "physical" | "jacobian" | "verify" | "metrics" | "trial" | "prolong"
+                | "correction"
+                    if directed =>
+                {
+                    2
+                }
+                "stage" | "physical" | "jacobian" | "verify" if convertible => 1,
+                _ => 0,
+            };
+            if variant != select {
                 continue;
             }
             if (model.sensitivity.is_none()
@@ -224,6 +244,7 @@ impl Engine {
             planes,
             mode: mode.into(),
             z_width,
+            directed,
             buffer_bytes: sizes,
             pipeline_s,
             batch,
@@ -335,6 +356,9 @@ impl Engine {
     }
 }
 impl Commands<'_> {
+    pub fn directed(&self) -> bool {
+        self.e.directed
+    }
     pub fn split(&self, n: i32) -> bool {
         self.e.split && n >= 16384
     }

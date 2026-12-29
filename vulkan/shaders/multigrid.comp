@@ -53,6 +53,11 @@ void main() {
     if(i==0) {
         s[19]=double(start);
         s[20]=double(p.col);
+#if DIRECTED
+        s[22]=d[start-3]; // initial correction shift
+        s[23]=d[start-2]; // median saturated principal
+        s[24]=d[start-1]; // maximum displacement
+#endif
 #if CONVERTIBLE
         s[21]=double(p.offset-p.n);
 #endif
@@ -70,7 +75,7 @@ void main() {
         double tangent=storage+boundary(start,r,previous).tangent;
         d[p.h0+p.n+i]=tangent;
         double scale=d[p.h0+2*p.n+i]+tangent;
-        if(!finite64(scale) || scale<=0.0LF) atomicOr(control[0],4u);
+        if(!finite64(scale) || scale<0.0LF || (DIRECTED==0 && scale==0.0LF)) atomicOr(control[0],4u);
         d[p.scale+i]=scale;
     } else if(i-p.n<p.src-p.n-1) {
         // Signed neighbour -1 addresses a zero sentinel before fixed heads.
@@ -223,6 +228,9 @@ void main() {
     d[p.bc+i]=sum;
 #elif defined(PROLONG)
     double gain=p.row==0 ? 1.7LF : (s[20]==0.0LF ? 1.5LF : 1.0LF);
+#if DIRECTED
+    if (i<p.red) gain=1.35LF*d[p.weight+2*p.n+i];
+#endif
     if (i<p.red) storeZ(p.x+i,z[p.x+i]+gain*z[p.xc+indices[p.parent+i]]);
 #endif
 }

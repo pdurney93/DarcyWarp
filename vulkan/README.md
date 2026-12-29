@@ -345,3 +345,67 @@ acceptance and no sparse recovery. The maximum free-head difference must
 be at most 1e-8 m. This driver runs CUDA after Vulkan. The process and
 telemetry fields refer to Vulkan and separate CUDA wall times exclude
 the final cross-backend comparison.
+
+### Steady drain planes
+
+The separate DWVK0006 experiment ports the directed plane solver from
+DarcyWarp dev 1738c7a. It applies to one steady, initially wet, fully
+convertible plane with no CHD, positive source on at least one drain
+and every drain at its initial head. The existing prepared exporter
+accepts static GHB, signed sources and DRN here. The Vulkan loader
+rejects other switching packages, multiple steps, lines or FP32 Z for
+this mode. DWVK0005 checks for ordinary schedules still apply. Three
+additional FP64 scalars before the first step describe the initial
+shift, median positive saturated principal and displacement cap. The
+scale and cap follow the Rust medians of transmissivity and thickness.
+
+Follow the archive, DEM, native and tight preparation instructions in
+[the CUDA guide](../docs/cuda_reference.md). With a fresh output path
+and the same work directory, run the following from the repository root.
+
+```sh
+python vulkan/regional.py "$work" 1601 audit1601.json \
+    --binary vulkan/target/release/dw-vulkan --repeat 2
+```
+
+The driver verifies both the archive and prepared starting heads
+against the recorded DEM hash. By default it prepares the archive
+again. To reuse the identical forcing and geometry pass `--setup` with
+a previously prepared file. The independent solution audit compares
+the last native heads to the original MF6 reference. Only the existing
+head-only exception permits a second audit against a tight MF6 run.
+Both comparisons stay in the receipt.
+
+At a drain switch only the first correction uses the open derivative
+for positive source and local inflow deficit. Initial grounding is
+checked before shifting. The correction uses the scaled diagonal shift
+until the relative or physical reduction criterion in dw-core is met.
+Neither the physical residual nor the final operator contains a shift.
+Rust orchestrates the existing 28-trial residual descent and displacement
+cap, with dry step damping on unrestrained positive sources. True scaled
+correction tolerance is 1e-6. Limits are 80 outer steps and 400 Krylov
+iterations per correction. Final checks use RMS 1e-12 or relative
+1e-10, head RMS 1e-8 m, local balance and the unshifted polishing rule.
+
+The GPU builds separate directed couplings on each positive face.
+Each coarse operator uses R A diag(w) Rᵀ. Interpolation weights come from
+40 ordered red-black pairs on A w = anchor starting at unity. Restriction
+sums the red residual, interpolation uses gain 1.35, and smoothing uses
+two pairs per side on the first level, four on the next and eight deeper.
+The upper bound is eight levels. Two otherwise unused vertical planes
+hold temporary labels and component averages, followed by interpolation
+weights and the dry projection mask.
+
+GPU connected components link only positive current conductances. The
+integer parent forest and component counts occupy dead V storage before
+Arnoldi. Before unshifted corrections and acceptance, a group reduces
+each component's actual external restraint to a per-row mean for the local
+head check. A component without restraint fails closed. The sole exception
+is a newly dry, unforced singleton with exactly zero residual, boundary
+tangent and both slopes on every incident face. Moving that dry donor up
+to its bottom leaves both saturation and derivative zero. It cannot open
+a drain or replace a dry donor with a wet one. Give only the inverse a
+unit diagonal there and project its correction to zero. This is a primal
+datum convention and does not define an adjoint at a singular endpoint.
+The component reduction targets models with few components. Its cost
+grows with the product of component count and free rows.

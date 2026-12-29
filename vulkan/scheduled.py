@@ -49,17 +49,17 @@ def inputs(setup):
                 yield case, float(length) if transient else None, f
 
 
-def write_schedule(setup, path):
+def write_schedule(setup, path, directed=False):
     """Write topology once. Each record stores the actual forcing, never results."""
     model = setup.model
     count = sum(len(lengths) for _, lengths in model.periods)
     first, _, _ = next(inputs(setup))
     if model.ss is None and any(t for t, _ in model.periods):
         raise ValueError('A transient schedule requires defined specific storage')
-    write_steps(first, inputs(setup), count, model.ss, model.sy, path)
+    write_steps(first, inputs(setup), count, model.ss, model.sy, path, directed=directed)
 
 
-def write_steps(first, records, count, ss, sy, path):
+def write_steps(first, records, count, ss, sy, path, *, directed=False):
     """Write a single checked DIS geometry and a sequence of boundary fields."""
     first.validate()
     export(first, path)
@@ -71,7 +71,10 @@ def write_steps(first, records, count, ss, sy, path):
     convertible = np.any(first.cell_types)
     specific_yield = np.where(first.cell_types != 0, 0. if sy is None else sy, 0.)
     with path.open('r+b') as target:
-        target.write(b'DWVK0005' if convertible else b'DWVK0003')
+        if directed and (count != 1 or shape[0] != 1 or not convertible or np.any(fixed)):
+            raise ValueError('Expected one convertible plane without prescribed heads')
+        version = b'DWVK0005' if convertible else b'DWVK0003'
+        target.write(b'DWVK0006' if directed else version)
         target.seek(0, 2)
         target.write(struct.pack('<I', count))
         if convertible:
@@ -79,6 +82,17 @@ def write_steps(first, records, count, ss, sy, path):
             for field in (first.bottoms, height):
                 for mask in (free, fixed):
                     np.asarray(field[mask], dtype='<f8').tofile(target)
+        if directed:
+            # These medians depend on static geometry and K only. A shift
+            # never enters the physical residual or accepted endpoint.
+            ratio = np.asarray(first.dy).reshape(-1, 1) / np.asarray(first.dx)
+            scale = (.5*first.kx*ratio + .5*first.ky/ratio)*first.thicknesses
+            diagonal = np.memmap(path, dtype='<f8', mode='r', shape=shape,
+                                 offset=20+17*first.active.size)
+            positive = diagonal[free & (diagonal > 0.)]
+            typical = np.median(positive) if positive.size else 1.
+            controls = (.08*np.median(scale[free]), typical, 5.*np.median(first.thicknesses[free]))
+            np.asarray(controls, dtype='<f8').tofile(target)
         actual = 0
         for case, dt, forcing in records:
             actual += 1
@@ -149,11 +163,12 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['export', 'verify'])
     parser.add_argument('path', type=Path)
+    parser.add_argument('--directed', action='store_true')
     parser.add_argument('--setup', type=Path, default=FIXTURES / 'confined-four-steps.dw')
     parser.add_argument('--mf6', type=Path, default=FIXTURES / 'confined-four-steps.mf6-heads')
     args = parser.parse_args()
     prepared = PreparedSetup(path=args.setup.resolve())
     if args.action == 'export':
-        write_schedule(prepared, args.path)
+        write_schedule(prepared, args.path, directed=args.directed)
     else:
         verify_steps(prepared, args.path, args.mf6)

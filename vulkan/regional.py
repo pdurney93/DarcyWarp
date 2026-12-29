@@ -1,0 +1,112 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Run a DEM-start drain plane and the independent regional qualification."""
+import argparse
+import csv
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+from time import perf_counter
+
+import numpy as np
+
+from benchmark import capture, digest, timed
+from scheduled import write_schedule
+from DARCY_WARP_PACKAGE.mf6_import import _write_heads
+from DARCY_WARP_PACKAGE.mf6_setup import PreparedSetup, prepare_mf6_setup
+from working_tests.benchmark_cuda_regional import check_start, SUITE
+from working_tests.benchmark_regional_mf6 import audit
+from working_tests.run_usgs_full_suite import compare_tight
+
+
+def summary(path):
+    result = json.loads((path / 'solution.json').read_text())
+    gates = result['gates']
+    cpu = result['cpu']
+    return dict(passed=result['gates_passed'], gate_count=len(gates),
+                failed={k: v for k, v in gates.items() if not v['passed']},
+                physical={k: cpu[k] for k in ('physical_rms', 'head_residual_rms', 'relative_cell_imbalance',
+                          'signed_imbalance', 'independent_accepted', 'ungrounded_current_components',
+                          'exact_dry_zero_rows')},
+                heads_m=result['head_difference'], aligned_m=result['datum_aligned_head_difference'],
+                thresholds=result['physical_acceptance_thresholds'])
+
+
+def verify(work, archive, model, heads, scratch):
+    output = scratch / archive.name
+    output.mkdir()
+    values = np.fromfile(heads, dtype='<f8')
+    if values.size != np.count_nonzero(model.active) or not np.all(np.isfinite(values)):
+        raise ValueError('Invalid native output')
+    head = model.initial.copy()
+    head[model.active] = values
+    dt = float(model.periods[0][1][0])
+    with (output / 'darcywarp.hds').open('wb') as stream:
+        _write_heads(stream, head, model.active, 1, 1, dt, dt)
+    try:
+        audit(archive=archive, directory=work/'native'/archive.name, output=output,
+              device='cpu', use_darcywarp_heads=True, write_maps=False)
+    except RuntimeError:
+        # Keep every original gate. Only the existing head-only exception
+        # can admit a comparison with a previously run, tight reference.
+        if compare_tight(archive=archive, output=output, references=[work/'tight'], tolerances={}) != 'passed':
+            raise
+        return dict(original=summary(output), tight=summary(scratch/'tight_references'/archive.name/'solution'))
+    return dict(original=summary(output))
+
+
+def run(args, scratch):
+    with (SUITE / 'dem_qualification.csv').open() as stream:
+        record = next(row for row in csv.DictReader(stream) if row['model'].split('_')[0] == args.model)
+    archive = args.work / record['model']
+    initial_sha = check_start(archive, record)
+    start = perf_counter()
+    path = args.setup
+    if not path:
+        path = scratch / 'model.dw'
+        prepare_mf6_setup(model_directory=archive, setup_file=path)
+    setup = PreparedSetup(path=path)
+    model = setup.model
+    initial = np.where(model.active, model.initial, 0.).astype('<f8')
+    if hashlib.sha256(initial.tobytes()).hexdigest() != initial_sha:
+        raise ValueError('The prepared model has different starting heads')
+    if model.length_units.lower() != 'meters':
+        raise ValueError('Regional head gates require metres')
+    inputs = scratch / 'input'
+    write_schedule(setup, inputs, directed=True)
+    export_s = perf_counter()-start
+    log = scratch / 'native'
+    heads = scratch / 'heads'
+    trial = timed([args.binary, inputs, heads, '24', str(args.repeat)], log)
+    settings, *runs = [json.loads(line) for line in log.read_text().splitlines()]
+    if len(runs) != args.repeat+1 or not settings['directed'] or settings['steps'] != 1:
+        raise RuntimeError('Unexpected native run count or configuration')
+    for row in runs:
+        if any(block['residuals'][-1] > block['target'] for block in row['linear']):
+            raise RuntimeError('A correction missed the true residual target')
+        print(row['run'], row['solve_s'], row['newton'], row['krylov'], row['restarts'], flush=True)
+    start = perf_counter()
+    checks = verify(args.work, archive, model, heads, scratch)
+    report = dict(model=archive.name, revision=capture('git', 'rev-parse', 'HEAD'),
+                  changes=capture('git', 'status', '--porcelain', '--', 'vulkan', 'DARCY_WARP_PACKAGE'),
+                  initial_head_sha256=initial_sha, input_sha256=digest(inputs), heads_sha256=digest(heads),
+                  binary_sha256=digest(args.binary), prepared=bool(args.setup), export_s=export_s,
+                  verification_s=perf_counter()-start, checks=checks, settings=settings, runs=runs, **trial)
+    args.output.write_text(json.dumps(report, separators=(',', ':'), allow_nan=False)+'\n')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('work', type=Path, help='prepared archive, native and tight folders from benchmark_cuda_regional.py')
+    parser.add_argument('model', help='four-digit code from dem_qualification.csv')
+    parser.add_argument('output', type=Path)
+    parser.add_argument('--binary', type=Path, required=True)
+    parser.add_argument('--setup', type=Path, help='optional prepared setup for this same archive')
+    parser.add_argument('--repeat', type=int, default=1)
+    options = parser.parse_args()
+    if options.repeat < 1:
+        parser.error('at least one warm run is required')
+    options.binary = options.binary.resolve(strict=True)
+    options.work = options.work.resolve(strict=True)
+    with tempfile.TemporaryDirectory() as folder:
+        run(options, Path(folder))

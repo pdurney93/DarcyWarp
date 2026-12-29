@@ -10,7 +10,8 @@ fn main() {
             "multigrid",
             "stage diagonal aggregate initialize relax restrict_grid prolong residual gather coarse factor_lines solve_lines solve_triplet restrict_lines",
         ),
-        ("vector", "physical jacobian verify project combine metrics seed seed_norm"),
+        ("vector", "physical jacobian verify project combine metrics seed seed_norm scaled_rhs scaled_norm"),
+        ("plane", "roots join labels grounded local_plane confirm_plane install_plane diagonal_plane interpolate assemble_plane"),
         ("scalar", "rotate backsolve correction trial gradient check_gradient"),
     ] {
         for name in kernels.split_whitespace() {
@@ -29,15 +30,16 @@ fn main() {
                 };
                 for &width in widths {
                     let variants = match name {
-                        "stage" | "physical" | "jacobian" | "verify" => &[false, true][..],
-                        _ => &[false][..],
+                        "stage" | "physical" | "jacobian" | "verify" => &[0, 1, 2][..],
+                        "metrics" | "trial" | "prolong" | "correction" => &[0, 2][..],
+                        _ => &[0][..],
                     };
-                    for &convertible in variants {
-                        compile(&out, group, name, mode, width, convertible);
+                    for &variant in variants {
+                        compile(&out, group, name, mode, width, variant);
                         let id = format!("{name}{mode}");
-                        let file = format!("/{id}{width}{convertible}.spv");
+                        let file = format!("/{id}{width}{variant}.spv");
                         list.push_str(&format!(
-                            r#"("{name}","{mode}",{width},{convertible},include_bytes!(concat!(env!("OUT_DIR"),"{file}"))),"#
+                            r#"("{name}","{mode}",{width},{variant},include_bytes!(concat!(env!("OUT_DIR"),"{file}"))),"#
                         ));
                     }
                 }
@@ -46,27 +48,21 @@ fn main() {
     }
     std::fs::write(
         out.join("shaders.rs"),
-        format!("const SHADERS:&[(&str,&str,u32,bool,&[u8])]=&[{list}];"),
+        format!("const SHADERS:&[(&str,&str,u32,u8,&[u8])]=&[{list}];"),
     )
     .unwrap();
 }
 
-fn compile(
-    out: &std::path::Path,
-    group: &str,
-    name: &str,
-    mode: &str,
-    width: u32,
-    convertible: bool,
-) {
-    let id = format!("{name}{mode}{width}{convertible}");
+fn compile(out: &std::path::Path, group: &str, name: &str, mode: &str, width: u32, variant: u8) {
+    let id = format!("{name}{mode}{width}{variant}");
     let file = out.join(format!("{id}.spv"));
     let output = Command::new("glslangValidator")
         .args(["--target-env", "vulkan1.1", "-V", "-Ishaders"])
         .arg(format!("-D{}=1", name.to_uppercase()))
         .arg(format!("-DMODE_{}=1", mode.to_uppercase()))
         .arg(format!("-DZ_WIDTH={width}"))
-        .arg(format!("-DCONVERTIBLE={}", u8::from(convertible)))
+        .arg(format!("-DCONVERTIBLE={}", u8::from(variant != 0)))
+        .arg(format!("-DDIRECTED={}", u8::from(variant == 2)))
         .arg(format!("shaders/{group}.comp"))
         .arg("-o")
         .arg(&file)

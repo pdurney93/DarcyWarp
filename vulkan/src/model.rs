@@ -43,12 +43,17 @@ fn coords(i: usize, shape: [usize; 3]) -> [usize; 3] {
 }
 
 impl Model {
+    pub fn directed(&self) -> bool {
+        self.schedule.as_ref().is_some_and(|s| s.directed)
+    }
+
     pub fn load(path: &str, restart: usize, lines: bool) -> Result<Self> {
         let mut file = std::fs::File::open(path)?;
         let mut header = [0; 20];
         file.read_exact(&mut header)?;
         let derivatives = &header[..8] == b"DWVK0004";
-        let convertible = &header[..8] == b"DWVK0005";
+        let directed = &header[..8] == b"DWVK0006";
+        let convertible = directed || &header[..8] == b"DWVK0005";
         let periods = convertible || &header[..8] == b"DWVK0003";
         let scheduled = periods || &header[..8] == b"DWVK0002";
         if (!scheduled && !derivatives && &header[..8] != b"DWVK0001")
@@ -59,6 +64,9 @@ impl Model {
         let mut shape = [0; 3];
         for (s, bytes) in shape.iter_mut().zip(header[8..].as_chunks::<4>().0) {
             *s = u32::from_le_bytes(*bytes) as usize;
+        }
+        if directed && shape[2] != 1 {
+            return Err("directed drain schedule must be a single plane".into());
         }
         if lines && convertible {
             return Err("convertible schedules require the saturated point hierarchy".into());
@@ -117,7 +125,10 @@ impl Model {
             }
         }
         let n = ids.len();
-        if n == 0 || fixed.len() == 1 {
+        if directed && fixed.len() != 1 {
+            return Err("directed drain schedule uses external packages only".into());
+        }
+        if n == 0 || (fixed.len() == 1 && !directed) {
             return Err("requires free rows and prescribed heads".into());
         }
         let mut indices = vec![0; 2 * n];
@@ -153,7 +164,10 @@ impl Model {
                             input[t] = field(0, id);
                             input[source + t] = field(1, id);
                             input[scale + t] = field(2, id);
-                            if !field(2, id).is_finite() || field(2, id) <= 0. {
+                            if !field(2, id).is_finite()
+                                || field(2, id) < 0.
+                                || (!directed && field(2, id) == 0.)
+                            {
                                 return Err("nonpositive principal diagonal".into());
                             }
                         }
@@ -197,7 +211,7 @@ impl Model {
                         }
                     }
                     if !diagonal.is_finite()
-                        || diagonal <= 0.
+                        || (!directed && diagonal == 0.)
                         || (diagonal - input[scale + t]).abs() > 8. * f64::EPSILON * diagonal
                     {
                         return Err("inconsistent principal diagonal".into());
@@ -216,11 +230,14 @@ impl Model {
                         }
                     }
                 }
-                if grounded.contains(&false) {
+                // A drain plane must prove current positive-conductance
+                // connectivity to a physical anchor on device. Its ground
+                // can switch with head, so C0 alone cannot certify the graph.
+                if !directed && grounded.contains(&false) {
                     return Err("ungrounded free component".into());
                 }
             }
-            let weight = if fine {
+            let weight = if fine && !directed {
                 (scale + n) as i32
             } else {
                 offset(&mut doubles, 6 * count)
@@ -297,7 +314,10 @@ impl Model {
             if fine {
                 rows = indices[..n].iter().map(|&i| i as usize).collect();
             }
-            if count < 128 || levels.len() == 9 || (lines && shape[..2] == [1, 1]) {
+            if count < 128
+                || levels.len() == if directed { 8 } else { 9 }
+                || (lines && shape[..2] == [1, 1])
+            {
                 break;
             }
             let mut coarse = shape.map(|v| v.div_ceil(2));
@@ -325,12 +345,34 @@ impl Model {
                 &mut doubles,
                 &input[scale..scale + n],
                 fixed.len() - 1,
-                periods,
-                convertible,
+                header[7],
             )?)
         } else {
             None
         };
+        if directed {
+            let s = schedule.as_ref().unwrap();
+            let start = s.steps[0].source as usize - s.upload;
+            let mut inflow = false;
+            for (r, &t) in indices[..n].iter().enumerate() {
+                let level = input[t as usize];
+                let bottom = s.forcing[n + r];
+                if level <= bottom || s.forcing[2 * n + r] <= 0. {
+                    return Err("directed drain start must be wet and convertible".into());
+                }
+                let entries = &s.forcing[start + 5 * n..=start + 6 * n];
+                for k in entries[r] as usize..entries[r + 1] as usize {
+                    let pos = start + 6 * n + 1 + 4 * k;
+                    if s.forcing[pos + 3] != 0. || s.forcing[pos + 1] != level {
+                        return Err("expected a drain at the initial head".into());
+                    }
+                    inflow |= s.forcing[pos] > 0. && s.forcing[start + r] > 0.;
+                }
+            }
+            if !inflow {
+                return Err("missing positive source on drain switch".into());
+            }
+        }
         let sensitivity = if derivatives {
             Some(Sensitivity::read(
                 &mut file,

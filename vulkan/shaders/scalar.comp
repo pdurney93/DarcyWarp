@@ -49,6 +49,9 @@ void main() {
     if (i<p.n) {
         value=d[p.delta+i];
         for(int j=0;j<int(columns);++j) value+=y(j)*z[j*p.n+i];
+#if DIRECTED
+        if(weight(i,5)!=0.0LF) value=0.0LF;
+#endif
         d[p.delta+i]=value;
     }
     limits[lane]=abs(value);
@@ -96,13 +99,26 @@ void main() {
             beta=sqrt(product);
             if (!finite64(beta) || !finite64(maxDelta) || maxDelta==0.0LF) s[0]=6.0LF;
             if (stopped==1.0LF && beta>target) estimate*=0.5LF;
+#if DIRECTED
+            alpha=maxDelta>s[24] ? s[24]/maxDelta : 1.0LF;
+#else
             alpha=maxDelta>50.0LF ? 50.0LF/maxDelta : 1.0LF;
+#endif
         }
     } else if (i<p.n) {
         // The first Z column is dead after back substitution. A rejected
         // trial must never become the starting point for a shorter step.
         if (p.option==1) z[i]=d[p.head+i];
-        d[p.head+i]=z[i]+alpha*d[p.delta+i];
+        double trial=z[i]+alpha*d[p.delta+i];
+#if DIRECTED
+        int r=indices[p.colour+i];
+        double bottom=d[p.h0+3*p.n+r];
+        if (d[p.src+i]>0.0LF && d[int(s[19])+3*p.n+r]==0.0LF && trial<=bottom && z[i]>bottom) {
+            trial=bottom+0.1LF*(z[i]-bottom);
+            if(trial==bottom) trial=z[i];
+        }
+#endif
+        d[p.head+i]=trial;
     }
 #endif
 }

@@ -17,6 +17,7 @@ pub struct Schedule {
     pub history: usize,
     pub fixed: usize,
     pub convertible: bool,
+    pub directed: bool,
 }
 
 pub struct Step {
@@ -38,9 +39,11 @@ impl Schedule {
         doubles: &mut usize,
         principal: &[f64],
         fixed: usize,
-        periods: bool,
-        convertible: bool,
+        version: u8,
     ) -> Result<Self> {
+        let directed = version == b'6';
+        let convertible = directed || version == b'5';
+        let periods = convertible || version == b'3';
         let n = principal.len();
         let steps = count(file)?;
         let remaining = usize::try_from(file.metadata()?.len() - file.stream_position()?)?;
@@ -85,6 +88,20 @@ impl Schedule {
                 return Err("invalid bottom or signed thickness".into());
             }
         }
+        if directed {
+            if steps != 1 || remaining < minimum + geometry * 8 + 24 {
+                return Err("expected one steady drain step".into());
+            }
+            for _ in 0..3 {
+                let mut bytes = [0; 8];
+                file.read_exact(&mut bytes)?;
+                let value = f64::from_le_bytes(bytes);
+                if !value.is_finite() || value <= 0. {
+                    return Err("invalid drain continuation scale".into());
+                }
+                forcing.push(value);
+            }
+        }
         let mut records = Vec::new();
         for _ in 0..steps {
             let transient = if periods {
@@ -96,6 +113,9 @@ impl Schedule {
             } else {
                 false
             };
+            if directed && transient {
+                return Err("drain continuation requires steady flow".into());
+            }
             let entries = count(file)?;
             let len = 6 * n + 1 + 4 * entries + fixed + yield_count;
             let begin = forcing.len();
@@ -165,6 +185,7 @@ impl Schedule {
             history,
             fixed,
             convertible,
+            directed,
         })
     }
 }

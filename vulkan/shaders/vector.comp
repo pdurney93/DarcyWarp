@@ -80,7 +80,7 @@ void partialSum(int channel,double value) {
 double finalSum(int channel) {
     precise double sum=0.0LF;
     for(int k=lane;k<blocks;k+=256) {
-#if defined(MODE_LANES) && defined(COMBINE)
+#if defined(MODE_LANES) && (defined(COMBINE) || defined(SCALED_NORM))
         precise double total=d[p.part+8*k];
         for(int j=1;j<8;++j) total+=d[p.part+8*k+j];
         sum+=total;
@@ -101,7 +101,7 @@ double element(int i) {
 double action(int t) {
     double h=element(t);
     precise double val=0.0LF;
-    for (int k=0;k<6;++k) {
+    for (int k=0;k<(DIRECTED==1?4:6);++k) {
         int dir=k/2+(k%2)*3;
         int j=link(t,dir);
 #if CONVERTIBLE
@@ -135,6 +135,26 @@ void main() {
         d[p.w+i]=value;
     }
     partialSum(0,term);
+#elif defined(SCALED_RHS)
+    double term=0.0LF;
+    if(i<p.n) {
+        int t=indices[p.dis+i];
+        double value=d[p.rhs+i]/d[p.scale+t];
+        d[p.rhs+i]=value;
+        d[p.w+i]=value;
+        term=value*value;
+    }
+    partialSum(0,term);
+#elif defined(SCALED_NORM)
+    double l2=finalSum(0);
+    if(lane==0) {
+        s[26]=s[18];
+        beta=sqrt(l2);
+        target=1.e-6LF*beta;
+        estimate=target;
+        iterations=0.0LF;
+        if(!finite64(beta) || beta<=0.0LF || control[0]!=0u) s[0]=9.0LF;
+    }
 #elif defined(PROJECT)
     double term=0.0LF;
     if (i<p.n) {
@@ -209,7 +229,13 @@ void main() {
         for(int k=0;k<6;++k){
             int dir=k/2+3*(k%2);
             int j=link(i,dir);
+#if DIRECTED
+            // The directed hierarchy has its own weights. The original
+            // saturated C0 faces follow the fine row scaling array.
+            double c=d[p.scale+p.n+dir*p.n+i];
+#else
             double c=weight(i,dir);
+#endif
             double other=d[p.head+(j>=0?j:p.n-1-j)];
 #if CONVERTIBLE
             if(dir%3!=2) c=linearizeFace(i,j,dir,h,other,c);
@@ -253,18 +279,37 @@ void main() {
             gross+=added;
             anchor+=tangent;
             forced=forced || d[start+p.n+dis]>0.0LF || added>0.0LF;
-            if(!finite64(diag) || diag<=0.0LF) atomicOr(control[0],8u);
+            if(!finite64(diag) || diag<0.0LF || (DIRECTED==0 && diag==0.0LF)) atomicOr(control[0],8u);
         }
+#if DIRECTED
+        // The correction is scaled after the current diagonal is built.
+        scaled=flow;
+#else
         scaled=flow/d[p.scale+i];
-        if (anchor>0.0LF || forced || abs(flow)>1.e-12LF) {
+#endif
+        if (DIRECTED==1 || anchor>0.0LF || forced || abs(flow)>1.e-12LF) {
+#if DIRECTED
+            // Same diagnostic denominator as dw-core. A nonzero
+            // residual at a closed isolated drain is never convergence.
+            double equivalent=flow/max(diag,1.e-25LF);
+#else
             double equivalent=flow/diag;
+#endif
             head2=equivalent*equivalent;
         }
+#if DIRECTED
+        if(diag==0.0LF && flow!=0.0LF) failed=1.0LF;
+#else
         double allowance=anchor>0.0LF?anchor*1.e-6LF:max(1.e-12LF,through*1.e-11LF);
         if (abs(flow)>allowance+roundoff || !finite64(allowance+roundoff)) failed=1.0LF;
+#endif
         if (!finite64(h) || abs(h)>=1.e20LF) atomicOr(control[0],2u);
         d[p.rhs+dis]=scaled;
+#if DIRECTED
+        d[p.w+dis]=roundoff;
+#else
         d[p.w+dis]=scaled;
+#endif
     }
     partialSum(0,scaled*scaled);
     partialSum(1,flow*flow);
@@ -273,9 +318,15 @@ void main() {
     partialSum(4,gross);
     partialSum(5,flow);
     partialSum(6,failed);
+#if DIRECTED
+    partialSum(7,abs(flow)>1.e-12LF?1.0LF:0.0LF);
+#endif
 #elif defined(METRICS)
     double l2=finalSum(0), flow=finalSum(1), head2=finalSum(2);
     double l1=finalSum(3), gross=finalSum(4), balance=finalSum(5), failed=finalSum(6);
+#if DIRECTED
+    double large=finalSum(7);
+#endif
     if (lane==0) {
         beta=sqrt(l2);
         target=max(0.01LF*beta,tiny);
@@ -287,7 +338,23 @@ void main() {
         s[11]=l1/max(tiny,gross);
         s[12]=balance;
         s[13]=failed;
+#if DIRECTED
+        if(p.option==0) s[25]=s[9];
+        s[27]=p.option==0?1.0LF:0.0LF;
+        control[1]=0u;
+        control[2]=0u;
+        bool done=failed==0.0LF && s[10]<=1.e-8LF && (s[9]<=1.e-12LF || s[11]<=1.e-10LF);
+        // Require the final unshifted polish as in dw-core. No physical
+        // quantity, boundary flux or trial merit ever contains the shift.
+        // Before scaled_rhs, the estimate slot records whether a
+        // candidate for a polishing step still passes the physical gates.
+        estimate=done?1.0LF:0.0LF;
+        s[14]=done && (large==0.0LF || (s[26]==0.0LF && s[11]<=9.e-11LF)) ? 1.0LF : 0.0LF;
+        double ratio=s[9]/max(s[25],1.e-12LF);
+        s[18]=!done && ratio>1.e-10LF && s[11]>1.e-10LF ? s[22]*min(ratio,1.0LF) : 0.0LF;
+#else
         s[14]=failed==0.0LF && s[10]<=1.e-6LF && (s[9]<=1.e-12LF || s[11]<=1.e-11LF) ? 1.0LF : 0.0LF;
+#endif
         if (!finite64(l2+flow+head2+l1+gross+balance) || control[0]!=0u) s[0]=1.0LF;
     }
 #endif
