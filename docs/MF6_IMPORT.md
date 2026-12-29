@@ -18,10 +18,16 @@ defaults to overwrite=False to protect previous run results.
 
 With `device="cpu"` the default is `precision="float64"` and automatic
 [packed V-cycle selection](../NPF_PACKED.md), including models with SFR,
-DRN, RIV, EVT and pass-through cells. CUDA retains the `mixed_fast` profile,
+DRN, RIV, EVT and pass-through cells. CUDA selects packed FP64 for eligible masked steady grids
+([dispatch rules](production_validation.md)). Other CUDA runs retain `mixed_fast`,
 with FP64 physical state and an FP32 multigrid preconditioner.
 To use the previous CPU mixed profile, pass `precision="mixed_fast"`.
 Explicit layout, multigrid and Newton settings take precedence.
+CUDA graphs are enabled where supported. Pass `use_cuda_graphs=False`
+to disable capture for the run. Use `solver_options={"npf_use_cuda_graph": False}`
+to disable multigrid capture. Resume requires a verifiable checkpoint
+with matching physical inputs and head history. Regenerate legacy
+checkpoints that lack this information.
 
 NPF solves use physical acceptance on the selected device by default.
 The JSON step records include `npf_layout`, `layout_reason`,

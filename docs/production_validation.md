@@ -1,0 +1,114 @@
+# Production solver qualification
+
+Use [dev](https://github.com/pdurney93/DarcyWarp/tree/dev) as the implementation reference.
+The baseline is 4ef5f8e. This is a development build. Use the public
+factory and pass the physical problem and device. The CPU engine needs
+the Rust extension. Use `run_mf6_model(workspace, output, device="cpu")`
+for a native MF6 workspace or a prepared setup. Select `device="cuda:0"`
+for CUDA. Select `acceptance_mode="independent"` to add physical verification.
+
+## Execution contract for GPU Execution
+
+* Resolve explicit backend, layout, precision, solver and thread choices first.
+  CPU uses Rust by default. The 2D generic FP64 path uses tuned V-FCG
+  on eligible grids with Picard for convertible flow. Preserve storage
+  diagonals, signed faces and the independent budget gate. Classic,
+  K-cycle, Newton, FAS and specialized transient paths remain available.
+* The native 3D and compatible MF6 path packs active free rows. Use FP64
+  positive-face connectivity, Galerkin coarsening, reverse post-smoothing,
+  vertical line relaxation when selected and a V-cycle. Use PCG only on
+  symmetric eligible systems. Preserve the true scaled residual check.
+  Keep flexible GMRES for nonsymmetric Jacobians, stream coupling and
+  difficult corrections. Retain the separate prescribed-stage profile.
+  [Details and overrides](rust_cpu.md) include discrete derivatives and rollback.
+* On CUDA the direct layered default can select packed FP64 for steady
+  grids of at least 16,384 cells, at most four layers and at most 85%
+  active area without pass-through or switching packages. This is a
+  conservative selection rule inferred from sample grids. It is not a
+  measured crossover for every card. Automatic MF6 imports use this route
+  on simple compatible grids. Other CUDA imports retain the qualified
+  dense mixed profile with FP64 physics, FP32 preconditioning, cached
+  vertical lines and flexible GMRES. Retain physical line search,
+  continuation, true residual checks, rejected-direction retries and
+  sparse recovery. A failed step must never become the next initial state.
+* Reproduce the packed cell order, red/black dependencies, restriction
+  and prolongation, graph invalidation on changed storage or topology,
+  and reduction precision. Capture supported operations by default.
+  `use_cuda_graphs=False` disables MF6 captures across the run.
+  A failed capture must allow ordinary execution.
+* Check external tangents, local physical flows and component datum
+  errors even if global RMS is small. A weakly anchored disconnected
+  component starting at 9 m must recover 8 m. Preserve a compensated
+  head's residual term through differences, switches and flux evaluation.
+  Re-evaluate storage on entry to a transient period. Never substitute
+  a Krylov residual for the physical checks. Keep signed and gross
+  package flows including opposing entries at one cell.
+* Replays must restore heads, stream state and accepted history. Check
+  physical input identity and the hash of the committed head prefix.
+  Match both forward sensitivities and the discrete transpose to finite
+  differences with the same active set. The portable Vulkan check below
+  exercises one packed problem. Full MF6 parity on Vulkan remains open.
+
+## Regional checks
+
+The i7-8750H and GTX 1050 (4 GiB) shared the host with other jobs.
+Times below are single runs in seconds. Solve uses the step solve timer,
+excluding model construction and translation. Wall includes loading,
+output and any independent audits. RSS is peak host memory in MiB.
+The comparisons use original active rows, and identical DEM initial heads
+were verified for both Zell cases and Freyberg.
+
+| Run | Solve | Wall | RSS | Outer / Krylov | Maximum head error vs MF6 |
+|---|---:|---:|---:|---:|---:|
+| Freyberg 25 steps, native CPU | 0.642 | 6.96 | 185 | 71 / 646 | 0.0633 mm |
+| Freyberg 25 steps, CUDA | 3.173 | 15.69 | 524 | 121 / 418 | 0.0633 mm |
+| Zell/Sanford 1503, Rust | 466.86 | 505.40 | 3,674 | 52 / 1,966 | 0.00336 mm |
+| Zell/Sanford 1504, Rust paired heads | 1,383.37 | 1,423.49 | 4,393 | 54 / 3,676 | 0.00936 mm |
+
+Freyberg used a new MF6 6.6.2 run with storage output. Maximum sum
+of absolute gross package rate errors divided by gross native throughput
+was 3.25e-5 across the 25 steps, including SFR. No sparse recoveries.
+The Zell references were saved MF6 6.6.2 runs at IMS DVCLOSE 1e-6
+(6,950 and 9,733 s respectively). Their respective head RMS errors
+were 0.000284 and 0.000360 mm. Gross DRN, GHB and RCH errors normalized
+as above were 3.11e-10 and 5.18e-10. Independent cell imbalance was
+3.45e-12 and 1.02e-14. There were 51 and 53 shifted corrections,
+zero datum corrections. The second run explicitly requested compensated
+heads and a 2,000 iteration budget. See [historical comparison against
+both IMS settings](../benchmark_results/rust_cpu/README.md).
+
+Hāwea's prepared 1,807 steps produced identical binary head histories
+before and after the component checks, with 5,038 outer and 74,587 Krylov
+iterations and peak relative imbalance 1.76e-6. The two runs took
+342 / 484 s in solve and 474 / 651 s on the run clock under different
+concurrent loads. This comparison cannot establish a speedup.
+
+The bundled Canterbury check uses the 100 m grid, fitted stage-two
+transmissivity and recharge scale, 300 m thickness and GHB multiplier 2.
+Rust PCG and packed CUDA FGMRES took 62 and 43 iterations. Head differences
+were below 5e-12 m. Centered finite differences and the conductivity
+adjoint agreed to 1.1e-9 relative or better with GHB conductance held fixed.
+This is a confined one-layer check, separate from the issued 250 m archive.
+
+```sh
+export DARCY_FLOAT=float64 CANTERBURY_FORWARD=bundled
+CANTERBURY_LAYOUT=rust CANTERBURY_SAVE_HEAD=cpu.npy python -m working_tests.benchmark_npf_canterbury
+CANTERBURY_DEVICE=cuda:0 CANTERBURY_LAYOUT=packed CANTERBURY_DENSE_HEAD=cpu.npy python -m working_tests.benchmark_npf_canterbury
+```
+
+[Matched CPU, CUDA and physical Vulkan timings](https://github.com/pdurney93/Gpu-execution/blob/78cf372e7817f4538dd5cc24e396471973d44fa1/platform/results/darcy-consolidation/README.md)
+cover the same 4,650 free rows with independent acceptance.
+
+## Branch disposition
+
+The Rust CPU and GPU feature tips (051360c), Rust plan (d282aee)
+and dev hardening (b4f4db0) were already ancestors of the baseline.
+They are safe to retire. Main hardening points to the same commit
+as main (92265fa). Keep main as the separate release history.
+The two main cleanup branches include earlier packaging, comments,
+CI and solver edits. The GHB staging fix and regional marker were
+already present. Keep their historical review context until release
+maintenance is closed. Ported main's restart and comparison safeguards
+without replacing native setup, variable spacing or accepted heads.
+A read-only comparison of 2e41980 found no additional Warp code outside
+the independent Vulkan work. No DarcyWarp branches were removed.

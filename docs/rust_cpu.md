@@ -689,13 +689,16 @@ fresh steady drain plane, use the rebuilt Rust extension and pass
 `solver_options={"npf_compensated_head": True}` to `run_mf6_model`
 with `backend="rust"` and `acceptance_mode="independent"`. The regional
 driver exposes this as `--profile rust-pair`. This is experimental.
-It excludes transient runs, resume, adjoints and platforms where
-NumPy long double has no more precision than double.
+It excludes transient runs, resume and adjoints. Fresh single-step MF6
+drain planes can retry after a failed regular solve. The retry uses
+independent acceptance and up to 2,000 linear iterations unless the
+caller set a limit. Set `npf_compensated_head=False` to disable retry.
+The step records the original failure and its cost in `compensated_retry`.
 
 Newton updates retain the addition remainder using TwoSum. The
 solver applies it after subtracting the bottom, boundary level or
 adjacent head. The independent evaluator checks the resulting
-depths and head differences in extended precision before accumulating
+depths and head differences with both FP64 terms before accumulating
 flows in double. Both the paired and rounded audits are recorded in
 `steps[0]["compensated_head"]`. Neither tolerance changes.
 
@@ -777,11 +780,14 @@ absolute flow RMS limit of `1e-12` and at most 80 outer iterations.
 | Solve keyword | `strict` | `prescribed_stage` |
 |---|---:|---:|
 | `npf_krylov_method` | `auto` | `fgmres` |
-| `linear_tolerance` | `1e-10` | `1e-5` |
+| Forward linear tolerance | PCG `1e-8`, FGMRES `1e-6` | `1e-5` |
+| Sensitivity linear tolerance | `1e-10` | `1e-5` |
 | `krylov_restart` | 24 | 40 |
 | `max_cycles` | 400 | 1,500 |
 | `npf_final_relative_tolerance` | `1e-10` | `2e-6` |
 | `npf_final_head_tolerance_m` | `1e-8` | `1e-6` |
+
+An explicit `linear_tolerance` sets both targets. The step reports them separately.
 
 The rounding test multiplies half the spacing between representable head
 values at each free GHB stage by its conductance. If any product exceeds

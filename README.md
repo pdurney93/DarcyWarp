@@ -13,6 +13,8 @@ particle tracking and integrated hydrology. For the Warp release line see
 [![CI](https://github.com/pdurney93/DarcyWarp/actions/workflows/ci.yml/badge.svg?branch=dev)](https://github.com/pdurney93/DarcyWarp/actions/workflows/ci.yml?query=branch%3Adev)
 [Quickstart](source/quickstart.rst) · [Python API](source/api.rst) · [Manual](source/index.rst) · [Changelog](CHANGELOG.md)
 
+[Production defaults, regional results and GPU execution contract](docs/production_validation.md)
+
 ## Quick start
 
 Use CPython 3.12, [stable Rust](https://rustup.rs/) with Cargo, and a system

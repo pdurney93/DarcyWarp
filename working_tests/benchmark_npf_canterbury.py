@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Reproduce the 250 m NPF comparison using an independently supplied forward_final.npz.
 
-Set CANTERBURY_FORWARD to the archive. Timings exclude archive decoding.
+Set CANTERBURY_FORWARD to the archive or "bundled" for the 100 m stage-two fields. Timings exclude archive decoding.
 Use CANTERBURY_LAYOUT=rust and optionally CANTERBURY_THREADS for Rust.
 Populate the Warp cache first. The two K perturbations check gradients.
 """
@@ -20,6 +20,32 @@ from DARCY_WARP_PACKAGE.solvers.npf662_adjoint import NPFLinearization
 from DARCY_WARP_PACKAGE.solvers.npf662_kcycle import NPF662KCycleControls
 from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662NewtonControls
 from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
+
+
+def bundled_inputs():
+    """Build a one-layer confined check from the packaged Canterbury fit."""
+    from DARCY_WARP_PACKAGE.canterbury_case_study import canterbury_data_prep
+
+    case = canterbury_data_prep.load_case_inputs()
+    results = Path(canterbury_data_prep.__file__).parent / "results"
+    with np.load(results / "transmissivity_field_stage2.npz") as archive:
+        transmissivity = archive["T_field"].astype(float)
+    fit = json.loads((results / "results_summary.json").read_text())
+    scale = fit["stage2"]["best_params"]["r_scale"]
+    thickness = 300.
+    from DARCY_WARP_PACKAGE.canterbury_case_study.Canterbury_case_study import _prepare_obs_arrays
+    from DARCY_WARP_PACKAGE.physics.operator_data import compute_ghb_factor_from_raw_fields
+
+    factor, _, _, _ = compute_ghb_factor_from_raw_fields(
+        gh_mask=case.gh_mask, gh_width=case.gh_width, gh_alpha=2., aq_thickness=thickness,
+        dx=case.dx, active=case.active, bc_mask=case.bc_mask)
+    ghb = factor * transmissivity
+    i, j, heads, weights = _prepare_obs_arrays(case)
+    return dict(dx=case.dx, active=case.active, top=np.where(case.active, case.model_top, 0.).astype(float),
+                bc_mask=case.bc_mask, bc_values=case.bc_values, aq_thickness=thickness,
+                gh_head=case.gh_head, mass_balance_ghb_conductance=ghb, transmissivity=transmissivity,
+                recharge=case.recharge_base.astype(float) * scale, obs_i=i, obs_j=j,
+                obs=heads, sigma=1. / weights)
 
 
 def inputs(path):
@@ -45,6 +71,7 @@ def inputs(path):
 
 
 def build(d, device, *, rust=False, threads=1):
+    dx = float(d.get("dx", 250.))
     active = d["active"] > 0
     fixed = active & (d["bc_mask"] > 0)
     b = np.where(active, d["aq_thickness"], 1.).astype(float)
@@ -56,13 +83,13 @@ def build(d, device, *, rust=False, threads=1):
     if rust:
         from DARCY_WARP_PACKAGE.solvers.rust_cpu import RustDarcySolver3D
         cls, options = RustDarcySolver3D, {"threads": threads}
-    model = cls(**options, nx=nx, ny=ny, nz=1, dx=250., dy=250., device=device,
+    model = cls(**options, nx=nx, ny=ny, nz=1, dx=dx, dy=dx, device=device,
                               formulation="mf6_6_6_2_npf", implementation="fast", solver="kcycle")
     model.build_from_layers(z_interfaces=np.stack([d["top"], d["top"]-b]),
         kx_field=k, ky_field=k, kz_field=k, active=active[None], bc_mask=fixed[None],
         bc_values=d["bc_values"][None],
         initial_head=d["top"][None],
-        rhs=np.where(active & ~fixed, d["recharge"].astype(float)*250.**2, 0.)[None],
+        rhs=np.where(active & ~fixed, d["recharge"].astype(float)*dx**2, 0.)[None],
         ghb_conductance=conductance[None], ghb_head=d["gh_head"][None])
     wp.synchronize_device(device)
     return model, k, b, perf_counter()-start
@@ -164,14 +191,17 @@ def measure(d, device, layout, levels=6, check_gradient=False, reference=None, t
 
 if __name__ == "__main__":
     wp.init()
-    archive = inputs(Path(os.environ["CANTERBURY_FORWARD"]))
-    device = "cpu"
+    source = os.environ["CANTERBURY_FORWARD"]
+    archive = bundled_inputs() if source == "bundled" else inputs(Path(source))
+    device = os.environ.get("CANTERBURY_DEVICE", "cpu")
     layout = os.environ.get("CANTERBURY_LAYOUT", "packed")
     baseline = os.environ.get("CANTERBURY_DENSE_HEAD")
     head, stats = measure(archive, device, layout, levels=None if layout == "auto" else 6,
                           check_gradient=layout in ("packed", "auto", "rust"),
                           threads=int(os.environ.get("CANTERBURY_THREADS", "1")),
                           reference=np.load(baseline) if baseline else None)
-    if layout == "dense":
+    if os.environ.get("CANTERBURY_SAVE_HEAD"):
+        np.save(os.environ["CANTERBURY_SAVE_HEAD"], head)
+    elif layout == "dense":
         np.save("canterbury_dense.npy", head)
     print(json.dumps(stats, indent=2, default=float))
