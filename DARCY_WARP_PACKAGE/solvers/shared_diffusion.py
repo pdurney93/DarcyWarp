@@ -83,8 +83,6 @@ def _exchanges(drain, river, well, evt, rows):
 def period(reference):
     case = reference.case
     free = reference.free
-    if getattr(case, "pass_through", None) is not None and np.any(case.pass_through):
-        raise ValueError("Direct Vulkan requires nearest-neighbour faces")
     step = dict(source=case.source[free], prescribed=case.values[case.fixed != 0])
     if case.source_gross is not None:
         step["gross"] = case.source_gross[free]
@@ -113,6 +111,8 @@ def period(reference):
 def grid(model, case, free, initial, directed):
     fixed = case.fixed != 0
     state = np.where(case.active, 1 + fixed.astype(np.uint8), 0)
+    if getattr(case, "pass_through", None) is not None:
+        state[np.asarray(case.pass_through, dtype=bool)] = 3
     faces = model._session.faces
     inputs = dict(state=state, initial=np.where(fixed, case.values, np.where(free, initial, 0.)),
                   faces=faces[::2])
@@ -279,8 +279,12 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
             order = series["orders"][0]
         inputs = grid(model, case, reference.free, case.initial, directed)
         inputs["periods"] = steps
+        gaps = getattr(case, "pass_through", None) is not None and bool(np.any(case.pass_through))
+        if gaps and lines is False:
+            raise ValueError("Vertical pass-through connections require line relaxation")
         if lines is None:
-            lines = case.active.shape[0] > 1 and ("mobility" in inputs or any(p.get("transient") for p in steps))
+            lines = gaps or (case.active.shape[0] > 1 and (
+                "mobility" in inputs or any(p.get("transient") for p in steps)))
         elif not isinstance(lines, bool):
             raise ValueError("npf_vulkan_lines must be Boolean")
         rolling = False

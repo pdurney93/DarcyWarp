@@ -258,3 +258,25 @@ def test_mf6_calibration_output(tmp_path):
         assert fields["source_gradient"].shape == (4, *report["shape"])
         assert np.isfinite(fields["log_gradient"]).all()
         assert np.any(fields["tangent"])
+
+
+@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+def test_shared_vertical_gaps():
+    shape = (4, 9, 9)
+    field = np.ones(shape)
+    active = np.ones(shape, dtype=int)
+    active[1] = 0
+    fixed = np.zeros(shape, dtype=int)
+    fixed[3] = 1
+    source = np.zeros(shape)
+    source[0] = 1.
+    with create_solver(dim=3, nx=9, ny=9, nz=4, dx=1., dz=1., device="vulkan:0") as model:
+        model.build_from_layers(z_interfaces=np.broadcast_to(np.arange(4., -1., -1.)[:, None, None], (5, 9, 9)),
+                                kx_field=field, ky_field=field, kz_field=field, active=active,
+                                bc_mask=fixed, bc_values=5.*field, initial_head=5.*field,
+                                rhs=source, pass_through=active == 0)
+        head, info = model.solve()
+        assert info["multigrid"]["smoother"] == "vertical_lines"
+        assert len(info["multigrid"]["unknowns"]) > 1
+        np.testing.assert_allclose(head[0], 7., atol=1.e-8)
+        np.testing.assert_allclose(head[2], 6., atol=1.e-8)
