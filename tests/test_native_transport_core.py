@@ -562,3 +562,28 @@ def test_vulkan_changing_dispersion_stencil():
     np.testing.assert_allclose(solver.snapshot()["concentration"], reference.final_concentration,
                                atol=1.e-12, rtol=0.)
     _budget_closes(solver.last_budget)
+
+
+def test_proportional_water_stages_reuse_only_wet_normal_stencils():
+    grid = StructuredGrid3D(4, 2, 2, x_faces=np.array([0., 1., 1.5, 2., 4.]))
+    water = .25 * grid.cell_volumes
+    rates = np.full(grid.shape, .01)
+    options = dict(allow_dry=True, injection_rate=rates, extraction_rate=rates,
+                   dispersion=np.array([.001, .004, .002]), dispersion_boundaries={"xmin": .7})
+    base = TransportProblem(grid, water, *_zero_flow(grid), **options)
+    current = base
+    for scale in (1.25, .5, 1.):
+        current = current._stage_at_water(water * scale)
+        reference = TransportProblem(grid, water * scale, *_zero_flow(grid), **options)
+        assert current.dispersion_indptr is base.dispersion_indptr
+        assert current.dispersion_indices is base.dispersion_indices
+        for name in ("dispersion_offset", "dispersion_data", "explicit_rate", "linear_diagonal"):
+            np.testing.assert_allclose(getattr(current, name), getattr(reference, name), rtol=1.e-13)
+    for cell_volume in (.1, 0.):
+        changed = water.copy()
+        changed.flat[1] = cell_volume
+        current = base._stage_at_water(changed)
+        assert current.dispersion_indptr is not base.dispersion_indptr
+        reference = TransportProblem(grid, changed, *_zero_flow(grid), **options)
+        np.testing.assert_allclose(current.dispersion_data, reference.dispersion_data)
+        np.testing.assert_allclose(current.explicit_rate, reference.explicit_rate)

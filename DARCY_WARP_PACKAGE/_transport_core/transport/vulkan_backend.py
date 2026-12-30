@@ -94,6 +94,7 @@ class VulkanTransientTransportBackend:
         self.water = p.water_volume
         self.pending = None
         self.forcing = None
+        self._normal = None
 
     def checkpoint(self):
         saved = self.worker.plan.checkpoint() if self.worker is not None else None
@@ -106,6 +107,7 @@ class VulkanTransientTransportBackend:
         self.worker = worker
         self.water = water
         self.forcing = None
+        self._normal = None
         self.pending = None
 
     def sample(self, indices):
@@ -145,6 +147,7 @@ class VulkanTransientTransportBackend:
             worker = VulkanTransportBackend(stencil, transient=True, restart=self.restart if implicit else 0)
             worker.plan.reset(values, mass=mass)
             self.worker = worker
+            self._normal = None
             self.forcing = stencil
         fields = ("extraction_rate", "injection_rate", "injection_concentration",
                   "mass_loading_rate", "face_flow", "inflow")
@@ -153,11 +156,21 @@ class VulkanTransientTransportBackend:
             self.worker.plan.forcing(start.extraction_rate, start.injection_rate*start.injection_concentration,
                                      start.mass_loading_rate, start.face_flow, start.inflow)
             self.forcing = start
-        endpoint = (end.water_volume, end.dispersion_offset, end.dispersion_data)
-        if implicit:
-            self.worker.plan.endpoint(*endpoint)
+        plan = self.worker.plan
+        normal = getattr(start, "_normal_stencil", None)
+        prior, self._normal = self._normal, None
+        if (normal is not None and normal is end._normal_stencil and plan.n >= 2
+                and plan.settings.get("proportional_dispersion") and normal.coefficients.size == plan.terms
+                and np.all(end.water_volume > 0.)):
+            bind = None if prior is normal else (normal.offset, normal.coefficients)
+            plan.proportional(end.water_volume, start._normal_scale, end._normal_scale, reference=bind)
+            self._normal = normal
         else:
-            self.worker.plan.stage((start.water_volume, start.dispersion_offset, start.dispersion_data), endpoint)
+            endpoint = (end.water_volume, end.dispersion_offset, end.dispersion_data)
+            if implicit:
+                plan.endpoint(*endpoint)
+            else:
+                plan.stage((start.water_volume, start.dispersion_offset, start.dispersion_data), endpoint)
         self.pending = end.water_volume
 
     def trial_step(self, dt, **options):

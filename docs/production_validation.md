@@ -506,3 +506,21 @@ The warm objective and gradient took 0.633 s compared with 0.914 s for
 packed Warp CUDA. Python peak RSS was 618,616 KiB. Centered derivative
 error remained below 7.08e-10 relative. The same physical gates passed
 in 11 outer and 63 Krylov iterations with no recovery.
+
+## Transport on proportional wet storage
+
+A common factor on all active wet volumes scales orthogonal dispersive
+face coefficients and prescribed concentration offsets by that factor.
+Keep the interval reference and recompute the stability limit from its
+diffusive and advective parts. Use general preparation for cross terms,
+a changed wet mask or unequal ratios. The Vulkan worker accepts one
+reference operator and both stage factors with exact endpoint volumes.
+
+The 32,768-cell GTX 1050 interval fixture took 0.516 s on Vulkan and
+0.518 s on CUDA graphs for 32 SSPRK2 steps. Backward Euler took 0.646 s
+and 0.988 s respectively. Both took 152 linear iterations with no
+rejections. Numerical trials took 0.039 and 0.108 s explicit and 0.118
+and 0.488 s implicit. The separate inventory audit took under 0.001 s.
+Maximum final concentration difference was below 2e-15. Run
+`python -m working_tests.benchmark_resident_models interval vulkan result.npz`
+and use implicit or auto to change the method or use Warp CUDA.

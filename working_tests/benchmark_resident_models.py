@@ -71,6 +71,7 @@ class TimedTransport:
         self.name = backend.name
         self.device = backend.device
         self.upload_s = self.trial_s = self.read_s = 0.
+        self.stage_bytes = 0
 
     def __getattr__(self, name):
         return getattr(self.backend, name)
@@ -79,6 +80,8 @@ class TimedTransport:
         start = perf_counter()
         self.backend.prepare_step(start_problem, end_problem)
         self.upload_s += perf_counter()-start
+        if self.name == "vulkan":
+            self.stage_bytes += self.backend.worker.plan.last_upload_bytes
 
     def snapshot(self):
         start = perf_counter()
@@ -190,6 +193,7 @@ def interval_solute(profile, implicit=False):
         assert abs(report.budget.relative_mass_error) < (solver.mass_relative_tolerance if implicit else 1.e-12)
         sessions.append(dict(reset_s=reset, wall_s=elapsed, trial_s=timer.trial_s,
                              staging_s=timer.upload_s, read_s=timer.read_s, audit_s=perf_counter()-audit,
+                             stage_input_bytes=timer.stage_bytes if profile == "vulkan" else None,
                              steps=solver.accepted_steps, rejected=solver.rejected_steps,
                              linear_iterations=solver.linear_iterations,
                              cuda_graphs=bool(getattr(timer.backend, "_graphs", {})),

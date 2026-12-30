@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from copy import copy
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 
@@ -183,6 +183,16 @@ class _FaceGrid:
             self.neighbours[usable, side] = adjacent[usable]
 
 
+class _NormalStencil(NamedTuple):
+    """Reference state for a proportional change in mobile water volume."""
+    water: np.ndarray
+    coefficients: np.ndarray
+    offset: np.ndarray
+    outward: np.ndarray
+    diagonal: np.ndarray
+    norm: np.ndarray
+
+
 class TransportProblem(_FaceGrid):
     """A prepared passive-solute stage with shared physical face fluxes.
 
@@ -318,6 +328,7 @@ class TransportProblem(_FaceGrid):
                 self._dispersive_boundary[indices] = dispersion_data[side]
         self.dispersion = _dispersion_tensor(dispersion, self.shape)
         self._dispersion_boundaries = dispersion_data
+        self._normal_stencil = None
         self._prepare_storage()
 
     def _stage_at_water(self, water):
@@ -338,6 +349,26 @@ class TransportProblem(_FaceGrid):
     def _prepare_storage(self):
         theta = self.water_volume / self.grid.cell_volumes.reshape(-1)
         self.volumetric_water_content = theta.reshape(self.shape)
+        # For a common wet-volume ratio, both terms in every harmonic
+        # resistance scale inversely. Reuse the original interval stencil
+        # so repeated updates do not compound coefficient roundoff.
+        stencil = self._normal_stencil
+        if stencil is not None:
+            with np.errstate(over="ignore", under="ignore"):
+                ratios = self.water_volume[self.active] / stencil.water[self.active]
+            scale = ratios[0]
+            if 0. < scale < np.inf and np.all(ratios == scale):
+                with np.errstate(over="ignore", under="ignore"):
+                    coefficients = stencil.coefficients * scale
+                    offsets = stencil.offset * scale
+                if (np.isfinite(coefficients).all() and np.isfinite(offsets).all()
+                        and np.all(coefficients != 0.)):
+                    self.dispersion_data = coefficients
+                    self.dispersion_offset = offsets
+                    self._normal_scale = scale
+                    self._set_normal_rates(stencil.outward, stencil.diagonal * scale, stencil.norm * scale)
+                    return
+        self._normal_stencil = None
         conductivity = theta[:, None, None] * self.dispersion.reshape(self.size, 3, 3)
         normal = self._prepare_dispersion(conductivity, self._dispersion_boundaries)
         if normal is None:
@@ -534,6 +565,13 @@ class TransportProblem(_FaceGrid):
         for side in range(6):
             norm += np.where(self.neighbours[:, side] >= 0, normal[self.cell_faces[:, side]], 0.)
         outward += self.extraction_rate
+        if self.allow_dry and self.active.any() and np.all(self.water_volume[self.active] > 0.):
+            self._normal_stencil = _NormalStencil(self.water_volume, self.dispersion_data,
+                                                  self.dispersion_offset, outward, diagonal, norm)
+            self._normal_scale = 1.
+        self._set_normal_rates(outward, diagonal, norm)
+
+    def _set_normal_rates(self, outward, diagonal, norm):
         self.linear_diagonal = outward + diagonal
         self.linear_diagonal[~self.active] = 0.
         demand = outward + norm
