@@ -290,3 +290,24 @@ temperature difference was 6.22e-15 °C. Sharing the face grid cut setup
 from .118 to .094 s on Vulkan and .046 to .015 s on CUDA. Warm wall time
 including setup was .161 s on Vulkan and .067 s on CUDA. Restore and
 replay took .081 and .043 s. CUDA remains faster for this case.
+
+## Native routed sensitivities
+
+For a steady model or native transient history with rectangular SFR
+chains, pass npf_vulkan_calibration=True and construct NPFLinearization
+as above. Use the direct worker with Session.bind_channel_partials.
+The sfr direction has shape (reaches, 5) in package order with columns
+inflow, lateral, rainfall, bed conductivity and Manning roughness.
+sfr_evaporation and the optional sfr_stage are vectors. With
+boundary_flows=True the sfr output columns are depth, outlet discharge
+and exchange into the stream. Supply the same shape in boundary_forcing
+for a reverse action. Histories prepend time to outputs and accumulate
+shared parameter gradients. The GPU propagates routed influences during
+both matrix actions and true-residual checks.
+
+These derivatives require a regular wet active reach or prescribed
+stage on a unique free cell. Channel storage, branching networks,
+active-stage evaporation and directions through dry active inlets
+remain unsupported. tests/test_shared_channel_adjoint.py checks the
+native parameter and observation ordering against central differences,
+the transpose identity and native Warp CUDA.

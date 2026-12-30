@@ -1,0 +1,102 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Direct routed exchange, native control and observation consistency."""
+
+import os
+import pytest
+import warp as wp
+import numpy as np
+from DARCY_WARP_PACKAGE import create_solver
+from DARCY_WARP_PACKAGE.physics.sfr import Reach, SFRNetwork, SFRPackage
+from DARCY_WARP_PACKAGE.solvers.npf662_adjoint import NPFLinearization
+
+pytestmark = pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a direct Vulkan worker")
+
+
+def _response(device, shift=0.0, history=False):
+    shape = (1, 2, 5)
+    fixed = np.zeros(shape, dtype=int)
+    fixed[:, :, (0, -1)] = 1
+    ones = np.ones(shape)
+    values = np.broadcast_to(np.linspace(8.0, 7.0, 5), shape).copy()
+    rng = np.random.default_rng(1947)
+    d = rng.normal(size=(3, 5)) * [0.06, 0.03, 0.012, 0.012, 0.002]
+    inputs = np.broadcast_to([0.5, 0.06, 0.02, 0.09, 0.03], (3, 5)) + shift * d
+    inputs[2, 0] += 1.8
+    reaches = [
+        Reach(2.0, 1.7, 6.85 - 0.15 * col, 0.5, inputs[i, 3], 0.002, inputs[i, 4], (0, 1, col))
+        for i, col in enumerate([2, 3, 1])
+    ]
+    network = SFRNetwork(reaches=reaches, connections=[(2, 0, 1.0), (0, 1, 1.0)])
+    package = SFRPackage(
+        network=network,
+        inflow=inputs[:, 0],
+        lateral=inputs[:, 1],
+        rainfall=inputs[:, 2],
+        depth_tolerance=1.0e-12,
+        reach_status=[1, -1, 1],
+        constant_stage=[0.0, 7.9 + shift * 0.07, 0.0],
+        evaporation=[0.0, 0.001 + shift * 0.0005, 0.0],
+    )
+    direction = dict(
+        sfr=d, sfr_stage=np.array([0.0, 0.07, 0.0]), sfr_evaporation=np.array([0.0, 0.0005, 0.0])
+    )
+    with create_solver(
+        dim=3,
+        nx=5,
+        ny=2,
+        nz=1,
+        dx=2.0,
+        dz=1.0,
+        formulation="mf6_6_6_2_npf",
+        implementation="fast",
+        solver="kcycle",
+        device=device,
+    ) as model:
+        model.build_from_layers(
+            z_interfaces=np.concatenate((10.0 * ones, 0.0 * ones)),
+            kx_field=ones,
+            ky_field=ones,
+            kz_field=ones,
+            active=ones,
+            bc_mask=fixed,
+            bc_values=values,
+            initial_head=values,
+            sfr_packages=[package],
+        )
+        options = dict(npf_vulkan_calibration=True) if shift == 0.0 and device.startswith("vulkan") else {}
+        if history:
+            head, info = model.solve_transient_npf(
+                head_prev=values, dt=[0.25, 0.5], ss=0.01, sy=0.1, **options
+            )
+            rows = info["periods"]
+        else:
+            head, info = model.solve(**options)
+            rows = [info]
+        flux = np.stack(
+            [np.column_stack((r.depth, r.outflow, r.exchange)) for row in rows for r in row["sfr_results"]]
+        )
+        if shift:
+            return np.r_[head.ravel(), flux.ravel()]
+        op = NPFLinearization(model)
+        dh, outputs = op.jvp(direction, boundary_flows=True)
+        ds = outputs["sfr"]
+        seed = rng.normal(size=dh.shape)
+        rates = rng.normal(size=ds.shape)
+        gradient = op.vjp(seed, boundary_forcing={"sfr": rates}, fields=tuple(direction))
+        lhs = np.vdot(seed, dh) + np.vdot(rates, ds)
+        rhs = sum(np.vdot(v, gradient[k]) for k, v in direction.items())
+        np.testing.assert_allclose(lhs, rhs, rtol=1.0e-9, atol=1.0e-11)
+        return np.r_[dh.ravel(), ds.ravel()]
+
+
+@pytest.mark.parametrize("history", [False, True])
+def test_routed_channel_actions(history):
+    # The input package orders the reaches differently from the channel.
+    # The prescribed stage and evaporation affect only the outlet reach.
+    tangent = _response("vulkan:0", history=history)
+    step = 1.0e-4
+    fd = (_response("vulkan:0", step, history) - _response("vulkan:0", -step, history)) / (2.0 * step)
+    np.testing.assert_allclose(tangent, fd, rtol=1.0e-5, atol=1.0e-8)
+    if not history and wp.is_cuda_available():
+        native = _response("cuda:0")
+        np.testing.assert_allclose(tangent, native, rtol=1.0e-6, atol=1.0e-8)

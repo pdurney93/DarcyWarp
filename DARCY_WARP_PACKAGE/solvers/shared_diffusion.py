@@ -378,8 +378,8 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
     holder.pop("vulkan_linearization", None)
     linearize = calibration is True
     if linearize:
-        if directed or case.sfr_packages:
-            raise ValueError("Vulkan linearization requires an ordinary schedule without streams")
+        if directed:
+            raise ValueError("Vulkan linearization requires an undirected schedule")
         calibration = None
     limits = dict(physical_tolerance=1.e-12, relative_tolerance=relative if prescribed else min(relative, 1.e-10 if directed else 1.e-11),
                   head_tolerance_m=1.e-8 if directed else 1.e-6)
@@ -452,6 +452,14 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
     if calibration is not None and index+1 == plan.settings["steps"]:
         info["calibration"] = _derivatives(bulk, reference.free, reports[index+1:])
         holder["vulkan_calibration"] = (model._session.revision, plan, reference.free)
+    channels = None
+    if linearize and case.sfr_packages:
+        from .shared_channels import ChannelMap
+
+        channels = [] if series is None else series.setdefault("channel_maps", [])
+        channels.append(ChannelMap(case, head, info["streams"], order))
+        if index+1 == plan.settings["steps"]:
+            plan.bind_channel_partials(np.stack([entry.operator() for entry in channels]))
     if linearize and series is not None and "durations" in series and not index:
         # The independent reference refreshes its storage arrays in each period.
         series["initial_storage"] = reference.previous, reference.preconditioner_storage
@@ -460,7 +468,7 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
         if series is not None and "initial_storage" in series:
             from .shared_adjoint import Trajectory
             endpoint = Trajectory(np.array(series["durations"]), *series["initial_storage"], bulk["heads"])
-        holder["vulkan_linearization"] = (model._session.revision, plan, reference, endpoint)
+        holder["vulkan_linearization"] = (model._session.revision, plan, reference, endpoint, channels)
         info["linearization_ready"] = True
     settings = plan.settings
     seconds = report["solve_s"]

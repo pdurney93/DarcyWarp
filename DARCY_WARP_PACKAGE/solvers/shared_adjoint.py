@@ -26,7 +26,7 @@ def _checked(field, shape):
 
 
 def solve_history(model, forcing, transpose):
-    _, plan, ref, _ = _accepted(model)
+    _, plan, ref, _, _ = _accepted(model)
     values = _checked(forcing, (plan.settings["steps"], *ref.shape))
     packed, reports = plan.solve_linearized(values[:, ref.free], transpose=transpose)
     result = np.zeros_like(values)
@@ -87,7 +87,7 @@ class Trajectory:
 class _PhysicalMap:
     """Partial derivatives at one endpoint, excluding the implicit solve."""
 
-    def __init__(self, ref, head, previous, dt, initial_tangent):
+    def __init__(self, ref, head, previous, dt, initial_tangent, channel):
         case = ref.case
         self.shape = ref.shape
         self.fixed = case.fixed.astype(bool)
@@ -96,6 +96,9 @@ class _PhysicalMap:
         self.fields = dict.fromkeys(("source", "fixed", "ss", "sy", "previous", "ghb_conductance", "ghb_head"),
                                     self.shape)
         self.fields["conductivity"] = self.shape+(3,)
+        self.channel = channel
+        if channel is not None:
+            self.fields.update(channel.fields)
         for name, (_, _, partials) in self.records.items():
             self.fields[name] = partials.shape
         self.ghb = ref.ghb_conductance
@@ -180,6 +183,9 @@ class _PhysicalMap:
         for name, (cells, _, partials) in self.records.items():
             outputs[name] = np.sum(partials*seeds.get(name, 0.), axis=1)
             np.add.at(rhs.ravel(), cells, -outputs[name])
+        if self.channel is not None and self.channel.fields.keys() & seeds.keys():
+            outputs["sfr"] = self.channel.tangent(None, seeds)
+            rhs.ravel()[self.channel.cells] -= outputs["sfr"][:, 2]
         return rhs, (fixed, direct, ghb, outputs)
 
     def tangent_output(self, response, terms, face_flows, boundary_flows):
@@ -191,6 +197,8 @@ class _PhysicalMap:
             dq.reshape(-1, 3)[self.left, self.axis] = direct+self.dl*dh.ravel()[self.left]+self.dr*dh.ravel()[self.right]
             result.append(dq)
         if boundary_flows:
+            if self.channel is not None:
+                outputs["sfr"] = outputs.get("sfr", 0.) + self.channel.tangent(dh, {})
             if self.has_ghb:
                 outputs["ghb"] = ghb+self.ghb*dh
             for name, (cells, slope, _) in self.records.items():
@@ -211,6 +219,10 @@ class _PhysicalMap:
             if name == "ghb" and self.has_ghb:
                 boundaries[name] = _checked(values, self.shape)
                 rhs += self.ghb*boundaries[name]
+            elif name == "sfr" and self.channel is not None:
+                boundaries[name] = _checked(values, (len(self.channel.cells), 3))
+                slope, _ = self.channel.reverse(boundaries[name])
+                rhs.ravel()[self.channel.cells] += slope
             elif name in self.records:
                 cells, slope, _ = self.records[name]
                 boundaries[name] = _checked(values, slope.shape)
@@ -223,7 +235,14 @@ class _PhysicalMap:
         flow, boundaries = terms
         jump = adj.ravel()[self.right]-adj.ravel()[self.left]
         gradients = {}
+        if self.channel is not None and self.channel.fields.keys() & set(keys):
+            _, partials = self.channel.reverse(boundaries.get("sfr"), adj)
+            for name in self.channel.fields:
+                if name in keys:
+                    gradients[name] = partials[name]
         for key in keys:
+            if key in gradients:
+                continue
             if key == "source":
                 gradients[key] = adj
             elif key == "fixed":
@@ -266,7 +285,7 @@ class VulkanLinearization:
         if self.closed:
             raise RuntimeError("Linearization closed")
         self.state = _accepted(self.solver)
-        _, plan, ref, endpoint = self.state
+        _, plan, ref, endpoint, _ = self.state
         if endpoint is None:
             raise ValueError("Use the native history driver for physical trajectory derivatives")
         self.history = isinstance(endpoint, Trajectory)
@@ -282,17 +301,18 @@ class VulkanLinearization:
         self.diagnostics = {}
 
     def _map(self, index):
-        _, _, ref, endpoint = self.state
+        _, _, ref, endpoint, channels = self.state
+        channel = channels[index] if channels is not None else None
         if not self.history:
             return _PhysicalMap(ref, endpoint, getattr(ref, "previous", None),
-                                getattr(ref, "dt", None), getattr(ref, "preconditioner_storage", None))
+                                getattr(ref, "dt", None), getattr(ref, "preconditioner_storage", None), channel)
         head = np.where(ref.case.fixed, ref.case.values, endpoint.initial)
         head[ref.free] = endpoint.heads[index]
         previous = endpoint.initial
         if index:
             previous = previous.copy()
             previous[ref.free] = endpoint.heads[index-1]
-        return _PhysicalMap(ref, head, previous, endpoint.durations[index], endpoint.initial_tangent)
+        return _PhysicalMap(ref, head, previous, endpoint.durations[index], endpoint.initial_tangent, channel)
 
     def _maps(self):
         yield self.first
@@ -378,6 +398,8 @@ class VulkanLinearization:
         for name, field in (boundary_forcing or {}).items():
             if name == "ghb" and self.first.has_ghb:
                 shape = self.shape
+            elif name == "sfr" and self.first.channel is not None:
+                shape = (self.steps, len(self.first.channel.cells), 3)
             elif name in self.first.records:
                 shape = (self.steps, len(self.first.records[name][0]))
             else:
