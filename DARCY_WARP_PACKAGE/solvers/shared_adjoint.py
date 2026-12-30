@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """DIS control and observation maps for resident Vulkan implicit derivatives."""
+from copy import copy
 from dataclasses import dataclass
 
 import numpy as np
@@ -26,9 +27,14 @@ def _checked(field, shape):
 
 
 def solve_history(model, forcing, transpose):
-    _, plan, ref, _, _ = _accepted(model)
+    return _solve_state(_accepted(model), forcing, transpose)
+
+
+def _solve_state(state, forcing, transpose, checkpoint=None):
+    _, plan, ref, _, _ = state
     values = _checked(forcing, (plan.settings["steps"], *ref.shape))
-    packed, reports = plan.solve_linearized(values[:, ref.free], transpose=transpose)
+    options = {} if checkpoint is None else dict(checkpoint=checkpoint)
+    packed, reports = plan.solve_linearized(values[:, ref.free], transpose=transpose, **options)
     result = np.zeros_like(values)
     result[:, ref.free] = packed
     return result, reports
@@ -269,6 +275,21 @@ class _PhysicalMap:
                 gradients[key] = np.where(self.free, adj*self.storage.get(key, 0.), 0.)
         return gradients
 
+@dataclass(frozen=True, eq=False)
+class _Checkpoint:
+    """Device fields plus the accepted host control map at fixed geometry."""
+    token: object
+    state: tuple
+    device: object
+
+    @property
+    def memory_bytes(self):
+        return self.device.memory_bytes
+
+    def close(self):
+        self.device.close()
+
+
 class VulkanLinearization:
     """Matrix-free DIS actions on the last accepted solve or native history.
 
@@ -286,8 +307,15 @@ class VulkanLinearization:
     def refresh(self, *, conductivity_changed=True):
         if self.closed:
             raise RuntimeError("Linearization closed")
-        self.state = _accepted(self.solver)
-        _, plan, ref, endpoint, _ = self.state
+        self.current = _accepted(self.solver)
+        if conductivity_changed:
+            self._token = object()
+        self._bind(self.current, None)
+
+    def _bind(self, state, checkpoint):
+        self.state = state
+        self._checkpoint = checkpoint
+        _, plan, ref, endpoint, _ = state
         if endpoint is None:
             raise ValueError("Use the native history driver for physical trajectory derivatives")
         self.history = isinstance(endpoint, Trajectory)
@@ -301,6 +329,25 @@ class VulkanLinearization:
         self.fields = dict(self.first.fields)
         self.fields["source"] = self.shape
         self.diagnostics = {}
+
+    def checkpoint(self):
+        """Capture the current linearization without downloading a trajectory."""
+        self._check((), False)
+        if self._checkpoint is not None:
+            raise RuntimeError("Refresh before capturing the current accepted step")
+        revision, plan, ref, endpoint, channels = self.state
+        # The reference refreshes package and storage attributes by
+        # reassignment. Retain their bindings and share immutable geometry.
+        state = (revision, plan, copy(ref), endpoint, channels)
+        return _Checkpoint(self._token, state, plan.checkpoint_linearized())
+
+    def restore(self, state):
+        """Select a saved Jacobian for actions without rolling back the model."""
+        self._check((), False)
+        if (not isinstance(state, _Checkpoint) or state.token is not self._token
+                or state.device.slot is None):
+            raise RuntimeError("Incompatible NPF checkpoint")
+        self._bind(state.state, state.device)
 
     def _map(self, index):
         _, _, ref, endpoint, channels = self.state
@@ -332,13 +379,13 @@ class VulkanLinearization:
     def _check(self, keys, device):
         if device:
             raise ValueError("Vulkan returns NumPy fields across the worker boundary")
-        if self.closed or self.state is not _accepted(self.solver):
+        if self.closed or self.current is not _accepted(self.solver):
             raise RuntimeError("Refresh the linearization after a new solve")
         if set(keys).difference(self.fields):
             raise ValueError("Unsupported NPF control")
 
     def _solve(self, rhs, transpose):
-        result, reports = solve_history(self.solver, rhs, transpose)
+        result, reports = _solve_state(self.state, rhs, transpose, self._checkpoint)
         if self.history:
             self.diagnostics = dict(periods=reports, iterations=sum(r["iterations"] for r in reports),
                                     seconds=sum(r["seconds"] for r in reports))
@@ -461,6 +508,7 @@ class VulkanLinearization:
 
     def close(self):
         self.closed = True
-        self.state = None
+        self.state = self.current = self._checkpoint = None
+        self._token = None
         self.first = None
         self._cached_maps.clear()

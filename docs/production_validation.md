@@ -379,3 +379,17 @@ order. The active Courant branch is held fixed. The three-step native
 test perturbs inflow, lateral supply, rainfall, bed K, roughness,
 evaporation and checkpoint discharges together. It checks both head
 and reach outputs against central differences and the transpose identity.
+
+## Saved native adjoint steps
+
+With a direct worker providing Session.checkpoint_linearized, call
+saved = op.checkpoint() after constructing or refreshing NPFLinearization.
+After another accepted solve at fixed geometry and conductivity call
+op.refresh(conductivity_changed=False). op.restore(saved) selects the
+earlier Jacobian for jvp and vjp without changing the current groundwater
+heads or SFR state. Refresh to return to the latest Jacobian and call
+saved.close() to release the device slot. A conductivity refresh invalidates
+prior checkpoints. Retaining an incompatible schedule, including a
+separate steady step before a transient run, keeps its worker alive.
+Prefer solve_transient_npf for a whole trajectory. A saved action uses
+one additional temporary device slot and performs no nonlinear solve.

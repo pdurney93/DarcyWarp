@@ -236,3 +236,48 @@ def test_dry_discharge_and_depth_directions(options):
 def test_invalid_dry_storage_perturbation():
     with pytest.raises(ValueError, match="Cannot perturb dry SFR history at reach 0"):
         _dry_response(dict(storage=True, dry_start=True, dt=4.0), gradients=True)
+
+
+@pytest.mark.parametrize("transient", [False, True])
+def test_restore_step_without_overwriting_latest_trajectory(transient):
+    from working_tests.npf_adjoint import run
+
+    model, direction, controls = run(
+        device="vulkan:0",
+        streams=True,
+        storage=True,
+        structures=True,
+        packages=True,
+        tabular=False,
+        dt=4.0,
+        transient=transient,
+        prepare_only=True,
+        layout="packed",
+    )
+    with model:
+        controls["npf_vulkan_calibration"] = True
+        heads, info = model.solve(**controls)
+        op = NPFLinearization(model)
+        expected, rates = op.jvp(direction, boundary_flows=True)
+        seed = np.random.default_rng(187).normal(size=heads.shape)
+        expected_gradient = op.vjp(seed, boundary_forcing={"sfr": rates["sfr"]}, fields=tuple(direction))
+        saved = op.checkpoint()
+        assert saved.memory_bytes > heads.nbytes
+        controls.update(transient=True, dt=0.75, head_prev=heads, ss=0.0009, sy=0.15)
+        latest, info = model.solve(**controls)
+        op.refresh(conductivity_changed=False)
+        current = op.jvp(direction)
+        assert not np.allclose(current, expected)
+        state = model.sfr_state()
+        op.restore(saved)
+        np.testing.assert_allclose(op.jvp(direction), expected, rtol=1.0e-9, atol=1.0e-10)
+        gradient = op.vjp(seed, boundary_forcing={"sfr": rates["sfr"]}, fields=tuple(direction))
+        for key in direction:
+            np.testing.assert_allclose(gradient[key], expected_gradient[key], rtol=1.0e-9, atol=1.0e-10)
+        assert state == model.sfr_state()
+        op.refresh(conductivity_changed=False)
+        np.testing.assert_allclose(op.jvp(direction), current, atol=1.0e-10)
+        saved.close()
+        with pytest.raises(RuntimeError, match="Incompatible"):
+            op.restore(saved)
+        op.close()

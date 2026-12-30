@@ -8,12 +8,15 @@ from ..grid import cell_area
 from ..validation.npf662_metrics import final_tolerances
 
 
-def release_plan(session):
+def release_plan(session, *, replacing=False):
     session._npf662_workspace_holder.pop("vulkan_calibration", None)
     session._npf662_workspace_holder.pop("vulkan_linearization", None)
     cached = session._npf662_workspace_holder.pop("diffusion", None)
     if cached is not None:
-        cached[1].close()
+        if replacing and hasattr(cached[1], "retire"):
+            cached[1].retire()
+        else:
+            cached[1].close()
 
 
 def _routing_groups(net):
@@ -243,11 +246,11 @@ def _prepare(model, inputs, restart, lines, pair, gradient_only=False, linearize
         try:
             cached[1].rebind(inputs)
         except RuntimeError as error:
-            if not any(word in str(error) for word in ("layout", "new plan", "topology", "incompatible", "changed", "split")):
+            if not any(word in str(error) for word in ("layout", "new plan", "topology", "incompatible", "changed", "split", "period kind")):
                 raise
         else:
             return cached[1], True
-    release_plan(model._session)
+    release_plan(model._session, replacing=True)
     plan = Session(binary, inputs, restart, lines=lines, head_pair=pair, gradient_only=gradient_only,
                    tight_derivatives=True if linearize or "calibration" in inputs else None, linearize=linearize, prescribed_stage=prescribed,
                    plane_limit=2000 if pair else None)
