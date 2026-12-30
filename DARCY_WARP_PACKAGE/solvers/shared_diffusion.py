@@ -220,11 +220,19 @@ def _device_budgets(reference, head, report, limits):
         checks[name+"_inflow"] = budget["inflow"]
         checks[name+"_outflow"] = budget["outflow"]
 
-    ghb = None
-    if case.ghb_conductance is not None:
-        selected = free & (case.ghb_conductance > 0.)
-        ghb = case.ghb_conductance[selected]*(case.ghb_head[selected]-head[selected])
-    record("ghb", ghb)
+    archived = "storage_accumulation" in report
+    if archived:
+        amounts = np.array([report[key] for key in (
+            "ghb_inflow", "ghb_outflow", "storage_inflow", "storage_outflow", "storage_accumulation")])
+        if not np.isfinite(amounts).all() or np.any(amounts[:4] < 0.):
+            raise RuntimeError("Invalid archived Vulkan flow budget")
+        checks["ghb_inflow"], checks["ghb_outflow"] = amounts[:2]
+    else:
+        ghb = None
+        if case.ghb_conductance is not None:
+            selected = free & (case.ghb_conductance > 0.)
+            ghb = case.ghb_conductance[selected]*(case.ghb_head[selected]-head[selected])
+        record("ghb", ghb)
     fixed = case.fixed.astype(bool)
     rates = None
     if np.any(fixed):
@@ -254,7 +262,10 @@ def _device_budgets(reference, head, report, limits):
         checks["reducing_wel_requested_outflow"] = float(np.sum(case.reducing_wel_entries.conductance))
     if case.evt_entries is not None:
         record("evt", -reference.evt_terms(head=head)[0])
-    if hasattr(reference, "previous"):
+    if archived and hasattr(reference, "previous"):
+        checks["storage_accumulation_m3_day"] = amounts[4]
+        fields["storage_budget"] = dict(inflow=amounts[2], outflow=amounts[3], net=-amounts[4])
+    elif hasattr(reference, "previous"):
         from ..validation.npf662_transient_reference import storage_terms
         rate, _ = storage_terms(reference, head=head, with_tangent=False)
         fields["storage_rate"] = rate
@@ -338,7 +349,9 @@ def _endpoint(plan, i, report, reference, order, tolerances, verify, bulk=None):
     if case.evt_entries is not None:
         inflow, outflow = checks["evt_inflow"], checks["evt_outflow"]
         data["evt_budget"] = dict(inflow=inflow, outflow=outflow, net=inflow-outflow)
-    if "storage_rate" in fields:
+    if "storage_budget" in fields:
+        data["storage_budget"] = fields["storage_budget"]
+    elif "storage_rate" in fields:
         from ..mf6_rust import signed_rate_budget
         data["storage_budget"] = signed_rate_budget(rates=-fields["storage_rate"][reference.free])
     for block in report["linear"]:
@@ -424,7 +437,7 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
                     del series["steps"]
         report = reports[index]
         head, info = _endpoint(plan, index, report, reference, order, limits, verify, bulk)
-        info["solution_retrieval_seconds"] += download
+        info["solution_retrieval_seconds"] += download + report.get("archive_s", 0.)
     except RuntimeError as error:
         if not directed or pair is not None or series is not None:
             raise

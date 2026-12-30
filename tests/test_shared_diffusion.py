@@ -422,7 +422,7 @@ def test_shared_stress_reuse_preserves_step_storage():
     solver, values = model_for_test()
     inputs = dict(bc_mask=solver._session.bc_mask, sfr_packages=())
     model = SimpleNamespace(active=solver._session.active, cell_type=np.zeros_like(values, dtype=int),
-                            periods=[(False, [1.]), (True, [.25, .5])], ss=.1, sy=0.)
+                            periods=[(False, [1.]), (True, [.25, .5, .25])], ss=.1, sy=0.)
 
     class Steps:
         def read(self, **coordinates):
@@ -432,7 +432,8 @@ def test_shared_stress_reuse_preserves_step_storage():
         series = _vulkan_periods(solver=solver, model=model, schedules=None,
             prepared_steps=Steps(), forcing=inputs, elapsed=0., kper=0, kstp=0,
             ignore_inactive_boundaries=False)
-    steady, first, second = series["steps"]
+    steady, first, second, third = series["steps"]
+    assert third["storage"] is first["storage"]
     assert "storage" not in steady
     assert steady["source"] is first["source"] is second["source"]
     np.testing.assert_allclose(first["storage"], 2.*second["storage"])

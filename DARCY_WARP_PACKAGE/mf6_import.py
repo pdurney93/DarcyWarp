@@ -1442,6 +1442,9 @@ def _vulkan_periods(*, solver, model, schedules, prepared_steps, forcing, elapse
     series = dict(index=0, steps=[], orders=[], forcing={})
     current = forcing
     packed_forcing = None
+    # Material properties, area and the free-row mask are fixed within a
+    # schedule. Reuse the packed coefficients for identical step durations.
+    storage_by_duration = {}
     # Budget the uncompressed schedule before any shared-plane savings.
     capacity = min(256, (128 << 20) // max(1, 96 * int(model.active.sum())))
     if capacity < 2:
@@ -1486,7 +1489,11 @@ def _vulkan_periods(*, solver, model, schedules, prepared_steps, forcing, elapse
                     break
                 step = stresses.copy()
                 if transient:
-                    _bind_storage(step, case, free, duration, model.ss, model.sy)
+                    if duration not in storage_by_duration:
+                        storage = {}
+                        _bind_storage(storage, case, free, duration, model.ss, model.sy)
+                        storage_by_duration[duration] = storage
+                    step.update(storage_by_duration[duration])
                 series["steps"].append(step)
                 series["orders"].append(order)
                 elapsed += duration
