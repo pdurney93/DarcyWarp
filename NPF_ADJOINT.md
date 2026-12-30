@@ -320,3 +320,27 @@ See the [Freyberg stress tests](benchmark_results/freyberg/dw_comparison/robust/
 for a transient example combining regional and cellwise controls,
 uncertain recharge, scattered observation errors and independent native
 MODFLOW 6 replays.
+
+## Shared direct Vulkan and Model Optimizers
+
+Choose device="vulkan:0" at construction and pass
+npf_vulkan_calibration=True to solve or solve_transient_npf. Use a
+current GPU Execution direct wheel. A steady confined derivative needs
+the one-step physical schedule even when the forward problem could use
+a compact static input. Construct NPFLinearization after acceptance.
+The public field dimensions support both tuple indexing and .shape.
+Numerical fields cross the worker boundary as NumPy arrays.
+
+For fixed-grid replay compare the saved revision with the session face
+revision and check that the operator still has the current live workspace.
+Call refresh(conductivity_changed=False) only if conductances are unchanged.
+A conductivity update requires refresh() and invalidates previous snapshots.
+Release each saved step with close() when done. For a complete native
+trajectory use one JVP or VJP over all requested periods.
+
+The optional test_native_optimizer_conductivity uses the Model Optimizers
+dev calibrate_adjoint routine with a logarithmic parameter and analytical
+heads. On a GTX 1050 it recovered 2.5 from 1.0 within 1e-6. Run with
+model_optimizer.adjoint on PYTHONPATH and FINITE_VOLUME_BIN pointing to
+the locked release worker. This checks the optimizer callback and
+repeated native solves. The graphical project runner was not exercised.

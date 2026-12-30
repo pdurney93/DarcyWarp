@@ -162,8 +162,9 @@ the fused log-K calibration route. Supply log_direction, observations
 (one source direction, target and inverse standard deviation triple per
 step) and optionally gradient_only. Read info["calibration"]. Use
 model.differentiate_vulkan to change directions without another forward
-solve. A physical update requires a new solve. Stream and directed
-continuation derivatives are outside both paths.
+solve. A physical update requires a new solve. Use NPFLinearization for stream
+derivatives. The fused log-K route excludes streams. Directed drain
+continuation remains forward only.
 
 Direct MF6 runs retain compatible periods on the device by default.
 Durable checkpoints cover four accepted steps by default (the

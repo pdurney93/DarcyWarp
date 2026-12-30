@@ -275,10 +275,19 @@ class _PhysicalMap:
                 gradients[key] = np.where(self.free, adj*self.storage.get(key, 0.), 0.)
         return gradients
 
+class _FieldShape(tuple):
+    """DIS dimensions usable as either an array shape or a field descriptor."""
+
+    @property
+    def shape(self):
+        return tuple(self)
+
+
 @dataclass(frozen=True, eq=False)
 class _Checkpoint:
     """Device fields plus the accepted host control map at fixed geometry."""
     token: object
+    revision: int
     state: tuple
     device: object
 
@@ -304,13 +313,25 @@ class VulkanLinearization:
         self.closed = False
         self.refresh()
 
+    def _current(self):
+        """Return the current accepted workspace for fixed-grid replay."""
+        if self.closed:
+            raise RuntimeError("Linearization closed")
+        return _accepted(self.solver)[1]
+
     def refresh(self, *, conductivity_changed=True):
         if self.closed:
             raise RuntimeError("Linearization closed")
-        self.current = _accepted(self.solver)
+        accepted = _accepted(self.solver)
+        revision = self.solver._session.face_revision
+        if not conductivity_changed and self.face_revision != revision:
+            raise RuntimeError("Face conductances changed. Refresh with conductivity_changed=True")
         if conductivity_changed:
             self._token = object()
-        self._bind(self.current, None)
+        self.face_revision = revision
+        self.current = accepted
+        self.w = accepted[1]
+        self._bind(accepted, None)
 
     def _bind(self, state, checkpoint):
         self.state = state
@@ -326,8 +347,8 @@ class VulkanLinearization:
         # Short repeated calibration sweeps can reuse all physical partials.
         # Keep streaming long trajectories with one scratch endpoint.
         self._retain_maps = self.history and (self.steps-1)*self.first.retained_bytes() <= 64 << 20
-        self.fields = dict(self.first.fields)
-        self.fields["source"] = self.shape
+        self.fields = {name: _FieldShape(shape) for name, shape in self.first.fields.items()}
+        self.fields["source"] = _FieldShape(self.shape)
         self.diagnostics = {}
 
     def checkpoint(self):
@@ -339,13 +360,13 @@ class VulkanLinearization:
         # The reference refreshes package and storage attributes by
         # reassignment. Retain their bindings and share immutable geometry.
         state = (revision, plan, copy(ref), endpoint, channels)
-        return _Checkpoint(self._token, state, plan.checkpoint_linearized())
+        return _Checkpoint(self._token, self.face_revision, state, plan.checkpoint_linearized())
 
     def restore(self, state):
         """Select a saved Jacobian for actions without rolling back the model."""
         self._check((), False)
         if (not isinstance(state, _Checkpoint) or state.token is not self._token
-                or state.device.slot is None):
+                or state.revision != self.face_revision or state.device.slot is None):
             raise RuntimeError("Incompatible NPF checkpoint")
         self._bind(state.state, state.device)
 
@@ -508,7 +529,7 @@ class VulkanLinearization:
 
     def close(self):
         self.closed = True
-        self.state = self.current = self._checkpoint = None
+        self.state = self.current = self._checkpoint = self.w = None
         self._token = None
         self.first = None
         self._cached_maps.clear()

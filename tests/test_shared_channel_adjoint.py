@@ -265,6 +265,9 @@ def test_restore_step_without_overwriting_latest_trajectory(transient):
         expected_gradient = op.vjp(seed, boundary_forcing={"sfr": rates["sfr"]}, fields=tuple(direction))
         saved = op.checkpoint()
         assert saved.memory_bytes > heads.nbytes
+        assert saved.revision == model._session.face_revision
+        assert op.fields["sfr"].shape[0] == rates["sfr"].shape[0]
+        assert not op.w.closed and op.w is op._current()
         controls.update(transient=True, dt=0.75, head_prev=heads, ss=0.0009, sy=0.15)
         latest, info = model.solve(**controls)
         op.refresh(conductivity_changed=False)

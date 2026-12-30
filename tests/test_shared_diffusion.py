@@ -224,6 +224,7 @@ def test_vulkan_npf_linearization():
         assert lhs == pytest.approx(rhs, rel=1.e-9, abs=1.e-9)
         dk = direction["conductivity"]
         tangent = op.jvp(dict(conductivity=dk))
+        saved = op.checkpoint()
         endpoints = []
         for step in (1.e-5, -1.e-5):
             model.update_K_fields(kx_field=ones+step*dk[..., 0], ky_field=2.*ones+step*dk[..., 1],
@@ -232,6 +233,14 @@ def test_vulkan_npf_linearization():
         np.testing.assert_allclose(tangent, (endpoints[0]-endpoints[1])/2.e-5, atol=1.e-6)
         with pytest.raises(RuntimeError):
             op.vjp(seed)
+        model.solve(**options, npf_vulkan_calibration=True)
+        with pytest.raises(RuntimeError, match="Face conductances changed"):
+            op.refresh(conductivity_changed=False)
+        op.refresh()
+        with pytest.raises(RuntimeError, match="Incompatible"):
+            op.restore(saved)
+        saved.close()
+        op.close()
 
 
 @pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
@@ -570,3 +579,38 @@ def test_transient_distinct_initial_and_previous():
             h, info = model.solve(transient=True, dt=1., head_prev=8.*a, ss=.1, sy=0.)
             np.testing.assert_allclose(h, 8., atol=1.e-8, rtol=0.)
             assert abs(info["storage_budget"]["net"]) < 1.e-10
+
+
+@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+def test_native_optimizer_conductivity():
+    """Recover a uniform K under a known source and two fixed heads."""
+    from DARCY_WARP_PACKAGE.solvers.npf662_adjoint import NPFLinearization
+    optimizer = pytest.importorskip("model_optimizer.adjoint")
+    shape = (1, 3, 5)
+    ones = np.ones(shape)
+    x = np.arange(shape[-1])
+    fixed = np.broadcast_to((x == 0) | (x == 4), shape).copy()
+    initial = ones*(12.-x)
+    source = np.where(fixed, 0., 1.)
+    truth = initial+ones*x*(4-x)/(2.*2.5)
+    with create_solver(dim=3, nx=5, ny=3, nz=1, dx=2., dz=1., device="vulkan:0") as model:
+        model.build_from_K_fields(kx_field=ones, ky_field=ones, kz_field=ones, active=ones,
+                                  bc_mask=fixed, bc_values=initial, rhs=source, initial_head=initial)
+
+        def evaluate(parameters, observed, weights):
+            k = ones*parameters[0]
+            model.update_K_fields(kx_field=k, ky_field=k, kz_field=k)
+            head, _ = model.solve(npf_vulkan_calibration=True)
+            op = NPFLinearization(model)
+            try:
+                _, gradient = op.objective_gradient(head-observed.reshape(shape),
+                    weights.reshape(shape), fields=("conductivity",))
+                return head.ravel(), [gradient["conductivity"].sum()]
+            finally:
+                op.close()
+
+        result = optimizer.calibrate_adjoint(evaluate=evaluate, initial=[1.], lower=[.2], upper=[5.],
+            log=[True], observed=truth.ravel(), weights=ones.ravel(), gtol=1.e-8, ftol=1.e-14)
+        assert result.converged and result.evaluations > 1
+        assert result.parameters[0] == pytest.approx(2.5, abs=1.e-6)
+        np.testing.assert_allclose(result.predictions, truth.ravel(), atol=1.e-7, rtol=0.)
