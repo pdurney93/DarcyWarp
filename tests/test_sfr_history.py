@@ -2,6 +2,7 @@
 """Channel checkpoint ownership and native SFR2 initialization checks."""
 
 from dataclasses import replace
+import os
 
 import numpy as np
 import pytest
@@ -878,3 +879,46 @@ def _check_sparse_exchange_shared_cells_status_change_and_remap(solver_device):
             assert np.count_nonzero(rhs) == int(cell is not None)
             if cell is not None:
                 assert rhs[cell] < 0.
+
+
+@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a direct Vulkan worker")
+def test_vulkan_kinematic_history_and_resume():
+    import warp as wp
+
+    reach = Reach(length=10., width=3., bed_top=9.5, bed_thickness=.5, bed_k=.001,
+                  slope=.001, manning_n=.03, cell=(0, 0, 1))
+    package = SFRPackage(network=SFRNetwork(reaches=[reach], connections=[]), inflow=[1.],
+                         lateral=[0.], storage_weight=.8, initial_stage=[10.], depth_tolerance=1.e-9)
+    initial = np.full((1, 1, 2), 9.)
+    durations = [1., 2., 30., 60.]
+    forcing = [(replace(package, inflow=[q], evaporation=[1.e-5]),) for q in (.99, 1., 1.02, 1.)]
+
+    def run(device, start, stop, previous, saved=None, audit=False):
+        with build_history_model(solver_device=device, package=package, initial=initial) as model:
+            if saved is not None:
+                model.restore_sfr_state(states=saved)
+            heads, info = model.solve_transient_npf(head_prev=previous, dt=durations[start:stop],
+                ss=.001, sy=0., sfr_forcing=forcing[start:stop], acceptance_mode="independent" if audit else "device")
+            if device == "vulkan:0":
+                assert info["solver_head_readbacks"] == 0 and info["output_history_readbacks"] == 1
+            values = []
+            for period in info["periods"]:
+                result = period["sfr_results"][0]
+                assert np.max(abs(result.kinematic_residual)) < 1.e-8
+                values.append([result.depth, result.outflow, result.exchange, result.storage,
+                               result.evaporation, result.courant > 1.])
+            state, = model.sfr_state()
+            np.testing.assert_allclose(state.downstream, result.outflow)
+            np.testing.assert_allclose(state.upstream, result.upstream)
+            return heads, np.array(values), (state,)
+
+    heads, values, _ = run("vulkan:0", 0, 4, initial, audit=True)
+    assert values[:, -1, 0].tolist() == [0., 0., 1., 1.]
+    prefix, _, checkpoint = run("vulkan:0", 0, 2, initial)
+    resumed, output, _ = run("vulkan:0", 2, 4, prefix[-1], checkpoint)
+    np.testing.assert_allclose(resumed, heads[2:], atol=1.e-9, rtol=0.)
+    np.testing.assert_allclose(output, values[2:], atol=1.e-9, rtol=0.)
+    if wp.is_cuda_available():
+        expected, reference, _ = run("cuda:0", 0, 4, initial)
+        np.testing.assert_allclose(heads, expected, atol=1.e-8, rtol=0.)
+        np.testing.assert_allclose(values, reference, atol=1.e-8, rtol=0.)

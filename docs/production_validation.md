@@ -319,7 +319,7 @@ These derivatives require a regular wet active reach or prescribed
 stage on a free cell. A reach may share that cell with other reaches.
 Confluences and fixed fractional splits work on acyclic networks. The
 schedule must preserve topology and split weights. Active stages use
-the wetted top width and max_picard on device. Channel storage
+the wetted top width and max_picard on device. Channel storage derivatives
 and directions through dry active inlets
 remain unsupported. tests/test_shared_channel_adjoint.py checks the
 native parameter and observation ordering against central differences,
@@ -342,3 +342,20 @@ linear_plan_reuses and numerical_solution_seconds for total linear
 work. The dedicated Warp transient fast path, semismooth Newton and
 2D SFR are separate schemes. Use native layered NPF for a resident
 Vulkan time history when that is the intended physical law.
+
+## Kinematic SFR history on direct Vulkan
+
+SFRPackage.storage_weight enables rectangular kinematic storage in a
+native 3D transient history. Set initial_stage or restore a channel
+checkpoint before calling solve_transient_npf. The worker consumes
+the initial pair of discharges once and retains all accepted endpoints
+on the GPU. Histories return signed storage releases, Courant numbers
+and reach budgets in package order. Save model.sfr_state() alongside
+the matching groundwater heads and restore with restore_sfr_state.
+
+tests/test_sfr_history.py exercises four changing inflows, evaporation,
+both Courant branches and a restart after step two. On the GTX 1050
+heads, depths, exchange, release, evaporation and outlet flow agreed
+with native CUDA within 1e-8 in model units. The independent audit
+and resumed trajectory passed. The direct schedule used one bulk
+readback and no intermediate solver head readbacks.

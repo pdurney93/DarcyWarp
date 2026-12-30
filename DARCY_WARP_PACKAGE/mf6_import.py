@@ -1484,6 +1484,9 @@ def _vulkan_periods(*, solver, model, schedules, prepared_steps, forcing, elapse
                     # Prepared steps share immutable forcing objects. Compute
                     # channel order and static planes once per change.
                     stresses, order = period(case)
+                    if "channel_storage" in stresses:
+                        storing = np.concatenate([np.full(len(pkg.inflow), pkg.storage_weight is not None)
+                                                  for pkg in case.sfr_packages])[np.argsort(order)]
                     packed_forcing = current
                 if directed_plane(case, transient):
                     break
@@ -1494,6 +1497,9 @@ def _vulkan_periods(*, solver, model, schedules, prepared_steps, forcing, elapse
                         _bind_storage(storage, case, free, duration, model.ss, model.sy)
                         storage_by_duration[duration] = storage
                     step.update(storage_by_duration[duration])
+                    if "channel_storage" in step:
+                        step["channel_storage"] = step["channel_storage"].copy()
+                        step["channel_storage"][storing, 2] = duration
                 series["steps"].append(step)
                 series["orders"].append(order)
                 elapsed += duration

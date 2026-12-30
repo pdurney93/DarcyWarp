@@ -39,17 +39,19 @@ def _routing_groups(net):
     return groups
 
 
-def _channels(case, rows):
+def _channels(case, rows, dt):
     """Use the compact chain format whenever every active link is consecutive."""
     from ..physics.sfr import _wetted_surface_area
 
     records, order, connections, surface = [], [], [], []
+    storing = any(pkg.storage_weight is not None for pkg in case.sfr_packages)
+    history = [] if storing else None
     network = False
     for pkg in case.sfr_packages:
         net = pkg.network
-        if net.diversions or pkg.storage_weight is not None or np.any(pkg.reach_status == 0):
+        if net.diversions or np.any(pkg.reach_status == 0):
             raise ValueError("Direct SFR requires active or prescribed rectangular reaches without channel "
-                             "storage or diversions")
+                             "diversions")
         cells = net.groundwater_mapping(active=case.active, fixed=case.fixed)
         offset = len(order)
         route = np.empty(len(cells), dtype=int)
@@ -67,6 +69,10 @@ def _channels(case, rows):
                     limit, manning = 0, depth
                 potential = pkg.evaporation[i]*reach.length*reach.width if limit else 0.
                 surface.append((potential, pkg.max_picard))
+                if storing:
+                    duration = dt if dt is not None and pkg.storage_weight is not None else 0.
+                    weight = 1. if pkg.storage_weight is None else pkg.storage_weight
+                    history.append((reach.length, reach.width, duration, weight, 0., 0.))
                 records.append((rows[cells[i]], int(position == 0), reach.bed_top, reach.bed_thickness,
                                 bed, manning, pkg.inflow[i], pkg.lateral[i] + pkg.rainfall[i],
                                 tolerance, limit))
@@ -76,8 +82,8 @@ def _channels(case, rows):
             connections.append((route[a], route[b], weight))
             if route[b] != route[a]+1 or weight != 1.:
                 network = True
-    evaporation = surface if any(pair[0] > 0. for pair in surface) else None
-    return records, np.argsort(order), connections if network else None, evaporation
+    evaporation = surface if storing or any(pair[0] > 0. for pair in surface) else None
+    return records, np.argsort(order), connections if network else None, evaporation, history
 
 
 def _exchanges(drain, river, well, evt, rows):
@@ -149,7 +155,9 @@ def period(case, *, dt=None, ss=None, sy=None):
         if has_entries:
             step["exchanges"] = _exchanges(*boundaries, rows)
         if case.sfr_packages:
-            step["channels"], order, links, surface = _channels(case, rows)
+            step["channels"], order, links, surface, history = _channels(case, rows, dt)
+            if history is not None:
+                step["channel_storage"] = np.asarray(history, dtype=float)
             if surface is not None:
                 step["channel_evaporation"] = surface
             if links is not None:
@@ -321,6 +329,12 @@ def _endpoint(plan, i, report, reference, order, tolerances, verify, bulk=None):
         routed = (np.asarray(plan.channel_state(i)).reshape(-1, 5) if bulk is None else bulk["channels"][i])[order]
         streams = np.zeros((len(order), 6))
         streams[:, :4] = routed[:, [1, 3, 2, 0]]
+        if plan.settings.get("channel_storage"):
+            saved = (np.asarray(plan.channel_storage(i)).reshape(-1, 3) if bulk is None
+                     else bulk["channel_storage"][i])[order]
+            if not np.isfinite(saved).all() or np.any(saved[:, 2] < 0.):
+                raise RuntimeError("Invalid kinematic channel result")
+            streams[:, 4:] = saved[:, 1:]
         data["streams"] = streams
     audit = perf_counter()
     if "head_low" in data:
@@ -354,10 +368,11 @@ def _endpoint(plan, i, report, reference, order, tolerances, verify, bulk=None):
                 independent_acceptance=checks if independent else None, independent_audit_performed=independent,
                 acceptance_safeguard=safeguard)
     if order is not None:
-        _stream_report(case, head, data, (), False)
+        _stream_report(case, head, data, tuple(pkg.previous for pkg in case.sfr_packages),
+                       hasattr(reference, "previous"))
         if independent:
             for expected, output in zip(fields["sfr_results"], data["sfr_results"], strict=True):
-                for name in ("depth", "upstream", "exchange", "outflow", "evaporation"):
+                for name in ("depth", "upstream", "exchange", "outflow", "evaporation", "storage"):
                     if not np.allclose(getattr(output, name), getattr(expected, name), rtol=1.e-8, atol=1.e-8):
                         raise RuntimeError(f"Direct Vulkan failed independent stream {name} check")
         else:
@@ -432,6 +447,20 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
         if steps[0].get("transient") and hasattr(reference, "previous") and (
                 series is None or not np.array_equal(case.initial[reference.free], reference.previous[reference.free])):
             steps[0] = dict(steps[0], previous=reference.previous[reference.free])
+        if "channel_storage" in steps[0]:
+            # Carry both endpoint discharges on the GPU across the schedule.
+            # Only the first step consumes an external checkpoint.
+            if linearize:
+                raise ValueError("Kinematic channel sensitivities require temporal reach derivatives")
+            storage = steps[0]["channel_storage"].copy()
+            offset = 0
+            for pkg in case.sfr_packages:
+                rows = order[offset:offset+len(pkg.inflow)]
+                if pkg.previous is not None:
+                    storage[rows, 4] = pkg.previous.upstream
+                    storage[rows, 5] = pkg.previous.downstream
+                offset += len(rows)
+            steps[0] = dict(steps[0], channel_storage=storage)
         inputs["periods"] = steps
         gaps = getattr(case, "pass_through", None) is not None and bool(np.any(case.pass_through))
         if gaps and lines is False:

@@ -132,7 +132,8 @@ def accept_sfr_step(*, model, packages, info):
         return
     from DARCY_WARP_PACKAGE.physics.sfr import ChannelState
 
-    workspace = model._session._npf662_workspace_holder['workspace']
+    direct = info.get('implementation') == 'shared_rust_vulkan'
+    workspace = None if direct else model._session._npf662_workspace_holder['workspace']
     if info.get('sfr_output_resident'):
         model._sfr_states = {
             (index, package.network): router.accept_channel_device(
@@ -142,15 +143,15 @@ def accept_sfr_step(*, model, packages, info):
         }
         return
     updated = {}
-    for index, (package, routed, router) in enumerate(
-            zip(packages, info['sfr_results'], workspace.sfr_routers, strict=True)):
+    for index, (package, routed) in enumerate(zip(packages, info['sfr_results'], strict=True)):
         if package.previous is not None:
             # MF6 usinflow is assigned by sfr_calc_transient alone.
             upstream = (np.where(package.reach_status == 1, routed.upstream, package.previous.upstream)
                         if package.timestep is not None else package.previous.upstream)
             checkpoint = ChannelState(upstream=upstream, downstream=routed.outflow,
                 network_id=package.network.fingerprint)
-            router.accept_channel(state=checkpoint, timestep=package.timestep)
+            if not direct:
+                workspace.sfr_routers[index].accept_channel(state=checkpoint, timestep=package.timestep)
             updated[index, package.network] = checkpoint
     model._sfr_states = updated
 
@@ -370,6 +371,7 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
                     precision="float64", source_budgets=model.physical_source_budgets(),
                     reference_reused=reference_reused, reference_setup_seconds=reference_seconds,
                     public_total_seconds=perf_counter()-started)
+        accept_sfr_step(model=model, packages=case.sfr_packages, info=info)
         return accepted_head_result(head=head, info=info, return_info=return_info)
     if npf_vulkan == "shared" or npf_vulkan_calibration is not None or npf_vulkan_lines is not None or npf_compensated_head is not None:
         raise ValueError("Direct Vulkan controls require a Vulkan device and the shared solver")

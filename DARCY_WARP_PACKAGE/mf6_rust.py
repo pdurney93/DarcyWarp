@@ -96,7 +96,7 @@ def _stream_report(case, head, info, previous, transient):
             old = previous[i] if previous else None
             if old is None:
                 old = pkg.initial_state()
-            weight = np.where(courant > 1.0, 1.0, pkg.storage_weight)
+            weight = np.where((courant > 1.0) | (pkg.reach_status < 0), 1.0, pkg.storage_weight)
             flow = weight * flow + (1.0 - weight) * (old.downstream - old.upstream)
         evaporation = pkg.evaporation
         if np.any(evaporation):
