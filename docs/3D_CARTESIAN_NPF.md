@@ -61,9 +61,12 @@ are not supported. See the [current package release](../source/package_audit.rst
 
 The fast NPF implementation owns its FP64 physical fields independently of
 `DARCY_FLOAT`. The classic NPF path still requires a globally FP64 configuration.
-Use Python 3.12 and Warp 1.17.0 for the validated configuration. Convertible, layered and transient
-NPF use `implementation="fast"` and `solver="kcycle"` on the model.
-The latter selects the multigrid family. On CPU the default FP64 path
+Use Python 3.12 and Warp 1.17.0 for the validated configuration.
+Selecting `formulation="mf6_6_6_2_npf"` now defaults to the fast implementation
+and `solver="kcycle"` selects the multigrid family. A confined Cartesian
+model with GHB uses the Newton path by default so a small external flow
+cannot hide a large error in an isolated component's head. Explicit direct
+hierarchy controls retain the original confined path. On CPU the default FP64 path
 uses a [packed V-cycle](../NPF_PACKED.md) on eligible grids. Grounded
 symmetric problems can use PCG. Other packed problems use FGMRES.
 Head-dependent boundaries including SFR use current coefficients. Layered

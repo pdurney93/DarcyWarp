@@ -118,10 +118,8 @@ def create_solver(
 
         from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
 
-        if device.startswith("vulkan:") and solver == "kcycle" and "implementation" not in kwargs:
+        if device.startswith("vulkan:") and solver == "kcycle":
             kwargs.setdefault("formulation", "mf6_6_6_2_npf")
-            if kwargs["formulation"] == "mf6_6_6_2_npf":
-                kwargs["implementation"] = "fast"
         cls = WarpDarcySolver3D if backend == "warp" else cpu_class(
             WarpDarcySolver3D, width(threads)
         )

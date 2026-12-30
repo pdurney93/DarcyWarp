@@ -39,9 +39,9 @@ class WarpDarcySolver3D(NativeTransportMethods):
 
     The solver uses a cell-centered 7-point finite-volume stencil with
     harmonic-mean face conductances.  It is a thin wrapper around the
-    functions in :mod:`DARCY_WARP_PACKAGE.solvers_3d`. ``implementation``
-    defaults to ``"classic"``; ``"fast"`` is an explicit FP64 face-array
-    K-cycle for steady and backward-Euler confined or quasi-3D unconfined flow.
+    functions in :mod:`DARCY_WARP_PACKAGE.solvers_3d`. NPF uses the fast
+    FP64 implementation by default. Legacy flow and an explicit host
+    diagonal retain the classic implementation.
     Cartesian layers are flat, contiguous and uniformly dz thick.
     ``build_from_layers`` selects conventional variable-elevation DIS/NPF
     connections in the explicit pinned formulation, without terrain metrics.
@@ -59,7 +59,7 @@ class WarpDarcySolver3D(NativeTransportMethods):
         device: str = "cuda:0",
         solver: str = "kcycle",
         diag_preconditioner_backend: str = "auto",
-        implementation: str = "classic",
+        implementation: str | None = None,
         formulation: str = "legacy",
     ):
         nx = positive_integer(value=nx, name="nx")
@@ -89,6 +89,8 @@ class WarpDarcySolver3D(NativeTransportMethods):
         if backend_mode not in {"auto", "host", "device"}:
             raise ValueError("diag_preconditioner_backend must be 'auto', 'host', or 'device'.")
         self.diag_preconditioner_backend = backend_mode
+        if implementation is None:
+            implementation = "fast" if formulation == "mf6_6_6_2_npf" and backend_mode != "host" else "classic"
         implementation_mode = str(implementation).strip().lower()
         if implementation_mode not in {"classic", "fast"}:
             raise ValueError("implementation must be 'classic' or 'fast'.")

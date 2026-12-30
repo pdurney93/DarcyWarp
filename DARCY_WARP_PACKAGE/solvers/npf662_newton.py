@@ -1501,15 +1501,16 @@ def device_accepted(*,metrics,physical_tolerance=1e-12,relative_tolerance=1e-8):
         metrics['physical_rms']<=physical_tolerance or metrics['relative_cell_imbalance']<=relative_tolerance)
 
 
-def refine_confined_component_datum(*, case, reference, head):
+def refine_confined_component_datum(*, case, reference, head, static_labels=None):
     """Correct the constant mode using the component's external physical balance.
 
-    For confined steady GHB flow, intercell conductances annihilate a uniform
-    head shift. Summing external sources and GHB exchange independently avoids
+    For confined flow, intercell conductances annihilate a uniform head
+    shift. Summing external sources, GHB and storage independently avoids
     subtracting large opposing intercell fluxes to determine this weak mode.
     This changes no conductance and introduces no artificial constraint.
 
-    :param case: Solved steady equation with hydraulically confined components.
+    :param case: Solved equation with hydraulically confined components.
+    :param static_labels: Proven static confined partition, if available.
     :param reference: Independent reference owning the physical connectivity.
     :param head: Current numerical head grid.
     :return: Candidate heads, or None when every component has prescribed heads.
@@ -1517,15 +1518,24 @@ def refine_confined_component_datum(*, case, reference, head):
     from math import fsum
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
-    current_conductance, unused_dl, unused_dr, unused_saturation = reference.face_terms(head=head)
-    conducting = current_conductance > 0.
-    graph = coo_matrix((np.ones(int(np.sum(conducting))),
-        (reference.left[conducting], reference.right[conducting])),
-        shape=(case.active.size, case.active.size)).tocsr()
-    unused, labels = connected_components(csgraph=graph, directed=False)
-    unused_drn, initial_drain, unused_riv, initial_river = reference.boundary_terms(head=head)
-    initial_drain_active = initial_drain.diagonal > 0.
-    initial_river_active = initial_river.diagonal > 0.
+    if static_labels is not None:
+        # On a fully confined static grid Ss * volume / dt is exact.
+        # The caller excludes switching boundaries and dynamic connectivity.
+        labels = static_labels
+        storage = getattr(reference, 'preconditioner_storage', None)
+        if storage is not None:
+            storage = storage.ravel()
+            previous = reference.previous.ravel()
+    else:
+        current_conductance, unused_dl, unused_dr, unused_saturation = reference.face_terms(head=head)
+        conducting = current_conductance > 0.
+        graph = coo_matrix((np.ones(int(np.sum(conducting))),
+            (reference.left[conducting], reference.right[conducting])),
+            shape=(case.active.size, case.active.size)).tocsr()
+        unused, labels = connected_components(csgraph=graph, directed=False)
+        unused_drn, initial_drain, unused_riv, initial_river = reference.boundary_terms(head=head)
+        initial_drain_active = initial_drain.diagonal > 0.
+        initial_river_active = initial_river.diagonal > 0.
     corrected = None
     active = np.asarray(case.active).ravel() != 0
     fixed = np.asarray(case.fixed).ravel() != 0
@@ -1533,34 +1543,45 @@ def refine_confined_component_datum(*, case, reference, head):
     conductance = reference.ghb_conductance.ravel()
     boundary_head = reference.ghb_head.ravel()
     flat = np.asarray(head).ravel()
-    for label in np.unique(labels[active]):
-        component = (labels == label) & active
-        if np.any(fixed[component]) or np.any(case.cell_types.ravel()[component]):
-            continue
-        if any(np.any(field.ravel()[component] != 0.) for field in
+    eligible = np.ones(int(labels.max())+1, dtype=bool)
+    eligible[labels[fixed | (case.cell_types.ravel() != 0)]] = False
+    selected = np.flatnonzero(active & eligible[labels])
+    if not selected.size:
+        return None
+    # Group free components once, avoiding a full-grid scan per island.
+    selected = selected[np.argsort(labels[selected], kind='stable')]
+    for component in np.split(selected, np.flatnonzero(np.diff(labels[selected]))+1):
+        restraint = fsum(conductance[component])
+        outflow = fsum(conductance[component] * (flat[component] - boundary_head[component]))
+        if static_labels is not None:
+            if storage is not None:
+                restraint += fsum(storage[component])
+                outflow += fsum(storage[component] * (flat[component] - previous[component]))
+        elif any(np.any(field.ravel()[component] != 0.) for field in
                 (initial_drain.discharge, initial_drain.diagonal,
                  initial_river.discharge, initial_river.diagonal)):
             continue
-        restraint = fsum(conductance[component])
         if restraint <= 0.:
             continue
-        net_source = fsum(source[component])
-        boundary_outflow = fsum(conductance[component] * (flat[component] - boundary_head[component]))
-        shift = (net_source - boundary_outflow) / restraint
+        shift = (fsum(source[component]) - outflow) / restraint
         if not np.isfinite(shift) or shift == 0.:
             continue
-        trial = np.array(head, copy=True, order='C')
-        trial.ravel()[component] += shift
-        trial_conductance, unused_dl, unused_dr, unused_saturation = reference.face_terms(head=trial)
-        if not np.array_equal(trial_conductance > 0., conducting):
-            continue
-        unused_drn, drain, unused_riv, river = reference.boundary_terms(head=trial)
-        if (not np.array_equal(drain.diagonal > 0., initial_drain_active)
-                or not np.array_equal(river.diagonal > 0., initial_river_active)):
-            continue
-        if any(np.any(field.ravel()[component] != 0.) for field in
-                (drain.discharge, drain.diagonal, river.discharge, river.diagonal)):
-            continue
+        if static_labels is not None:
+            if storage is not None and abs(shift) <= 1.e-6:
+                continue
+        else:
+            trial = np.array(head, copy=True, order='C')
+            trial.ravel()[component] += shift
+            trial_conductance, unused_dl, unused_dr, unused_saturation = reference.face_terms(head=trial)
+            if not np.array_equal(trial_conductance > 0., conducting):
+                continue
+            unused_drn, drain, unused_riv, river = reference.boundary_terms(head=trial)
+            if (not np.array_equal(drain.diagonal > 0., initial_drain_active)
+                    or not np.array_equal(river.diagonal > 0., initial_river_active)):
+                continue
+            if any(np.any(field.ravel()[component] != 0.) for field in
+                    (drain.discharge, drain.diagonal, river.discharge, river.diagonal)):
+                continue
         if corrected is None:
             corrected = np.array(head, copy=True)
         corrected.ravel()[component] += shift
@@ -2958,22 +2979,34 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             reason = 'sfr_grounding_check_failed'
     certificate_seconds = perf_counter() - certificate_started
     datum_refined = False
+    datum_check_seconds = 0.
+    refined_checks = None
     # A closed face can isolate a fully confined, weakly grounded component
     # even in a convertible model. Check each component using the final
     # wet connectivity and keep the existing physical acceptance tests.
-    if (not workspace.transient and case.ghb_conductance is not None and not workspace.has_head_dependent_boundary
-            and np.any(workspace._static_component_weights > 0.)
-            and (not np.any(case.cell_types) or (workspace.cpu and
-                 np.any((case.active != 0) & (case.cell_types == 0) & (case.ghb_conductance > 0.))))):
+    steady_ghb = (not workspace.transient and case.ghb_conductance is not None
+                  and (not np.any(case.cell_types) or (workspace.cpu and
+                       np.any((case.active != 0) & (case.cell_types == 0) & (case.ghb_conductance > 0.)))))
+    static_storage = (workspace.cpu and workspace.transient and workspace._native_state is None
+                      and workspace._component_layout_static)
+    if ((steady_ghb or static_storage) and not workspace.has_head_dependent_boundary
+            and np.any(workspace._static_component_weights > 0.)):
         datum_input = workspace.head.numpy().reshape(case.active.shape).copy() if head is None else head
-        corrected = refine_confined_component_datum(case=case, reference=reference, head=datum_input)
+        corrected = refine_confined_component_datum(case=case, reference=reference, head=datum_input,
+            static_labels=workspace._static_component_labels if workspace._component_layout_static else None)
         if corrected is not None:
             workspace.trial.assign(corrected.ravel())
             refined_metrics = workspace.evaluate(trial=True, linearize=True)
             sfr_endpoint_ready = False
-            refined_checks, unused = reference.evaluate(head=corrected,
-                physical_tolerance=physical_tolerance, relative_tolerance=relative_tolerance)
-            if (refined_checks['independent_accepted'] and device_accepted(metrics=refined_metrics,
+            # Only the pre-existing steady recovery needs the additional
+            # independent safeguard. A linear storage shift is checked by
+            # the normal device gates and any requested endpoint audit.
+            if steady_ghb:
+                checked_at = perf_counter()
+                refined_checks, unused = reference.evaluate(head=corrected,
+                    physical_tolerance=physical_tolerance, relative_tolerance=relative_tolerance)
+                datum_check_seconds = perf_counter() - checked_at
+            if ((refined_checks is None or refined_checks['independent_accepted']) and device_accepted(metrics=refined_metrics,
                     physical_tolerance=physical_tolerance, relative_tolerance=relative_tolerance)):
                 current = workspace.accept_trial(metrics=refined_metrics)
                 head = workspace.head.numpy().reshape(case.active.shape).copy()
@@ -2990,6 +3023,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         safeguard = 'balanced or dry ungrounded components'
     elif roundoff_acceptance:
         safeguard = 'explicit roundoff acceptance'
+    elif refined_checks is not None:
+        safeguard = 'confined component datum recovery'
     independent_performed = verify_endpoint or safeguard is not None
     if independent_performed and head is None:
         head = workspace.head.numpy().reshape(case.active.shape).copy()
@@ -3019,13 +3054,17 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         elif not production_accepted:
             reason = 'sfr_physical_acceptance_failed'
     production_seconds = certificate_seconds + perf_counter() - solution_finished
-    independent_seconds = 0.
+    independent_seconds = datum_check_seconds
     accepted = production_accepted
     if independent_performed:
         independent_started = perf_counter()
         try:
-            checks,accepted_fields=reference.evaluate(head=head,physical_tolerance=physical_tolerance,relative_tolerance=relative_tolerance,
-                **(dict(roundoff_acceptance=True) if roundoff_acceptance else {}))
+            if datum_refined and refined_checks is not None and not roundoff_acceptance:
+                checks = refined_checks
+            else:
+                checks, unused = reference.evaluate(head=head,physical_tolerance=physical_tolerance,
+                    relative_tolerance=relative_tolerance,
+                    **(dict(roundoff_acceptance=True) if roundoff_acceptance else {}))
         except SFRConvergenceError as error:
             checks = dict(independent_accepted=False, ungrounded_current_components=0,
                           requested_thresholds_met=False, sfr_convergence_error=str(error))
@@ -3038,7 +3077,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                 for package, routed in zip(case.sfr_packages, streams, strict=True))
             checks['sfr_independent_verification'] = verified
             checks['independent_accepted'] &= all(audit['accepted'] for audit in verified)
-        independent_seconds = perf_counter() - independent_started
+        independent_seconds += perf_counter() - independent_started
         if ims_passed:
             if streams:
                 accepted &= all(audit['accepted'] for audit in verified)
@@ -3094,8 +3133,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         independent_audit_performed=independent_performed,device_native=device_native,tiled_reductions=tiled,
         full_saturated_safeguard_solves=saturated,timestep_predictor_used=predictor_used,
         device_final_metrics=current,workspace_reused=reused,seconds=seconds,setup_seconds=setup_seconds,controls=asdict(controls),
-        solution_retrieval_seconds=solution_finished-iteration_finished-certificate_seconds,
-        numerical_solution_seconds=solution_finished-setup_start-certificate_seconds,
+        solution_retrieval_seconds=solution_finished-iteration_finished-certificate_seconds-datum_check_seconds,
+        numerical_solution_seconds=solution_finished-setup_start-certificate_seconds-datum_check_seconds,
         independent_acceptance_seconds=independent_seconds, production_acceptance_seconds=production_seconds,
         acceptance_mode=acceptance_mode, acceptance_safeguard=safeguard,
         linear_budget_units='Krylov iterations shared across Newton and Picard per outer',

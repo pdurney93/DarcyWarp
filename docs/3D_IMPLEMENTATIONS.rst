@@ -22,7 +22,8 @@ NPF steady and transient flow
 -----------------------------
 
 Construct ``WarpDarcySolver3D`` with
-``formulation="mf6_6_6_2_npf", implementation="fast", solver="kcycle"``.
+``formulation="mf6_6_6_2_npf"``. This selects the fast implementation and
+multigrid by default. The legacy formulation keeps its classic default.
 Use ``build_from_K_fields()`` for uniform Cartesian layers or
 ``build_from_layers()`` for conventional DIS interfaces. The latter takes
 strictly decreasing ``z_interfaces`` of shape ``(nz+1, ny, nx)``.

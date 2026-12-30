@@ -1069,3 +1069,32 @@ def test_bulk_well_validation_owns_inputs_and_preserves_opposing_rates():
     for invalid in ([(CELL, [1.])], [(CELL, np.inf)], [(CELL, 1.e100)], [((2**70, 0, 0), 1.)], entries):
         with pytest.raises(ValueError):
             validate_well_entries(entries=invalid, **grid)
+
+
+@pytest.mark.parametrize("backend", ["warp", "vulkan"])
+def test_npf_defaults_resolve_a_weak_disconnected_component(solver_device, backend):
+    import os
+    from DARCY_WARP_PACKAGE import create_solver
+
+    if backend == "vulkan" and not os.getenv("FINITE_VOLUME_BIN"):
+        pytest.skip("requires the Vulkan release worker")
+    device = "vulkan:0" if backend == "vulkan" else solver_device
+    shape = (1, 1, 5)
+    active = np.array([[[1, 1, 0, 1, 1]]])
+    fixed = np.array([[[1, 0, 0, 0, 0]]])
+    ones = np.ones(shape)
+    ghb = np.zeros(shape)
+    ghb[0, 0, 3] = 1.e-12
+    with create_solver(dim=3, nx=5, ny=1, nz=1, dx=1., dz=1., backend="warp",
+                       device=device, formulation=NPF) as model:
+        model.build_from_K_fields(kx_field=ones, ky_field=ones, kz_field=ones, active=active,
+            bc_mask=fixed, bc_values=9.*ones, initial_head=9.*ones, ghb_conductance=ghb,
+            ghb_head=8.*ones, ghb_mask=ghb > 0.)
+        head, info = model.solve()
+        assert info["converged"] and info["physical_acceptance"]["local_balance_valid"]
+        np.testing.assert_allclose(head[active != 0], [9., 9., 8., 8.], rtol=0., atol=1.e-6)
+        model.update_ghb(ghb_conductance=0., ghb_head=0.)
+        model.update_initial_head(9.*ones)
+        resumed, info = model.solve(transient=True, head_prev=head, dt=1., ss=1.e-13, sy=0.)
+        assert info["converged"] and info["physical_acceptance"]["local_balance_valid"]
+        np.testing.assert_allclose(resumed[active != 0], head[active != 0], rtol=0., atol=1.e-6)

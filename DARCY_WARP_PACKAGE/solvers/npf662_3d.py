@@ -452,7 +452,15 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
             # rejection and reports the failed reach without advancing state.
             pass
     if not unconfined and np.any(case.cell_types):raise ValueError('Convertible cell types require unconfined=True')
-    if transient or unconfined or layered or has_head_dependent_boundary or preconditioner_selected or npf_krylov_method is not None or npf_newton_controls is not None or npf_final_relative_tolerance is not None or npf_roundoff_acceptance or _resident_head:
+    # A GHB can be the only restraint in a disconnected component.
+    # The direct uniform K-cycle can stop on a tiny absolute residual
+    # before correcting that component's datum. Keep explicit direct
+    # hierarchy controls on their original backend.
+    ghb_newton = (case.ghb_conductance is not None and model.implementation == "fast"
+                  and not legacy_overrides)
+    if (transient or unconfined or layered or has_head_dependent_boundary or ghb_newton
+            or preconditioner_selected or npf_krylov_method is not None or npf_newton_controls is not None
+            or npf_final_relative_tolerance is not None or npf_roundoff_acceptance or _resident_head):
         if model.implementation!='fast' or model.solver!='kcycle':
             raise ValueError('Matched Newton requires implementation=fast and solver=kcycle; legacy backends remain separate')
         if unconfined and not np.any(case.cell_types[case.active!=0]):raise ValueError('unconfined=True requires convertible active cells')
