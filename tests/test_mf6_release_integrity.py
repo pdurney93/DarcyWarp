@@ -179,3 +179,24 @@ def test_gross_package_exchange_and_physical_identity(tmp_path, pinned_mf6, solv
     assert terms["GHB"]["native_coverage"] == "omitted" and terms["GHB"]["native_in_m3_day"] == ""
     assert float(terms["CHD"]["native_in_m3_day"]) == 0.
     assert all(not row["native_discrepancy_percent"] for row in terms.values())
+
+
+def test_final_report_reuses_only_the_verified_journal_prefix(tmp_path):
+    from types import SimpleNamespace
+    from DARCY_WARP_PACKAGE.mf6_import import _write_run_record
+
+    checkpoint = RunCheckpoint(output=tmp_path, model=SimpleNamespace(shape=(1, 1, 1)),
+                               physical_id="example", stream_settings=[], head_interval=1)
+    steps = [dict(kper=1, kstp=1), dict(kper=1, kstp=2)]
+    report = dict(model="flow", steps=steps)
+    first = (json.dumps(steps[0])+"\n").encode()
+    checkpoint.journal.write_bytes(first+b"unfinished")
+    with checkpoint.journal.open("rb") as stream:
+        checkpoint._prefix_digest(name="journal", stream=stream, end=len(first))
+    path = tmp_path/"report.json"
+    _write_run_record(path, report, checkpoint)
+    assert json.loads(path.read_text()) == report
+    checkpoint.journal.write_bytes(first.replace(b"1", b"9"))
+    with pytest.raises(ValueError, match="journal changed"):
+        _write_run_record(path, report, checkpoint)
+    assert json.loads(path.read_text()) == report

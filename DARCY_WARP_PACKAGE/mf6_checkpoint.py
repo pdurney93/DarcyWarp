@@ -148,6 +148,22 @@ class RunCheckpoint:
         self.prefixes[name] = (end, digest)
         return digest.hexdigest()
 
+    def encoded_steps(self):
+        """Reuse committed JSON lines, validating the prefix before publication."""
+        if "journal" not in self.prefixes:
+            return
+        end, expected = self.prefixes["journal"]
+        digest = sha256()
+        with self.journal.open("rb") as stream:
+            while stream.tell() < end:
+                line = stream.readline(end-stream.tell())
+                if not line.endswith(b"\n"):
+                    raise ValueError("Incomplete committed timestep journal")
+                digest.update(line)
+                yield line[:-1].decode("utf-8")
+        if digest.digest() != expected.digest():
+            raise ValueError("Timestep journal changed before report publication")
+
     def head_history(self, *, path):
         """Hash any tail after the last checkpoint, including uncheckpointed CUDA runs."""
         size = path.stat().st_size

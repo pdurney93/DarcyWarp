@@ -1436,11 +1436,12 @@ def _vulkan_periods(*, solver, model, schedules, prepared_steps, forcing, elapse
     for independent auditing, output and the existing restart journal.
     """
     from .solvers.npf662_3d import case_from_model
-    from .solvers.shared_diffusion import directed_plane, period
+    from .solvers.shared_diffusion import _bind_storage, directed_plane, period
 
     started = perf_counter()
     series = dict(index=0, steps=[], orders=[], forcing={})
     current = forcing
+    packed_forcing = None
     # Budget the uncompressed schedule before any shared-plane savings.
     capacity = min(256, (128 << 20) // max(1, 96 * int(model.active.sum())))
     if capacity < 2:
@@ -1469,10 +1470,18 @@ def _vulkan_periods(*, solver, model, schedules, prepared_steps, forcing, elapse
                                         previous_ghb=current["ghb_conductance"] is not None)
                         current = incoming
                     series["forcing"][p, j] = (incoming, diagnostics)
-                case = case_from_model(model=solver, top=0., cell_type=model.cell_type)
+                if current is not packed_forcing:
+                    case = case_from_model(model=solver, top=0., cell_type=model.cell_type)
+                    free = (case.active != 0) & (case.fixed == 0)
+                    # Prepared steps share immutable forcing objects. Compute
+                    # channel order and static planes once per change.
+                    stresses, order = period(case)
+                    packed_forcing = current
                 if directed_plane(case, transient):
                     break
-                step, order = period(case, dt=duration if transient else None, ss=model.ss, sy=model.sy)
+                step = stresses.copy()
+                if transient:
+                    _bind_storage(step, case, free, duration, model.ss, model.sy)
                 series["steps"].append(step)
                 series["orders"].append(order)
                 elapsed += duration
@@ -1882,6 +1891,32 @@ def _serialisable_controls(value):
     if isinstance(value, float) and not math.isfinite(value):
         return None
     return value
+
+
+def _write_run_record(path, report, checkpoint):
+    """Stream the history with the compact JSON encoder, one endpoint at a time."""
+    from .validation._provenance import atomic_text
+
+    header = {key: value for key, value in report.items() if key != "steps"}
+    with atomic_text(path=path) as output:
+        output.write(json.dumps(_serialisable_controls(header), allow_nan=False)[:-1])
+        output.write(', "steps": [')
+        count = 0
+        for encoded in checkpoint.encoded_steps():
+            if count:
+                output.write(",")
+            output.write("\n")
+            output.write(encoded)
+            count += 1
+        if count > len(report["steps"]):
+            raise ValueError("Journal exceeds the accepted step count")
+        # CUDA can run without checkpoints or resume from a partial journal.
+        for index in range(count, len(report["steps"])):
+            if index:
+                output.write(",")
+            output.write("\n")
+            output.write(json.dumps(_serialisable_controls(report["steps"][index]), allow_nan=False))
+        output.write("\n]}\n")
 
 
 class _ImportProgress:
@@ -2793,13 +2828,12 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
     if prepared is not None:
         report["setup_file"] = str(source)
         report["setup_id"] = prepared.id
-    from DARCY_WARP_PACKAGE.validation._provenance import write_record
     report["head_history"] = checkpoint.head_history(path=partial_path)
     partial_path.rename(head_path)
     report["run_seconds"] = perf_counter() - started
     if reference_head_file is not None:
         report["reference_comparison"] = {"status": "pending"}
-    write_record(path=report_path, data=_serialisable_controls(report))
+    _write_run_record(report_path, report, checkpoint)
     if reference_head_file is not None:
         try:
             comparisons, outcome = _compare_optional_heads(model=model, reference_path=reference_head_file,
@@ -2808,7 +2842,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
             report["reference_comparison"] = outcome
         except (OSError, ValueError, EOFError, struct.error, OverflowError) as error:
             report["reference_comparison"] = dict(status="invalid_reference", reason=str(error))
-        write_record(path=report_path, data=_serialisable_controls(report))
+        _write_run_record(report_path, report, checkpoint)
     progress("Run complete", accepted_steps=len(steps), seconds=report["run_seconds"],
              head_file=head_path, report=report_path)
     return report

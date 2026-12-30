@@ -85,6 +85,14 @@ def _exchanges(drain, river, well, evt, rows):
     return data
 
 
+def _bind_storage(step, case, free, dt, ss, sy):
+    if dt is not None:
+        scale = case.thicknesses * (cell_area(case.dx, case.dy, free.shape) / dt)
+        step.update(transient=True, storage=(ss * scale)[free])
+        if np.any(case.cell_types):
+            step["yield_rates"] = np.where(case.cell_types != 0, sy * scale, 0.)[free]
+
+
 def period(case, *, dt=None, ss=None, sy=None):
     """Pack owned stresses without constructing a second physical auditor.
 
@@ -99,11 +107,7 @@ def period(case, *, dt=None, ss=None, sy=None):
         step["gross"] = case.source_gross[free]
     if case.ghb_conductance is not None:
         step.update(transfer=case.ghb_conductance[free], ambient=case.ghb_head[free])
-    if dt is not None:
-        scale = case.thicknesses * (cell_area(case.dx, case.dy, free.shape) / dt)
-        step.update(transient=True, storage=(ss * scale)[free])
-        if np.any(case.cell_types):
-            step["yield_rates"] = np.where(case.cell_types != 0, sy * scale, 0.)[free]
+    _bind_storage(step, case, free, dt, ss, sy)
     drain, river = case.drn_entries, case.riv_entries
     if drain is None and case.drn_conductance is not None:
         drain = csr_from_boundary_field(conductance=case.drn_conductance,

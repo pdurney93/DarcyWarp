@@ -413,3 +413,27 @@ def test_convertible_history_storage_direction():
             samples.append(h)
         np.testing.assert_allclose(dh, (samples[0]-samples[1])/2.e-4, atol=2.e-7)
         op.close()
+
+
+def test_shared_stress_reuse_preserves_step_storage():
+    from types import SimpleNamespace
+    from DARCY_WARP_PACKAGE.mf6_import import _vulkan_periods
+
+    solver, values = model_for_test()
+    inputs = dict(bc_mask=solver._session.bc_mask, sfr_packages=())
+    model = SimpleNamespace(active=solver._session.active, cell_type=np.zeros_like(values, dtype=int),
+                            periods=[(False, [1.]), (True, [.25, .5])], ss=.1, sy=0.)
+
+    class Steps:
+        def read(self, **coordinates):
+            return inputs, {}
+
+    with solver:
+        series = _vulkan_periods(solver=solver, model=model, schedules=None,
+            prepared_steps=Steps(), forcing=inputs, elapsed=0., kper=0, kstp=0,
+            ignore_inactive_boundaries=False)
+    steady, first, second = series["steps"]
+    assert "storage" not in steady
+    assert steady["source"] is first["source"] is second["source"]
+    np.testing.assert_allclose(first["storage"], 2.*second["storage"])
+    assert np.all(first["storage"] > 0.)
