@@ -94,42 +94,45 @@ def validate_well_entries(*, entries, shape, active, dtype=np.float64):
             raise ValueError(f"Well cells must have {len(shape)} indices per entry")
         if entries.rates.ndim != 1 or entries.cells.shape[0] != entries.rates.size:
             raise ValueError("Supply exactly one volumetric rate per well entry")
-        pairs = list(zip(map(tuple, entries.cells.tolist()), entries.rates.tolist()))
-    elif isinstance(entries, Mapping):
-        pairs = list(entries.items())
-    elif isinstance(entries, (str, bytes)) or not isinstance(entries, Iterable):
-        raise ValueError("wel_entries must be None, entry pairs or a cell-to-rate mapping")
+        if not len(entries):
+            return None
+        if entries.cells.dtype.kind not in "iu":
+            raise ValueError("Well cells must contain integer indices")
+        cells = entries.cells
+        raw_rates = entries.rates
     else:
-        pairs = list(entries)
-    if not pairs:
-        return None
-
-    parsed = []
-    for item in pairs:
-        if not isinstance(item, Sequence) or isinstance(item, (str, bytes)) or len(item) != 2:
-            raise ValueError("Each well entry must be a (cell, rate) pair")
-        cell, rate = item
-        scalar = floating_field(value=rate, name="wel_rate", dtype=dtype)
-        if scalar.ndim != 0:
-            raise ValueError("Each well entry requires exactly one scalar rate")
-        indices = _entry_cells(entry=cell, dimensionality=len(shape))
-        if any(index < 0 or index >= size for index, size in zip(indices, shape)):
-            raise ValueError('Well cell outside the groundwater grid')
-        parsed.append((indices, float(scalar)))
-
-    cells = np.asarray([cell for cell, unused in parsed], dtype=np.int64)
-    rates = np.asarray([rate for unused, rate in parsed], dtype=np.float64)
-    if not np.all(np.isfinite(rates)):
-        raise ValueError("Well rates must be finite")
+        if isinstance(entries, Mapping):
+            entries = entries.items()
+        elif isinstance(entries, (str, bytes)) or not isinstance(entries, Iterable):
+            raise ValueError("wel_entries must be None, entry pairs or a cell-to-rate mapping")
+        indices = []
+        raw_rates = []
+        for item in entries:
+            if not isinstance(item, Sequence) or isinstance(item, (str, bytes)) or len(item) != 2:
+                raise ValueError("Each well entry must be a (cell, rate) pair")
+            cell, rate = item
+            indices.append(_entry_cells(entry=cell, dimensionality=len(shape)))
+            raw_rates.append(rate)
+        if not indices:
+            return None
+        try:
+            cells = np.asarray(indices, dtype=np.int64)
+        except OverflowError as error:
+            raise ValueError("Well cell outside the groundwater grid") from error
+    # Validate rates as one field. Keep every entry separate so opposing
+    # wells and duplicates retain their individual gross budget terms.
+    rates = floating_field(value=raw_rates, name="wel_rate", dtype=dtype)
+    if rates.shape != (len(cells),):
+        raise ValueError("Each well entry requires exactly one scalar rate")
     for axis, size in enumerate(shape):
         if np.any((cells[:, axis] < 0) | (cells[:, axis] >= size)):
-            raise ValueError(f"Well index {axis} outside grid dimension {size}")
+            raise ValueError("Well cell outside the groundwater grid")
     active_grid = np.asarray(active)
     if active_grid.shape != shape:
         raise ValueError(f"active shape {active_grid.shape} does not match {shape}")
     if np.any(active_grid[tuple(cells.T)] == 0):
         raise ValueError("Well entries on inactive cells are rejected; remove them explicitly")
-    return WellEntries(cells=cells.astype(np.int64), rates=rates.astype(dtype))
+    return WellEntries(cells=cells.astype(np.int64), rates=rates)
 
 
 def well_cell_volume_rates(*, entries, shape, dtype=np.float64):

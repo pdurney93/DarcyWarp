@@ -1053,3 +1053,19 @@ def _check_resident_history_preserves_floating_datum(*, solver_device, mode):
     assert continuous[-1].mean() == pytest.approx(10., abs=1.e-10)
     for result in (split[-1], resumed[-1], individual):
         np.testing.assert_allclose(continuous[-1], result, atol=1.e-8, rtol=0.)
+
+
+def test_bulk_well_validation_owns_inputs_and_preserves_opposing_rates():
+    from DARCY_WARP_PACKAGE.physics.wel import WellEntries, validate_well_entries
+
+    grid = dict(shape=(1, 1, 1), active=np.ones((1, 1, 1)), dtype=np.float32)
+    entries = WellEntries(np.zeros((2, 3), dtype=np.int64), np.array([-3., 3.]))
+    wells = validate_well_entries(entries=entries, **grid)
+    entries.cells[:] = 2
+    entries.rates[:] = 0.
+    np.testing.assert_array_equal(wells.cells, [CELL, CELL])
+    np.testing.assert_array_equal(wells.rates, [-3., 3.])
+    assert wells.rates.dtype == np.float32
+    for invalid in ([(CELL, [1.])], [(CELL, np.inf)], [(CELL, 1.e100)], [((2**70, 0, 0), 1.)], entries):
+        with pytest.raises(ValueError):
+            validate_well_entries(entries=invalid, **grid)

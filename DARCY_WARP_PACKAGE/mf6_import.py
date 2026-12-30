@@ -1781,6 +1781,23 @@ def _steady_continuation_scale(*, model):
     return 0.08 * typical_conductance, float(np.median(thickness))
 
 
+def _cuda_stream_controls(model, forcing, controls):
+    """Apply the shared prescribed-stage profile to a qualifying physical step."""
+    from types import SimpleNamespace
+    from .solvers.flow_profiles import _PROFILES, _default_flow_profile
+    from .solvers.npf662_newton import NPF662NewtonControls
+
+    case = SimpleNamespace(active=model.active, fixed=forcing["bc_mask"],
+                           ghb_conductance=forcing["ghb_conductance"], ghb_head=forcing["ghb_head"])
+    profile = _default_flow_profile(case, model.cell_type, forcing["sfr_packages"])
+    if profile == "prescribed_stage":
+        settings = _PROFILES[profile]
+        controls.update(krylov_restart=settings["krylov_restart"],
+            npf_final_relative_tolerance=settings["npf_final_relative_tolerance"],
+            npf_newton_controls=NPF662NewtonControls(inner_forcing=settings["linear_tolerance"],
+                reuse_trial_state=True, timestep_predictor=True, tiled_reductions=True))
+
+
 def _import_solver_options(*, model, device, precision, solver_options):
     """Read the same checked-in controls as the production qualification.
 
@@ -2231,6 +2248,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
         ignore_inactive_boundaries = bool(ignore_inactive_boundaries)
     total_steps = sum(len(lengths) for transient, lengths in model.periods)
     has_transient = any(transient for transient, lengths in model.periods)
+    automatic_streams = False
     if (automatic_precision and str(device).startswith("cuda") and closure == "qualified"
             and options.get("npf_layout") in (None, "auto", "packed")
             and not options.keys() & {"npf_kcycle_controls", "npf_cycle_kind", "npf_krylov_method"}
@@ -2238,7 +2256,10 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
         from .factory import prefer_packed_cuda
         switching = any(p.package_type not in {"chd", "ghb", "rch", "rcha", "npf", "ic", "dis", "oc"}
                         for p in model.packages)
-        if options.get("npf_layout") == "packed" or prefer_packed_cuda(
+        automatic_streams = (not options and has_transient and 2 <= model.shape[0] <= 4
+            and any(p.package_type == "sfr" for p in model.packages)
+            and (model.pass_through is None or not np.any(model.pass_through)))
+        if automatic_streams or options.get("npf_layout") == "packed" or prefer_packed_cuda(
                 active=model.active, pass_through=model.pass_through, transient=has_transient, switching=switching):
             precision = "float64"
             options["npf_layout"] = "packed"
@@ -2334,6 +2355,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
     resolved = _serialisable_controls({k: v for k, v in options.items() if k != "npf_vulkan_calibration"})
     if calibration is not None:
         resolved["npf_vulkan_calibration"] = dict(steps=total_steps, gradient_only=calibration.get("gradient_only", False))
+    if automatic_streams:
+        resolved["stream_profile"] = "automatic_per_step"
     resolved["closure"] = closure
     if closure == "mf6":
         resolved["authored_outer_dvclose"] = authored_outer_dvclose
@@ -2540,6 +2563,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                         if kper < leading_steady:
                             controls["npf_newton_controls"] = steady_newton
                         controls.pop("npf_device_native", None)
+                    if automatic_streams:
+                        _cuda_stream_controls(model, forcing, controls)
                     if direct:
                         if resident_history and vulkan_series is None and total_steps-len(steps) > 1:
                             vulkan_series = _vulkan_periods(solver=solver, model=model, schedules=schedules,

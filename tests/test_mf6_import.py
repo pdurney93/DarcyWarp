@@ -2099,3 +2099,22 @@ def test_cuda_eager_run_without_checkpoints(tmp_path, solver_device, monkeypatch
     assert result["head_history"]["sha256"] == hashlib.sha256((eager / "darcywarp.hds").read_bytes()).hexdigest()
     with flopy.utils.HeadFile(eager / "darcywarp.hds") as actual, flopy.utils.HeadFile(replay / "darcywarp.hds") as expected:
         np.testing.assert_allclose(actual.get_alldata(), expected.get_alldata(), atol=1.e-6, rtol=0.)
+
+
+def test_cuda_stream_controls_only_relax_prescribed_stage_with_ghb_roundoff():
+    from types import SimpleNamespace
+    from DARCY_WARP_PACKAGE.mf6_import import _cuda_stream_controls
+
+    grid = np.ones((2, 1, 1))
+    model = SimpleNamespace(active=grid, cell_type=grid)
+    stream = SimpleNamespace(reach_status=np.array([1]))
+    forcing = dict(bc_mask=grid*0, ghb_conductance=grid*1.e6, ghb_head=grid*300,
+                   sfr_packages=[stream])
+    controls = dict(krylov_restart=24, npf_final_relative_tolerance=1.e-10)
+    _cuda_stream_controls(model, forcing, controls)
+    assert controls == dict(krylov_restart=24, npf_final_relative_tolerance=1.e-10)
+    stream.reach_status[:] = -1
+    _cuda_stream_controls(model, forcing, controls)
+    assert controls["krylov_restart"] == 40
+    assert controls["npf_final_relative_tolerance"] == 2.e-6
+    assert controls["npf_newton_controls"].inner_forcing == 1.e-5
