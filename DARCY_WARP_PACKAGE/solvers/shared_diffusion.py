@@ -312,6 +312,8 @@ def _prepare(model, inputs, restart, lines, pair, gradient_only=False, linearize
     holder = model._session._npf662_workspace_holder
     cached = holder.get("diffusion")
     if cached is not None and cached[0] == key:
+        if hasattr(cached[1], "take_transfers"):
+            cached[1].take_transfers()
         try:
             cached[1].rebind(inputs)
         except RuntimeError as error:
@@ -628,6 +630,12 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
             endpoint = Trajectory(np.array(series["durations"]), *series["initial_storage"], bulk["heads"])
         holder["vulkan_linearization"] = (model._session.revision, plan, reference, endpoint, channels)
         info["linearization_ready"] = True
+    # Bulk schedule transfers are charged once, to the endpoint that
+    # requested them. Inline convergence reports belong to individual steps.
+    if hasattr(plan, "take_transfers"):
+        info.update(plan.take_transfers())
+    if "download_bytes" in report:
+        info["solver_report_bytes"] = report["download_bytes"]
     settings = plan.settings
     seconds = report["solve_s"]
     thresholds = final_tolerances(**limits)

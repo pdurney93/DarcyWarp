@@ -344,3 +344,10 @@ heads. On a GTX 1050 it recovered 2.5 from 1.0 within 1e-6. Run with
 model_optimizer.adjoint on PYTHONPATH and FINITE_VOLUME_BIN pointing to
 the locked release worker. This checks the optimizer callback and
 repeated native solves. The graphical project runner was not exercised.
+
+With a transfer-aware direct worker, read bulk_upload_bytes,
+bulk_download_bytes, bulk_upload_seconds and bulk_download_seconds
+from op.diagnostics after each JVP or VJP. They cover staged host copies
+and fence waits for the action, excluding the earlier forward solve.
+A saved device checkpoint stays on the GPU. A multistep action reports
+the totals for its complete trajectory.

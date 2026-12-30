@@ -429,12 +429,17 @@ class VulkanLinearization:
             raise ValueError("Unsupported NPF control")
 
     def _solve(self, rhs, transpose):
+        transfers = getattr(self.state[1], "take_transfers", None)
+        if transfers is not None:
+            transfers()
         result, reports = _solve_state(self.state, rhs, transpose, self._checkpoint)
         if self.history:
             self.diagnostics = dict(periods=reports, iterations=sum(r["iterations"] for r in reports),
                                     seconds=sum(r["seconds"] for r in reports))
         else:
             self.diagnostics = reports[0]
+        if transfers is not None:
+            self.diagnostics.update(transfers())
         return result
 
     def jvp(self, direction, *, face_flows=False, boundary_flows=False, device=False):

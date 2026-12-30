@@ -2613,6 +2613,10 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                                       worker_send_seconds=info["worker_send_seconds"],
                                       peak_device_bytes=info["peak_device_bytes"],
                                       krylov_restarts=info["krylov_restarts"])
+                        for counter in ("bulk_upload_bytes", "bulk_upload_seconds",
+                                        "bulk_download_bytes", "bulk_download_seconds", "solver_report_bytes"):
+                            if counter in info:
+                                timing[counter] = info[counter]
                         if vulkan_series is not None:
                             timing["numerical_setup_seconds"] += vulkan_series.pop("preparation", 0.)
                             if vulkan_series["index"] == info["resident_steps"]:

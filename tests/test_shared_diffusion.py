@@ -232,9 +232,14 @@ def test_vulkan_npf_linearization():
         op = NPFLinearization(model)
         direction = {key: rng.normal(size=size) for key, size in op.fields.items()}
         dh, dq, obs = op.jvp(direction, face_flows=True, boundary_flows=True)
+        plane_bytes = int(np.sum(fixed == 0)) * 8
+        assert info["bulk_upload_bytes"] > plane_bytes
+        assert info["bulk_download_bytes"] == plane_bytes
+        assert op.diagnostics["bulk_upload_bytes"] == op.diagnostics["bulk_download_bytes"] == plane_bytes
         seed, flux = rng.normal(size=shape), rng.normal(size=dq.shape)
         rates = {key: rng.normal(size=value.shape) for key, value in obs.items()}
         gradient = op.vjp(seed, face_forcing=flux, boundary_forcing=rates)
+        assert op.diagnostics["bulk_upload_bytes"] == op.diagnostics["bulk_download_bytes"] == plane_bytes
         lhs = np.vdot(seed, dh)+np.vdot(flux, dq)+sum(np.vdot(rates[key], obs[key]) for key in obs)
         rhs = sum(np.vdot(value, gradient[key]) for key, value in direction.items())
         assert lhs == pytest.approx(rhs, rel=1.e-9, abs=1.e-9)
