@@ -62,6 +62,23 @@ class Controls:
                     source=derivative[None] * weight[1])
 
 
+def terrain_check(data, head):
+    """Compare hydraulic heads with valid cell minima separately from the issued GHB test."""
+    active = data["active"] > 0
+    if np.shape(head) != active.shape or not np.isfinite(head[active]).all():
+        raise ValueError("Expected a finite 2D head field on active cells")
+    valid = active & np.isfinite(data["dem_min"])
+    rock = data["transmissivity"] == BASEMENT_T
+    above = valid & (head > data["dem_min"])
+    ghb = data["mass_balance_ghb_valid_mask"] > 0
+    exchange = data["mass_balance_ghb_conductance"] * (data["gh_head"] - head)
+    violation = ghb & (np.abs(exchange) > 250. * data["gh_width"])
+    return dict(valid_dem=int(valid.sum()), above_minimum=int(above.sum()),
+                basement_above=int((above & rock).sum()), other_above=int((above & ~rock).sum()),
+                ghb_count=int(ghb.sum()), ghb_violations=int(violation.sum()),
+                ghb_violations_at_or_below_minimum=int((violation & valid & ~above).sum()))
+
+
 def fit_issued(archive, device="vulkan:0", *, threads=4, max_iterations=50, output=None, progress=None):
     """Benchmark a conditional head fit with two shared controls.
 
@@ -108,7 +125,8 @@ def fit_issued(archive, device="vulkan:0", *, threads=4, max_iterations=50, outp
                 op = NPFLinearization(model, **options)
             else:
                 op.refresh(conductivity_changed=True)
-            self.predictions = head[0, i, j]
+            self.head = head[0]
+            self.predictions = self.head[i, j]
             current = self
             if initial is None:
                 initial = self.predictions.copy()
@@ -144,6 +162,7 @@ def fit_issued(archive, device="vulkan:0", *, threads=4, max_iterations=50, outp
         left = tangent @ precision(fit.predictions-observed)
         right = direction @ (fit.gradient - prior.precision(fit.parameters))
         np.testing.assert_allclose(left, right, rtol=1.e-5, atol=1.e-6)
+        terrain = dict(issued=terrain_check(data, data["head"]), fitted=terrain_check(data, current.head))
         factors = current.factors
         np.testing.assert_allclose(factors, 10.**(fit.parameters/controls.scale))
         if output is not None:
@@ -159,7 +178,7 @@ def fit_issued(archive, device="vulkan:0", *, threads=4, max_iterations=50, outp
         return dict(train_rmse_m=np.mean(residual[~held]**2)**.5, reserved_rmse_m=np.mean(residual[held]**2)**.5,
                     overall_rmse_m=np.mean(residual**2)**.5)
 
-    return dict(device=device, parameters=controls.size, unique_cells=sites.size, measured=int((~held).sum()),
+    return dict(device=device, terrain=terrain, parameters=controls.size, unique_cells=sites.size, measured=int((~held).sum()),
                 reserved=int(held.sum()), iterations=fit.iterations, evaluations=fit.evaluations,
                 converged=fit.converged, message=fit.message, initial=scores(initial), fitted=scores(fit.predictions),
                 initial_phi=fit.history[0]["phi"], phi=fit.phi, prior_phi=fit.prior_phi,

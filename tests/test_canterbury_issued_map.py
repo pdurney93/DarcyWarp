@@ -1,7 +1,7 @@
 """Check issued Canterbury control derivatives without distributing the model."""
 import numpy as np
 
-from working_tests.canterbury_issued_map import BASEMENT_T, CAP, RECHARGE_SCALE, Controls
+from working_tests.canterbury_issued_map import BASEMENT_T, CAP, RECHARGE_SCALE, Controls, terrain_check
 
 
 def test_cellwise_controls_preserve_abstraction_and_transpose():
@@ -39,3 +39,14 @@ def test_cellwise_controls_preserve_abstraction_and_transpose():
         if name == "conductivity":
             actual = actual[..., 0]
         np.testing.assert_allclose(difference, actual, rtol=1.e-8, atol=1.e-8)
+
+
+def test_terrain_exceedance_is_distinct_from_exchange():
+    data = dict(active=np.ones((1, 4)), dem_min=np.array([[10., 10., np.nan, 10.]]),
+                transmissivity=np.array([[BASEMENT_T, 200., 100., 80.]]),
+                mass_balance_ghb_valid_mask=np.array([[1, 1, 0, 1]]),
+                mass_balance_ghb_conductance=np.full((1, 4), 250.),
+                gh_head=np.array([[11., 11., 0., 11.]]), gh_width=np.ones((1, 4)))
+    result = terrain_check(data, np.array([[12., 8., 14., 10.]]))
+    assert result == dict(valid_dem=3, above_minimum=1, basement_above=1, other_above=0,
+                          ghb_count=3, ghb_violations=1, ghb_violations_at_or_below_minimum=1)

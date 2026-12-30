@@ -95,3 +95,29 @@ exceeds the wetted plan area times 1 m/day. The stored fields reproduce
 head above the cell minimum DEM. The conditional head fit omits the GHB
 and flux objectives. Keep the project's existing calibration controls
 and evaluation split when comparing with project results.
+
+## Terrain and exchange diagnostics
+
+The issued Technical Methods Report, Rev 4, pp. 35 and 55, and QUICK_FLOW
+at 84175d5 describe a penalty on the fraction of valid GHB cells with
+excessive exchange. Its target is 0.01 and sigma is 0.00005. The archived
+fraction of 0.308919 reproduces the weighted score of 35,741,056.
+Of the flagged cells, 74,464 have heads at or below the DEM minimum.
+I found no separate head-above-ground penalty in this issued objective.
+
+The diagnostic uses the original minimum DEM in each 250 m cell. It
+excludes seven missing elevations. The CPU replay of the fitted fields
+matched the Vulkan predictions at the wells within 1e-6 m.
+
+| Cell count | Issued | Conditional fit |
+|---|---:|---:|
+| Head above cell minimum, 723,310 valid cells | 118,943 | 126,381 |
+| Basement subset | 17,206 | 26,225 |
+| Non-basement subset | 101,737 | 100,156 |
+| Excessive absolute GHB flux | 82,980 | 75,827 |
+
+The head-only fit increased the terrain exceedance count even as
+observation RMSE and the number of exchange violations fell. A cell
+minimum can be well below local ground at a well, and the confined
+model predicts hydraulic head. These counts do not measure surface
+inundation. The diagnostic leaves the optimization objective unchanged.
