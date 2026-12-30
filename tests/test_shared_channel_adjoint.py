@@ -169,3 +169,70 @@ def test_routed_channel_actions(history, split, storage, divert):
     if not history and wp.is_cuda_available():
         native = _response("cuda:0", split=split, divert=divert)
         np.testing.assert_allclose(tangent, native, rtol=1.0e-6, atol=1.0e-8)
+
+
+def _dry_response(options, perturb=0.0, device="vulkan:0", gradients=False):
+    from working_tests.npf_adjoint import run
+
+    model, direction, controls = run(
+        device=device,
+        streams=True,
+        tabular=False,
+        prepare_only=True,
+        layout="packed",
+        perturb=perturb,
+        **options,
+    )
+    with model:
+        if device.startswith("vulkan") and gradients:
+            controls["npf_vulkan_calibration"] = True
+        head, info = model.solve(**controls)
+        if not gradients:
+            flow = info["sfr_results"][0]
+            values = [head, np.column_stack((flow.depth, flow.outflow, flow.exchange))]
+            if options["storage"]:
+                (state,) = model.sfr_state()
+                values.append(np.column_stack((state.upstream, state.downstream)))
+            return np.concatenate([v.ravel() for v in values])
+        op = NPFLinearization(model)
+        tangent, flows = op.jvp(direction, boundary_flows=True)
+        rng = np.random.default_rng(383)
+        seed = rng.normal(size=tangent.shape)
+        rates = {k: rng.normal(size=v.shape) for k, v in flows.items() if k.startswith("sfr")}
+        gradient = op.vjp(seed, boundary_forcing=rates, fields=tuple(direction))
+        lhs = np.vdot(seed, tangent) + sum(np.vdot(val, flows[k]) for k, val in rates.items())
+        rhs = sum(np.vdot(v, gradient[k]) for k, v in direction.items())
+        np.testing.assert_allclose(lhs, rhs, atol=1.0e-9, rtol=1.0e-8)
+        return np.concatenate([tangent.ravel(), *(flows[k].ravel() for k in rates)])
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        dict(storage=False, dry_reaches=True, structures=True, dt=4.0),
+        dict(storage=True, dry_reaches=True, structures=True, dt=4.0),
+        dict(storage=True, depth_control="dry_inlet", dt=4.0),
+        dict(storage=True, depth_control="wet_inlet", dt=0.25),
+    ],
+)
+def test_dry_discharge_and_depth_directions(options):
+    tangent = _dry_response(options, gradients=True)
+    step = 1.0e-4
+    if "depth_control" in options:
+        # Use the right derivative at zero depth.
+        fd = (
+            4.0 * _dry_response(options, step / 2)
+            - _dry_response(options, step)
+            - 3.0 * _dry_response(options)
+        ) / step
+    else:
+        fd = (_dry_response(options, step) - _dry_response(options, -step)) / (2.0 * step)
+    np.testing.assert_allclose(tangent, fd, rtol=3.0e-5, atol=2.0e-7)
+    if wp.is_cuda_available():
+        native = _dry_response(options, device="cuda:0", gradients=True)
+        np.testing.assert_allclose(tangent, native, rtol=1.0e-5, atol=1.0e-8)
+
+
+def test_invalid_dry_storage_perturbation():
+    with pytest.raises(ValueError, match="Cannot perturb dry SFR history at reach 0"):
+        _dry_response(dict(storage=True, dry_start=True, dt=4.0), gradients=True)

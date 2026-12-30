@@ -18,19 +18,26 @@ def _surface_slope(depth):
     return x * (4.0 - 3.0 * x)
 
 
-def _local(pkg, i, head, state, connected):
+def _local(pkg, i, head, state, connected, restricted):
     """Rows are depth, downstream flow and exchange into the stream.
 
     Columns follow native StreamActions. Eliminate the depth from the
     Manning relation before the Krylov sweep, holding the inlet fixed.
     """
     if pkg.reach_status[i] == 0:
-        return np.zeros((3,12))
+        return np.zeros((3, 12))
     depth, outlet, _, inlet = state[:4]
     reach = pkg.hydraulic_reach(index=i)
     fixed = pkg.reach_status[i] < 0
-    if depth <= 0.0 and not fixed:
-        raise ValueError("A dry active reach needs restricted inlet perturbations")
+    transient = not fixed and pkg.timestep is not None
+    if not fixed and (depth == 0.0 or transient) and inlet == 0.0:
+        restricted[0] = True
+    if not fixed and depth == 0.0:
+        if inlet != 0.0 or outlet != 0.0:
+            raise ValueError("Nonzero discharge on a dry active reach")
+        restricted[1] = pkg.lateral[i] + pkg.rainfall[i] == 0.0
+        if not transient:
+            return np.zeros((3, 12))
     area = _wetted_surface_area(reach=reach, depth=depth)
     supply = max(inlet + pkg.lateral[i] + pkg.rainfall[i], 0.0)
     exhausted = supply <= pkg.evaporation[i] * area
@@ -38,7 +45,7 @@ def _local(pkg, i, head, state, connected):
     wet_d = 0.0 if depth > 1.0e-5 - 1.0e-14 else 2.0e5 * (1.0 - depth / 1.0e-5)
     plan_area = reach.length * reach.width
     lateral_d = 0.0 if exhausted else -pkg.evaporation[i] * plan_area * _surface_slope(depth)
-    bed = reach.bed_k * plan_area / reach.bed_thickness if connected else 0.
+    bed = reach.bed_k * plan_area / reach.bed_thickness if connected else 0.0
     drop = max(head, reach.bed_top - reach.bed_thickness) - reach.bed_top - depth
     capped = (fixed and depth == 0.0 and pkg.constant_stage[i] > reach.bed_top) or wet * bed * drop < -(
         supply - min(supply, pkg.evaporation[i] * area)
@@ -46,7 +53,7 @@ def _local(pkg, i, head, state, connected):
     # Head, inflow, lateral, rain, bed K, Manning n, evaporation, stage
     # and the previous pair of discharges and depths.
     du = np.zeros(12)
-    du[1] = 1.0
+    du[1] = float(not restricted[0])
     lateral = np.zeros(12)
     lateral[2:4] = 1.0
     lateral[6] = -area
@@ -73,34 +80,45 @@ def _local(pkg, i, head, state, connected):
         rough = reach.manning_n
         old_in, old_out = pkg.previous.upstream[i], pkg.previous.downstream[i]
         fast = state[5] > 1.0
-        if min(inlet, outlet, old_in) <= 0.0 or (not fast and old_out <= 0.0):
-            raise ValueError("Dry kinematic endpoints require restricted perturbations")
+        restricted[2] = old_in == 0.0
+        restricted[3] = not fast and old_out == 0.0
         scale = reach.length * reach.width / pkg.timestep
         weight = 1.0 if fast else pkg.storage_weight
         if not fast:
             scale *= 0.5
         coefficient = rough / (pkg.unit_conversion * reach.width * np.sqrt(reach.slope))
         da, db, dc, de = (coefficient * np.array([old_in, old_out, inlet, outlet])) ** 0.6
-        ai, ci, co = 0.6 * da / old_in, 0.6 * dc / inlet, 0.6 * de / outlet
-        di, do = 0.5 * ci, 0.5 * co
+        ai = 0.6 * da / old_in if old_in else 0.0
+        ci = 0.6 * dc / inlet if inlet else 0.0
+        co = 0.6 * de / outlet if outlet else 0.0
+        # Solve a dry outlet in depth coordinates. Its discharge
+        # derivative vanishes while the area derivative is finite.
+        di, do = 0.5 * ci, 0.5 * co if outlet else 0.5
         dd = di * du
         dd[5] = 0.3 * (dc + de) / rough
         rhs = source + (weight - scale * ci) * du
         rhs[8] = 1.0 - weight + scale * ai
-        rhs[10] = rhs[8] / ai
+        rhs[10] = rhs[8] / ai if ai else scale
         coefficient_n = dc - da
         denominator = weight - do * coupled
         if not fast:
-            bo = 0.6 * db / old_out
+            bo = 0.6 * db / old_out if old_out else 0.0
             denominator += scale * co
             coefficient_n += de - db
             rhs[9] = weight - 1.0 + scale * bo
-            rhs[11] = rhs[9] / bo
+            rhs[11] = rhs[9] / bo if bo else scale
+        if not outlet:
+            if depth == 0.0 and (fast or (bed > 0.0 and head > reach.bed_top)):
+                restricted[4] = True
+                return np.zeros((3, 12))
+            denominator = (0.0 if fast else scale) - do * coupled
         rhs[5] -= 0.6 * scale * coefficient_n / rough
         if not np.isfinite(denominator) or denominator <= 0.0:
             raise ValueError("Singular kinematic reach derivative")
         dq = (rhs + coupled * dd) / denominator
         dd += do * dq
+        if not outlet:
+            dq.fill(0.0)
         return np.stack((dd, dq, gain + gain_d * dd))
     else:
         flow = (
@@ -129,6 +147,9 @@ class ChannelMap:
     def __init__(self, case, head, streams, order):
         n = len(order)
         self.partial = np.empty((n, 3, 12))
+        # Fixed inlet, zero lateral supply, dry previous inlet and
+        # outlet, and dormant depth. Match StreamActions restrictions.
+        self.restricted = np.zeros((n, 5), dtype=bool)
         self.storing = np.zeros(n, dtype=bool)
         self.advance = np.zeros(n, dtype=bool)
         self.cells = np.empty(n, dtype=np.intp)
@@ -164,11 +185,14 @@ class ChannelMap:
                     diversion_count += 1
             for i, cell in enumerate(cells):
                 j = offset + i
-                self.cells[j] = max(cell,0)
-                self.partial[j] = _local(pkg, i, head.flat[self.cells[j]], streams[j], cell>=0)
+                self.cells[j] = max(cell, 0)
+                self.partial[j] = _local(
+                    pkg, i, head.flat[self.cells[j]], streams[j], cell >= 0, self.restricted[j]
+                )
             offset += len(cells)
         if diversion_count:
             self.fields["sfr_diversion"] = (diversion_count,)
+        self.has_dry = self.restricted.any()
         self.outputs = dict(sfr=(n, 3))
         count = int(self.storing.sum())
         if count:
@@ -209,6 +233,16 @@ class ChannelMap:
                 inflow = weight * remaining
                 inputs[child, 1] += inflow
                 result[child] += self.partial[child, :, 1] * inflow
+        if self.has_dry and controls:
+            invalid = (
+                (self.restricted[:, 0] & (inputs[:, 1] != 0.0))
+                | (self.restricted[:, 1] & (inputs[:, 2] + inputs[:, 3] != 0.0))
+                | (self.restricted[:, 2] & (inputs[:, 8] != 0.0))
+                | (self.restricted[:, 3] & (inputs[:, 9] != 0.0))
+                | (self.restricted[:, 4] & np.any(inputs[:, 10:12] != 0.0, axis=1))
+            )
+            if invalid.any():
+                raise ValueError(f"Cannot perturb dry SFR history at reach {np.flatnonzero(invalid)[0]}")
         output = dict(sfr=result)
         if "sfr_state" in self.outputs:
             incoming = np.where(self.advance, inputs[:, 1], inputs[:, 8])
@@ -240,10 +274,11 @@ class ChannelMap:
                 remaining += slope * difference
             forcing[i, 1] += remaining
             rates[i] = self.partial[i, :, 1] @ forcing[i]
-            if self.advance[i]:
+            if self.advance[i] and not self.restricted[i, 0]:
                 rates[i] += inlet[i]
         partial = np.einsum("ijk,ij->ik", self.partial, forcing)
         partial[self.advance, 1] += inlet[self.advance]
+        partial[self.restricted[:, 0], 1] = 0.0
         partial[~self.advance, 8] += inlet[~self.advance]
         if carry is not None:
             carry[:] = partial[self.storing, 8:10]

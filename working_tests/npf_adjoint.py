@@ -10,7 +10,7 @@ from DARCY_WARP_PACKAGE.solvers.npf662_adjoint import NPFLinearization
 
 def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu", gradients=False, restore=False, packages=False,
         streams=False, storage=False, structures=False, dt=.25, advance=False, dry_start=False, tabular=True,
-        dry_reaches=False, depth_control=None, multiple=False, layout="dense", stretched=False, measurements=None):
+        dry_reaches=False, depth_control=None, multiple=False, layout="dense", stretched=False, measurements=None, prepare_only=False):
     wp.init()
     start = perf_counter()
     shape = (2, ny, nx)
@@ -177,6 +177,8 @@ def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu
     else:
         for key in ("previous", "ss", "sy"):
             del d[key]
+    if prepare_only:
+        return s, d, options
     wp.synchronize_device(device)
     prep = perf_counter()-start
     start = perf_counter()

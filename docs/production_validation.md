@@ -315,7 +315,7 @@ for a reverse action. Histories prepend time to outputs and accumulate
 shared parameter gradients. The GPU propagates routed influences during
 both matrix actions and true-residual checks.
 
-Active reaches need regular wet endpoints for these derivatives. Detached
+Active reaches use the regular branch or a restricted dry direction. Detached
 reaches route flow with zero bed exchange. Inactive reaches have zero
 forcing and no incoming transfers. A mapped reach can use a prescribed
 stage. A reach may share that cell with other reaches.
@@ -326,8 +326,10 @@ direction follows network.diversions order across packages. It perturbs
 the requested value on each step. All priorities consume remaining
 flow in order, then ordinary splits share the remainder. The derivative
 uses the active branch at an allocation threshold. Active stages use
-the wetted top width and max_picard on device. Directions through dry active
-inlets remain unsupported. tests/test_shared_channel_adjoint.py checks the
+the wetted top width and max_picard on device. Hold dry inlet and dry checkpoint
+discharges fixed. Use sfr_previous_depth for the right derivative at
+zero depth where the storage equation is regular. Perturbations of
+a dry inlet discharge or a dormant depth are rejected. tests/test_shared_channel_adjoint.py checks the
 native parameter and observation ordering against central differences,
 the transpose identity and native Warp CUDA.
 
