@@ -35,6 +35,38 @@ def _prepare(args):
     print(f"Prepared {result['setup_file']} in {result['compilation_seconds']:.3f} s")
 
 
+def _print_timings(report, steps):
+    """Summarize the newly accepted steps using available backend counters."""
+    print(f"Model preparation {report['model_construction_seconds']:.3f} s")
+    phases = (
+        ("Numerical setup", "numerical_setup_seconds"),
+        ("solve", "solve_seconds"),
+        ("retrieval", "solution_retrieval_seconds"),
+        ("production checks", "production_acceptance_seconds"),
+        ("independent verification", "independent_acceptance_seconds"),
+    )
+    measured = []
+    for label, key in phases:
+        if all(row.get(key) is not None for row in steps):
+            measured.append(f"{label} {sum(row[key] for row in steps):.3f} s")
+    if measured:
+        print(", ".join(measured))
+    if all(row.get("bulk_upload_seconds") is not None and row.get("bulk_download_seconds") is not None
+           for row in steps):
+        upload = sum(row["bulk_upload_seconds"] for row in steps)
+        download = sum(row["bulk_download_seconds"] for row in steps)
+        print(f"Staged GPU transfers within those phases, upload {upload:.6f} s, download {download:.6f} s")
+    if all(row.get("outer_iterations") is not None and row.get("krylov_iterations") is not None
+           for row in steps):
+        outer = sum(row["outer_iterations"] for row in steps)
+        krylov = sum(row["krylov_iterations"] for row in steps)
+        print(f"Outer iterations {outer}, Krylov iterations {krylov}")
+    retries = sum(row.get("compensated_retry") is not None for row in steps)
+    sparse = sum(row.get("sparse_recovery_solves") or 0 for row in steps)
+    if retries or sparse:
+        print(f"Compensated retries {retries}, sparse recovery solves {sparse}")
+
+
 def _run(args):
     from DARCY_WARP_PACKAGE.mf6_import import run_mf6_model
 
@@ -54,11 +86,8 @@ def _run(args):
     steps = report["steps"][report["recovered_step_count"]:]
     print(f"{report['backend']} on {report['device']} accepted {report['accepted_steps']} steps "
           f"({len(steps)} new) in {report['run_seconds']:.3f} s")
-    if steps and all(row.get("solve_seconds") is not None for row in steps):
-        solve = sum(row["solve_seconds"] for row in steps)
-        setup = sum(row.get("numerical_setup_seconds") or 0. for row in steps)
-        audit = sum(row.get("independent_acceptance_seconds") or 0. for row in steps)
-        print(f"Numerical setup {setup:.3f} s, solve {solve:.3f} s, independent verification {audit:.3f} s")
+    if steps:
+        _print_timings(report, steps)
     print(report["head_file"])
     print(Path(report["head_file"]).with_name("darcywarp_report.json"))
 

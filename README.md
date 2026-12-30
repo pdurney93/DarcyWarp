@@ -58,6 +58,10 @@ dw run model.dw results/vulkan --device vulkan
 
 You can also pass the workspace directly to `dw run`. Use a separate output
 directory for each run. The CLI prints the head and JSON report paths.
+The summary separates model preparation, numerical setup, solve,
+retrieval and acceptance when the backend reports those counters.
+Staged GPU transfers are included in the phase totals. After a resume,
+only newly accepted steps contribute to the solver counters.
 Use `--resume` after interruption with a compatible checkpoint or `--overwrite` for a fresh run.
 Vulkan requires the [GPU Execution direct release worker](https://github.com/pdurney93/Gpu-execution#readme).
 Use `dw check --device vulkan` to verify the installation.
