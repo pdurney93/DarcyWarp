@@ -267,8 +267,8 @@ errors were -4.04e-10 on both against the native 1e-9 bound.
 
 ## Direct heat transport
 
-Use HeatSolver or DarcyHeat with device="vulkan:0", FP64 and upwind
-advection. Heat and solute share the same orthogonal face grid. Thermal
+Use HeatSolver or DarcyHeat with device="vulkan:0", FP64 and upwind,
+tvd or mf6_tvd advection. Heat and solute share the same orthogonal face grid. Thermal
 steps use harmonic conductivity, bulk solid and fluid storage, thermal
 dispersion, gross sources and withdrawals, prescribed inflow temperature,
 specified boundary temperature or flux, and signed heat input. The solve
@@ -278,8 +278,10 @@ The water and energy checks precede acceptance. Checkpoints restore the
 accepted temperature, water inventory, clock and budget. For repeated
 histories restore a checkpoint on the same solver to reuse preparation.
 
-Specify upwind explicitly if moving a TVD case to this backend is a
-scientifically justified change. Direct TVD support remains outstanding.
+The direct TVD solver uses the native directional or strongest-inflow
+face rule, a damped Newton solve with analytical limiter derivatives,
+two upwind Jacobi sweeps and the original nonlinear residual target.
+A rejected trial preserves temperature, time, water and budget.
 Use the heat case in working_tests.benchmark_resident_models for four
 changing volumes with reversing flow. Run the auto and vulkan profiles
 one after the other. Each records warm reconstruction and an additional
@@ -290,6 +292,12 @@ temperature difference was 6.22e-15 °C. Sharing the face grid cut setup
 from .118 to .094 s on Vulkan and .046 to .015 s on CUDA. Warm wall time
 including setup was .161 s on Vulkan and .067 s on CUDA. Restore and
 replay took .081 and .043 s. CUDA remains faster for this case.
+
+With --heat-advection tvd the GTX 1050 took 86.3 ms on direct Vulkan
+and 101.8 ms on Warp CUDA for all four advances. Both accepted 20 Newton
+updates and used 71 Krylov iterations. Maximum temperature difference
+was 3.55e-15 °C. Setup took 112.3 and 16.7 ms, so warm wall including
+setup and output favoured CUDA at 119.1 ms versus Vulkan at 207.0 ms.
 
 ## Native routed sensitivities
 

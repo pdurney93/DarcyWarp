@@ -58,9 +58,11 @@ def history(scheme, device, method, graph):
 
 
 @pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires the direct Vulkan release worker")
-def test_upwind_vulkan_flow_reversals():
-    _, reference = history("upwind", "cpu", "auto", False)
-    model, actual = history("upwind", "vulkan:0", "auto", False)
+@pytest.mark.parametrize("scheme", ["upwind", "tvd", "mf6_tvd"])
+def test_vulkan_flow_reversals(scheme):
+    _, reference = history(scheme, "cpu", "auto", False)
+    model, actual = history(scheme, "vulkan:0", "auto", False)
+    assert model.advection == scheme
     assert model.device == "vulkan:0" and model.linear_solver == "resident"
     np.testing.assert_allclose(actual, reference, rtol=0., atol=2.e-9)
 

@@ -1,5 +1,6 @@
 """Physical and transactional checks for the implicit heat flux limiters."""
 
+import os
 import shutil
 
 import numpy as np
@@ -33,7 +34,7 @@ def _check_sharp_reversing_pulse_preserves_bounds_and_energy():
     assert result["energy_J"] < 0.01
 
 
-def _check_nonuniform_masked_fluxes_with_changing_storage():
+def _check_nonuniform_masked_fluxes_with_changing_storage(device="cpu"):
     # Independent finite-volume reconstruction from the accepted temperature.
     widths = np.array([0.4, 0.8, 1.3, 0.2, 0.6, 1.0, 0.5])
     active = np.array([False, True, True, True, True, True, False])
@@ -42,7 +43,7 @@ def _check_nonuniform_masked_fluxes_with_changing_storage():
     )
     props = HeatProperties(0.3, dry_conductivity=2.2)
     solver = HeatSolver(
-        grid, props, [0.0, -5.0, -3.0, 3.0, 5.0, 9.0, 0.0], advection="tvd"
+        grid, props, [0.0, -5.0, -3.0, 3.0, 5.0, 9.0, 0.0], advection="tvd", device=device
     )
     water = 0.18 * widths * active
     matrix = 0.7 * widths * 2.2e6
@@ -84,14 +85,22 @@ def _check_nonuniform_masked_fluxes_with_changing_storage():
         water = new_water
 
 
-def test_bad_scheme_and_unconverged_step_leave_state_intact():
+@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires the direct Vulkan release worker")
+def test_vulkan_nonuniform_heat():
+    _check_nonuniform_masked_fluxes_with_changing_storage("vulkan:0")
+
+
+@pytest.mark.parametrize("device", ["cpu", "vulkan:0"])
+def test_bad_scheme_and_unconverged_step_leave_state_intact(device):
+    if device == "vulkan:0" and not os.getenv("FINITE_VOLUME_BIN"):
+        pytest.skip("requires the direct Vulkan release worker")
     grid = StructuredGrid3D(10, 1, 1)
     props = HeatProperties(0.3)
     with pytest.raises(ValueError, match="advection"):
         HeatSolver(grid, props, 10.0, advection="unknown")
     assert HeatSolver(grid, props, 10.0).advection == "upwind"
     limited = HeatSolver(
-        grid, props, 10.0, advection="tvd", maximum_nonlinear_iterations=1
+        grid, props, 10.0, advection="tvd", maximum_nonlinear_iterations=1, device=device
     )
     with pytest.raises(RuntimeError, match="TVD heat"):
         limited.advance(10000.0, qx=1.0e-5, inflow_temperatures={"xmin": 25.0})

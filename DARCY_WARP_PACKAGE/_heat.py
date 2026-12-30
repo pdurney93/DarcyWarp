@@ -339,8 +339,8 @@ class HeatSolver:
         self.packed_enabled = enabled(linear_preconditioner, self.device)
         self._packed = None
         if self._vulkan:
-            if advection != "upwind" or linear_solver not in ("auto", "resident"):
-                raise ValueError("Direct Vulkan heat requires upwind and a resident linear solver")
+            if linear_solver not in ("auto", "resident"):
+                raise ValueError("Direct Vulkan heat requires a resident linear solver")
             linear_solver = "resident"
         if linear_solver == "auto":
             linear_solver = "resident" if self.device.is_cuda else "reference"
@@ -385,7 +385,8 @@ class HeatSolver:
                                 widths=m.cell_widths, volumes=grid.cell_volumes, porosity=porosity,
                                 areas=m.face_area, cell_faces=m.cell_faces, neighbours=m.neighbours,
                                 left=m.left, right=m.right, axis=m.axis, indptr=pointers, indices=indices,
-                                restart=restart)
+                                restart=restart, advection=advection,
+                                maximum_nonlinear_iterations=maximum_nonlinear_iterations)
             self.close = weakref.finalize(self, self._solver.close)
             self._solver.reset(self._cell(initial_temperature, "initial_temperature"))
             self._tvd = None
@@ -486,6 +487,8 @@ class HeatSolver:
 
     @property
     def advection(self):
+        if self._vulkan:
+            return self._solver.advection
         if self._tvd is None:
             return "upwind"
         return "mf6_tvd" if self._tvd.geometry.mf6 else "tvd"
@@ -765,7 +768,7 @@ class HeatSolver:
                 start=start[0] if uniform else start, theta=theta, injection=injection, extraction=extraction,
                 injected_temperature=injected, power=_field(power_w, shape, "power_w"),
                 end=end[0] if uniform else end, maximum_iterations=self.maximum_iterations, uniform=uniform)
-            return self._commit(duration_s, end, totals, iterations, residual, 0)
+            return self._commit(duration_s, end, totals, iterations, residual, self._solver.nonlinear_iterations)
         eq = self.eq
         eq.inverse_dt = 0.0 if duration_s is None else 1.0 / duration_s
         eq.start, eq.end, eq.flow = start, end, flow

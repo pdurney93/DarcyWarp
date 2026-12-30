@@ -198,7 +198,7 @@ def interval_solute(profile, implicit=False):
         **snap, observations=np.stack(observations), mass=np.stack(masses))
 
 
-def heat(profile):
+def heat(profile, advection="upwind"):
     """Changing storage and flow reversals from the native heat regression."""
     from DARCY_WARP_PACKAGE.heat import HeatProperties, HeatSolver
     from DARCY_WARP_PACKAGE.transport import StructuredGrid3D
@@ -224,7 +224,7 @@ def heat(profile):
         if run == "restore":
             solver.restore(saved)
         else:
-            solver = HeatSolver(grid, HeatProperties(.32), initial, device=device)
+            solver = HeatSolver(grid, HeatProperties(.32), initial, device=device, advection=advection)
         setup = perf_counter()-start
         before = perf_counter()
         if run == "warm":
@@ -268,11 +268,15 @@ def main():
     parser.add_argument("profile", choices=["auto", "mixed", "packed", "vulkan"])
     parser.add_argument("out", type=Path)
     parser.add_argument("--acceptance", choices=("device", "independent"), default="device")
+    parser.add_argument("--heat-advection", choices=("upwind", "tvd", "mf6_tvd"), default="upwind")
     args = parser.parse_args()
+    if args.case != "heat" and args.heat_advection != "upwind":
+        parser.error("--heat-advection requires the heat case")
     if args.case == "heat":
         if args.profile not in ("auto", "vulkan"):
             parser.error("Heat supports auto (CUDA) and vulkan only")
-        stats, arrays = heat(args.profile)
+        stats, arrays = heat(args.profile, args.heat_advection)
+        stats["advection"] = args.heat_advection
     elif args.case in ("solute", "interval", "implicit"):
         if args.profile not in ("auto", "vulkan"):
             parser.error("Solute supports auto (CUDA) and vulkan only")
