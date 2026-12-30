@@ -438,3 +438,28 @@ def test_shared_stress_reuse_preserves_step_storage():
     assert steady["source"] is first["source"] is second["source"]
     np.testing.assert_allclose(first["storage"], 2.*second["storage"])
     assert np.all(first["storage"] > 0.)
+
+
+def test_resident_storage_reuses_only_unchanged_audit_fields():
+    from DARCY_WARP_PACKAGE.solvers.npf662_3d import _transient_state, case_from_model
+
+    model, values = model_for_test()
+    with model:
+        def snapshot():
+            case = case_from_model(model=model, top=0.)
+            case._resident_session = model._session
+            state, _ = _transient_state(model, case, values, .5, .1, 0.)
+            return state._owned_audit_case()
+
+        original = snapshot()
+        model.update_initial_head(values)
+        retained = snapshot()
+        assert retained.values is original.values
+        assert retained.source is original.source
+        model.update_rhs(np.ones_like(values))
+        model.update_boundary_values(values + 1.)
+        updated = snapshot()
+        np.testing.assert_array_equal(updated.source, 1.)
+        np.testing.assert_array_equal(updated.values, values + 1.)
+        np.testing.assert_array_equal(original.source, 0.)
+        np.testing.assert_array_equal(original.values, values)

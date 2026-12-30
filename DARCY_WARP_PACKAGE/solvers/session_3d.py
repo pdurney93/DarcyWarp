@@ -207,9 +207,8 @@ class ThreeDOperatorSession:
             value = floating_field(value=initial_head, name="initial_head")
             if value.shape != self.shape:
                 raise ValueError(f"initial_head shape {value.shape} does not match {self.shape}.")
-            if not np.all(np.isfinite(value)):
-                raise ValueError("initial_head must contain finite values.")
-            self.initial_head = value.copy()
+            # floating_field already returned a finite, owned copy.
+            self.initial_head = value
         self.revision += 1
 
     def update_boundary_values(self, bc_values: np.ndarray) -> None:

@@ -23,6 +23,7 @@ class NPF662TransientState:
         self._session = model._session
         self._audit = None
         self._audit_case = None
+        self._snapshot_revisions = {}
         self._audit_revisions = None
         self.resident_session = getattr(case, '_resident_session', None)
         self._types = self._resident_storage = self._component_key = None
@@ -150,11 +151,20 @@ class NPF662TransientState:
         if resident:
             # Session setters replace static fields and sparse packages. Only
             # these numerical fields can be overwritten in place by a setter.
-            rewritten = ('values', 'source', 'ghb_conductance', 'ghb_head')
-            snapshots = {name: getattr(case, name).copy() for name in rewritten
-                         if getattr(case, name) is not None}
+            revisions = dict(values=session.prescribed_revision, source=session.source_revision,
+                             ghb_conductance=session.ghb_revision, ghb_head=session.ghb_revision)
+            snapshots = {}
+            for name, revision in revisions.items():
+                field = getattr(case, name)
+                if field is None:
+                    continue
+                if self._snapshot_revisions.get(name) == revision:
+                    snapshots[name] = getattr(self._audit_case, name)
+                else:
+                    snapshots[name] = field.copy()
+            self._snapshot_revisions = revisions
             self._audit_case = replace(case, **snapshots)
-            self._audit_case._anchored_cell_head_tolerance_m = case._anchored_cell_head_tolerance_m
+            self._audit_case._anchored_cell_head_tolerance_m = getattr(case, '_anchored_cell_head_tolerance_m', None)
         else:
             from copy import deepcopy
             self._audit_case = deepcopy(case)
