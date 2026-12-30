@@ -1,0 +1,30 @@
+name: Retire pre-concurrency regional pushes
+on:
+  push:
+    branches: [dev]
+    paths: ['.github/workflows/retire-old-parity.yml']
+permissions: {}
+jobs:
+  retire:
+    if: github.repository == 'pdurney93/DarcyWarp' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Cancel only automatic dev runs before regional parity 111
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/actions"
+          eligible='select(.workflow_id == 469642581 and .run_number < 111 and .run_attempt == 1 and .head_repository.full_name == "pdurney93/DarcyWarp" and .event == "push" and .head_branch == "dev" and (.status == "queued" or .status == "in_progress" or .status == "pending"))'
+          gh api "$api/workflows/469642581/runs?branch=dev&event=push&per_page=100" |
+            jq -r ".workflow_runs[] | $eligible | .id" |
+            while read -r id; do
+              if gh api "$api/runs/$id" | jq -e "$eligible" >/dev/null; then
+                echo "Retiring old regional parity run $id"
+                gh api -X POST "$api/runs/$id/cancel" || gh api "$api/runs/$id" | jq -e '.status == "completed" or .run_attempt > 1'
+              fi
+            done
