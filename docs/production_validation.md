@@ -456,3 +456,28 @@ The run used device acceptance and one trajectory readback. All 24
 head fields, the source JVP and source VJP matched the prior result.
 The transpose product error was 1.09e-11 or smaller. The periodic test
 compares each endpoint and storage budget with independent one-step solves.
+
+## Canterbury adjoint field mapping
+
+On the 100 m packaged fit, run
+`python -m working_tests.benchmark_native_calibration vulkan result.npz`.
+The direct worker was 42a37cd on GTX 1050. Model load and construction
+took 0.205 and 0.178 s. Medians over three warm K updates follow.
+The CUDA references are the existing matched runs.
+
+|Seconds|Warp CUDA auto|Warp CUDA packed|Prior Vulkan|Vulkan with reused indices|
+|---|---:|---:|---:|---:|
+|Numerical forward|0.349|0.348|0.204|0.196|
+|Tangent|0.210|0.212|0.209|0.185|
+|Reverse|0.203|0.204|0.224|0.190|
+|K update through objective and gradient|0.949|0.914|0.867|0.763|
+
+Warm Vulkan setup took 0.207 s, readback 0.020 s and binding 0.029 s.
+Setup increased relative to the earlier 0.141 s measurement. The physical
+solve used 11 outer and 63 Krylov iterations with no recovery. The
+tangent and transpose took 33 and 34 iterations. The worker reported
+197,227,552 allocated bytes. Python peak RSS was 596,168 KiB. Independent
+audits were disabled in the production measurements. The centered
+objective derivative agreed to 7.08e-10 relative and transpose errors
+were below 1.16e-11. Fixed, repeated and pass-through faces retain their
+physical orientation. Stream and well records still accumulate by cell.

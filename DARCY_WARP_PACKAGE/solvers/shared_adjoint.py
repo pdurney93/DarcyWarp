@@ -34,9 +34,16 @@ def _solve_state(state, forcing, transpose, checkpoint=None):
     _, plan, ref, _, _ = state
     values = _checked(forcing, (plan.settings["steps"], *ref.shape))
     options = {} if checkpoint is None else dict(checkpoint=checkpoint)
-    packed, reports = plan.solve_linearized(values[:, ref.free], transpose=transpose, **options)
-    result = np.zeros_like(values)
-    result[:, ref.free] = packed
+    # Contiguous free-row order is the worker ABI. Reusing the flat
+    # index avoids rebuilding three coordinate arrays for every action.
+    rows = getattr(ref, "_vulkan_free_rows", None)
+    if rows is None:
+        rows = ref._vulkan_free_rows = np.flatnonzero(ref.free)
+    steps = values.shape[0]
+    forcing = np.take(values.reshape(steps, -1), rows, axis=1)
+    packed, reports = plan.solve_linearized(forcing, transpose=transpose, **options)
+    result = np.zeros(values.shape)
+    result.reshape(steps, -1)[:, rows] = packed
     return result, reports
 
 
@@ -111,6 +118,12 @@ class _PhysicalMap:
         self.ghb_level = head-ref.ghb_head if case.ghb_conductance is not None else np.zeros(self.shape)
         self.has_ghb = case.ghb_conductance is not None
         self.left, self.right, self.axis = ref.left, ref.right, 2-ref.axes
+        # DIS owns one positive and one negative face per axis per cell.
+        # A vertical pass-through link replaces the absent adjacent face.
+        slots = getattr(ref, "_vulkan_face_slots", None)
+        if slots is None:
+            slots = ref._vulkan_face_slots = (3*self.left+self.axis, 3*self.right+self.axis)
+        self.left_slot, self.right_slot = slots
         conductance, self.dl, self.dr, sat = ref.face_terms(head=head)
         self.storage = {}
         if previous is not None:
@@ -158,12 +171,19 @@ class _PhysicalMap:
             factor[indices] /= np.where(b < 0., -b, 1.)
             self.fields["hfb"] = b.shape
 
-        def partial(rows):
-            width = np.where(self.axis == 0, dx[rows], np.where(self.axis == 1, dy[rows], dz[rows]))
-            return .5*factor*(width/k[rows, self.axis])**2/(dx[rows]*dy[rows]*dz[rows])
+        square_layer = (self.shape[0] == 1 and np.ndim(case.dx) == np.ndim(case.dy) == 0
+                        and case.dx == case.dy)
 
-        self.dk_left = partial(self.left)
-        self.dk_right = partial(self.right)
+        def partial(rows, slots):
+            component = np.take(k, slots)
+            if square_layer:
+                # The horizontal width squared cancels the plan area.
+                return .5*factor/dz[rows]/component/component
+            width = np.where(self.axis == 0, dx[rows], np.where(self.axis == 1, dy[rows], dz[rows]))
+            return .5*factor*(width/component)**2/(dx[rows]*dy[rows]*dz[rows])
+
+        self.dk_left = partial(self.left, self.left_slot)
+        self.dk_right = partial(self.right, self.right_slot)
 
     def tangent_rhs(self, direction):
         if set(direction).difference(self.fields):
@@ -172,12 +192,14 @@ class _PhysicalMap:
         fixed = np.where(self.fixed, seeds.get("fixed", 0.), 0.)
         direct = np.zeros_like(self.dl)
         if "conductivity" in seeds:
-            dk = seeds["conductivity"].reshape(-1, 3)
-            direct += self.dk_left*dk[self.left, self.axis]+self.dk_right*dk[self.right, self.axis]
+            dk = seeds["conductivity"].ravel()
+            direct = self.dk_left*dk[self.left_slot]+self.dk_right*dk[self.right_slot]
         if "hfb" in seeds:
             edges, partial = self.barriers
             direct[edges] += partial*seeds["hfb"]
-        flow = direct + self.dl*fixed.ravel()[self.left] + self.dr*fixed.ravel()[self.right]
+        flow = direct
+        if "fixed" in seeds:
+            flow = direct + self.dl*fixed.ravel()[self.left] + self.dr*fixed.ravel()[self.right]
         ghb = self.ghb_level*seeds.get("ghb_conductance", 0.)-self.ghb*seeds.get("ghb_head", 0.)
         rhs = np.ascontiguousarray(seeds.get("source", 0.)-ghb)
         for name, partial in self.storage.items():
@@ -215,7 +237,7 @@ class _PhysicalMap:
 
     def reverse_rhs(self, forcing, face_forcing, boundary_forcing, carry=None):
         rhs = _checked(forcing, self.shape).copy(order="C")
-        flow = np.zeros_like(self.dl)
+        flow = 0.
         if face_forcing is not None:
             dq = _checked(face_forcing, self.fields["conductivity"])
             flow = dq.reshape(-1, 3)[self.left, self.axis]
@@ -242,6 +264,7 @@ class _PhysicalMap:
     def pullback(self, adj, keys, rhs, terms, carry=None):
         flow, boundaries = terms
         jump = adj.ravel()[self.right]-adj.ravel()[self.left]
+        flux_seed = flow+jump if np.ndim(flow) else jump
         gradients = {}
         if self.channel is not None and self.channel.fields.keys() & set(keys):
             _, partials = self.channel.reverse(boundaries, adj, carry)
@@ -259,12 +282,12 @@ class _PhysicalMap:
                 gradients[key] = np.where(self.fixed, rhs, 0.)
             elif key == "conductivity":
                 value = np.zeros(self.fields[key])
-                np.add.at(value.reshape(-1, 3), (self.left, self.axis), self.dk_left*(flow+jump))
-                np.add.at(value.reshape(-1, 3), (self.right, self.axis), self.dk_right*(flow+jump))
+                value.ravel()[self.left_slot] = self.dk_left*flux_seed
+                value.ravel()[self.right_slot] += self.dk_right*flux_seed
                 gradients[key] = value
             elif key == "hfb":
                 edges, partial = self.barriers
-                gradients[key] = (flow[edges]+jump[edges])*partial
+                gradients[key] = flux_seed[edges]*partial
             elif key in self.records:
                 cells, _, partials = self.records[key]
                 gradients[key] = partials*(boundaries.get(key, 0.)-adj.ravel()[cells])[:, None]
@@ -417,6 +440,9 @@ class VulkanLinearization:
     def jvp(self, direction, *, face_flows=False, boundary_flows=False, device=False):
         self._check(direction, device)
         if not self.history:
+            if set(direction) == {"source"} and not face_flows and not boundary_flows:
+                source = _checked(direction["source"], self.shape)
+                return self._solve(source[None], False)[0]
             rhs, terms = self.first.tangent_rhs(direction)
             return self.first.tangent_output(self._solve(rhs[None], False)[0], terms, face_flows, boundary_flows)
         seeds = dict(direction)
@@ -475,6 +501,9 @@ class VulkanLinearization:
         keys = self.fields if fields is None else tuple(dict.fromkeys(fields))
         self._check(keys, device)
         if not self.history:
+            if keys == ("source",) and face_forcing is None and not boundary_forcing:
+                seed = _checked(forcing, self.shape)
+                return dict(source=self._solve(seed[None], True)[0])
             rhs, terms = self.first.reverse_rhs(forcing, face_forcing, boundary_forcing)
             return self.first.pullback(self._solve(rhs[None], True)[0], keys, rhs, terms)
         rhs = _checked(forcing, self.shape).copy(order="C")

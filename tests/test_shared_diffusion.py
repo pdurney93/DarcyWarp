@@ -304,11 +304,25 @@ def test_shared_vertical_gaps():
                                 kx_field=field, ky_field=field, kz_field=field, active=active,
                                 bc_mask=fixed, bc_values=5.*field, initial_head=5.*field,
                                 rhs=source, pass_through=active == 0)
-        head, info = model.solve()
+        head, info = model.solve(npf_vulkan_calibration=True)
         assert info["multigrid"]["smoother"] == "vertical_lines"
         assert len(info["multigrid"]["unknowns"]) > 1
         np.testing.assert_allclose(head[0], 7., atol=1.e-8)
         np.testing.assert_allclose(head[2], 6., atol=1.e-8)
+
+        # Two unit resistances connect layer zero to the fixed head.
+        # Pass-through layer one owns no K derivative.
+        from DARCY_WARP_PACKAGE.solvers.npf662_adjoint import NPFLinearization
+        op = NPFLinearization(model)
+        change = np.zeros(shape+(3,))
+        change[..., 2] = 1.
+        tangent = op.jvp(dict(conductivity=change))
+        gradient = op.vjp(source, fields=("conductivity",))["conductivity"]
+        np.testing.assert_allclose(tangent[0], -2., atol=1.e-9)
+        np.testing.assert_allclose(tangent[2], -1., atol=1.e-9)
+        np.testing.assert_array_equal(gradient[1], 0.)
+        assert np.vdot(gradient, change) == pytest.approx(-162., abs=1.e-8)
+        op.close()
 
 
 @pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
