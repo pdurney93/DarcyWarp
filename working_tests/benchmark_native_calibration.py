@@ -61,6 +61,8 @@ def evaluate(model, data, k, dk, op, change, profile, acceptance):
     assert error < 1.e-7, (product, check)
     summary = dict(change=change, objective=cost, gradient_dot=product, duality_error=error,
                    update_s=solve_started-started, setup_s=info["numerical_setup_seconds"],
+                   worker_input_bytes=info.get("worker_input_bytes"), worker_expanded_bytes=info.get("worker_expanded_bytes"),
+                   worker_send_s=info.get("worker_send_seconds"),
                    solve_s=info["seconds"], readback_s=info.get("solution_retrieval_seconds"),
                    audit_s=info["independent_acceptance_seconds"], forward_wall_s=solved-solve_started,
                    bind_s=bound-solved, objective_gradient_wall_s=reverse-started,

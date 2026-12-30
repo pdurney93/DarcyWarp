@@ -481,3 +481,13 @@ audits were disabled in the production measurements. The centered
 objective derivative agreed to 7.08e-10 relative and transpose errors
 were below 1.16e-11. Fixed, repeated and pass-through faces retain their
 physical orientation. Stream and well records still accumulate by cell.
+
+With the subsequent shared conductivity update, the same benchmark took
+0.106 s for setup, 0.194 s for the numerical solve and 0.663 s for the
+warm objective and gradient. The worker received 13,685,376 bytes of a
+41,364,744-byte model. The 0.0075 s pipe write is included in setup.
+This measures Python to Rust transfer. GPU upload remains part of setup.
+The additional input snapshot raised Python peak RSS to 620,100 KiB.
+The latest head, tangent and three gradient fields matched the previous
+Vulkan run. The largest absolute difference from packed CUDA was below
+3e-14. The earlier iteration counts and acceptance settings apply.
