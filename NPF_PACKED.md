@@ -53,6 +53,17 @@ the actual cycle and layout.
   implementation. Inspect `layout_reason` for fallback. The importer keeps
   mixed precision, GPU and explicit profile settings.
 
+For native CUDA, a wet steady convertible layer with at least 8,192
+free rows uses the packed V-cycle when every free row has a positive
+source and a positive drain at its initial head. Dense and sparse
+drain inputs use the same coverage test. Mixed boundary laws,
+partially drained regional grids and imported solver profiles retain
+their own selection. Explicit dense layout and explicit cycle controls
+take precedence. On the [8,192-cell drain comparison](https://github.com/pdurney93/Gpu-execution/blob/9105394/platform/results/darcy-consolidation/README.md#native-steady-drain-derivatives-on-the-gtx-1050)
+the automatic path reduced forward Krylov iterations from 154 to 20.
+A fresh construction with warm kernels took 99 ms to solve and 287 ms
+through the tangent and reverse actions on a GTX 1050.
+
 CUDA uses direction-major arrays, contiguous across cells for a fixed
 direction. CPU uses contiguous per-cell stencils. Both use FP64 weights
 and 32-bit indices. A fine face stencil takes 48 bytes per free row in

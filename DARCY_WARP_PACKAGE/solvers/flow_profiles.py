@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Shared physical profile selection for the Rust CPU and Vulkan engines."""
+"""Shared physical profile selection for the native flow engines."""
 import numpy as np
 
 
@@ -45,3 +45,41 @@ def _default_flow_profile(case, cell_type, packages):
     if np.any(half_step > _STRICT_RMS * np.sqrt(np.count_nonzero(free))):
         return "prescribed_stage"
     return "strict"
+
+
+def directed_plane(case, transient):
+    """Identify a wet single layer initially on its drain switches."""
+    if (transient or case.active.shape[0] != 1 or case.geometry != "structured_dis_layered"
+            or case.sfr_packages or case.riv_entries is not None or case.riv_conductance is not None
+            or case.evt_entries is not None or case.reducing_wel_entries is not None):
+        return False
+    free = (case.active != 0) & (case.fixed == 0)
+    if not np.all(case.cell_types[free]) or np.any(case.initial[free] <= case.bottoms[free]):
+        return False
+    if case.drn_entries is not None:
+        drains = case.drn_entries
+        cells = drains.flat_cells
+        return (np.array_equal(case.initial.ravel()[cells], drains.first_level)
+                and np.any((drains.conductance > 0.) & (case.source.ravel()[cells] > 0.)))
+    if case.drn_conductance is None:
+        return False
+    mask = case.drn_conductance > 0.
+    return np.array_equal(case.initial[mask], case.drn_elevation[mask]) and np.any(case.source[mask] > 0.)
+
+
+def packed_drain_plane(case, transient):
+    """Select packed CUDA when positive recharge opens drains across the plane."""
+    if (case.active.size < 8192 or (case.drn_entries is None and case.drn_conductance is None)
+            or not directed_plane(case, transient)):
+        return False
+    free = (case.active != 0) & (case.fixed == 0)
+    if np.count_nonzero(free) < 8192 or not np.all(case.source[free] > 0.):
+        return False
+    # A sparsely drained regional network has a different conditioning
+    # regime. Do not infer coverage from the number of package entries.
+    if case.drn_entries is None:
+        return bool(np.all(case.drn_conductance[free] > 0.))
+    drains = case.drn_entries
+    covered = np.zeros(free.size, dtype=bool)
+    covered[drains.flat_cells[drains.conductance > 0.]] = True
+    return bool(np.all(covered[free.ravel()]))

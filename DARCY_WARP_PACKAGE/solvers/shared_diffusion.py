@@ -313,25 +313,6 @@ def grid(model, case, free, initial, directed):
     return inputs
 
 
-def directed_plane(case, transient):
-    if (transient or case.active.shape[0] != 1 or case.geometry != "structured_dis_layered"
-            or case.sfr_packages or case.riv_entries is not None or case.riv_conductance is not None
-            or case.evt_entries is not None or case.reducing_wel_entries is not None):
-        return False
-    free = (case.active != 0) & (case.fixed == 0)
-    if not np.all(case.cell_types[free]) or np.any(case.initial[free] <= case.bottoms[free]):
-        return False
-    if case.drn_entries is not None:
-        drains = case.drn_entries
-        cells = drains.flat_cells
-        return (np.array_equal(case.initial.ravel()[cells], drains.first_level)
-                and np.any((drains.conductance > 0.) & (case.source.ravel()[cells] > 0.)))
-    if case.drn_conductance is None:
-        return False
-    mask = case.drn_conductance > 0.
-    return np.array_equal(case.initial[mask], case.drn_elevation[mask]) and np.any(case.source[mask] > 0.)
-
-
 def _prepare(model, inputs, restart, lines, pair, gradient_only=False, linearize=False, prescribed=False):
     from gpu_execution.finite_volume import Session, executable
 

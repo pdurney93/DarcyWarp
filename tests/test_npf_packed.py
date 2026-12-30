@@ -1046,6 +1046,30 @@ def test_cuda_layered_defaults_and_eager_override(convertible):
         np.testing.assert_allclose(head[active], dense[active], atol=1.e-6, rtol=0.)
 
 
+def test_steady_drain_layout_requires_full_free_row_coverage():
+    from DARCY_WARP_PACKAGE.solvers.flow_profiles import packed_drain_plane
+
+    shape = (1, 64, 128)
+    ones = np.ones(shape)
+    case = SimpleNamespace(active=ones, fixed=0.*ones, initial=5.*ones, bottoms=0.*ones, source=ones.copy(),
+                           geometry="structured_dis_layered", cell_types=ones, sfr_packages=(),
+                           riv_entries=None, riv_conductance=None, evt_entries=None, reducing_wel_entries=None,
+                           drn_entries=None, drn_conductance=ones.copy(), drn_elevation=5.*ones)
+    assert packed_drain_plane(case, False)
+    assert not packed_drain_plane(case, True)
+    case.drn_conductance[0, 0, 0] = 0.
+    assert not packed_drain_plane(case, False)
+    cells = np.arange(ones.size)
+    case.drn_conductance = None
+    case.drn_entries = SimpleNamespace(flat_cells=cells, first_level=5.*ones.ravel(), conductance=ones.ravel())
+    assert packed_drain_plane(case, False)
+    case.source[0, 0, 0] = -1.
+    assert not packed_drain_plane(case, False)
+    case.source[0, 0, 0] = 1.
+    cells[0] = cells[1]
+    assert not packed_drain_plane(case, False)
+
+
 def test_cuda_native_history_profiles_and_explicit_overrides():
     from DARCY_WARP_PACKAGE.solvers.npf662_history import _cuda_history_defaults
     from DARCY_WARP_PACKAGE.validation.npf662_reference import NPF662Case

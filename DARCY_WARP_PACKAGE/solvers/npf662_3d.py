@@ -6,6 +6,7 @@ from DARCY_WARP_PACKAGE.validation.npf662_reference import NPF662Case,NPF662Laye
 from DARCY_WARP_PACKAGE.validation.npf662_metrics import final_tolerances
 from DARCY_WARP_PACKAGE.validation.npf662_transient_reference import NPF662TransientReference
 from DARCY_WARP_PACKAGE.physics.inputs_3d import positive_integer
+from .flow_profiles import directed_plane, packed_drain_plane
 
 
 def case_from_model(*,model,top,cell_type=0):
@@ -320,8 +321,9 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
             and npf_preconditioner == "kcycle" and npf_kcycle_controls is None
             and npf_krylov_method is None and npf_newton_controls is None):
         from ..factory import prefer_packed_cuda
-        if prefer_packed_cuda(active=case.active, pass_through=case.pass_through,
-                              transient=transient, switching=has_head_dependent_boundary):
+        if (prefer_packed_cuda(active=case.active, pass_through=case.pass_through,
+                               transient=transient, switching=has_head_dependent_boundary)
+                or packed_drain_plane(case, transient)):
             npf_layout = "packed"
     if case.reducing_wel_entries is not None and np.any(
             case.cell_types.ravel()[case.reducing_wel_entries.flat_cells] == 0):
@@ -351,7 +353,7 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
                 relative_tolerance = _PROFILES["prescribed_stage"]["npf_final_relative_tolerance"]
             if default_restart:
                 krylov_restart = _PROFILES["prescribed_stage"]["krylov_restart"] if prescribed else 8
-        directed = shared_diffusion.directed_plane(case, transient)
+        directed = directed_plane(case, transient)
         native_history = transient and _vulkan_series is not None and "durations" in _vulkan_series
         if (native_history and _vulkan_series["index"] and not verify and progress_callback is None
                 and isinstance(_vulkan_series["grid_reference"], NPF662TransientReference)):

@@ -1439,7 +1439,8 @@ def _vulkan_periods(*, solver, model, schedules, prepared_steps, forcing, elapse
     for independent auditing, output and the existing restart journal.
     """
     from .solvers.npf662_3d import case_from_model
-    from .solvers.shared_diffusion import _bind_storage, directed_plane, period
+    from .solvers.flow_profiles import directed_plane
+    from .solvers.shared_diffusion import _bind_storage, period
 
     started = perf_counter()
     series = dict(index=0, steps=[], orders=[], forcing={})
