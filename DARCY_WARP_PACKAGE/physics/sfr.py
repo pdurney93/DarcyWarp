@@ -1044,6 +1044,48 @@ class SFRPackage:
                                         unit_conversion=self.unit_conversion)
         return ChannelState(upstream=flows, downstream=flows, network_id=self.network.fingerprint)
 
+    def diversion_partials(self, outflow):
+        """Yield each allocation and its two local slopes in priority order.
+
+        A rule acts on the flow left after earlier diversions. Equality
+        follows the same one-sided choice as the native Warp adjoint.
+        """
+        remaining = outflow.copy()
+        for j, (origin, dest, priority) in enumerate(self.network.diversions):
+            supply = remaining[origin]
+            request = self.diversion_values[j]
+            rate, slope, control = 0., 0., 0.
+            if self.reach_status[origin] and self.reach_status[dest]:
+                if priority == "FRACTION":
+                    rate, slope, control = supply*request, request, supply
+                elif priority == "EXCESS":
+                    if supply > request:
+                        rate, slope, control = supply-request, 1., -1.
+                elif supply >= request:
+                    rate, control = request, 1.
+                elif priority == "UPTO":
+                    rate, slope = supply, 1.
+            remaining[origin] -= rate
+            yield origin, dest, rate, slope, control
+
+    def connection_rates(self, outflow):
+        """Reconstruct ordinary and diverted flows from accepted reach outlets."""
+        net = self.network
+        weights = self.connection_weights()
+        if not net.diversions:
+            return np.empty(0), outflow[net.connection_sources]*weights
+        diverted = np.empty(len(net.diversions))
+        remaining = outflow.copy()
+        for index, (origin, _, rate, _, _) in enumerate(self.diversion_partials(outflow)):
+            diverted[index] = rate
+            remaining[origin] -= rate
+        edges = remaining[net.connection_sources]*weights
+        for row, incoming in enumerate(net.predecessors):
+            for edge, (_, _, take) in enumerate(incoming, net.connection_offsets[row]):
+                if take >= 0:
+                    edges[edge] = diverted[take]
+        return diverted, edges
+
     def connection_weights(self):
         """Return incoming CSR normal weights for the current status and USTRF.
 

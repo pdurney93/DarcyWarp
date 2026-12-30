@@ -39,19 +39,20 @@ def _routing_groups(net):
     return groups
 
 
-def _channels(case, rows, dt):
+def _channels(case, rows, dt, scheduled_splits):
     """Use the compact chain format whenever every active link is consecutive."""
     from ..physics.sfr import _wetted_surface_area
 
     records, order, connections, surface = [], [], [], []
     storing = any(pkg.storage_weight is not None for pkg in case.sfr_packages)
     history = [] if storing else None
+    variable = scheduled_splits or any(pkg.network.diversions or pkg.upstream_fraction is not None for pkg in case.sfr_packages)
+    allocations = [] if variable else None
     network = False
     for pkg in case.sfr_packages:
         net = pkg.network
-        if net.diversions or np.any(pkg.reach_status == 0):
-            raise ValueError("Direct SFR requires active or prescribed rectangular reaches without channel "
-                             "diversions")
+        if np.any(pkg.reach_status == 0):
+            raise ValueError("Direct SFR requires active or prescribed reaches")
         cells = net.groundwater_mapping(active=case.active, fixed=case.fixed)
         offset = len(order)
         route = np.empty(len(cells), dtype=int)
@@ -78,12 +79,21 @@ def _channels(case, rows, dt):
                                 tolerance, limit))
                 route[i] = len(order)
                 order.append(offset+i)
-        for a, b, weight in zip(net.connection_sources, net.connection_targets, pkg.connection_weights(), strict=True):
-            connections.append((route[a], route[b], weight))
+        for i, (a, b, _) in enumerate(net.diversions):
+            connections.append((route[a], route[b], net.diversion_priorities[i]))
+            allocations.append(pkg.diversion_values[i])
+        for a, b, weight, ordinary in zip(net.connection_sources, net.connection_targets,
+                                         pkg.connection_weights(), net.ordinary_edges, strict=True):
+            if not ordinary:
+                continue
+            connections.append((route[a], route[b], 0 if variable else weight))
+            if variable:
+                allocations.append(weight)
             if route[b] != route[a]+1 or weight != 1.:
                 network = True
+    network = network or bool(allocations)
     evaporation = surface if storing or any(pair[0] > 0. for pair in surface) else None
-    return records, np.argsort(order), connections if network else None, evaporation, history
+    return records, np.argsort(order), connections if network else None, evaporation, history, allocations
 
 
 def _exchanges(drain, river, well, evt, rows):
@@ -124,7 +134,7 @@ def _bind_storage(step, case, free, dt, ss, sy):
             step["yield_rates"] = np.where(case.cell_types != 0, sy * scale, 0.)[free]
 
 
-def period(case, *, dt=None, ss=None, sy=None):
+def period(case, *, dt=None, ss=None, sy=None, scheduled_splits=False):
     """Pack owned stresses without constructing a second physical auditor.
 
     Scheduled audits use the actual preceding accepted head. That head
@@ -155,7 +165,9 @@ def period(case, *, dt=None, ss=None, sy=None):
         if has_entries:
             step["exchanges"] = _exchanges(*boundaries, rows)
         if case.sfr_packages:
-            step["channels"], order, links, surface, history = _channels(case, rows, dt)
+            step["channels"], order, links, surface, history, allocations = _channels(case, rows, dt, scheduled_splits)
+            if allocations:
+                step["allocations"] = allocations
             if history is not None:
                 step["channel_storage"] = np.asarray(history, dtype=float)
             if surface is not None:
@@ -372,7 +384,8 @@ def _endpoint(plan, i, report, reference, order, tolerances, verify, bulk=None):
                        hasattr(reference, "previous"))
         if independent:
             for expected, output in zip(fields["sfr_results"], data["sfr_results"], strict=True):
-                for name in ("depth", "upstream", "exchange", "outflow", "evaporation", "storage"):
+                for name in ("depth", "upstream", "exchange", "outflow", "evaporation", "storage",
+                             "diversion", "connection_flows"):
                     if not np.allclose(getattr(output, name), getattr(expected, name), rtol=1.e-8, atol=1.e-8):
                         raise RuntimeError(f"Direct Vulkan failed independent stream {name} check")
         else:

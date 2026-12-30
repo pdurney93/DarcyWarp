@@ -88,7 +88,7 @@ def _stream_report(case, head, info, previous, transient):
         offset += count
         net = pkg.network
         runoff = np.maximum(pkg.lateral, -up - pkg.rainfall)
-        edges = out[net.connection_sources] * pkg.connection_weights()
+        diverted, edges = pkg.connection_rates(out)
         flow = out - up
         if transient and pkg.storage_weight is not None:
             # For Courant <= 1 the kinematic equation weights the new
@@ -116,7 +116,7 @@ def _stream_report(case, head, info, previous, transient):
             rainfall=pkg.rainfall,
             runoff=runoff,
             evaporation=evaporation,
-            diversion=np.empty(0),
+            diversion=diverted,
             edge_flows=edges,
             storage=storage,
             residual=residual,

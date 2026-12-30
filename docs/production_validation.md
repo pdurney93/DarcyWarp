@@ -317,8 +317,13 @@ both matrix actions and true-residual checks.
 
 These derivatives require a regular wet active reach or prescribed
 stage on a free cell. A reach may share that cell with other reaches.
-Confluences and fixed fractional splits work on acyclic networks. The
-schedule must preserve topology and split weights. Active stages use
+Confluences and fixed fractional splits work on acyclic networks. Use
+sfr_forcing to change ordinary receiving fractions or diversion requests
+between timesteps while preserving network topology. The sfr_diversion
+direction follows network.diversions order across packages. It perturbs
+the requested value on each step. All priorities consume remaining
+flow in order, then ordinary splits share the remainder. The derivative
+uses the active branch at an allocation threshold. Active stages use
 the wetted top width and max_picard on device. Directions through dry active
 inlets remain unsupported. tests/test_shared_channel_adjoint.py checks the
 native parameter and observation ordering against central differences,

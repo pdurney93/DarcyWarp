@@ -130,7 +130,9 @@ class ChannelMap:
         self.storing = np.zeros(n, dtype=bool)
         self.advance = np.zeros(n, dtype=bool)
         self.cells = np.empty(n, dtype=np.intp)
-        self.parents = [[] for _ in range(n)]
+        self.children = [[] for _ in range(n)]
+        self.diversions = [[] for _ in range(n)]
+        diversion_count = 0
         self.route = np.argsort(order)
         self.fields = dict(sfr=(n, 5), sfr_evaporation=(n,))
         offset = 0
@@ -144,15 +146,27 @@ class ChannelMap:
                     self.advance[segment] = pkg.reach_status == 1
             if np.any(pkg.reach_status < 0):
                 self.fields["sfr_stage"] = (n,)
-            for a, b, weight in zip(
-                net.connection_sources, net.connection_targets, pkg.connection_weights(), strict=True
+            for a, b, weight, ordinary in zip(
+                net.connection_sources,
+                net.connection_targets,
+                pkg.connection_weights(),
+                net.ordinary_edges,
+                strict=True,
             ):
-                self.parents[offset + b].append((offset + a, weight))
+                if ordinary:
+                    self.children[offset + a].append((offset + b, weight))
+            if net.diversions:
+                outflow = streams[offset : offset + len(cells), 1]
+                for a, b, _, slope, control in pkg.diversion_partials(outflow):
+                    self.diversions[offset + a].append((offset + b, diversion_count, slope, control))
+                    diversion_count += 1
             for i, cell in enumerate(cells):
                 j = offset + i
                 self.cells[j] = cell
                 self.partial[j] = _local(pkg, i, head.flat[cell], streams[j])
             offset += len(cells)
+        if diversion_count:
+            self.fields["sfr_diversion"] = (diversion_count,)
         self.outputs = dict(sfr=(n, 3))
         count = int(self.storing.sum())
         if count:
@@ -179,11 +193,20 @@ class ChannelMap:
         inputs[self.storing, 8:10] = controls.get("sfr_previous", 0.0)
         inputs[self.storing, 10:12] = controls.get("sfr_previous_depth", 0.0)
         result = np.einsum("ijk,ik->ij", self.partial, inputs)
+        requested = controls.get("sfr_diversion")
         for i in self.route:
-            for parent, weight in self.parents[i]:
-                inflow = weight * result[parent, 1]
-                inputs[i, 1] += inflow
-                result[i] += self.partial[i, :, 1] * inflow
+            remaining = result[i, 1]
+            for child, j, slope, control in self.diversions[i]:
+                take = slope * remaining
+                if requested is not None:
+                    take += control * requested[j]
+                inputs[child, 1] += take
+                result[child] += self.partial[child, :, 1] * take
+                remaining -= take
+            for child, weight in self.children[i]:
+                inflow = weight * remaining
+                inputs[child, 1] += inflow
+                result[child] += self.partial[child, :, 1] * inflow
         output = dict(sfr=result)
         if "sfr_state" in self.outputs:
             incoming = np.where(self.advance, inputs[:, 1], inputs[:, 8])
@@ -203,12 +226,20 @@ class ChannelMap:
             forcing[self.storing, 1] += carry[:, 1]
         if adjoint is not None:
             forcing[:, 2] -= adjoint.ravel()[self.cells]
+        rates = np.zeros(len(self.cells))
+        diverted = np.zeros(self.fields.get("sfr_diversion", (0,)))
         for i in self.route[::-1]:
-            upstream = self.partial[i, :, 1] @ forcing[i]
+            remaining = 0.0
+            for child, weight in self.children[i]:
+                remaining += weight * rates[child]
+            for child, j, slope, control in reversed(self.diversions[i]):
+                difference = rates[child] - remaining
+                diverted[j] = control * difference
+                remaining += slope * difference
+            forcing[i, 1] += remaining
+            rates[i] = self.partial[i, :, 1] @ forcing[i]
             if self.advance[i]:
-                upstream += inlet[i]
-            for parent, weight in self.parents[i]:
-                forcing[parent, 1] += weight * upstream
+                rates[i] += inlet[i]
         partial = np.einsum("ijk,ij->ik", self.partial, forcing)
         partial[self.advance, 1] += inlet[self.advance]
         partial[~self.advance, 8] += inlet[~self.advance]
@@ -216,6 +247,7 @@ class ChannelMap:
             carry[:] = partial[self.storing, 8:10]
         return partial[:, 0], dict(
             sfr=partial[:, 1:6],
+            sfr_diversion=diverted,
             sfr_evaporation=partial[:, 6],
             sfr_stage=partial[:, 7],
             sfr_previous=partial[self.storing, 8:10],
