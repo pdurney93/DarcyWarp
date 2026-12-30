@@ -6,7 +6,7 @@ original model's consistent length and time units. This initial adapter is
 deliberately strict about unsupported physical options.
 """
 
-from dataclasses import asdict, dataclass, is_dataclass, replace
+from dataclasses import dataclass, replace
 from contextlib import nullcontext
 from pathlib import Path
 import json
@@ -18,6 +18,7 @@ from time import perf_counter
 
 import numpy as np
 from DARCY_WARP_PACKAGE.grid import spacing, areas_at
+from DARCY_WARP_PACKAGE.mf6_checkpoint import _serialisable_controls, encode_step
 from DARCY_WARP_PACKAGE.solver_profiles import load_controls
 
 
@@ -1393,20 +1394,22 @@ def _schedules(model):
     return result
 
 
-def _update_forcing(*, solver, forcing, previous, previous_ghb):
+def _update_forcing(*, solver, forcing, previous, previous_ghb, packed_wells=None):
     """Update stresses in place when the prescribed-head mask stays fixed.
 
     :param solver: Built layered groundwater model.
     :param forcing: Current timestep or stress-period boundary inputs.
     :param previous: Last translated inputs applied to this solver.
     :param previous_ghb: Whether the previous forcing enabled any GHB entries.
+    :param packed_wells: Already validated sparse entries from this exact resident step.
     :return: Whether the new forcing enables any GHB entries.
     """
     if (forcing['bc_values'] is not previous['bc_values'] and forcing['bc_mask'].any()
             and not np.array_equal(forcing['bc_values'], previous['bc_values'])):
         solver.update_boundary_values(bc_values=forcing['bc_values'])
     if forcing['rhs'] is not previous['rhs'] or forcing['wel_entries'] != previous['wel_entries']:
-        solver._update_rhs_and_wel(rhs=forcing['rhs'], entries=forcing['wel_entries'])
+        entries = forcing['wel_entries'] if packed_wells is None else packed_wells
+        solver._update_rhs_and_wel(rhs=forcing['rhs'], entries=entries)
     if forcing['reducing_wel_entries'] != previous['reducing_wel_entries']:
         solver.update_reducing_wel_entries(entries=forcing['reducing_wel_entries'])
     has_ghb = forcing['ghb_conductance'] is not None
@@ -1477,7 +1480,9 @@ def _vulkan_periods(*, solver, model, schedules, prepared_steps, forcing, elapse
                         _update_forcing(solver=solver, forcing=incoming, previous=current,
                                         previous_ghb=current["ghb_conductance"] is not None)
                         current = incoming
-                    series["forcing"][p, j] = (incoming, diagnostics)
+                    # Reuse the owned cells and rates on replay. The normal
+                    # array validation still checks bounds and active cells.
+                    series["forcing"][p, j] = (incoming, diagnostics, solver._wel_entries)
                 if current is not packed_forcing:
                     case = case_from_model(model=solver, top=0., cell_type=model.cell_type)
                     free = (case.active != 0) & (case.fixed == 0)
@@ -1914,30 +1919,6 @@ def _import_solver_options(*, model, device, precision, solver_options):
     return profile, options
 
 
-def _serialisable_controls(value):
-    """Convert resolved controls and small scalar diagnostic records to JSON.
-
-    :param value: Native solver options or effective solver settings.
-    """
-    # Detailed channel histories contain millions of plain floating point
-    # observations. Avoid inspecting dataclass metadata for each scalar.
-    if type(value) is float:
-        return value if math.isfinite(value) else None
-    if type(value) in (int, bool, str) or value is None:
-        return value
-    if is_dataclass(value):
-        return _serialisable_controls(asdict(value))
-    if isinstance(value, dict):
-        return {key: _serialisable_controls(item) for key, item in value.items()}
-    if isinstance(value, (tuple, list)):
-        return [_serialisable_controls(item) for item in value]
-    if isinstance(value, np.generic):
-        return _serialisable_controls(value.item())
-    if isinstance(value, float) and not math.isfinite(value):
-        return None
-    return value
-
-
 def _write_run_record(path, report, checkpoint):
     """Stream the history with the compact JSON encoder, one endpoint at a time."""
     from .validation._provenance import atomic_text
@@ -1960,7 +1941,7 @@ def _write_run_record(path, report, checkpoint):
             if index:
                 output.write(",")
             output.write("\n")
-            output.write(json.dumps(_serialisable_controls(report["steps"][index]), allow_nan=False))
+            output.write(encode_step(report["steps"][index]))
         output.write("\n]}\n")
 
 
@@ -2477,8 +2458,9 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                 progress("Translating stress period", period=f"{kper + 1}/{len(model.periods)}",
                          mode="transient" if transient else "steady", steps=len(lengths))
                 translation_started = perf_counter()
+                packed_wells = None
                 if vulkan_series is not None and (kper, first_step) in vulkan_series["forcing"]:
-                    forcing, diagnostics = vulkan_series["forcing"].pop((kper, first_step))
+                    forcing, diagnostics, packed_wells = vulkan_series["forcing"].pop((kper, first_step))
                     timestep_forcing = True
                 elif prepared_steps is None:
                     diagnostics = {}
@@ -2526,7 +2508,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                     current_mask = forcing["bc_mask"]
                 elif forcing is not previous_forcing:
                     _update_forcing(solver=solver, forcing=forcing, previous=previous_forcing,
-                                    previous_ghb=previous_ghb)
+                                    previous_ghb=previous_ghb, packed_wells=packed_wells)
                 previous_forcing = forcing
                 previous_ghb = has_ghb
                 operator_seconds = perf_counter() - build_started
@@ -2541,8 +2523,9 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                     dt = lengths[kstp]
                     assignment_started = perf_counter()
                     if kstp > first_step and timestep_forcing:
+                        packed_wells = None
                         if vulkan_series is not None and (kper, kstp) in vulkan_series["forcing"]:
-                            forcing, _ = vulkan_series["forcing"].pop((kper, kstp))
+                            forcing, _, packed_wells = vulkan_series["forcing"].pop((kper, kstp))
                         elif prepared_steps is None:
                             forcing = _stress_period(model=model, schedules=schedules, kper=kper,
                                 ignore_inactive_boundaries=ignore_inactive_boundaries,
@@ -2551,7 +2534,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                             forcing, _ = prepared_steps.read(kper=kper, kstp=kstp)
                         if forcing is not previous_forcing:
                             previous_ghb = _update_forcing(solver=solver, forcing=forcing,
-                                previous=previous_forcing, previous_ghb=previous_ghb)
+                                previous=previous_forcing, previous_ghb=previous_ghb, packed_wells=packed_wells)
                             previous_forcing = forcing
                     previous_device = None if history is None else history.latest
                     if previous_device is None:
@@ -2625,6 +2608,9 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                             independent_acceptance_seconds=info["independent_acceptance_seconds"])
                     if direct:
                         timing.update(resident_steps=info["resident_steps"], resident_index=info["resident_index"],
+                                      worker_input_bytes=info["worker_input_bytes"],
+                                      worker_expanded_bytes=info["worker_expanded_bytes"],
+                                      worker_send_seconds=info["worker_send_seconds"],
                                       peak_device_bytes=info["peak_device_bytes"],
                                       krylov_restarts=info["krylov_restarts"])
                         if vulkan_series is not None:
@@ -2807,7 +2793,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                                 stream_history.publish(steps=steps)
                             checkpoint.save_batch(
                                 stream=stream, journal=journal,
-                                records=_serialisable_controls(steps[checkpointed_steps:]),
+                                records=steps[checkpointed_steps:],
                                 head=history.latest.numpy().reshape(model.shape),
                                 channel_states=solver.sfr_state())
                             checkpointed_steps = step_number
@@ -2827,12 +2813,12 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                     if direct and checkpoint_interval > 1:
                         if step_number % checkpoint_interval == 0 or step_number == total_steps:
                             checkpoint.save_batch(stream=stream, journal=journal,
-                                records=_serialisable_controls(steps[checkpointed_steps:]), head=previous,
+                                records=steps[checkpointed_steps:], head=previous,
                                 channel_states=solver.sfr_state(), head_low=info.get("head_low"))
                             checkpointed_steps = step_number
                         continue
                     checkpoint.save(stream=stream, journal=journal,
-                                    record=_serialisable_controls(steps[-1]), head=previous,
+                                    record=steps[-1], head=previous,
                                     channel_states=solver.sfr_state(), head_low=info.get("head_low"))
         if history is not None:
             history.flush()

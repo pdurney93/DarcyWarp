@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Recover accepted states of a workspace run from its output journal."""
 
+from dataclasses import asdict, is_dataclass
 from hashlib import sha256
 from DARCY_WARP_PACKAGE.file_identity import update_digest
 import json
@@ -17,6 +18,40 @@ from DARCY_WARP_PACKAGE.physics.sfr import ChannelState
 
 HEAD_HEADER = struct.Struct("<iidd16siii")
 _SINGLE_HEAD_HEADER = struct.Struct("<iiff16siii")
+
+
+def _serialisable_controls(value):
+    """Convert resolved controls and small scalar diagnostic records to JSON.
+
+    :param value: Native solver options or effective solver settings.
+    """
+    # Detailed channel histories contain millions of plain floating point
+    # observations. Avoid inspecting dataclass metadata for each scalar.
+    if type(value) is float:
+        return value if math.isfinite(value) else None
+    if type(value) in (int, bool, str) or value is None:
+        return value
+    if is_dataclass(value):
+        return _serialisable_controls(asdict(value))
+    if isinstance(value, dict):
+        return {key: _serialisable_controls(item) for key, item in value.items()}
+    if isinstance(value, (tuple, list)):
+        return [_serialisable_controls(item) for item in value]
+    if isinstance(value, np.generic):
+        return _serialisable_controls(value.item())
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return value
+
+
+def encode_step(record):
+    """Encode finite reach histories directly, preserving null diagnostics."""
+    try:
+        return json.dumps(record, default=_serialisable_controls, allow_nan=False)
+    except ValueError:
+        # Python floats bypass the encoder's default hook. Normalise rare
+        # nonfinite diagnostics without walking every ordinary channel value.
+        return json.dumps(_serialisable_controls(record), allow_nan=False)
 
 
 class HeadRecords:
@@ -197,7 +232,7 @@ class RunCheckpoint:
         :return: None.
         """
         for record in records:
-            journal.write((json.dumps(record, allow_nan=False) + "\n").encode("utf-8"))
+            journal.write((encode_step(record) + "\n").encode("utf-8"))
         for handle in (stream, journal):
             handle.flush()
             os.fsync(handle.fileno())

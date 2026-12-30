@@ -54,7 +54,7 @@ class NPF662TransientState:
             np.array_equal(saved, np.asarray(getattr(case, name)))
             for name, saved in zip(self.structure_names, self.structure))
 
-    def refresh(self, *, model, case, previous, dt, ss, sy):
+    def refresh(self, *, model, case, previous, dt, ss, sy, archived_previous=False):
         session = model._session
         resident = self.resident_session is session
         changed = (self.face_revision != session.face_revision if resident else
@@ -135,6 +135,10 @@ class NPF662TransientState:
                     or previous.device != wp.get_device(ident=self.device)):
                 raise ValueError('The accepted device head does not match this NPF grid or device')
             self._previous = None
+        elif archived_previous:
+            # The importer owns a copy of the last accepted free heads.
+            # The worker computed storage and GHB budgets before download.
+            self._previous = case.initial
         else:
             self._previous = storage_previous_heads(case=case, previous=previous, ss=self.ss, sy=self.sy)
         # Filled by the persistent device storage kernel during workspace load.

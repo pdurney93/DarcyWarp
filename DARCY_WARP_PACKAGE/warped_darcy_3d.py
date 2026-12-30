@@ -892,7 +892,10 @@ class WarpDarcySolver3D(NativeTransportMethods):
                     gross_source=self._gross_source_field(), active=self._active, fixed=self._bc_mask,
                     wel_entries=self._wel_entries, head=result[0], faces=accepted_faces)
                 result[1]['converged'] = bool(result[1]['converged'] and budget['physical_metrics_valid'])
-            if (not kwargs.get('_resident_head', False) and getattr(self, '_track_well_sources', False)
+            # The private forward importer reports source budgets from NPF
+            # and never exposes accepted equation tokens or per-well copies.
+            if (getattr(self, '_importer_owned_session', None) is not self._session
+                    and not kwargs.get('_resident_head', False) and getattr(self, '_track_well_sources', False)
                     and not getattr(self, '_npf_history_running', False)):
                 from DARCY_WARP_PACKAGE.physics.wel import attach_accepted_source_state
                 attach_accepted_source_state(model=self, head=result[0], info=result[1],

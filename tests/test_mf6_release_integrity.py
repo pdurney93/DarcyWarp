@@ -200,3 +200,13 @@ def test_final_report_reuses_only_the_verified_journal_prefix(tmp_path):
     with pytest.raises(ValueError, match="journal changed"):
         _write_run_record(path, report, checkpoint)
     assert json.loads(path.read_text()) == report
+
+
+def test_step_encoding_preserves_scalar_diagnostics_and_reach_history():
+    from DARCY_WARP_PACKAGE.mf6_checkpoint import encode_step
+
+    record = dict(kstp=np.int64(1), accepted=np.bool_(True),
+                  sfr_reaches={"sfr": dict(exchange=[.25, -.25])})
+    assert json.loads(encode_step(record)) == record
+    record["diagnostics"] = [np.float32(np.inf), float("nan"), -float("inf")]
+    assert json.loads(encode_step(record)) == dict(record, diagnostics=[None, None, None])

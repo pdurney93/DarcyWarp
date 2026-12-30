@@ -101,7 +101,7 @@ def _physical_reference(*, model, case, storage, prepared):
     return reference, reused
 
 
-def _transient_state(model, case, head_prev, dt, ss, sy):
+def _transient_state(model, case, head_prev, dt, ss, sy, *, archived_previous=False):
     """Share validated physical inputs between the resident GPU backends."""
     from .npf662_state import NPF662TransientState
     holder=model._session._npf662_workspace_holder
@@ -114,7 +114,8 @@ def _transient_state(model, case, head_prev, dt, ss, sy):
     else:
         if not reference.compatible(model=model,case=case):
             raise ValueError('Native NPF geometry/topology changed; rebuild the model')
-        reference.refresh(model=model,case=case,previous=head_prev,dt=dt,ss=ss,sy=sy)
+        reference.refresh(model=model,case=case,previous=head_prev,dt=dt,ss=ss,sy=sy,
+                          archived_previous=archived_previous)
     return reference, reference_reused
 
 
@@ -374,7 +375,10 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
             # horizontal faces close. Only channel, GHB, WEL and storage rates are
             # needed for output. Reuse the same storage state as CUDA.
             case._resident_session = model._session
-            reference, reference_reused = _transient_state(model, case, head_prev, dt, ss, sy)
+            replay = (_vulkan_series is not None and _vulkan_series["index"] > 0
+                      and "storage_accumulation" in _vulkan_series["reports"][_vulkan_series["index"]])
+            reference, reference_reused = _transient_state(
+                model, case, head_prev, dt, ss, sy, archived_previous=replay)
         elif directed:
             from ..validation.npf662_matrix_free import NPF662MatrixFreeReference
             reference = NPF662MatrixFreeReference(case=case)
