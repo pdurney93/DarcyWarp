@@ -205,3 +205,31 @@ Both reproduced their corresponding explicit profiles without recovery.
 Use working_tests.benchmark_resident_models with transient or large
 and the auto profile. See the [native comparison data](https://github.com/pdurney93/Gpu-execution/blob/013b24e/platform/results/darcy-consolidation/README.md)
 for earlier automatic, explicit and direct Vulkan controls.
+
+## Hāwea production profiles
+
+With automatic precision and default options, a transient MF6 model
+with SFR, two to four layers and no pass-through cells uses packed
+FP64 on CUDA. The prescribed-stage profile applies when all reaches
+have specified stage and the GHB roundoff bound exceeds the strict
+absolute tolerance on a convertible model. It uses restart 40,
+inner forcing 1e-5 and final relative tolerance 2e-6. Other stream
+steps keep their regular controls. Explicit settings take precedence.
+
+[GTX 1050 production comparison](https://github.com/pdurney93/Gpu-execution/blob/7336178/platform/results/darcy-consolidation/hawea-production.json)
+covers all 1,807 steps, output at every step, checkpoints every four
+steps and device acceptance. Both applications used precompiled kernels
+and fresh sessions on the same card.
+
+| Backend | Model prep s | Numerical setup s | Solve s | Wall s |
+|---|---:|---:|---:|---:|
+| Warp CUDA | 5.57 | 9.11 | 60.97 | 115.67 |
+| Direct Vulkan | 1.79 | 16.28 | 48.88 | 97.85 |
+
+The direct worker retains compatible plans across periods. GPU Execution
+8959c01 shares repeated inputs within each schedule update. Storage and
+GHB totals use the accepted device state. Earlier direct runs took
+63.19 and 25.70 seconds of cumulative setup before these optimisations.
+The saved Vulkan heads were unchanged. Against Warp CUDA, the active
+head difference was 5.53e-6 m RMS and 0.00808 m maximum. The separate
+offline storage comparison took 37.98 s for both histories.
