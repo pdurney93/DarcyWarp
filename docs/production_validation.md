@@ -315,8 +315,10 @@ for a reverse action. Histories prepend time to outputs and accumulate
 shared parameter gradients. The GPU propagates routed influences during
 both matrix actions and true-residual checks.
 
-These derivatives require a regular wet active reach or prescribed
-stage on a free cell. A reach may share that cell with other reaches.
+Active reaches need regular wet endpoints for these derivatives. Detached
+reaches route flow with zero bed exchange. Inactive reaches have zero
+forcing and no incoming transfers. A mapped reach can use a prescribed
+stage. A reach may share that cell with other reaches.
 Confluences and fixed fractional splits work on acyclic networks. Use
 sfr_forcing to change ordinary receiving fractions or diversion requests
 between timesteps while preserving network topology. The sfr_diversion

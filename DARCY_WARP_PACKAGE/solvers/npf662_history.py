@@ -563,7 +563,7 @@ def solve_transient_history(*, model, dt, head_prev, ss, sy,
         if str(model.device).startswith("vulkan:") and options.get("npf_vulkan") != "importer":
             from .shared_diffusion import period as pack_period
             series = dict(index=0, steps=[], orders=[], durations=times)
-            scheduled_splits = any(pkg.upstream_fraction is not None
+            scheduled_splits = any(pkg.upstream_fraction is not None or np.any(pkg.reach_status == 0)
                                    for packages in stream_steps for pkg in packages)
             for index, duration in enumerate(times):
                 step_case = replace(base, source=sources.host_source(index),

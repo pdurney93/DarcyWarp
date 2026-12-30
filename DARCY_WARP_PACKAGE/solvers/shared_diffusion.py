@@ -46,25 +46,35 @@ def _channels(case, rows, dt, scheduled_splits):
     records, order, connections, surface = [], [], [], []
     storing = any(pkg.storage_weight is not None for pkg in case.sfr_packages)
     history = [] if storing else None
-    variable = scheduled_splits or any(pkg.network.diversions or pkg.upstream_fraction is not None for pkg in case.sfr_packages)
+    variable = scheduled_splits or any(
+        pkg.network.diversions or np.any(pkg.reach_status == 0)
+        or (pkg.upstream_fraction is not None and np.any(np.bincount(pkg.network.connection_sources) > 1))
+        for pkg in case.sfr_packages)
     allocations = [] if variable else None
     network = False
     for pkg in case.sfr_packages:
         net = pkg.network
-        if np.any(pkg.reach_status == 0):
-            raise ValueError("Direct SFR requires active or prescribed reaches")
         cells = net.groundwater_mapping(active=case.active, fixed=case.fixed)
         offset = len(order)
         route = np.empty(len(cells), dtype=int)
         for group in _routing_groups(net):
             for position, i in enumerate(group):
                 reach = pkg.hydraulic_reach(index=i)
-                if reach.cross_section or cells[i] < 0 or rows[cells[i]] < 0:
-                    raise ValueError("Direct SFR requires a rectangular reach on a free cell")
-                bed = reach.bed_k * reach.length * reach.width / reach.bed_thickness
+                if reach.cross_section:
+                    raise ValueError("Direct SFR requires rectangular reaches")
+                # Detached reaches keep their Manning law. A zero bed term
+                # gives the addressing row no exchange or head derivative.
+                row = rows[cells[i]] if cells[i] >= 0 else 0
+                if row < 0:
+                    raise ValueError("Mapped SFR reach has no free row")
+                bed = reach.bed_k * reach.length * reach.width / reach.bed_thickness if cells[i] >= 0 else 0.
+                inflow, lateral = pkg.inflow[i], pkg.lateral[i] + pkg.rainfall[i]
                 manning = pkg.unit_conversion * reach.width * np.sqrt(reach.slope) / reach.manning_n
                 tolerance, limit = pkg.depth_tolerance, pkg.max_iterations
-                if pkg.reach_status[i] < 0:
+                if pkg.reach_status[i] == 0:
+                    inflow = lateral = bed = manning = tolerance = 0.
+                    limit = 0
+                elif pkg.reach_status[i] < 0:
                     depth = max(pkg.constant_stage[i]-reach.bed_top, 0.)
                     tolerance = pkg.evaporation[i]*_wetted_surface_area(reach=reach, depth=depth)
                     limit, manning = 0, depth
@@ -74,21 +84,21 @@ def _channels(case, rows, dt, scheduled_splits):
                     duration = dt if dt is not None and pkg.storage_weight is not None else 0.
                     weight = 1. if pkg.storage_weight is None else pkg.storage_weight
                     history.append((reach.length, reach.width, duration, weight, 0., 0.))
-                records.append((rows[cells[i]], int(position == 0), reach.bed_top, reach.bed_thickness,
-                                bed, manning, pkg.inflow[i], pkg.lateral[i] + pkg.rainfall[i],
+                records.append((row, int(position == 0), reach.bed_top, reach.bed_thickness,
+                                bed, manning, inflow, lateral,
                                 tolerance, limit))
                 route[i] = len(order)
                 order.append(offset+i)
         for i, (a, b, _) in enumerate(net.diversions):
             connections.append((route[a], route[b], net.diversion_priorities[i]))
-            allocations.append(pkg.diversion_values[i])
+            allocations.append(pkg.diversion_values[i] if pkg.reach_status[b] else -1.)
         for a, b, weight, ordinary in zip(net.connection_sources, net.connection_targets,
                                          pkg.connection_weights(), net.ordinary_edges, strict=True):
             if not ordinary:
                 continue
             connections.append((route[a], route[b], 0 if variable else weight))
             if variable:
-                allocations.append(weight)
+                allocations.append(weight if pkg.reach_status[b] else -1.)
             if route[b] != route[a]+1 or weight != 1.:
                 network = True
     network = network or bool(allocations)

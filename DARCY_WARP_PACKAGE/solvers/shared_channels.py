@@ -18,12 +18,14 @@ def _surface_slope(depth):
     return x * (4.0 - 3.0 * x)
 
 
-def _local(pkg, i, head, state):
+def _local(pkg, i, head, state, connected):
     """Rows are depth, downstream flow and exchange into the stream.
 
     Columns follow native StreamActions. Eliminate the depth from the
     Manning relation before the Krylov sweep, holding the inlet fixed.
     """
+    if pkg.reach_status[i] == 0:
+        return np.zeros((3,12))
     depth, outlet, _, inlet = state[:4]
     reach = pkg.hydraulic_reach(index=i)
     fixed = pkg.reach_status[i] < 0
@@ -36,7 +38,7 @@ def _local(pkg, i, head, state):
     wet_d = 0.0 if depth > 1.0e-5 - 1.0e-14 else 2.0e5 * (1.0 - depth / 1.0e-5)
     plan_area = reach.length * reach.width
     lateral_d = 0.0 if exhausted else -pkg.evaporation[i] * plan_area * _surface_slope(depth)
-    bed = reach.bed_k * plan_area / reach.bed_thickness
+    bed = reach.bed_k * plan_area / reach.bed_thickness if connected else 0.
     drop = max(head, reach.bed_top - reach.bed_thickness) - reach.bed_top - depth
     capped = (fixed and depth == 0.0 and pkg.constant_stage[i] > reach.bed_top) or wet * bed * drop < -(
         supply - min(supply, pkg.evaporation[i] * area)
@@ -55,7 +57,7 @@ def _local(pkg, i, head, state):
     if capped:
         gain = -du - lateral
         gain_d = -lateral_d
-    elif depth > 0.0:
+    elif depth > 0.0 and connected:
         gain[0] = wet * bed if head > reach.bed_top - reach.bed_thickness else 0.0
         gain[4] = wet * plan_area * drop / reach.bed_thickness
         gain_d = bed * (wet_d * drop - wet)
@@ -162,8 +164,8 @@ class ChannelMap:
                     diversion_count += 1
             for i, cell in enumerate(cells):
                 j = offset + i
-                self.cells[j] = cell
-                self.partial[j] = _local(pkg, i, head.flat[cell], streams[j])
+                self.cells[j] = max(cell,0)
+                self.partial[j] = _local(pkg, i, head.flat[self.cells[j]], streams[j], cell>=0)
             offset += len(cells)
         if diversion_count:
             self.fields["sfr_diversion"] = (diversion_count,)

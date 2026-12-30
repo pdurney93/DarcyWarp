@@ -922,3 +922,41 @@ def test_vulkan_kinematic_history_and_resume():
         expected, reference, _ = run("cuda:0", 0, 4, initial)
         np.testing.assert_allclose(heads, expected, atol=1.e-8, rtol=0.)
         np.testing.assert_allclose(values, reference, atol=1.e-8, rtol=0.)
+
+
+@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a direct Vulkan worker")
+def test_vulkan_detached_reaches_and_inactive_receivers():
+    import warp as wp
+
+    initial = np.full((1, 1, 2), 9.)
+    reach = Reach(length=10., width=3., bed_top=9.5, bed_thickness=.5, bed_k=.001,
+                  slope=.001, manning_n=.03, cell=(0, 0, 1))
+    # The first channel carries water over a detached bed. The second is
+    # on a fixed head. Neither can exchange water with a free cell.
+    net = SFRNetwork(reaches=[replace(reach, cell=None), replace(reach, cell=(0, 0, 0)), reach, reach],
+                     connections=[(0, 1, .4), (0, 2, .6)], diversions=[(0, 3, "EXCESS")])
+    package = SFRPackage(network=net, inflow=[2., .01, .01, .01], lateral=[.05]*4, rainfall=[.01]*4,
+                         diversion_values=[1.], depth_tolerance=1.e-10)
+    forcing = [(replace(package, reach_status=status),)
+               for status in ([1,1,1,1], [1,0,1,0], [1,0,0,0], [1,1,1,1])]
+
+    def run(device):
+        with build_history_model(solver_device=device, package=package, initial=initial) as model:
+            heads, info = model.solve_transient_npf(head_prev=initial, dt=[1.]*4,
+                ss=.001, sy=0., sfr_forcing=forcing, acceptance_mode="independent")
+            fields = []
+            if device == "vulkan:0":
+                assert info["output_history_readbacks"] == 1
+            for row, (pkg,) in zip(info["periods"], forcing, strict=True):
+                result, = row["sfr_results"]
+                np.testing.assert_array_equal(result.exchange[:2], 0.)
+                np.testing.assert_array_equal(result.upstream[pkg.reach_status==0], 0.)
+                fields.append(np.r_[result.upstream, result.outflow, result.exchange, result.outlet,
+                                    result.diversion, result.connection_flows])
+            assert fields[1][2] == pytest.approx(2.07)
+            assert fields[2][12] == pytest.approx(2.06)
+            return np.r_[heads.ravel(), np.ravel(fields)]
+
+    direct = run("vulkan:0")
+    if wp.is_cuda_available():
+        np.testing.assert_allclose(direct, run("cuda:0"), rtol=0., atol=1.e-8)

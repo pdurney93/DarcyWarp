@@ -87,7 +87,9 @@ def _stream_report(case, head, info, previous, transient):
         ].T
         offset += count
         net = pkg.network
-        runoff = np.maximum(pkg.lateral, -up - pkg.rainfall)
+        working = pkg.reach_status != 0
+        rainfall = np.where(working, pkg.rainfall, 0.)
+        runoff = np.where(working, np.maximum(pkg.lateral, -up - rainfall), 0.)
         diverted, edges = pkg.connection_rates(out)
         flow = out - up
         if transient and pkg.storage_weight is not None:
@@ -97,14 +99,14 @@ def _stream_report(case, head, info, previous, transient):
             if old is None:
                 old = pkg.initial_state()
             weight = np.where((courant > 1.0) | (pkg.reach_status < 0), 1.0, pkg.storage_weight)
-            flow = weight * flow + (1.0 - weight) * (old.downstream - old.upstream)
+            flow = np.where(working, weight * flow + (1.0 - weight) * (old.downstream - old.upstream), 0.)
         evaporation = pkg.evaporation
         if np.any(evaporation):
             from .physics.sfr import _wetted_surface_area
             areas = np.array([_wetted_surface_area(reach=pkg.hydraulic_reach(index=j), depth=d)
                               for j, d in enumerate(depth)])
-            evaporation = np.minimum(np.maximum(up+pkg.rainfall+runoff, 0.), evaporation*areas)
-        residual = flow - pkg.rainfall - runoff + evaporation - gain - storage
+            evaporation = np.minimum(np.maximum(up+rainfall+runoff, 0.), evaporation*areas)
+        residual = flow - rainfall - runoff + evaporation - gain - storage
         result = net.assemble_result(
             head_shape=head.shape,
             cells=net.groundwater_mapping(active=case.active, fixed=case.fixed),
@@ -113,7 +115,7 @@ def _stream_report(case, head, info, previous, transient):
             upstream=up,
             outflow=out,
             exchange=gain,
-            rainfall=pkg.rainfall,
+            rainfall=rainfall,
             runoff=runoff,
             evaporation=evaporation,
             diversion=diverted,

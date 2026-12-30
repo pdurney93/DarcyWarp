@@ -1484,6 +1484,10 @@ def _vulkan_periods(*, solver, model, schedules, prepared_steps, forcing, elapse
                     # Prepared steps share immutable forcing objects. Compute
                     # channel order and static planes once per change.
                     stresses, order = period(case)
+                    if series["steps"] and ("allocations" in stresses) != ("allocations" in series["steps"][0]):
+                        # Inactive receivers can change a compact chain into
+                        # an explicit network. Keep the common chain fast.
+                        break
                     if "channel_storage" in stresses:
                         storing = np.concatenate([np.full(len(pkg.inflow), pkg.storage_weight is not None)
                                                   for pkg in case.sfr_packages])[np.argsort(order)]
