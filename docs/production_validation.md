@@ -308,8 +308,9 @@ both matrix actions and true-residual checks.
 These derivatives require a regular wet active reach or prescribed
 stage on a free cell. A reach may share that cell with other reaches.
 Confluences and fixed fractional splits work on acyclic networks. The
-schedule must preserve topology and split weights. Channel storage,
-active-stage evaporation and directions through dry active inlets
+schedule must preserve topology and split weights. Active stages use
+the wetted top width and max_picard on device. Channel storage
+and directions through dry active inlets
 remain unsupported. tests/test_shared_channel_adjoint.py checks the
 native parameter and observation ordering against central differences,
 the transpose identity and native Warp CUDA.

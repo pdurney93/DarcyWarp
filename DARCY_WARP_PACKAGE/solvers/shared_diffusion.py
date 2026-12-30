@@ -43,14 +43,13 @@ def _channels(case, rows):
     """Use the compact chain format whenever every active link is consecutive."""
     from ..physics.sfr import _wetted_surface_area
 
-    records, order, connections = [], [], []
+    records, order, connections, surface = [], [], [], []
     network = False
     for pkg in case.sfr_packages:
         net = pkg.network
-        if (net.diversions or pkg.storage_weight is not None or np.any(pkg.reach_status == 0)
-                or np.any((pkg.evaporation != 0.) & (pkg.reach_status > 0))):
+        if net.diversions or pkg.storage_weight is not None or np.any(pkg.reach_status == 0):
             raise ValueError("Direct SFR requires active or prescribed rectangular reaches without channel "
-                             "storage, diversions or variable-depth evaporation")
+                             "storage or diversions")
         cells = net.groundwater_mapping(active=case.active, fixed=case.fixed)
         offset = len(order)
         route = np.empty(len(cells), dtype=int)
@@ -66,6 +65,8 @@ def _channels(case, rows):
                     depth = max(pkg.constant_stage[i]-reach.bed_top, 0.)
                     tolerance = pkg.evaporation[i]*_wetted_surface_area(reach=reach, depth=depth)
                     limit, manning = 0, depth
+                potential = pkg.evaporation[i]*reach.length*reach.width if limit else 0.
+                surface.append((potential, pkg.max_picard))
                 records.append((rows[cells[i]], int(position == 0), reach.bed_top, reach.bed_thickness,
                                 bed, manning, pkg.inflow[i], pkg.lateral[i] + pkg.rainfall[i],
                                 tolerance, limit))
@@ -75,7 +76,8 @@ def _channels(case, rows):
             connections.append((route[a], route[b], weight))
             if route[b] != route[a]+1 or weight != 1.:
                 network = True
-    return records, np.argsort(order), connections if network else None
+    evaporation = surface if any(pair[0] > 0. for pair in surface) else None
+    return records, np.argsort(order), connections if network else None, evaporation
 
 
 def _exchanges(drain, river, well, evt, rows):
@@ -147,7 +149,9 @@ def period(case, *, dt=None, ss=None, sy=None):
         if has_entries:
             step["exchanges"] = _exchanges(*boundaries, rows)
         if case.sfr_packages:
-            step["channels"], order, links = _channels(case, rows)
+            step["channels"], order, links, surface = _channels(case, rows)
+            if surface is not None:
+                step["channel_evaporation"] = surface
             if links is not None:
                 step["connections"] = links
     return step, order

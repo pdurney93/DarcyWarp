@@ -31,6 +31,7 @@ def _response(device, shift=0.0, history=False, split=False):
     ]
     network = SFRNetwork(reaches=reaches, connections=links)
     outlet = np.arange(n) == 1
+    evaporating = np.where(outlet, 1., .25 if split else 0.)
     package = SFRPackage(
         network=network,
         inflow=inputs[:, 0],
@@ -39,9 +40,9 @@ def _response(device, shift=0.0, history=False, split=False):
         depth_tolerance=1.0e-12,
         reach_status=np.where(outlet, -1, 1),
         constant_stage=outlet * (7.9 + shift * 0.07),
-        evaporation=outlet * (0.001 + shift * 0.0005),
+        evaporation=evaporating * (0.001 + shift * 0.0005),
     )
-    direction = dict(sfr=d, sfr_stage=outlet * 0.07, sfr_evaporation=outlet * 0.0005)
+    direction = dict(sfr=d, sfr_stage=outlet * 0.07, sfr_evaporation=evaporating * 0.0005)
     with create_solver(
         dim=3,
         nx=5,
@@ -77,6 +78,9 @@ def _response(device, shift=0.0, history=False, split=False):
         flux = np.stack(
             [np.column_stack((r.depth, r.outflow, r.exchange)) for row in rows for r in row["sfr_results"]]
         )
+        if split:
+            for row in rows:
+                np.testing.assert_allclose(row["sfr_results"][0].evaporation, package.evaporation * 3.4)
         if shift:
             return np.r_[head.ravel(), flux.ravel()]
         op = NPFLinearization(model)
@@ -94,7 +98,7 @@ def _response(device, shift=0.0, history=False, split=False):
 @pytest.mark.parametrize("history,split", [(False, False), (True, False), (False, True)])
 def test_routed_channel_actions(history, split):
     # The input package orders the reaches differently from the channel.
-    # The prescribed stage and evaporation affect only the outlet reach.
+    # Only the split network has evaporating active reaches.
     tangent = _response("vulkan:0", history=history, split=split)
     step = 1.0e-4
     fd = (_response("vulkan:0", step, history, split) - _response("vulkan:0", -step, history, split)) / (
