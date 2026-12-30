@@ -450,8 +450,6 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
         if "channel_storage" in steps[0]:
             # Carry both endpoint discharges on the GPU across the schedule.
             # Only the first step consumes an external checkpoint.
-            if linearize:
-                raise ValueError("Kinematic channel sensitivities require temporal reach derivatives")
             storage = steps[0]["channel_storage"].copy()
             offset = 0
             for pkg in case.sfr_packages:

@@ -184,7 +184,7 @@ class _PhysicalMap:
             outputs[name] = np.sum(partials*seeds.get(name, 0.), axis=1)
             np.add.at(rhs.ravel(), cells, -outputs[name])
         if self.channel is not None and self.channel.fields.keys() & seeds.keys():
-            outputs["sfr"] = self.channel.tangent(None, seeds)
+            outputs.update(self.channel.tangent(None, seeds))
             np.add.at(rhs.ravel(), self.channel.cells, -outputs["sfr"][:, 2])
         return rhs, (fixed, direct, ghb, outputs)
 
@@ -198,7 +198,8 @@ class _PhysicalMap:
             result.append(dq)
         if boundary_flows:
             if self.channel is not None:
-                outputs["sfr"] = outputs.get("sfr", 0.) + self.channel.tangent(dh, {})
+                for name, value in self.channel.tangent(dh, {}).items():
+                    outputs[name] = outputs.get(name, 0.) + value
             if self.has_ghb:
                 outputs["ghb"] = ghb+self.ghb*dh
             for name, (cells, slope, _) in self.records.items():
@@ -206,7 +207,7 @@ class _PhysicalMap:
             result.append(outputs)
         return tuple(result) if len(result) > 1 else dh
 
-    def reverse_rhs(self, forcing, face_forcing, boundary_forcing):
+    def reverse_rhs(self, forcing, face_forcing, boundary_forcing, carry=None):
         rhs = _checked(forcing, self.shape).copy(order="C")
         flow = np.zeros_like(self.dl)
         if face_forcing is not None:
@@ -219,24 +220,25 @@ class _PhysicalMap:
             if name == "ghb" and self.has_ghb:
                 boundaries[name] = _checked(values, self.shape)
                 rhs += self.ghb*boundaries[name]
-            elif name == "sfr" and self.channel is not None:
-                boundaries[name] = _checked(values, (len(self.channel.cells), 3))
-                slope, _ = self.channel.reverse(boundaries[name])
-                np.add.at(rhs.ravel(), self.channel.cells, slope)
+            elif self.channel is not None and name in self.channel.outputs:
+                boundaries[name] = _checked(values, self.channel.outputs[name])
             elif name in self.records:
                 cells, slope, _ = self.records[name]
                 boundaries[name] = _checked(values, slope.shape)
                 np.add.at(rhs.ravel(), cells, slope*boundaries[name])
             else:
                 raise ValueError("Unavailable NPF boundary flux")
+        if self.channel is not None and (carry is not None or self.channel.outputs.keys() & boundaries.keys()):
+            slope, _ = self.channel.reverse(boundaries, carry=carry)
+            np.add.at(rhs.ravel(), self.channel.cells, slope)
         return rhs, (flow, boundaries)
 
-    def pullback(self, adj, keys, rhs, terms):
+    def pullback(self, adj, keys, rhs, terms, carry=None):
         flow, boundaries = terms
         jump = adj.ravel()[self.right]-adj.ravel()[self.left]
         gradients = {}
         if self.channel is not None and self.channel.fields.keys() & set(keys):
-            _, partials = self.channel.reverse(boundaries.get("sfr"), adj)
+            _, partials = self.channel.reverse(boundaries, adj, carry)
             for name in self.channel.fields:
                 if name in keys:
                     gradients[name] = partials[name]
@@ -291,7 +293,7 @@ class VulkanLinearization:
         self.history = isinstance(endpoint, Trajectory)
         self.steps = plan.settings["steps"]
         self.shape = (self.steps, *ref.shape) if self.history else ref.shape
-        self._cached_maps = []
+        self._cached_maps = {}
         self.first = self._map(0)
         # Short repeated calibration sweeps can reuse all physical partials.
         # Keep streaming long trajectories with one scratch endpoint.
@@ -314,16 +316,18 @@ class VulkanLinearization:
             previous[ref.free] = endpoint.heads[index-1]
         return _PhysicalMap(ref, head, previous, endpoint.durations[index], endpoint.initial_tangent, channel)
 
-    def _maps(self):
-        yield self.first
-        for index in range(1, self.steps):
-            if index <= len(self._cached_maps):
-                yield self._cached_maps[index-1]
+    def _maps(self, reverse=False):
+        indices = range(self.steps-1, -1, -1) if reverse else range(self.steps)
+        for index in indices:
+            if not index:
+                mapping = self.first
+            elif index in self._cached_maps:
+                mapping = self._cached_maps[index]
             else:
                 mapping = self._map(index)
                 if self._retain_maps:
-                    self._cached_maps.append(mapping)
-                yield mapping
+                    self._cached_maps[index] = mapping
+            yield index, mapping
 
     def _check(self, keys, device):
         if device:
@@ -353,13 +357,21 @@ class VulkanLinearization:
             source = _checked(seeds.pop("source"), self.shape)
         if source is not None and not seeds and not face_flows and not boundary_flows:
             return self._solve(source, False)
+        # Before the solve only controls propagate through the routing law.
+        # The device applies head-dependent history inside the linear solve.
+        prior = None
         rhs = np.empty(self.shape)
-        for index, mapping in enumerate(self._maps()):
+        for index, mapping in self._maps():
             if index:
                 seeds.pop("previous", None)
+                seeds.pop("sfr_previous_depth", None)
+                seeds.pop("sfr_previous", None)
+                if prior is not None:
+                    seeds["sfr_previous"] = prior
             if source is not None:
                 seeds["source"] = source[index]
-            rhs[index], _ = mapping.tangent_rhs(seeds)
+            rhs[index], terms = mapping.tangent_rhs(seeds)
+            prior = terms[-1].get("sfr_state")
         result = self._solve(rhs, False)
         if not face_flows and not boundary_flows:
             if "fixed" in direction:
@@ -370,15 +382,21 @@ class VulkanLinearization:
         boundaries = {}
         seeds = dict(direction)
         seeds.pop("source", None)
-        for index, mapping in enumerate(self._maps()):
+        prior = None
+        for index, mapping in self._maps():
             if index:
                 seeds.pop("previous", None)
+                seeds.pop("sfr_previous_depth", None)
+                seeds.pop("sfr_previous", None)
+                if prior is not None:
+                    seeds["sfr_previous"] = prior
             _, terms = mapping.tangent_rhs(seeds)
             outputs = mapping.tangent_output(result[index], terms, face_flows, boundary_flows)
             result[index] = outputs[0]
             if face_flows:
                 faces[index] = outputs[1]
             if boundary_flows:
+                prior = outputs[-1].get("sfr_state")
                 for name, values in outputs[-1].items():
                     if not index:
                         boundaries[name] = np.empty((self.steps, *values.shape))
@@ -398,18 +416,19 @@ class VulkanLinearization:
         for name, field in (boundary_forcing or {}).items():
             if name == "ghb" and self.first.has_ghb:
                 shape = self.shape
-            elif name == "sfr" and self.first.channel is not None:
-                shape = (self.steps, len(self.first.channel.cells), 3)
+            elif self.first.channel is not None and name in self.first.channel.outputs:
+                shape = (self.steps, *self.first.channel.outputs[name])
             elif name in self.first.records:
                 shape = (self.steps, len(self.first.records[name][0]))
             else:
                 raise ValueError("Unavailable NPF boundary flux")
             boundaries[name] = _checked(field, shape)
+        carry = np.zeros(self.fields["sfr_previous"]) if "sfr_previous" in self.fields else None
         if face_forcing is not None or boundaries:
-            for index, mapping in enumerate(self._maps()):
+            for index, mapping in self._maps(reverse=carry is not None):
                 face = None if face_forcing is None else face_forcing[index]
                 rates = {name: field[index] for name, field in boundaries.items()}
-                rhs[index], _ = mapping.reverse_rhs(rhs[index], face, rates)
+                rhs[index], _ = mapping.reverse_rhs(rhs[index], face, rates, carry)
         adj = self._solve(rhs, True)
         gradient = {}
         if "source" in keys:
@@ -417,15 +436,17 @@ class VulkanLinearization:
         shared = [key for key in keys if key != "source"]
         if not shared:
             return gradient
-        for index, mapping in enumerate(self._maps()):
-            if index == 1 and "previous" in shared:
-                shared.remove("previous")
+        if carry is not None:
+            carry.fill(0.)
+        for index, mapping in self._maps(reverse=carry is not None):
             flow = 0.
             if face_forcing is not None:
                 flow = face_forcing[index].reshape(-1, 3)[mapping.left, mapping.axis]
             rates = {name: field[index] for name, field in boundaries.items()}
-            for name, value in mapping.pullback(adj[index], shared, rhs[index], (flow, rates)).items():
-                if not index:
+            for name, value in mapping.pullback(adj[index], shared, rhs[index], (flow, rates), carry).items():
+                if index and name in ("previous", "sfr_previous", "sfr_previous_depth"):
+                    continue
+                if name not in gradient:
                     gradient[name] = value
                 else:
                     gradient[name] += value

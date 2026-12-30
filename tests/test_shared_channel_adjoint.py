@@ -6,13 +6,13 @@ import pytest
 import warp as wp
 import numpy as np
 from DARCY_WARP_PACKAGE import create_solver
-from DARCY_WARP_PACKAGE.physics.sfr import Reach, SFRNetwork, SFRPackage
+from DARCY_WARP_PACKAGE.physics.sfr import ChannelState, Reach, SFRNetwork, SFRPackage
 from DARCY_WARP_PACKAGE.solvers.npf662_adjoint import NPFLinearization
 
 pytestmark = pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a direct Vulkan worker")
 
 
-def _response(device, shift=0.0, history=False, split=False):
+def _response(device, shift=0.0, history=False, split=False, storage=False):
     shape = (1, 2, 5)
     fixed = np.zeros(shape, dtype=int)
     fixed[:, :, (0, -1)] = 1
@@ -31,13 +31,19 @@ def _response(device, shift=0.0, history=False, split=False):
     ]
     network = SFRNetwork(reaches=reaches, connections=links)
     outlet = np.arange(n) == 1
-    evaporating = np.where(outlet, 1., .25 if split else 0.)
+    evaporating = np.where(outlet, 1.0, 0.25 if split else 0.0)
+    if storage:
+        outlet[:] = False
+        evaporating[:] = 1.0
     package = SFRPackage(
         network=network,
         inflow=inputs[:, 0],
         lateral=inputs[:, 1],
         rainfall=inputs[:, 2],
-        depth_tolerance=1.0e-12,
+        depth_tolerance=1.0e-10 if storage else 1.0e-12,
+        storage_weight=0.8 if storage else None,
+        initial_stage=[r.bed_top + 0.5 for r in reaches] if storage else None,
+        max_picard=100,
         reach_status=np.where(outlet, -1, 1),
         constant_stage=outlet * (7.9 + shift * 0.07),
         evaporation=evaporating * (0.001 + shift * 0.0005),
@@ -67,10 +73,21 @@ def _response(device, shift=0.0, history=False, split=False):
             sfr_packages=[package],
         )
         options = dict(npf_vulkan_calibration=True) if shift == 0.0 and device.startswith("vulkan") else {}
-        if history:
-            head, info = model.solve_transient_npf(
-                head_prev=values, dt=[0.25, 0.5], ss=0.01, sy=0.1, **options
+        durations = [0.25, 0.5]
+        if storage:
+            durations.append(5.0)
+            direction.pop("sfr_stage")
+            direction["sfr_previous"] = rng.normal(size=(n, 2)) * 0.04
+            state = np.array([[2.8, 3.1], [3.6, 3.9], [2.3, 2.5]]) + shift * direction["sfr_previous"]
+            model.restore_sfr_state(
+                states=(
+                    ChannelState(
+                        upstream=state[:, 0], downstream=state[:, 1], network_id=network.fingerprint
+                    ),
+                )
             )
+        if history:
+            head, info = model.solve_transient_npf(head_prev=values, dt=durations, ss=0.01, sy=0.1, **options)
             rows = info["periods"]
         else:
             head, info = model.solve(**options)
@@ -82,28 +99,35 @@ def _response(device, shift=0.0, history=False, split=False):
             for row in rows:
                 np.testing.assert_allclose(row["sfr_results"][0].evaporation, package.evaporation * 3.4)
         if shift:
+            if storage:
+                states = [
+                    np.column_stack((r.upstream, r.outflow)) for row in rows for r in row["sfr_results"]
+                ]
+                return np.r_[head.ravel(), flux.ravel(), np.ravel(states)]
             return np.r_[head.ravel(), flux.ravel()]
         op = NPFLinearization(model)
         dh, outputs = op.jvp(direction, boundary_flows=True)
-        ds = outputs["sfr"]
         seed = rng.normal(size=dh.shape)
-        rates = rng.normal(size=ds.shape)
-        gradient = op.vjp(seed, boundary_forcing={"sfr": rates}, fields=tuple(direction))
-        lhs = np.vdot(seed, dh) + np.vdot(rates, ds)
+        rates = {name: rng.normal(size=out.shape) for name, out in outputs.items()}
+        gradient = op.vjp(seed, boundary_forcing=rates, fields=tuple(direction))
+        lhs = np.vdot(seed, dh) + sum(np.vdot(rates[key], out) for key, out in outputs.items())
         rhs = sum(np.vdot(v, gradient[k]) for k, v in direction.items())
         np.testing.assert_allclose(lhs, rhs, rtol=1.0e-9, atol=1.0e-11)
-        return np.r_[dh.ravel(), ds.ravel()]
+        return np.concatenate([dh.ravel(), *(out.ravel() for out in outputs.values())])
 
 
-@pytest.mark.parametrize("history,split", [(False, False), (True, False), (False, True)])
-def test_routed_channel_actions(history, split):
+@pytest.mark.parametrize(
+    "history,split,storage",
+    [(False, False, False), (True, False, False), (False, True, False), (True, False, True)],
+)
+def test_routed_channel_actions(history, split, storage):
     # The input package orders the reaches differently from the channel.
-    # Only the split network has evaporating active reaches.
-    tangent = _response("vulkan:0", history=history, split=split)
+    tangent = _response("vulkan:0", history=history, split=split, storage=storage)
     step = 1.0e-4
-    fd = (_response("vulkan:0", step, history, split) - _response("vulkan:0", -step, history, split)) / (
-        2.0 * step
-    )
+    fd = (
+        _response("vulkan:0", step, history, split, storage)
+        - _response("vulkan:0", -step, history, split, storage)
+    ) / (2.0 * step)
     np.testing.assert_allclose(tangent, fd, rtol=1.0e-5, atol=1.0e-8)
     if not history and wp.is_cuda_available():
         native = _response("cuda:0", split=split)

@@ -319,9 +319,8 @@ These derivatives require a regular wet active reach or prescribed
 stage on a free cell. A reach may share that cell with other reaches.
 Confluences and fixed fractional splits work on acyclic networks. The
 schedule must preserve topology and split weights. Active stages use
-the wetted top width and max_picard on device. Channel storage derivatives
-and directions through dry active inlets
-remain unsupported. tests/test_shared_channel_adjoint.py checks the
+the wetted top width and max_picard on device. Directions through dry active
+inlets remain unsupported. tests/test_shared_channel_adjoint.py checks the
 native parameter and observation ordering against central differences,
 the transpose identity and native Warp CUDA.
 
@@ -359,3 +358,15 @@ heads, depths, exchange, release, evaporation and outlet flow agreed
 with native CUDA within 1e-8 in model units. The independent audit
 and resumed trajectory passed. The direct schedule used one bulk
 readback and no intermediate solver head readbacks.
+
+For a wet trajectory use sfr_previous for an initial discharge direction
+with two columns per storage reach, inlet then outlet. The alternative
+sfr_previous_depth uses equivalent changes in Manning depth. Hold the
+initial discharges fixed for roughness derivatives. Supply the initial
+direction separately if the checkpoint depends on roughness. Observe
+sfr_state with shape (periods, storage reaches, 2) for both endpoints.
+Reverse actions apply the discharge recurrence in reverse chronological
+order. The active Courant branch is held fixed. The three-step native
+test perturbs inflow, lateral supply, rainfall, bed K, roughness,
+evaporation and checkpoint discharges together. It checks both head
+and reach outputs against central differences and the transpose identity.

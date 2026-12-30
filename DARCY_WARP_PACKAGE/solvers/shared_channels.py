@@ -41,15 +41,16 @@ def _local(pkg, i, head, state):
     capped = (fixed and depth == 0.0 and pkg.constant_stage[i] > reach.bed_top) or wet * bed * drop < -(
         supply - min(supply, pkg.evaporation[i] * area)
     )
-    # Head, inflow, lateral, rain, bed K, Manning n, evaporation and stage.
-    du = np.zeros(8)
+    # Head, inflow, lateral, rain, bed K, Manning n, evaporation, stage
+    # and the previous pair of discharges and depths.
+    du = np.zeros(12)
     du[1] = 1.0
-    lateral = np.zeros(8)
+    lateral = np.zeros(12)
     lateral[2:4] = 1.0
     lateral[6] = -area
     if exhausted:
         lateral = -du
-    gain = np.zeros(8)
+    gain = np.zeros(12)
     gain_d = 0.0
     if capped:
         gain = -du - lateral
@@ -60,9 +61,45 @@ def _local(pkg, i, head, state):
         gain_d = bed * (wet_d * drop - wet)
     coupled = gain_d + lateral_d
     source = lateral + gain
-    dd = np.zeros(8)
+    dd = np.zeros(12)
     if fixed:
         dd[7] = float(depth > 0.0)
+    elif pkg.timestep is not None:
+        # Differentiate the active kinematic branch in volumetric units.
+        # The branch selector itself is discrete. Manning depth in a
+        # rectangular reach varies as (discharge * roughness)**0.6.
+        rough = reach.manning_n
+        old_in, old_out = pkg.previous.upstream[i], pkg.previous.downstream[i]
+        fast = state[5] > 1.0
+        if min(inlet, outlet, old_in) <= 0.0 or (not fast and old_out <= 0.0):
+            raise ValueError("Dry kinematic endpoints require restricted perturbations")
+        scale = reach.length * reach.width / pkg.timestep
+        weight = 1.0 if fast else pkg.storage_weight
+        if not fast:
+            scale *= 0.5
+        coefficient = rough / (pkg.unit_conversion * reach.width * np.sqrt(reach.slope))
+        da, db, dc, de = (coefficient * np.array([old_in, old_out, inlet, outlet])) ** 0.6
+        ai, ci, co = 0.6 * da / old_in, 0.6 * dc / inlet, 0.6 * de / outlet
+        di, do = 0.5 * ci, 0.5 * co
+        dd = di * du
+        dd[5] = 0.3 * (dc + de) / rough
+        rhs = source + (weight - scale * ci) * du
+        rhs[8] = 1.0 - weight + scale * ai
+        rhs[10] = rhs[8] / ai
+        coefficient_n = dc - da
+        denominator = weight - do * coupled
+        if not fast:
+            bo = 0.6 * db / old_out
+            denominator += scale * co
+            coefficient_n += de - db
+            rhs[9] = weight - 1.0 + scale * bo
+            rhs[11] = rhs[9] / bo
+        rhs[5] -= 0.6 * scale * coefficient_n / rough
+        if not np.isfinite(denominator) or denominator <= 0.0:
+            raise ValueError("Singular kinematic reach derivative")
+        dq = (rhs + coupled * dd) / denominator
+        dd += do * dq
+        return np.stack((dd, dq, gain + gain_d * dd))
     else:
         flow = (
             pkg.unit_conversion * reach.width * np.sqrt(reach.slope) * depth ** (5.0 / 3.0) / reach.manning_n
@@ -89,7 +126,9 @@ class ChannelMap:
 
     def __init__(self, case, head, streams, order):
         n = len(order)
-        self.partial = np.empty((n, 3, 8))
+        self.partial = np.empty((n, 3, 12))
+        self.storing = np.zeros(n, dtype=bool)
+        self.advance = np.zeros(n, dtype=bool)
         self.cells = np.empty(n, dtype=np.intp)
         self.parents = [[] for _ in range(n)]
         self.route = np.argsort(order)
@@ -98,6 +137,11 @@ class ChannelMap:
         for pkg in case.sfr_packages:
             net = pkg.network
             cells = net.groundwater_mapping(active=case.active, fixed=case.fixed)
+            if pkg.storage_weight is not None:
+                segment = slice(offset, offset + len(cells))
+                self.storing[segment] = True
+                if pkg.timestep is not None:
+                    self.advance[segment] = pkg.reach_status == 1
             if np.any(pkg.reach_status < 0):
                 self.fields["sfr_stage"] = (n,)
             for a, b, weight in zip(
@@ -109,34 +153,71 @@ class ChannelMap:
                 self.cells[j] = cell
                 self.partial[j] = _local(pkg, i, head.flat[cell], streams[j])
             offset += len(cells)
+        self.outputs = dict(sfr=(n, 3))
+        count = int(self.storing.sum())
+        if count:
+            self.fields["sfr_previous"] = (count, 2)
+            self.outputs["sfr_state"] = (count, 2)
+            if np.any(self.advance):
+                self.fields["sfr_previous_depth"] = (count, 2)
 
     def operator(self):
         # Only the exchange and outlet slopes enter a Krylov product.
-        return self.partial[self.route, 2:0:-1, :2].reshape(-1, 4)
+        local = self.partial[self.route, 2:0:-1, :2].reshape(-1, 4)
+        if not np.any(self.storing):
+            return local
+        prior = self.partial[self.route, 2:0:-1, 8:10].reshape(-1, 4)
+        return np.column_stack((local, prior, self.advance[self.route]))
 
     def tangent(self, head, controls):
-        inputs = np.zeros((len(self.cells), 8))
+        inputs = np.zeros((len(self.cells), 12))
         if head is not None:
             inputs[:, 0] = head.ravel()[self.cells]
         inputs[:, 1:6] = controls.get("sfr", 0.0)
         inputs[:, 6] = controls.get("sfr_evaporation", 0.0)
         inputs[:, 7] = controls.get("sfr_stage", 0.0)
+        inputs[self.storing, 8:10] = controls.get("sfr_previous", 0.0)
+        inputs[self.storing, 10:12] = controls.get("sfr_previous_depth", 0.0)
         result = np.einsum("ijk,ik->ij", self.partial, inputs)
         for i in self.route:
             for parent, weight in self.parents[i]:
-                result[i] += self.partial[i, :, 1] * (weight * result[parent, 1])
-        return result
+                inflow = weight * result[parent, 1]
+                inputs[i, 1] += inflow
+                result[i] += self.partial[i, :, 1] * inflow
+        output = dict(sfr=result)
+        if "sfr_state" in self.outputs:
+            incoming = np.where(self.advance, inputs[:, 1], inputs[:, 8])
+            output["sfr_state"] = np.column_stack((incoming, result[:, 1]))[self.storing]
+        return output
 
-    def reverse(self, flux, adjoint=None):
+    def reverse(self, outputs, adjoint=None, carry=None):
         forcing = np.zeros((len(self.cells), 3))
-        if flux is not None:
-            forcing[:] = flux
+        forcing[:] = outputs.get("sfr", 0.0)
+        inlet = np.zeros(len(self.cells))
+        if "sfr_state" in outputs:
+            endpoint = outputs["sfr_state"]
+            inlet[self.storing] = endpoint[:, 0]
+            forcing[self.storing, 1] += endpoint[:, 1]
+        if carry is not None:
+            inlet[self.storing] += carry[:, 0]
+            forcing[self.storing, 1] += carry[:, 1]
         if adjoint is not None:
             forcing[:, 2] -= adjoint.ravel()[self.cells]
         for i in self.route[::-1]:
+            upstream = self.partial[i, :, 1] @ forcing[i]
+            if self.advance[i]:
+                upstream += inlet[i]
             for parent, weight in self.parents[i]:
-                forcing[parent, 1] += weight * (self.partial[i, :, 1] @ forcing[i])
+                forcing[parent, 1] += weight * upstream
         partial = np.einsum("ijk,ij->ik", self.partial, forcing)
+        partial[self.advance, 1] += inlet[self.advance]
+        partial[~self.advance, 8] += inlet[~self.advance]
+        if carry is not None:
+            carry[:] = partial[self.storing, 8:10]
         return partial[:, 0], dict(
-            sfr=partial[:, 1:6], sfr_evaporation=partial[:, 6], sfr_stage=partial[:, 7]
+            sfr=partial[:, 1:6],
+            sfr_evaporation=partial[:, 6],
+            sfr_stage=partial[:, 7],
+            sfr_previous=partial[self.storing, 8:10],
+            sfr_previous_depth=partial[self.storing, 10:12],
         )
