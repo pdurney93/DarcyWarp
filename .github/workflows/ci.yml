@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [dev]
 
+# Only supersede automatic pushes to dev. Keep each manual and PR run independent.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+
 permissions:
   contents: read
 
