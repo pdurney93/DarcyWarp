@@ -150,7 +150,7 @@ def solute(profile):
     return stats, dict(states=result.states, observations=result.observation_history, mass=result.mass_history)
 
 
-def interval_solute(profile):
+def interval_solute(profile, implicit=False):
     from DARCY_WARP_PACKAGE.transport import FlowInterval, StructuredGrid3D, TransientTransportSolver
 
     start = perf_counter()
@@ -168,6 +168,8 @@ def interval_solute(profile):
         water = end
     prepare = perf_counter()-start
     controls = dict(device="vulkan:0") if profile == "vulkan" else dict(backend="warp", device="cuda:0")
+    if implicit:
+        controls.update(method="backward_euler", advection="upwind")
     sessions = []
     for _ in range(2):
         started = perf_counter()
@@ -185,10 +187,11 @@ def interval_solute(profile):
         audit = perf_counter()
         np.testing.assert_allclose(snap["concentration"]*volume, snap["solute_mass"], atol=1.e-15)
         np.testing.assert_allclose(snap["solute_mass"].sum(), report.budget.final_mass, rtol=1.e-12)
-        assert abs(report.budget.relative_mass_error) < 1.e-12
+        assert abs(report.budget.relative_mass_error) < (solver.mass_relative_tolerance if implicit else 1.e-12)
         sessions.append(dict(reset_s=reset, wall_s=elapsed, trial_s=timer.trial_s,
                              staging_s=timer.upload_s, read_s=timer.read_s, audit_s=perf_counter()-audit,
                              steps=solver.accepted_steps, rejected=solver.rejected_steps,
+                             linear_iterations=solver.linear_iterations,
                              cuda_graphs=bool(getattr(timer.backend, "_graphs", {})),
                              budget=asdict(report.budget)))
     return dict(prepare_s=prepare, cold=sessions[0], warm=sessions[1]), dict(
@@ -197,15 +200,15 @@ def interval_solute(profile):
 
 def main():
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument("case", choices=["solute", "interval", "transient", "large"])
+    parser.add_argument("case", choices=["solute", "interval", "implicit", "transient", "large"])
     parser.add_argument("profile", choices=["auto", "mixed", "packed", "vulkan"])
     parser.add_argument("out", type=Path)
     parser.add_argument("--acceptance", choices=("device", "independent"), default="device")
     args = parser.parse_args()
-    if args.case in ("solute", "interval"):
+    if args.case in ("solute", "interval", "implicit"):
         if args.profile not in ("auto", "vulkan"):
             parser.error("Solute supports auto (CUDA) and vulkan only")
-        stats, arrays = solute(args.profile) if args.case == "solute" else interval_solute(args.profile)
+        stats, arrays = solute(args.profile) if args.case == "solute" else interval_solute(args.profile, args.case == "implicit")
     else:
         stats, arrays = transient(args.profile, args.case == "large", args.acceptance)
     stats.update(profile=args.profile, case=args.case, process_peak_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)

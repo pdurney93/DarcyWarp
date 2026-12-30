@@ -344,6 +344,33 @@ def test_shared_solute():
     finally:
         backend.close()
 
+
+def test_implicit_solute_retry_and_fixed_stencil():
+    from DARCY_WARP_PACKAGE.transport import StructuredGrid3D, TransportProblem, TransportSolver
+
+    grid = StructuredGrid3D(23, 6, 2)
+    problem = TransportProblem(grid, .4, .1, 0., 0., dispersion=.002,
+                               inflow_concentrations={"xmin": .8}, injection_rate=.001, extraction_rate=.001)
+    initial = np.random.default_rng(1947).random(grid.shape)
+    controls = dict(method="backward_euler", advection="upwind", maximum_time_step=.1, linear_restart=5)
+    options = dict(stop_time=.4, output_times=[.2], observation_cells=[1, 241])
+    expected = TransportSolver(problem, **controls).run(initial, **options)
+    solver = TransportSolver(problem, device="vulkan:0", **controls)
+    try:
+        solver.backend.reset(initial)
+        failed = solver.backend.trial_step(.1, method="backward_euler", advection="upwind",
+                                           maximum_iterations=1)
+        assert not failed["linear_converged"]
+        assert failed["linear_iterations"] == 1
+        np.testing.assert_array_equal(solver.backend.to_numpy(), initial)
+        actual = solver.run(initial, **options)
+        np.testing.assert_allclose(actual.states, expected.states, rtol=0., atol=2.e-9)
+        np.testing.assert_allclose(actual.observation_history, expected.observation_history, atol=2.e-9)
+        assert abs(actual.budget.relative_mass_error) < solver.mass_relative_tolerance
+    finally:
+        solver.backend.close()
+
+
 def test_device_certificate_rejects_failed_local_row():
     from types import SimpleNamespace
     from DARCY_WARP_PACKAGE.solvers.shared_diffusion import _device_budgets

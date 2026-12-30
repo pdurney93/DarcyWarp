@@ -167,8 +167,8 @@ class TransientTransportSolver:
         if backend is None:
             backend = "vulkan" if str(device).startswith("vulkan:") else "numpy"
         if backend == "vulkan":
-            if device != "vulkan:0" or method != "ssprk2":
-                raise ValueError("Direct transient transport requires vulkan:0 and ssprk2.")
+            if device != "vulkan:0":
+                raise ValueError("Direct transient transport requires vulkan:0.")
         elif backend not in ("numpy", "warp", "rust") or (backend in ("numpy", "rust") and device != "cpu"):
             raise ValueError("Choose numpy or rust on CPU, Warp on a supported device or direct Vulkan.")
         if method not in ("ssprk2", "backward_euler") or advection not in (
@@ -278,7 +278,9 @@ class TransientTransportSolver:
         elif self.backend_name == "vulkan":
             from .vulkan_backend import VulkanTransientTransportBackend
 
-            backend = VulkanTransientTransportBackend(problem)
+            backend = VulkanTransientTransportBackend(
+                problem, restart=self.linear_options["restart"], implicit=self.method == "backward_euler"
+            )
         else:
             from .warp_transient import WarpTransientTransportBackend
 

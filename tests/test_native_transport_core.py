@@ -259,7 +259,8 @@ def _check_evaporation_to_dry_preserves_residue_loading_and_redissolution(backen
         _packet(grid, 1.0, 2.0, 0.0, 0.0, mass_loading=0.4),
         _packet(grid, 2.0, 3.0, 0.0, 2.0, injection_volume=2.0),
     ]
-    result = TransientTransportSolver(grid, backend=backend, device="cpu").run(
+    device = "vulkan:0" if backend == "vulkan" else "cpu"
+    result = TransientTransportSolver(grid, backend=backend, device=device).run(
         1.0, packets, output_times=[0.0, 1.0, 2.0, 3.0]
     )
     np.testing.assert_array_equal(result.states[1], 0.0)
@@ -284,6 +285,8 @@ def test_three_dimensional_transient_cpu_warp_parity(subtests):
 @pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires the direct Vulkan release worker")
 def test_transient_vulkan_water_and_dispersion():
     _check_three_dimensional_transient_cpu_warp_parity("ssprk2", "vulkan:0")
+    _check_three_dimensional_transient_cpu_warp_parity("backward_euler", "vulkan:0")
+    _check_evaporation_to_dry_preserves_residue_loading_and_redissolution("vulkan")
 
 
 def _check_three_dimensional_transient_cpu_warp_parity(method, device):

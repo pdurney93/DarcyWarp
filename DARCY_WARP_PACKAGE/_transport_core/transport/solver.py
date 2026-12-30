@@ -165,11 +165,13 @@ class TransportSolver:
         if method != "backward_euler" and linear_preconditioner == "packed":
             raise ValueError("packed requires backward_euler for stationary transport")
         if backend == "vulkan":
-            if device != "vulkan:0" or method != "ssprk2":
-                raise ValueError("Direct transport requires vulkan:0 and ssprk2.")
+            if device != "vulkan:0":
+                raise ValueError("Direct transport requires vulkan:0.")
             from .vulkan_backend import VulkanTransportBackend
 
-            self.backend = VulkanTransportBackend(problem)
+            self.backend = VulkanTransportBackend(
+                problem, restart=self.linear_options["restart"] if method == "backward_euler" else 0
+            )
         elif backend == "numpy":
             if device != "cpu":
                 raise ValueError("the numpy backend requires device='cpu'.")

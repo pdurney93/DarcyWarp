@@ -185,8 +185,9 @@ direct wheel must include gpu_execution.transport (fe577e1 or later).
 The accepted and trial concentrations remain on the GPU. Only scalar mass
 accounts, requested snapshots and observation samples return to the host.
 The standard solver applies its existing step and cumulative mass tests,
-positivity checks and retry rules. Changing water storage and implicit
-transport are separate paths. Run tests/test_shared_diffusion.py with
+positivity checks and retry rules. For implicit transport specify
+method="backward_euler", advection="upwind". The solver binds constant
+water and dispersion once per reset. Run tests/test_shared_diffusion.py with
 FINITE_VOLUME_BIN pointing to a release worker to exercise the bridge.
 
 ## Native CUDA storage histories
@@ -242,9 +243,14 @@ water stages and derives concentration from the new volume. It keeps
 trial and accepted mass separate. An interval checkpoint copies both
 accepted fields on the device. Upwind and MUSCL share the stationary
 flux, dispersion and donor limiter implementation. Changed dispersion
-connectivity across intervals requires a new plan. Wet/dry events,
-retained dry inventory and backward Euler currently require a different
-explicitly selected backend.
+connectivity across intervals requires a new plan. Use GPU Execution main from a7c1c0e for
+backward Euler with upwind. Wetting or drying automatically uses one
+implicit event step even under SSPRK2. Inventory in an isolated dry
+cell includes retained loading and dissolves on rewetting. Implicit
+steps bind the endpoint stencil only and share the direct solver's
+restarted Krylov implementation with a diagonal preconditioner.
+The restart range is 2 to 64. An exhausted iteration budget rejects
+the trial and leaves the accepted state available for a smaller step.
 
 Run working_tests.benchmark_resident_models with case interval and
 profiles auto and vulkan separately. On the GTX 1050, carrying forward
@@ -252,3 +258,9 @@ each accepted stage and reusing the grid cut 32-step wall time from
 2.759 to 0.871 s on CUDA and 2.836 to 0.906 s on Vulkan. Trial requests
 with scalar reports took 0.099 and 0.037 s respectively. Both accepted
 all steps without retry and preserved mass to better than 1e-12 relative.
+
+Case implicit uses the same four intervals and output schedule. Warm
+trials took 0.125 s on Vulkan and 0.448 s on Warp CUDA, with wall times
+of 0.978 and 1.152 s respectively. Both used 152 iterations and zero
+retries. Maximum concentration difference was 1.89e-15. Relative mass
+errors were -4.04e-10 on both against the native 1e-9 bound.
