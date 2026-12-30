@@ -242,8 +242,10 @@ on wet active cells. The shared worker updates solute mass at both
 water stages and derives concentration from the new volume. It keeps
 trial and accepted mass separate. An interval checkpoint copies both
 accepted fields on the device. Upwind and MUSCL share the stationary
-flux, dispersion and donor limiter implementation. Changed dispersion
-connectivity across intervals requires a new plan. Use GPU Execution main from a7c1c0e for
+flux, dispersion and donor limiter implementation. For changing dispersion, both
+SSPRK stages use the union of their face columns and the resident
+stencil. Missing coefficients contribute zero. A new column outside
+the resident stencil requires a new plan. Use GPU Execution main from a7c1c0e for
 backward Euler with upwind. Wetting or drying automatically uses one
 implicit event step even under SSPRK2. Inventory in an isolated dry
 cell includes retained loading and dissolves on rewetting. Implicit

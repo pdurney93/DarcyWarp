@@ -532,3 +532,33 @@ def test_vulkan_inventory_rollback_and_updated_forcing(monkeypatch):
                                reference.final_concentration.ravel()[[0, 151]], atol=1.e-12)
     solver.restore(checkpoint)
     _assert_snapshot_equal(solver.snapshot(), before)
+
+
+@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a direct Vulkan worker")
+def test_vulkan_changing_dispersion_stencil():
+    # Adjacent off-diagonal terms cancel at one water volume. The two
+    # stages can have different CSR columns while all cells remain wet.
+    grid = StructuredGrid3D(3, 3, 1, x_faces=np.arange(4), y_faces=np.arange(4))
+    tensor = np.tile(np.eye(3)*.1, grid.shape+(1, 1))
+    tensor[..., 0, 1] = tensor[..., 1, 0] = [.01, -.01, .01]
+    start = .3*grid.cell_volumes
+    end = start.copy()
+    end[..., 1] = .31
+    packets = [
+        _packet(grid, 0., .1, start, end, injection_volume=end-start, dispersion=tensor),
+        _packet(grid, .1, .2, end, start, evaporation_volume=end-start, dispersion=tensor),
+        _packet(grid, .2, .3, start, start, dispersion=0.),
+    ]
+    initial = np.random.default_rng(258).uniform(.4, .7, grid.shape)
+    options = dict(method="ssprk2", advection="upwind", maximum_time_step=.1)
+    reference = TransientTransportSolver(grid, **options).run(initial, packets)
+    solver = TransientTransportSolver(grid, device="vulkan:0", **options)
+    solver.reset(initial, water_volume=start)
+    solver.advance(packets[0])
+    worker = solver.backend.worker
+    for packet in packets[1:]:
+        solver.advance(packet)
+        assert solver.backend.worker is worker
+    np.testing.assert_allclose(solver.snapshot()["concentration"], reference.final_concentration,
+                               atol=1.e-12, rtol=0.)
+    _budget_closes(solver.last_budget)

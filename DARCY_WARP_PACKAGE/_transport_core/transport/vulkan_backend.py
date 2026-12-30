@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Bind DarcyWarp transport stencils to a resident Vulkan worker."""
+from copy import copy
 import weakref
 
 import numpy as np
@@ -130,9 +131,12 @@ class VulkanTransientTransportBackend:
             raise ValueError("Trial start water differs from the accepted water volume.")
         implicit = self.implicit or np.any(start.active & ((start.water_volume == 0.) != (end.water_volume == 0.)))
         # Backward Euler uses only the endpoint stencil, even for a changing wet mask.
-        stencil = end if implicit else start
-        if not implicit and not _same_stencil(start, end):
-            raise ValueError("Direct transport needs matching dispersion topology within a trial.")
+        if implicit:
+            stencil = end
+        else:
+            previous = self.worker.problem if self.worker is not None else None
+            start, end = _align_stages(start, end, previous)
+            stencil = start
         if (self.worker is None or not _same_stencil(self.worker.problem, stencil)
                 or (implicit and not self.worker.plan.restart)):
             # Geometry is fixed by the solver. A new dispersion sparsity pattern
@@ -174,3 +178,42 @@ class VulkanTransientTransportBackend:
 def _same_stencil(first, second):
     return (np.array_equal(first.dispersion_indptr, second.dispersion_indptr)
             and np.array_equal(first.dispersion_indices, second.dispersion_indices))
+
+
+def _dispersion_keys(stage):
+    # Native CSR columns are sorted and unique per face. Encode each
+    # (face, cell) pair once, with enough range for two int32 indices.
+    rows = np.repeat(np.arange(stage.n_faces, dtype=np.int64), np.diff(stage.dispersion_indptr))
+    return rows * stage.size + stage.dispersion_indices
+
+
+def _align_stages(start, end, previous):
+    """Share one stencil across SSPRK stages, without changing either operator."""
+    if _same_stencil(start, end) and (previous is None or _same_stencil(previous, start)):
+        return start, end
+    first = _dispersion_keys(start)
+    second = _dispersion_keys(end)
+    keys = np.union1d(first, second)
+    if previous is not None:
+        # A zero coefficient can reappear on the next substep. Keep the
+        # resident plan whenever the previous stencil covers both stages.
+        keys = np.union1d(keys, _dispersion_keys(previous))
+    if keys.size >= np.iinfo(np.int32).max:
+        raise ValueError("Combined dispersion stencil exceeds int32 range.")
+    rows, columns = np.divmod(keys, start.size)
+    ptr = np.empty(start.n_faces+1, dtype=np.int32)
+    ptr[0] = 0
+    np.cumsum(np.bincount(rows, minlength=start.n_faces), out=ptr[1:])
+    indices = columns.astype(np.int32)
+
+    def aligned(stage, entries):
+        if entries.size == keys.size:
+            return stage
+        result = copy(stage)
+        result.dispersion_indptr = ptr
+        result.dispersion_indices = indices
+        result.dispersion_data = np.zeros(keys.size)
+        result.dispersion_data[np.searchsorted(keys, entries)] = stage.dispersion_data
+        return result
+
+    return aligned(start, first), aligned(end, second)
