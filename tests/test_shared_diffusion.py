@@ -788,3 +788,34 @@ def test_resident_history_periodic_acceptance():
             assert rows[i]["storage_budget"]["net"] == pytest.approx(
                 step["periods"][0]["storage_budget"]["net"], abs=1.e-9)
             old = current[0]
+
+
+def test_schedule_size_uses_bytes_and_limits_routed_inputs(monkeypatch):
+    from types import SimpleNamespace
+    from DARCY_WARP_PACKAGE import mf6_import
+
+    solver, values = model_for_test()
+    inputs = dict(bc_mask=solver._session.bc_mask, sfr_packages=())
+    model = SimpleNamespace(active=solver._session.active, cell_type=np.zeros_like(values, dtype=int),
+                            periods=[(False, [1.]), (True, [.25] * 300)], ss=.1, sy=0.)
+
+    class Steps:
+        def read(self, **coordinates):
+            return inputs, {}
+
+    options = dict(solver=solver, model=model, schedules=None, prepared_steps=Steps(), forcing=inputs,
+                   elapsed=0., kper=0, kstp=0, ignore_inactive_boundaries=False)
+    with solver:
+        full = mf6_import._vulkan_periods(**options)
+        assert len(full["steps"]) == 301
+        cost = mf6_import._vulkan_period_cost(values.size, full["steps"][1])
+        assert mf6_import._vulkan_period_cost(values.size, dict(channels=np.zeros((100, 10)))) > cost
+        settings = dict(initial_local_bytes=2 * 27 * cost + 128, allocated_bytes=128,
+                        budget_ext=True, max_storage_range=128 << 20)
+        with monkeypatch.context() as patch:
+            patch.setitem(solver._session._npf662_workspace_holder, "diffusion",
+                          (None, SimpleNamespace(settings=settings)))
+            limited = mf6_import._vulkan_periods(**options)
+            assert len(limited["steps"]) == 27
+            settings["max_storage_range"] = 2 * cost
+            assert mf6_import._vulkan_periods(**options) is None

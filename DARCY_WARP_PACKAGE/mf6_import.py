@@ -1430,6 +1430,37 @@ def _update_forcing(*, solver, forcing, previous, previous_ghb, packed_wells=Non
     return has_ghb
 
 
+def _vulkan_schedule_budget(solver):
+    """Limit expanded input to the shared frame and available device headroom."""
+    # The worker supports shared frames up to 128 MiB. On the first call
+    # there is no device context yet. Do not open another just to query it.
+    ceiling = 128 << 20
+    holder = solver._session._npf662_workspace_holder
+    if not holder or "diffusion" not in holder:
+        return ceiling
+    settings = holder["diffusion"][1].settings
+    if not settings.get("budget_ext"):
+        return ceiling
+    # Keep space for the existing hierarchy and a second set of fields
+    # during a layout change. The worker still checks every allocation.
+    remaining = settings["initial_local_bytes"] - settings["allocated_bytes"]
+    return min(ceiling, max(0, remaining // 2), settings["max_storage_range"] // 2)
+
+
+def _vulkan_period_cost(active, stresses):
+    """Budget FP64 stresses, storage, returned heads and stream histories."""
+    # Reserve host reporting space even for single-cell models. Keep
+    # twelve planes per site as the ordinary conservative allowance.
+    extra = 0
+    for key in ("exchanges", "channels", "channel_storage", "channel_evaporation", "connections"):
+        if key in stresses:
+            extra += stresses[key].nbytes
+    extra += 8 * len(stresses.get("allocations", ()))
+    extra += 64 * len(stresses.get("channels", ()))
+    extra += 24 * sum(len(section) for section in stresses.get("channel_sections", ()) if section)
+    return 4096 + max(96 * active, 80 * active + extra)
+
+
 def _vulkan_periods(*, solver, model, schedules, prepared_steps, forcing, elapsed,
                     kper, kstp, ignore_inactive_boundaries):
     """Bind one bounded consecutive series with constant topology.
@@ -1450,15 +1481,18 @@ def _vulkan_periods(*, solver, model, schedules, prepared_steps, forcing, elapse
     # schedule. Reuse the packed coefficients for identical step durations.
     storage_by_duration = {}
     layouts = {}
-    # Budget the uncompressed schedule before any shared-plane savings.
-    capacity = min(256, (128 << 20) // max(1, 96 * int(model.active.sum())))
-    if capacity < 2:
+    active = int(np.count_nonzero(model.active))
+    budget = _vulkan_schedule_budget(solver)
+    minimum_cost = _vulkan_period_cost(active, {})
+    cost = minimum_cost
+    if budget < 2 * cost:
         return None
     try:
         for p in range(kper, len(model.periods)):
             transient, lengths = model.periods[p]
             # Keep identical stress-period layouts aligned. Rebinding a
             # shifted series can split an aliased plane in the Rust plan.
+            capacity = len(series["steps"]) + budget // cost
             if (len(series["steps"]) >= 2 and len(lengths) <= capacity
                     and len(series["steps"]) + len(lengths) > capacity):
                 break
@@ -1491,6 +1525,7 @@ def _vulkan_periods(*, solver, model, schedules, prepared_steps, forcing, elapse
                     # Prepared steps share immutable forcing objects. Compute
                     # channel order and static planes once per change.
                     stresses, order = period(case, layouts=layouts)
+                    cost = _vulkan_period_cost(active, stresses)
                     if series["steps"] and ("allocations" in stresses) != ("allocations" in series["steps"][0]):
                         # Inactive receivers can change a compact chain into
                         # an explicit network. Keep the common chain fast.
@@ -1499,7 +1534,7 @@ def _vulkan_periods(*, solver, model, schedules, prepared_steps, forcing, elapse
                         storing = np.concatenate([np.full(len(pkg.inflow), pkg.storage_weight is not None)
                                                   for pkg in case.sfr_packages])[np.argsort(order)]
                     packed_forcing = current
-                if directed_plane(case, transient):
+                if cost > budget or directed_plane(case, transient):
                     break
                 step = stresses.copy()
                 if transient:
@@ -1514,7 +1549,8 @@ def _vulkan_periods(*, solver, model, schedules, prepared_steps, forcing, elapse
                 series["steps"].append(step)
                 series["orders"].append(order)
                 elapsed += duration
-                if len(series["steps"]) == capacity:
+                budget -= cost
+                if budget < minimum_cost:
                     break
             else:
                 continue
