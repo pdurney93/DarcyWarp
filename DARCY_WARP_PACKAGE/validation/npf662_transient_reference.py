@@ -29,6 +29,28 @@ def _storage_tangent(ss, yield_coefficient, thickness, head, bottom, sat, deriva
     return tangent
 
 
+def storage_terms(state, *, head, with_tangent=True):
+    """Evaluate native or reference storage without constructing a face operator."""
+    c = state.case
+    thickness = c.thicknesses
+    sat, derivative = quadratic_saturation_derivative(head=head, bottom=c.bottoms,
+        thickness=thickness, cell_type=c.cell_types)
+    old, unused = quadratic_saturation_derivative(head=state.previous, bottom=c.bottoms,
+        thickness=thickness, cell_type=c.cell_types)
+    change = sat-old
+    yield_coefficient = np.where(c.cell_types != 0, state.sy, 0.)
+    # Difference of Ss*T*s*(h-bottom-T*s/2), factored to retain small changes.
+    elastic = state.ss*thickness*(sat*(head-state.previous)
+        +change*(state.previous-c.bottoms-.5*thickness*(sat+old)))
+    gravity = yield_coefficient*thickness*change
+    factor = cell_area(c.dx, c.dy, c.active.shape)/state.dt
+    accumulation = np.where(state.free, (elastic+gravity)*factor, 0.)
+    if not with_tangent:
+        return accumulation, None
+    tangent = _storage_tangent(state.ss, yield_coefficient, thickness, head, c.bottoms, sat, derivative)
+    return accumulation, np.where(state.free, tangent*factor, 0.)
+
+
 class NPF662TransientReference(NPF662Reference):
     def __init__(self, *, case, previous, dt, ss, sy, _face_arrays=None):
         super().__init__(case=case, _face_arrays=_face_arrays)
@@ -77,21 +99,7 @@ class NPF662TransientReference(NPF662Reference):
 
         :param head: Current total head in canonical cell order.
         """
-        c = self.case
-        sat, derivative = quadratic_saturation_derivative(head=head, bottom=c.bottoms,
-            thickness=c.thicknesses, cell_type=c.cell_types)
-        old, unused = quadratic_saturation_derivative(head=self.previous, bottom=c.bottoms,
-            thickness=c.thicknesses, cell_type=c.cell_types)
-        change = sat-old
-        yield_coefficient = np.where(c.cell_types != 0, self.sy, 0.)
-        # Difference of Ss*T*s*(h-bottom-T*s/2), factored to retain small changes.
-        elastic = self.ss*c.thicknesses*(sat*(head-self.previous)
-            +change*(self.previous-c.bottoms-.5*c.thicknesses*(sat+old)))
-        gravity = yield_coefficient*c.thicknesses*change
-        tangent = _storage_tangent(self.ss, yield_coefficient, c.thicknesses, head,
-                                   c.bottoms, sat, derivative)
-        factor = cell_area(c.dx, c.dy, c.active.shape)/self.dt
-        return np.where(self.free, (elastic+gravity)*factor, 0.), np.where(self.free, tangent*factor, 0.)
+        return storage_terms(self, head=head)
 
     def check_components(self):
         labels = self.potential_component_labels()

@@ -1449,6 +1449,11 @@ def _vulkan_periods(*, solver, model, schedules, prepared_steps, forcing, elapse
     try:
         for p in range(kper, len(model.periods)):
             transient, lengths = model.periods[p]
+            # Keep identical stress-period layouts aligned. Rebinding a
+            # shifted series can split an aliased plane in the Rust plan.
+            if (len(series["steps"]) >= 2 and len(lengths) <= capacity
+                    and len(series["steps"]) + len(lengths) > capacity):
+                break
             for j in range(kstp if p == kper else 0, len(lengths)):
                 duration = float(lengths[j])
                 if (p, j) != (kper, kstp):
@@ -1880,6 +1885,12 @@ def _serialisable_controls(value):
 
     :param value: Native solver options or effective solver settings.
     """
+    # Detailed channel histories contain millions of plain floating point
+    # observations. Avoid inspecting dataclass metadata for each scalar.
+    if type(value) is float:
+        return value if math.isfinite(value) else None
+    if type(value) in (int, bool, str) or value is None:
+        return value
     if is_dataclass(value):
         return _serialisable_controls(asdict(value))
     if isinstance(value, dict):

@@ -89,6 +89,23 @@ def independent_reference(*, model, case, storage=None):
     return reference, reused
 
 
+def _transient_state(model, case, head_prev, dt, ss, sy):
+    """Share validated physical inputs between the resident GPU backends."""
+    from .npf662_state import NPF662TransientState
+    holder=model._session._npf662_workspace_holder
+    holder.pop('reference', None)
+    reference=holder.get('native_state')
+    reference_reused=reference is not None
+    if reference is None:
+        reference=NPF662TransientState(model=model,case=case,previous=head_prev,dt=dt,ss=ss,sy=sy)
+        holder['native_state']=reference
+    else:
+        if not reference.compatible(model=model,case=case):
+            raise ValueError('Native NPF geometry/topology changed; rebuild the model')
+        reference.refresh(model=model,case=case,previous=head_prev,dt=dt,ss=ss,sy=sy)
+    return reference, reference_reused
+
+
 def prepare_sfr_step(*, model, packages, timestep):
     """Bind current settings to the previously accepted channel endpoint flows.
 
@@ -321,7 +338,16 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
             if default_restart:
                 krylov_restart = _PROFILES["prescribed_stage"]["krylov_restart"] if prescribed else 8
         directed = shared_diffusion.directed_plane(case, transient)
-        if directed:
+        if (transient and importer_owned and not verify and npf_vulkan_calibration is None
+                and case.sfr_packages and not np.any(case.fixed) and case.drn_entries is None
+                and case.drn_conductance is None and case.riv_entries is None
+                and case.riv_conductance is None and case.evt_entries is None):
+            # The worker proves permanent grounding even when all convertible
+            # horizontal faces close. Only channel, GHB, WEL and storage rates are
+            # needed for output. Reuse the same storage state as CUDA.
+            case._resident_session = model._session
+            reference, reference_reused = _transient_state(model, case, head_prev, dt, ss, sy)
+        elif directed:
             from ..validation.npf662_matrix_free import NPF662MatrixFreeReference
             reference = NPF662MatrixFreeReference(case=case)
             reference_reused = False
@@ -349,18 +375,7 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
         raise ValueError("Direct Vulkan controls require a Vulkan device and the shared solver")
     if transient:
         if npf_device_native:
-            from .npf662_state import NPF662TransientState
-            holder=model._session._npf662_workspace_holder
-            holder.pop('reference', None)
-            reference=holder.get('native_state')
-            reference_reused=reference is not None
-            if reference is None:
-                reference=NPF662TransientState(model=model,case=case,previous=head_prev,dt=dt,ss=ss,sy=sy)
-                holder['native_state']=reference
-            else:
-                if not reference.compatible(model=model,case=case):
-                    raise ValueError('Native NPF geometry/topology changed; rebuild the model')
-                reference.refresh(model=model,case=case,previous=head_prev,dt=dt,ss=ss,sy=sy)
+            reference, reference_reused = _transient_state(model, case, head_prev, dt, ss, sy)
         else:
             reference, reference_reused = independent_reference(
                 model=model, case=case, storage=dict(previous=head_prev, dt=dt, ss=ss, sy=sy))

@@ -220,8 +220,11 @@ def _device_budgets(reference, head, report, limits):
         checks[name+"_inflow"] = budget["inflow"]
         checks[name+"_outflow"] = budget["outflow"]
 
-    selected = free & (reference.ghb_conductance > 0.)
-    record("ghb", reference.ghb_conductance[selected]*(reference.ghb_head[selected]-head[selected]))
+    ghb = None
+    if case.ghb_conductance is not None:
+        selected = free & (case.ghb_conductance > 0.)
+        ghb = case.ghb_conductance[selected]*(case.ghb_head[selected]-head[selected])
+    record("ghb", ghb)
     fixed = case.fixed.astype(bool)
     rates = None
     if np.any(fixed):
@@ -243,12 +246,17 @@ def _device_budgets(reference, head, report, limits):
         record("drn", None)
         record("riv", None)
     if case.reducing_wel_entries is not None:
-        record("reducing_wel", -reference.reducing_well_terms(head=head)[0])
+        from ..physics.drn_riv_3d import _reducing_wel_rates
+        entries = case.reducing_wel_entries
+        realised, _ = _reducing_wel_rates(head=head.ravel()[entries.flat_cells],
+            withdrawal=entries.conductance, upper=entries.second_level, lower=entries.third_level)
+        record("reducing_wel", -realised)
         checks["reducing_wel_requested_outflow"] = float(np.sum(case.reducing_wel_entries.conductance))
     if case.evt_entries is not None:
         record("evt", -reference.evt_terms(head=head)[0])
     if hasattr(reference, "previous"):
-        rate, _ = reference.storage(head=head)
+        from ..validation.npf662_transient_reference import storage_terms
+        rate, _ = storage_terms(reference, head=head, with_tangent=False)
         fields["storage_rate"] = rate
         checks["storage_accumulation_m3_day"] = float(rate[free].sum())
     return checks, fields
