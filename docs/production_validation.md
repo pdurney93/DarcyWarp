@@ -324,3 +324,21 @@ and directions through dry active inlets
 remain unsupported. tests/test_shared_channel_adjoint.py checks the
 native parameter and observation ordering against central differences,
 the transpose identity and native Warp CUDA.
+
+## Direct 2D unconfined flow
+
+Select device="vulkan:0" and formulation="unconfined" in the 2D
+solver or use solve_transient_2d_unconfined. The native Picard driver
+forms the capped saturated thickness, updates transmissivity and GHB
+conductance, and applies the existing secant or fixed storage law.
+Each frozen system uses the direct packed FGMRES plan, even on a thin
+grid. The period balance still checks local and component errors at
+the accepted head. Initial head and previous storage head may differ
+in 2D and 3D. Use a worker with Grid::encode_with_previous.
+
+Only linear iterations are GPU resident in this 2D driver. The host
+still updates each Picard iterate. Inspect linear_solves,
+linear_plan_reuses and numerical_solution_seconds for total linear
+work. The dedicated Warp transient fast path, semismooth Newton and
+2D SFR are separate schemes. Use native layered NPF for a resident
+Vulkan time history when that is the intended physical law.

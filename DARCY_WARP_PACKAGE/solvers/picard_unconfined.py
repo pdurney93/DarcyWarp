@@ -353,6 +353,11 @@ def solve_unconfined_picard(*, model: Any, state: dict[str, Any]):
         raise ValueError(
             f"inner_implementation must be 'classic', 'fast' or 'v-fcg', got {inner_implementation!r}."
         )
+    direct = getattr(self, "_vulkan_plane", None) is not None
+    if direct:
+        if inner_implementation_mode != "classic":
+            raise ValueError("Explicit Warp inner implementations require a Warp device.")
+        inner_implementation_mode = "shared_rust_vulkan"
     v_fcg = None
     if inner_implementation_mode == "v-fcg":
         from DARCY_WARP_PACKAGE.solvers.warp_v_fcg import WarpVFCG
@@ -426,9 +431,33 @@ def solve_unconfined_picard(*, model: Any, state: dict[str, Any]):
     # K-cycle has no useful two-axis hierarchy on thin domains. Solve
     # only the frozen linear equations here. The outer physical test is shared.
     band_solves = 0
+    direct_totals = dict(numerical_solution_seconds=0., numerical_setup_seconds=0., krylov_iterations=0,
+                         krylov_restarts=0, nonlinear_backtracks=0, fallback_count=0)
+    reuses = 0
+    linear_solves = 0
 
     def linear_step(**options):
-        nonlocal band_solves
+        nonlocal band_solves, reuses, linear_solves
+        if direct:
+            from .shared_diffusion import solve_plane
+
+            # Use the same physical Picard update and convergence gates on
+            # all devices. Even thin grids must stay on the requested GPU.
+            result, report = solve_plane(self, options["initial_head"], options["head_prev"],
+                                         options["storage_coeff"], options["dt"], options["transient"], {})
+            for key in direct_totals:
+                direct_totals[key] += report[key]
+            reuses += int(report["workspace_reused"])
+            linear_solves += 1
+            if not options["return_info"]:
+                return result
+            check = report["physical_acceptance"]
+            return result, dict(converged=report["converged"], solver_type="shared_rust_vulkan",
+                                implementation=report["implementation"], adapter=report["adapter"],
+                                krylov_method=report["krylov_method"], multigrid=report["multigrid"],
+                                n_cycles_used=report["krylov_iterations"], r_rms_end=check["physical_rms"],
+                                h_rms_end=check["head_residual_rms"], linear_acceptance=check,
+                                effective_solver_settings=report["effective_solver_settings"])
         if v_fcg is not None:
             return v_fcg.solve(self, **options)
         if min(shape0) > 6:
@@ -1058,6 +1087,9 @@ def solve_unconfined_picard(*, model: Any, state: dict[str, Any]):
             "update_T_profile_totals": None if self._update_T_profile_totals is None else dict(self._update_T_profile_totals),
         }
     )
+    if direct:
+        info_out.update(direct_totals, solver_type="vulkan_unconfined_picard", linear_plan_reuses=reuses,
+                        linear_solves=linear_solves, n_iter_used=direct_totals["krylov_iterations"])
     if save_transient_diagnostics_b:
         info_out.update(
             {

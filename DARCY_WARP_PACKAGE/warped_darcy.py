@@ -6365,9 +6365,7 @@ class WarpDarcySolver(NativeTransportMethods):
             k = values[None]
             self._vulkan_plane.update_K_fields(kx_field=k, ky_field=k, kz_field=k)
             np.copyto(self.T_field_host, values)
-            if self.use_ghb:
-                self._vulkan_plane.update_ghb(ghb_conductance=(values*self.ghb_factor_host)[None],
-                    ghb_head=self.gh_head_host[None], ghb_mask=self.gh_mask_host[None])
+            self._update_vulkan_ghb()
             return
         if self.T_field_host is None or self.T_wp is None:
             raise RuntimeError("Call build_from_truth_inputs() once before update_T_in_place().")
@@ -6760,6 +6758,11 @@ class WarpDarcySolver(NativeTransportMethods):
                     self._update_T_profile_totals[key] = float(self._update_T_profile_totals.get(key, 0.0)) + float(value)
                 self._update_T_profile_totals["count"] = int(self._update_T_profile_totals.get("count", 0)) + 1
 
+    def _update_vulkan_ghb(self):
+        if self.use_ghb:
+            self._vulkan_plane.update_ghb(ghb_conductance=(self.T_field_host*self.ghb_factor_host)[None],
+                                           ghb_head=self.gh_head_host[None], ghb_mask=self.gh_mask_host[None])
+
     def update_ghb_factor_in_place(
         self,
         *,
@@ -6775,6 +6778,8 @@ class WarpDarcySolver(NativeTransportMethods):
         device = self.device_str
         self._recompute_ghb_factor_host(gh_mask=self.gh_mask_host, gh_width=self.gh_width_host,
                                         gh_alpha=gh_alpha, aq_thickness=aq_thickness)
+        if self._vulkan_plane is not None:
+            return self._update_vulkan_ghb()
         self._upload_ghb_factor_to_device(device=device)
 
         if self._fine_level is not None:
@@ -7507,6 +7512,11 @@ class WarpDarcySolver(NativeTransportMethods):
         """
         if self.sfr_packages:
             raise ValueError("2D SFR requires the unconfined_semismooth_newton_kcycle backend")
+        if self._vulkan_plane is not None:
+            if args:
+                raise TypeError("Use keyword options for direct 2D Vulkan solves")
+            formulation = "unconfined" if kwargs.pop("unconfined", False) else "confined"
+            return self.solve(formulation=formulation, **kwargs)
         if args:
             self._require_drn_riv_supported("kcycle")
             result = self._solve_multigrid_kcycle_backend(*args, **kwargs)
@@ -7560,6 +7570,11 @@ class WarpDarcySolver(NativeTransportMethods):
         if ((self.sfr_packages or kwargs.get("sfr_packages_per_period") is not None)
                 and solver != "unconfined_semismooth_newton_kcycle"):
             raise ValueError("2D SFR requires the unconfined_semismooth_newton_kcycle backend")
+        if self.device_str.startswith("vulkan:"):
+            if solver not in (None, "unconfined_picard_kcycle"):
+                raise ValueError("Direct transient 2D Vulkan requires Picard.")
+            if (kwargs.get("solve_controls") or {}).get("use_device_transient_fast_path"):
+                raise ValueError("The Warp transient fast path cannot run on a Vulkan device.")
         self._require_drn_riv_supported(str(solver))
         context = self._make_solver_context(formulation="unconfined", transient=True)
         return solve_transient_unconfined(context, solver=solver, **kwargs)
@@ -7679,9 +7694,9 @@ class WarpDarcySolver(NativeTransportMethods):
             K_field=K_field, zbot_field=zbot_field, ztop_field=ztop_field)
         receipt_context = prepare_water_receipt_2d(model=self, options=receipt_options)
 
-        if self._vulkan_plane is not None:
-            if form_mode != "confined" or solver not in (None, "kcycle", "mg", "multigrid", "confined_kcycle"):
-                raise ValueError("Direct 2D Vulkan supports confined kcycle. Use layered NPF for convertible flow.")
+        if self._vulkan_plane is not None and form_mode == "confined":
+            if solver not in (None, "kcycle", "mg", "multigrid", "confined_kcycle"):
+                raise ValueError("Direct confined 2D Vulkan requires kcycle.")
             from .solvers.shared_diffusion import solve_plane
             head, info = solve_plane(self, initial_head, head_prev, storage_coeff, dt, transient, kwargs)
             if not defer_water_receipt:
@@ -7699,6 +7714,8 @@ class WarpDarcySolver(NativeTransportMethods):
         )
         if self.sfr_packages and backend_name != "unconfined_semismooth_newton_kcycle":
             raise ValueError("2D SFR requires the unconfined_semismooth_newton_kcycle backend")
+        if self._vulkan_plane is not None and backend_name != "unconfined_picard_kcycle":
+            raise ValueError("Direct unconfined 2D Vulkan requires Picard with packed FGMRES.")
         self._require_drn_riv_supported(backend_name)
         # Explicit solve-time backends and implementations retain their
         # controls. The default confined factory route uses fixed T, while

@@ -399,9 +399,6 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
     start = perf_counter()
     if pair and not directed:
         raise ValueError("Compensated heads require a steady directed drain plane")
-    if hasattr(reference, "previous") and not np.array_equal(
-            case.initial[reference.free], reference.previous[reference.free]):
-        raise ValueError("Direct transient steps require the previous head as the initial iterate")
     holder = model._session._npf662_workspace_holder
     holder.pop("vulkan_calibration", None)
     holder.pop("vulkan_linearization", None)
@@ -430,6 +427,11 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
             steps = series["steps"]
             order = series["orders"][0]
         inputs = grid(model, case, reference.free, case.initial, directed)
+        # A Picard iterate may move while the storage datum stays fixed.
+        # Always reserve that slot for standalone transient rebinds.
+        if steps[0].get("transient") and hasattr(reference, "previous") and (
+                series is None or not np.array_equal(case.initial[reference.free], reference.previous[reference.free])):
+            steps[0] = dict(steps[0], previous=reference.previous[reference.free])
         inputs["periods"] = steps
         gaps = getattr(case, "pass_through", None) is not None and bool(np.any(case.pass_through))
         if gaps and lines is False:
@@ -580,7 +582,7 @@ def build_plane(owner):
 
     if owner.sfr_packages:
         raise ValueError("Direct SFR requires a layered model with layer, row, column reach coordinates")
-    if owner.solver_type != "kcycle":
+    if owner.solver_type not in ("kcycle", "unconfined_picard_kcycle"):
         raise ValueError("Direct Vulkan uses packed FGMRES. Select solver='kcycle'.")
     fields = {}
     if owner.use_ghb:
@@ -616,6 +618,8 @@ def solve_plane(owner, initial, previous, storage, dt, transient, options):
             previous = initial
         if previous is None or storage is None or dt is None:
             raise ValueError("Transient flow requires previous heads, storage_coeff and dt")
+        if np.ndim(storage):
+            storage = np.broadcast_to(storage, owner.T_field_host.shape)[None]
         options.update(transient=True, head_prev=np.asarray(previous)[None], dt=dt, ss=storage, sy=0.)
         if initial is None:
             initial = previous

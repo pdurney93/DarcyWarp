@@ -2505,8 +2505,15 @@ def solve_transient_unconfined_backend(
                 **controls,
             )
             period_times[period_index] = time.perf_counter() - period_t0
-            counters["device_to_host_full_grid_copies"] += 1
-            counters["head_downloads"] += 1
+            downloads = 1
+            if info.get("linear_solver_type") == "shared_rust_vulkan":
+                downloads = info["linear_solves"]
+                counters["full_head_downloads_inside_picard"] += downloads
+                counters["host_T_builds_inside_picard"] += downloads
+                counters["host_storage_builds_inside_picard"] += downloads
+                counters["host_to_device_storage_uploads_inside_picard"] += downloads
+            counters["device_to_host_full_grid_copies"] += downloads
+            counters["head_downloads"] += downloads
             head_arr = np.asarray(head, dtype=np.float64)
             info_out = dict(info) if isinstance(info, dict) else {}
             period_accepted = bool(info_out.get("converged", False))

@@ -504,3 +504,63 @@ def test_resident_storage_reuses_only_unchanged_audit_fields():
         np.testing.assert_array_equal(updated.values, values + 1.)
         np.testing.assert_array_equal(original.source, 0.)
         np.testing.assert_array_equal(original.values, values)
+
+
+@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+def test_unconfined_2d_picard_and_storage_history():
+    active = np.ones((8, 8))
+    fixed = np.zeros_like(active)
+    fixed[:, (0, -1)] = 1
+    initial = np.broadcast_to(np.linspace(9., 7., 8), active.shape).copy()
+    options = dict(formulation="unconfined", K_field=active, initial_head=initial,
+                   zbot_field=0.*active, ztop_field=10.*active, hclose=1.e-8)
+    for device in ("cpu", "vulkan:0"):
+        with create_solver(dim=2, nx=8, ny=8, dx=1., device=device, solver="kcycle") as model:
+            model.build_from_fields(T_field=8.*active, R_field=.01, active=active,
+                                    bc_mask=fixed, bc_values=initial)
+            steady, info = model.solve(**options)
+            assert info["physical_period_balance"]["accepted"]
+            if device == "vulkan:0":
+                assert info["linear_solver_type"] == "shared_rust_vulkan"
+                assert info["band_solves"] == 0 and info["linear_plan_reuses"] > 0
+                _, rejected = model.solve(**options, max_outer_iterations=1,
+                                           max_head_change_per_outer_iteration=1.e-10,
+                                           accept_on_head_change_only=True)
+                assert not rejected["converged"] and not rejected["physical_period_balance"]["accepted"]
+            heads, history = model.solve_transient_2d_unconfined(
+                initial_head=steady, recharge_rates=[.005, -.002], k_field=active, zbot_field=active*0.,
+                ztop_field=active*10., sy=.2, ss=.01, dt=1., bc_mask=fixed, bc_values=initial,
+                solve_controls=dict(hclose=1.e-8))
+            assert history["last_info"]["converged"]
+            if device == "cpu":
+                expected = steady, heads
+            else:
+                np.testing.assert_allclose(steady, expected[0], rtol=0., atol=1.e-7)
+                np.testing.assert_allclose(heads, expected[1], rtol=0., atol=1.e-7)
+
+
+@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+def test_unconfined_2d_thin_ghb():
+    a = np.ones((1, 1))
+    with create_solver(dim=2, nx=1, ny=1, dx=1., device="vulkan:0", use_ghb=True) as model:
+        model.build_from_fields(T_field=5.*a, R_field=0., active=a, bc_mask=0.*a, bc_values=a,
+                                gh_mask=a, gh_head=5.*a, gh_width=a, aq_thickness=10.*a)
+        model.update_ghb_factor_in_place(aq_thickness=6.)
+        head, info = model.solve_multigrid_kcycle(unconfined=True, K_field=a, initial_head=4.*a,
+                                                   zbot_field=0.*a, ztop_field=10.*a, hclose=1.e-9)
+        assert info["converged"] and info["band_solves"] == 0
+        np.testing.assert_allclose(head, 5., atol=1.e-8, rtol=0.)
+
+
+@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+def test_transient_distinct_initial_and_previous():
+    shape = (1, 1, 3)
+    a = np.ones(shape)
+    with create_solver(dim=3, nx=3, ny=1, nz=1, dx=1., dz=1., device="vulkan:0") as model:
+        model.build_from_K_fields(kx_field=a, ky_field=a, kz_field=a, active=a, bc_mask=0*a,
+                                  bc_values=a, initial_head=9.*a)
+        for guess in (9., 3.):
+            model.update_initial_head(guess*a)
+            h, info = model.solve(transient=True, dt=1., head_prev=8.*a, ss=.1, sy=0.)
+            np.testing.assert_allclose(h, 8., atol=1.e-8, rtol=0.)
+            assert abs(info["storage_budget"]["net"]) < 1.e-10
