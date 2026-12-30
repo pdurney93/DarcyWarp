@@ -372,17 +372,21 @@ class HeatSolver:
         self._water = None
         self.last_budget = None
         restart = min(int(restart), grid.size)
-        self._saturated = self._upload((porosity * grid.cell_volumes * grid.active).ravel())
-        solid_bulk = ((1 - porosity) * solid * grid.cell_volumes).ravel()
+        volumes = grid.cell_volumes
+        self._saturated = self._upload((porosity * volumes * grid.active).ravel())
+        solid_bulk = ((1 - porosity) * solid * volumes).ravel()
         slope = ((wet - dry) / porosity + self._cw * dispersion).ravel()
         if self._vulkan:
             import weakref
             from gpu_execution.transport import Heat
 
+            self._all_active = bool(grid.active.all())
+            self._volumes = volumes.ravel()
+            self._uniform_volume = bool(np.all(self._volumes == self._volumes[0]))
             self.model, pointers, indices = heat_faces(grid)
             m = self.model
             self._solver = Heat(active=m.active, solid=solid_bulk, dry=dry, slope=slope,
-                                widths=m.cell_widths, volumes=grid.cell_volumes, porosity=porosity,
+                                widths=m.cell_widths, volumes=volumes, porosity=porosity,
                                 areas=m.face_area, cell_faces=m.cell_faces, neighbours=m.neighbours,
                                 left=m.left, right=m.right, axis=m.axis, indptr=pointers, indices=indices,
                                 restart=restart, advection=advection,
@@ -404,7 +408,7 @@ class HeatSolver:
         ):
             setattr(eq, name, self._upload(getattr(self.model, source), wp.int32))
         eq.area = self.conduction.area
-        eq.volume = self._upload(grid.cell_volumes.ravel())
+        eq.volume = self._upload(volumes.ravel())
         eq.cw = self._cw
         eq.solid = self._upload(solid_bulk)
         self._dry = self._upload(dry.ravel())
@@ -504,6 +508,12 @@ class HeatSolver:
         values = _field(value, self.grid.shape, name)
         return self._upload(np.where(self.grid.active, values, 0.0).ravel())
 
+    def _inventory_field(self, value, name):
+        if self._vulkan and self._all_active and np.ndim(value) == 0:
+            # Own the scalar even if the caller mutates a zero-dimensional array.
+            return np.broadcast_to(_field(value, (), name).copy(), (self.grid.size,))
+        return self._cell(value, name)
+
     def _fill_cells(self, target, value, name):
         # A scalar forcing change never uploads an entire volume field.
         if np.ndim(value) == 0:
@@ -546,6 +556,20 @@ class HeatSolver:
         if self._vulkan:
             return self._solver.field().reshape(self.grid.shape)
         return self._temperature.numpy().copy().reshape(self.grid.shape)
+
+    def reset(self, initial_temperature, *, start_time_s=0.0):
+        """Start a new thermal history on the same grid and material properties."""
+        time_s = float(start_time_s)
+        if not np.isfinite(time_s):
+            raise ValueError("start_time_s must be finite")
+        initial = self._cell(initial_temperature, "initial_temperature")
+        if self._vulkan:
+            self._solver.reset(initial)
+        else:
+            wp.copy(self._temperature, initial)
+        self._water = None
+        self.last_budget = None
+        self.time_s = time_s
 
     def checkpoint(self):
         """Capture committed state on the current device."""
@@ -635,16 +659,16 @@ class HeatSolver:
         start = (
             self._water
             if water_start is None
-            else self._cell(water_start, "water_start")
+            else self._inventory_field(water_start, "water_start")
         )
         if start is None:
             start = self._saturated
-        end = start if water_end is None else self._cell(water_end, "water_end")
+        end = start if water_end is None else self._inventory_field(water_end, "water_end")
         if duration_s is None and water_end is not None:
             raise ValueError("Steady flow cannot specify a water change")
         rates = (qx, qy, qz, injection, extraction)
         scalar_rates = duration_s is not None and all(np.ndim(rate) == 0 for rate in rates)
-        theta = None if theta_end is None else self._cell(theta_end, "theta_end")
+        theta = None if theta_end is None else self._inventory_field(theta_end, "theta_end")
         if scalar_rates and not self._vulkan:
             packet = self._constant_rates(rates)
         elif scalar_rates and self._uniform_forcing(start, end, theta, thermal):
@@ -685,7 +709,7 @@ class HeatSolver:
         )
 
     def _uniform_forcing(self, start, end, theta, thermal):
-        if not self.grid.active.all():
+        if not self._all_active:
             return False
         for key in ("inflow_temperatures", "temperature_boundaries", "heat_flux"):
             for value in (thermal.get(key) or {}).values():
@@ -693,8 +717,12 @@ class HeatSolver:
                     return False
         if np.ndim(thermal.get("power_w", 0.)) or np.ndim(thermal.get("injection_temperature")):
             return False
-        retention = self.grid.cell_volumes.ravel() if theta is None else theta
-        return all(np.all(field == field[0]) for field in (start, end, retention))
+        if theta is None and not self._uniform_volume:
+            return False
+        for field in (start, end, theta):
+            if field is not None and field.strides[0] and not np.all(field == field[0]):
+                return False
+        return True
 
     def _check_steady(self, flow, injection, prescribed):
         # Each conducting component needs an absolute thermal reference.
@@ -748,16 +776,18 @@ class HeatSolver:
                 "Cannot prescribe both temperature and heat flux on a side"
             )
         if self._vulkan:
-            if self._water is not None and start is not self._water and np.any(
-                np.abs(start - self._water) > 1.e-12 * np.maximum(1., self._water)
-            ):
-                raise ValueError("Water inventory discontinuity between heat steps")
+            if self._water is not None and start is not self._water:
+                previous, incoming = self._water, start
+                if previous.strides[0] == incoming.strides[0] == 0:
+                    previous, incoming = previous[0], incoming[0]
+                if np.any(np.abs(incoming - previous) > 1.e-12 * np.maximum(1., previous)):
+                    raise ValueError("Water inventory discontinuity between heat steps")
             uniform = np.size(flow) == 3
             shape = () if uniform else self.grid.shape
             if uniform:
-                theta = end[0] / self.grid.cell_volumes.flat[0] if theta is None else theta[0]
+                theta = end[0] / self._volumes[0] if theta is None else theta[0]
             elif theta is None:
-                theta = end / self.grid.cell_volumes.ravel()
+                theta = end / self._volumes
             injected = (np.full(shape, np.nan) if injection_temperature is None
                         else _field(injection_temperature, shape, "injection_temperature"))
             totals, iterations, residual = self._solver.trial(

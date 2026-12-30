@@ -1,0 +1,199 @@
+{
+  "prepare_s": 0.000553232996026054,
+  "cold": {
+    "setup_s": 0.21028083402779885,
+    "checkpoint_s": 0.0,
+    "wall_s": 0.2989022280089557,
+    "advance_s": 0.08805102296173573,
+    "setup_operation": "construct",
+    "worker_setup": null,
+    "forcing_bytes": null,
+    "worker_s": null,
+    "read_s": 0.0005213960248511285,
+    "audit_s": 0.000616637000348419,
+    "iterations": 67,
+    "graph": "captured",
+    "budgets": [
+      {
+        "duration_s": 15000.0,
+        "storage_w": 1935862.3503948788,
+        "advective_in_w": 2068821.3333333342,
+        "advective_out_w": 249400.2367505531,
+        "boundary_w": 116441.25382514152,
+        "applied_w": 0.0,
+        "error_w": -1.3043871149420738e-05,
+        "iterations": 20,
+        "residual_w": 4.031278137820004e-07,
+        "nonlinear_iterations": 0
+      },
+      {
+        "duration_s": 7000.0,
+        "storage_w": -10022839.789052837,
+        "advective_in_w": -4280.320000000007,
+        "advective_out_w": 10097521.127616767,
+        "boundary_w": 78961.65855034805,
+        "applied_w": 0.0,
+        "error_w": 1.3582408428192139e-05,
+        "iterations": 15,
+        "residual_w": 6.569306574597572e-07,
+        "nonlinear_iterations": 0
+      },
+      {
+        "duration_s": 9000.0,
+        "storage_w": 361903.70292012655,
+        "advective_in_w": 472975.36,
+        "advective_out_w": 177049.02108133433,
+        "boundary_w": 65977.36400446363,
+        "applied_w": 0.0,
+        "error_w": -3.002758603543043e-06,
+        "iterations": 15,
+        "residual_w": 1.1819695563553698e-07,
+        "nonlinear_iterations": 0
+      },
+      {
+        "duration_s": 11000.0,
+        "storage_w": 14758321.501867697,
+        "advective_in_w": 15075287.039999997,
+        "advective_out_w": 384410.6106407151,
+        "boundary_w": 67445.07250878798,
+        "applied_w": 0.0,
+        "error_w": -3.725290298461914e-07,
+        "iterations": 17,
+        "residual_w": 6.175274550618414e-07,
+        "nonlinear_iterations": 0
+      }
+    ]
+  },
+  "warm": {
+    "setup_s": 0.00020966000738553703,
+    "checkpoint_s": 4.430001717992127e-05,
+    "wall_s": 0.046707558009075,
+    "advance_s": 0.04557013700832613,
+    "setup_operation": "reset",
+    "worker_setup": null,
+    "forcing_bytes": null,
+    "worker_s": null,
+    "read_s": 0.0008422110113315284,
+    "audit_s": 0.004175693989964202,
+    "iterations": 67,
+    "graph": "captured",
+    "budgets": [
+      {
+        "duration_s": 15000.0,
+        "storage_w": 1935862.3503948788,
+        "advective_in_w": 2068821.3333333342,
+        "advective_out_w": 249400.2367505531,
+        "boundary_w": 116441.25382514152,
+        "applied_w": 0.0,
+        "error_w": -1.3043871149420738e-05,
+        "iterations": 20,
+        "residual_w": 4.031278137820004e-07,
+        "nonlinear_iterations": 0
+      },
+      {
+        "duration_s": 7000.0,
+        "storage_w": -10022839.789052837,
+        "advective_in_w": -4280.320000000007,
+        "advective_out_w": 10097521.127616767,
+        "boundary_w": 78961.65855034805,
+        "applied_w": 0.0,
+        "error_w": 1.3582408428192139e-05,
+        "iterations": 15,
+        "residual_w": 6.569306574597572e-07,
+        "nonlinear_iterations": 0
+      },
+      {
+        "duration_s": 9000.0,
+        "storage_w": 361903.70292012655,
+        "advective_in_w": 472975.36,
+        "advective_out_w": 177049.02108133433,
+        "boundary_w": 65977.36400446363,
+        "applied_w": 0.0,
+        "error_w": -3.002758603543043e-06,
+        "iterations": 15,
+        "residual_w": 1.1819695563553698e-07,
+        "nonlinear_iterations": 0
+      },
+      {
+        "duration_s": 11000.0,
+        "storage_w": 14758321.501867697,
+        "advective_in_w": 15075287.039999997,
+        "advective_out_w": 384410.6106407151,
+        "boundary_w": 67445.07250878798,
+        "applied_w": 0.0,
+        "error_w": -3.725290298461914e-07,
+        "iterations": 17,
+        "residual_w": 6.175274550618414e-07,
+        "nonlinear_iterations": 0
+      }
+    ]
+  },
+  "restore": {
+    "setup_s": 8.399598300457001e-05,
+    "checkpoint_s": 0.0,
+    "wall_s": 0.04855746100656688,
+    "advance_s": 0.047546532936394215,
+    "setup_operation": "restore",
+    "worker_setup": null,
+    "forcing_bytes": null,
+    "worker_s": null,
+    "read_s": 0.0008838459907565266,
+    "audit_s": 0.0038898729835636914,
+    "iterations": 67,
+    "graph": "captured",
+    "budgets": [
+      {
+        "duration_s": 15000.0,
+        "storage_w": 1935862.3503948788,
+        "advective_in_w": 2068821.3333333342,
+        "advective_out_w": 249400.2367505531,
+        "boundary_w": 116441.25382514152,
+        "applied_w": 0.0,
+        "error_w": -1.3043871149420738e-05,
+        "iterations": 20,
+        "residual_w": 4.031278137820004e-07,
+        "nonlinear_iterations": 0
+      },
+      {
+        "duration_s": 7000.0,
+        "storage_w": -10022839.789052837,
+        "advective_in_w": -4280.320000000007,
+        "advective_out_w": 10097521.127616767,
+        "boundary_w": 78961.65855034805,
+        "applied_w": 0.0,
+        "error_w": 1.3582408428192139e-05,
+        "iterations": 15,
+        "residual_w": 6.569306574597572e-07,
+        "nonlinear_iterations": 0
+      },
+      {
+        "duration_s": 9000.0,
+        "storage_w": 361903.70292012655,
+        "advective_in_w": 472975.36,
+        "advective_out_w": 177049.02108133433,
+        "boundary_w": 65977.36400446363,
+        "applied_w": 0.0,
+        "error_w": -3.002758603543043e-06,
+        "iterations": 15,
+        "residual_w": 1.1819695563553698e-07,
+        "nonlinear_iterations": 0
+      },
+      {
+        "duration_s": 11000.0,
+        "storage_w": 14758321.501867697,
+        "advective_in_w": 15075287.039999997,
+        "advective_out_w": 384410.6106407151,
+        "boundary_w": 67445.07250878798,
+        "applied_w": 0.0,
+        "error_w": -3.725290298461914e-07,
+        "iterations": 17,
+        "residual_w": 6.175274550618414e-07,
+        "nonlinear_iterations": 0
+      }
+    ]
+  },
+  "advection": "upwind",
+  "profile": "auto",
+  "case": "heat",
+  "process_peak_kib": 418684
+}

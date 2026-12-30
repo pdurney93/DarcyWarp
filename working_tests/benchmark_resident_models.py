@@ -223,7 +223,12 @@ def heat(profile, advection="upwind"):
     prepare = perf_counter()-start
     device = "vulkan:0" if profile == "vulkan" else "cuda:0"
 
-    def measure(solver, start, setup, checkpoint, reference=None):
+    def synchronize():
+        if profile != "vulkan":
+            import warp as wp
+            wp.synchronize_device(device)
+
+    def measure(solver, start, setup, checkpoint, operation, reference=None):
         advance = read = 0.
         budgets, fields, worker, uploads = [], [], [], []
         for step in steps:
@@ -244,7 +249,8 @@ def heat(profile, advection="upwind"):
         if reference is not None:
             np.testing.assert_allclose(fields, reference, atol=1.e-10, rtol=0.)
         stats = dict(setup_s=setup, checkpoint_s=checkpoint, wall_s=elapsed, advance_s=advance,
-                     worker_setup=solver._solver.settings if worker else None,
+                     setup_operation=operation,
+                     worker_setup=solver._solver.settings if worker and operation == "construct" else None,
                      forcing_bytes=sum(uploads) if uploads else None,
                      worker_s=sum(worker) if worker else None, read_s=read, audit_s=perf_counter()-check,
                      iterations=sum(row["iterations"] for row in budgets), graph=solver.graph_status,
@@ -252,23 +258,23 @@ def heat(profile, advection="upwind"):
         return stats, fields
 
     start = perf_counter()
-    cold_solver = HeatSolver(grid, HeatProperties(.32), initial, device=device, advection=advection)
-    try:
-        cold, _ = measure(cold_solver, start, perf_counter()-start, 0.)
-    finally:
-        if profile == "vulkan":
-            cold_solver.close()
-    start = perf_counter()
     solver = HeatSolver(grid, HeatProperties(.32), initial, device=device, advection=advection)
     try:
+        synchronize()
+        cold, fields = measure(solver, start, perf_counter()-start, 0., "construct")
+        reference = np.stack(fields)
+        start = perf_counter()
+        solver.reset(initial)
+        synchronize()
         setup = perf_counter()-start
         before = perf_counter()
         saved = solver.checkpoint()
-        warm, fields = measure(solver, start, setup, perf_counter()-before)
-        reference = np.stack(fields)
+        synchronize()
+        warm, _ = measure(solver, start, setup, perf_counter()-before, "reset", reference)
         start = perf_counter()
         solver.restore(saved)
-        restore, _ = measure(solver, start, perf_counter()-start, 0., reference)
+        synchronize()
+        restore, _ = measure(solver, start, perf_counter()-start, 0., "restore", reference)
     finally:
         if profile == "vulkan":
             solver.close()

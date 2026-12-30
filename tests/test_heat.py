@@ -245,6 +245,8 @@ def _check_native_2d_changing_saturation_and_opposing_river_exchange(device):
     assert budget.advective_in_w > budget.advective_out_w > 0.0
     assert np.min(bridge.heat.temperature) > 10.0
     assert abs(budget.error_w) < 1.0e-6
+    bridge.reset(10.0)
+    assert bridge.advance(receipt, injection_temperature=20.0) == budget
     bridge.restore(saved)
     assert bridge.advance(receipt, injection_temperature=20.0) == budget
 
@@ -315,3 +317,28 @@ def _check_convertible_npf_changes_storage_and_saturation_on_fixed_thermal_grid(
             report = bridge.advance(step, injection_temperature=12.0)
             assert abs(report.error_w) < 1.0e-7
         np.testing.assert_allclose(bridge.heat.temperature, 12.0, rtol=0.0, atol=1.0e-6)
+
+
+def test_reset_preserves_checkpoint_and_reuses_solver(device):
+    solver = HeatSolver(StructuredGrid3D(2, 1, 1, x_faces=[0., 1., 2.]), HeatProperties(0.25), 12.0, device=device)
+    backend = solver._solver
+    water = np.array(0.15)
+    budget = solver.advance(10.0, water_end=water, extraction=0.01)
+    water[...] = 0.20
+    saved = solver.checkpoint()
+    for temperature, clock in ((np.nan, 0.), (5., np.inf), ([1., 2., 3.], 1.)):
+        with pytest.raises(ValueError):
+            solver.reset(temperature, start_time_s=clock)
+        assert solver.time_s == 10. and solver.last_budget == budget
+        np.testing.assert_allclose(solver.temperature, 12.)
+    solver.reset([3., 7.], start_time_s=31.)
+    assert solver._solver is backend
+    assert solver.time_s == 31. and solver.last_budget is None
+    np.testing.assert_allclose(solver.temperature.ravel(), [3., 7.])
+    solver.advance(10., water_start=0.25)
+    solver.restore(saved)
+    assert solver.time_s == 10. and solver.last_budget == budget
+    with pytest.raises(ValueError, match="discontinuity"):
+        solver.advance(10., water_start=0.20)
+    solver.advance(10., water_start=0.15, water_end=[0.10, 0.15], extraction=[0.005, 0.])
+    np.testing.assert_allclose(solver.temperature, 12.)

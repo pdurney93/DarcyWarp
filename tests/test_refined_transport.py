@@ -157,6 +157,9 @@ def _check_local_storage_and_replay(method, solver_device):
     )
     with pytest.raises(ValueError, match="Discontinuous"):
         solute.advance(a, package_concentrations={"recharge": 1.0})
+    heat.reset(10.0, start_time_s=5.0)
+    assert heat.heat.time_s == 5.0 and heat.heat.last_budget is None
+    heat.advance(a, package_temperatures={"recharge": 20.0})
     heat.restore(before[0])
     solute.restore(before[1])
     assert heat.heat.time_s == solute.time_s == 0.0

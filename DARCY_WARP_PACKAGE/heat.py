@@ -81,6 +81,11 @@ class DarcyHeat:
         self._inventory = None
         self._last_head = None
 
+    def reset(self, initial_temperature, *, start_time_s=0.0):
+        """Start another receipt sequence with the same thermal model."""
+        self.heat.reset(initial_temperature, start_time_s=start_time_s)
+        self._inventory = self._last_head = None
+
     def checkpoint(self):
         return self.heat.checkpoint(), self._inventory, self._last_head
 

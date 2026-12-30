@@ -725,6 +725,19 @@ class LeafHeat(_Replay):
         self.dry = dry / self.cw
         self.slope = (wet - dry) / (self.cw * self.porosity) + dispersion
 
+    def reset(self, initial_temperature, *, start_time_s=0.0):
+        """Start another thermal history without rebuilding the leaf equation."""
+        time_s = float(start_time_s)
+        if not np.isfinite(time_s):
+            raise ValueError("start_time_s must be finite")
+        initial = _field(initial_temperature, self.shape, "initial_temperature")
+        self._state = np.where(self.active, initial, 0.0)
+        self._retained = np.zeros(self.shape)
+        self.time_s = time_s
+        self._inventory = self._last_head = self.budget = None
+        self.iterations = 0
+        self.face_flux = self._linearization = None
+
     @property
     def last_budget(self):
         return self.budget
