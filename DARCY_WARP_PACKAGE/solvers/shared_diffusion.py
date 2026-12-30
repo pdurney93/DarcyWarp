@@ -149,6 +149,46 @@ def _bind_storage(step, case, free, dt, ss, sy):
             step["yield_rates"] = np.where(case.cell_types != 0, sy * scale, 0.)[free]
 
 
+def _source_fields(source, gross, free):
+    fields = dict(source=source[free])
+    if gross is not None:
+        fields["gross"] = gross[free]
+    return fields
+
+
+def native_periods(case, times, ss, sy, sources, stream_steps):
+    """Pack fixed geometry once per distinct duration and stream binding.
+
+    Keep contiguous fields shared so the worker sends each common plane
+    once. Source multipliers, scheduled recharge and wells remain live.
+    """
+    from dataclasses import replace
+
+    start = perf_counter()
+    free = (case.active != 0) & (case.fixed == 0)
+    splits = any(pkg.upstream_fraction is not None or np.any(pkg.reach_status == 0)
+                 for packages in stream_steps for pkg in packages)
+    steps, orders, templates = [], [], {}
+    for index, duration in enumerate(times):
+        packages = stream_steps[index]
+        key = (float(duration), id(packages))
+        source = sources.host_source(index)
+        gross = sources.host_gross_source(index=index)
+        if gross is not None and (not np.isfinite(gross).all() or np.any(gross < np.abs(source))):
+            raise ValueError("Gross source must be finite and include every signed source")
+        if key not in templates:
+            inputs = replace(case, source=source, source_gross=gross, sfr_packages=packages)
+            step, order = period(inputs, dt=duration, ss=ss, sy=sy, scheduled_splits=splits)
+            templates[key] = step, order
+        else:
+            template, order = templates[key]
+            step = dict(template, **_source_fields(source, gross, free))
+        steps.append(step)
+        orders.append(order)
+    return dict(index=0, steps=steps, orders=orders, durations=times,
+                packing_seconds=perf_counter()-start)
+
+
 def period(case, *, dt=None, ss=None, sy=None, scheduled_splits=False):
     """Pack owned stresses without constructing a second physical auditor.
 
@@ -158,9 +198,8 @@ def period(case, *, dt=None, ss=None, sy=None, scheduled_splits=False):
     from ..physics.drn_riv_3d import csr_from_boundary_field
 
     free = (case.active != 0) & (case.fixed == 0)
-    step = dict(source=case.source[free], prescribed=case.values[case.fixed != 0])
-    if case.source_gross is not None:
-        step["gross"] = case.source_gross[free]
+    step = _source_fields(case.source, case.source_gross, free)
+    step["prescribed"] = case.values[case.fixed != 0]
     if case.ghb_conductance is not None:
         step.update(transfer=case.ghb_conductance[free], ambient=case.ghb_head[free])
     _bind_storage(step, case, free, dt, ss, sy)
@@ -389,6 +428,11 @@ def _endpoint(plan, i, report, reference, order, tolerances, verify, bulk=None):
         safeguard = "dry component grounding"
     independent = verify or safeguard is not None
     if independent:
+        if hasattr(reference, "previous") and getattr(reference, "preconditioner_storage", False) is None:
+            # The device history shares a grid. Rebuild the previous
+            # storage tangent only if the dry-component proof needs it.
+            reference.refresh_storage(previous=reference.previous, dt=reference.dt,
+                                      ss=reference.ss, sy=reference.sy)
         checks, fields = reference.evaluate(head=head, **tolerances)
         if not checks["independent_accepted"] or not checks["local_balance_valid"]:
             raise RuntimeError(f"Direct Vulkan failed independent physical acceptance: {checks}")

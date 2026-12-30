@@ -561,17 +561,8 @@ def solve_transient_history(*, model, dt, head_prev, ss, sy,
     model._npf_history_running = True
     try:
         if str(model.device).startswith("vulkan:") and options.get("npf_vulkan") != "importer":
-            from .shared_diffusion import period as pack_period
-            series = dict(index=0, steps=[], orders=[], durations=times)
-            scheduled_splits = any(pkg.upstream_fraction is not None or np.any(pkg.reach_status == 0)
-                                   for packages in stream_steps for pkg in packages)
-            for index, duration in enumerate(times):
-                step_case = replace(base, source=sources.host_source(index),
-                    source_gross=sources.host_gross_source(index=index), sfr_packages=stream_steps[index])
-                packed, order = pack_period(step_case, dt=duration, ss=ss, sy=sy,
-                                            scheduled_splits=scheduled_splits)
-                series["steps"].append(packed)
-                series["orders"].append(order)
+            from .shared_diffusion import native_periods
+            series = native_periods(base, times, ss, sy, sources, stream_steps)
             heads = np.empty((len(times), *base.active.shape))
             previous = initial
             for index, duration in enumerate(times):
@@ -596,7 +587,12 @@ def solve_transient_history(*, model, dt, head_prev, ss, sy,
                 accepted_head=heads[-1], seconds=perf_counter()-started, precision="float64",
                 formulation=model.formulation, device=model.device, sfr_states=model.sfr_state(),
                 solver_head_readbacks=0, output_history_readbacks=1,
+                schedule_preparation_seconds=series["packing_seconds"],
+                numerical_setup_seconds=sum(row["numerical_setup_seconds"] for row in periods),
                 numerical_seconds=sum(row["seconds"] for row in periods),
+                solution_retrieval_seconds=sum(row["solution_retrieval_seconds"] for row in periods),
+                independent_acceptance_seconds=sum(row["independent_acceptance_seconds"] for row in periods),
+                production_acceptance_seconds=sum(row["production_acceptance_seconds"] for row in periods),
                 accepted_exchange_volume_totals=total_accepted_exchange_volumes(periods=periods),
                 final_acceptance_thresholds=periods[-1]["final_acceptance_thresholds"])
             if "calibration" in periods[-1]:

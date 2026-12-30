@@ -614,3 +614,26 @@ def test_native_optimizer_conductivity():
         assert result.converged and result.evaluations > 1
         assert result.parameters[0] == pytest.approx(2.5, abs=1.e-6)
         np.testing.assert_allclose(result.predictions, truth.ravel(), atol=1.e-7, rtol=0.)
+
+
+@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+def test_resident_history_periodic_acceptance():
+    """Fixed geometry may be shared, forcing and storage datums must advance."""
+    model, initial = model_for_test()
+    with model:
+        rates = np.array([0.01, -0.005, 0.015, 0.])
+        controls = dict(dt=[.5, 1., .5, 1.], head_prev=initial, ss=.05, sy=0., recharge_rates=rates)
+        heads, report = model.solve_transient_npf(**controls, acceptance_mode="periodic", acceptance_interval=2)
+        assert report["output_history_readbacks"] == 1
+        rows = report["periods"]
+        assert [row["independent_acceptance_seconds"] > 0. for row in rows] == [False, True, False, True]
+        assert report["independent_acceptance_seconds"] == sum(row["independent_acceptance_seconds"] for row in rows)
+        assert all(row["physical_acceptance"]["local_balance_valid"] for row in rows)
+        old = initial
+        for i, rate in enumerate(rates):
+            current, step = model.solve_transient_npf(head_prev=old, ss=.05, sy=0., dt=[controls["dt"][i]],
+                recharge_rates=[rate], acceptance_mode="independent")
+            np.testing.assert_allclose(current[0], heads[i], atol=1.e-9, rtol=0.)
+            assert rows[i]["storage_budget"]["net"] == pytest.approx(
+                step["periods"][0]["storage_budget"]["net"], abs=1.e-9)
+            old = current[0]

@@ -339,7 +339,22 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
             if default_restart:
                 krylov_restart = _PROFILES["prescribed_stage"]["krylov_restart"] if prescribed else 8
         directed = shared_diffusion.directed_plane(case, transient)
-        if (transient and importer_owned and not verify and npf_vulkan_calibration is None
+        native_history = transient and _vulkan_series is not None and "durations" in _vulkan_series
+        if (native_history and _vulkan_series["index"] and not verify and progress_callback is None
+                and isinstance(_vulkan_series["grid_reference"], NPF662TransientReference)):
+            # The native driver locks geometry, K, masks, storage fields and
+            # non-stream boundaries for one call. Each preceding head was
+            # accepted by the worker. Bind only the changing endpoint data.
+            from copy import copy
+            reference = copy(_vulkan_series["grid_reference"])
+            reference.case = replace(reference.case, initial=case.initial, source=case.source,
+                source_gross=case.source_gross, sfr_packages=case.sfr_packages)
+            reference.initial_datum = case.initial
+            reference.previous = head_prev
+            reference.dt = float(dt)
+            reference.preconditioner_storage = None
+            reference_reused = True
+        elif (transient and importer_owned and not verify and npf_vulkan_calibration is None
                 and case.sfr_packages and not np.any(case.fixed) and case.drn_entries is None
                 and case.drn_conductance is None and case.riv_entries is None
                 and case.riv_conductance is None and case.evt_entries is None):
@@ -359,6 +374,8 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
             # plans rebound after calibration. Repeat the host proof on audit.
             if verify:
                 reference.check_components()
+        if native_history and not _vulkan_series["index"]:
+            _vulkan_series["grid_reference"] = reference
         reference_seconds = perf_counter()-started
         try:
             head, info = shared_diffusion.solve(model, case, reference, krylov_restart, acceptance_mode,

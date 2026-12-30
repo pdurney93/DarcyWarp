@@ -422,3 +422,37 @@ for historical Vulkan receipts before this change, where the inclusive
 field omitted setup and retrieval. Compensated retry diagnostics report
 the failed attempt separately. Model translation and output writing are
 outside the iteration timer.
+
+## Native Vulkan period reuse
+
+A single solve_transient_npf call shares the validated grid, conductivity,
+storage coefficients and fixed masks. Repeated durations with an unchanged
+stream binding share packed schedules. Each source field still reflects
+that period's multiplier, recharge and wells. The accepted previous head
+moves with each step. Scheduled independent verification and the extra
+dry-component check retain the previous storage derivative.
+
+The native history report separates schedule_preparation_seconds,
+numerical_setup_seconds, numerical_seconds, solution_retrieval_seconds,
+production_acceptance_seconds and independent_acceptance_seconds. The
+inclusive seconds measurement also covers host bookkeeping and receipts.
+
+GTX 1050, locked release worker 42a37cd, warm second call under cProfile.
+Use working_tests.benchmark_npf_packed.build with shape (2, 80, 128),
+fraction 0.65, the returned h as head_prev, the top layer convertible,
+Ss 0.0002, Sy 0.2 and npf_vulkan_calibration=True. Repeat durations
+[0.25, 0.25, 0.5] eight times. Use multipliers 1.0, 0.9 and 1.2 for
+eight consecutive steps each.
+
+|Seconds|Prior|Shared periods|
+|---|---:|---:|
+|Setup including restore|0.0982|0.0279|
+|Numerical solve|0.2928|0.3056|
+|Output|0.0246|0.0284|
+|Warm wall|0.4686|0.4217|
+
+Both calls used 337 Krylov iterations. The improvement came from setup.
+The run used device acceptance and one trajectory readback. All 24
+head fields, the source JVP and source VJP matched the prior result.
+The transpose product error was 1.09e-11 or smaller. The periodic test
+compares each endpoint and storage budget with independent one-step solves.
