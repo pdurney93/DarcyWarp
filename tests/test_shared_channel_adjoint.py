@@ -171,17 +171,17 @@ def test_routed_channel_actions(history, split, storage, divert):
         np.testing.assert_allclose(tangent, native, rtol=1.0e-6, atol=1.0e-8)
 
 
-def _dry_response(options, perturb=0.0, device="vulkan:0", gradients=False):
+def _section_response(options, perturb=0.0, device="vulkan:0", gradients=False):
     from working_tests.npf_adjoint import run
 
     model, direction, controls = run(
         device=device,
         streams=True,
-        tabular=False,
+        tabular=options.get("tabular", False),
         prepare_only=True,
         layout="packed",
         perturb=perturb,
-        **options,
+        **{key: val for key, val in options.items() if key != "tabular"},
     )
     with model:
         if device.startswith("vulkan") and gradients:
@@ -209,33 +209,35 @@ def _dry_response(options, perturb=0.0, device="vulkan:0", gradients=False):
 @pytest.mark.parametrize(
     "options",
     [
+        dict(storage=False, tabular=True, structures=True, dt=4.0),
+        dict(storage=True, tabular=True, structures=True, dt=4.0),
         dict(storage=False, dry_reaches=True, structures=True, dt=4.0),
         dict(storage=True, dry_reaches=True, structures=True, dt=4.0),
         dict(storage=True, depth_control="dry_inlet", dt=4.0),
         dict(storage=True, depth_control="wet_inlet", dt=0.25),
     ],
 )
-def test_dry_discharge_and_depth_directions(options):
-    tangent = _dry_response(options, gradients=True)
+def test_section_discharge_and_depth_directions(options):
+    tangent = _section_response(options, gradients=True)
     step = 1.0e-4
     if "depth_control" in options:
         # Use the right derivative at zero depth.
         fd = (
-            4.0 * _dry_response(options, step / 2)
-            - _dry_response(options, step)
-            - 3.0 * _dry_response(options)
+            4.0 * _section_response(options, step / 2)
+            - _section_response(options, step)
+            - 3.0 * _section_response(options)
         ) / step
     else:
-        fd = (_dry_response(options, step) - _dry_response(options, -step)) / (2.0 * step)
+        fd = (_section_response(options, step) - _section_response(options, -step)) / (2.0 * step)
     np.testing.assert_allclose(tangent, fd, rtol=3.0e-5, atol=2.0e-7)
     if wp.is_cuda_available():
-        native = _dry_response(options, device="cuda:0", gradients=True)
+        native = _section_response(options, device="cuda:0", gradients=True)
         np.testing.assert_allclose(tangent, native, rtol=1.0e-5, atol=1.0e-8)
 
 
 def test_invalid_dry_storage_perturbation():
     with pytest.raises(ValueError, match="Cannot perturb dry SFR history at reach 0"):
-        _dry_response(dict(storage=True, dry_start=True, dt=4.0), gradients=True)
+        _section_response(dict(storage=True, dry_start=True, dt=4.0), gradients=True)
 
 
 @pytest.mark.parametrize("transient", [False, True])

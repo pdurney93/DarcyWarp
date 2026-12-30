@@ -303,7 +303,7 @@ setup and output favoured CUDA at 119.1 ms versus Vulkan at 207.0 ms.
 
 ## Native routed sensitivities
 
-For a steady model or native transient history with rectangular SFR
+For a steady model or native transient history with rectangular or tabulated SFR
 networks, pass npf_vulkan_calibration=True and construct NPFLinearization
 as above. Use the direct worker with Session.bind_channel_partials.
 The sfr direction has shape (reaches, 5) in package order with columns
@@ -353,7 +353,7 @@ Vulkan time history when that is the intended physical law.
 
 ## Kinematic SFR history on direct Vulkan
 
-SFRPackage.storage_weight enables rectangular kinematic storage in a
+SFRPackage.storage_weight enables kinematic storage in a
 native 3D transient history. Set initial_stage or restore a channel
 checkpoint before calling solve_transient_npf. The worker consumes
 the initial pair of discharges once and retains all accepted endpoints
@@ -393,3 +393,17 @@ prior checkpoints. Retaining an incompatible schedule, including a
 separate steady step before a transient run, keeps its worker alive.
 Prefer solve_transient_npf for a whole trajectory. A saved action uses
 one additional temporary device slot and performs no nonlinear solve.
+
+### Tabulated channel geometry
+
+Use Reach.cross_section or the package section overrides in normal NPF
+construction. Each point supplies station, height and roughness multiplier.
+Empty sections retain the rectangular solver. Local derivatives include
+the wetted perimeter, top width and section rating slopes. Inputs to
+sfr_previous_depth use the inverse rating of that section. The direct
+worker selects the tabulated specialization only for schedules with tables.
+The six-reach layered test matched native CUDA active fields and stream
+rates within 9e-13. Device iteration times were 0.284 s on Vulkan,
+11.005 s on packed CUDA and 13.509 s on automatic dense CUDA. See
+[the matched measurement](https://github.com/pdurney93/Gpu-execution/tree/main/platform/results/darcy-consolidation)
+for timing scope and independent audits.

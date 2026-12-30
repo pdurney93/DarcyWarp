@@ -1,9 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Map native rectangular SFR controls and observations to the routed GPU action."""
+"""Map native SFR controls and observations to the routed GPU action."""
 
 import numpy as np
 
-from ..physics.sfr import _wetted_surface_area, channel_smoothing
+from ..physics.sfr import (
+    _surface_wetting,
+    _tabular_geometry,
+    _wetted_surface_area,
+    channel_smoothing,
+    manning_depth,
+)
 
 
 def _surface_slope(depth):
@@ -16,6 +22,59 @@ def _surface_slope(depth):
         return 1.0 / threshold
     x = min(depth, threshold - depth) / interval
     return x * (4.0 - 3.0 * x)
+
+
+def _section(reach, depth, units):
+    """Wetted geometry, its depth slopes and the unsmoothed rating law."""
+    if not reach.cross_section:
+        flow = units * reach.width * np.sqrt(reach.slope) * depth ** (5.0 / 3.0) / reach.manning_n
+        slope = (5.0 / 3.0) * flow / depth if depth else 0.0
+        return reach.width, reach.width, 0.0, 0.0, flow, slope
+    widths, areas, faces = _tabular_geometry(depth=depth, table=reach.cross_section)
+    station, height, roughness = np.asarray(reach.cross_section).T
+    lower = np.minimum(height[:-1], height[1:])
+    upper = np.maximum(height[:-1], height[1:])
+    partial = (lower < depth) & (depth < upper)
+    dw = np.divide(np.diff(station), upper - lower, out=np.zeros_like(widths), where=partial)
+    df = np.where(partial, np.hypot(dw, 1.0), 0.0)
+    walls = np.diff(station) == 0.0
+    df[1:] += walls[:-1] & (height[:-2] > height[1:-1]) & (depth < height[:-2])
+    df[:-1] += walls[1:] & (height[2:] > height[1:-1]) & (depth < height[2:])
+    radius = np.divide(areas, faces, out=np.zeros_like(areas), where=(faces > 0.0) & (areas > 0.0))
+    k = units * np.sqrt(reach.slope) / reach.manning_n * radius ** (2.0 / 3.0) / roughness[:-1]
+    return (
+        widths.sum(),
+        faces.sum(),
+        dw.sum(),
+        df.sum(),
+        k @ areas,
+        k @ ((5.0 * widths - 2.0 * radius * df) / 3.0),
+    )
+
+
+def _endpoint(pkg, reach, flow):
+    """Endpoint depth derivatives in flow and roughness, plus area slope."""
+    if flow == 0.0:
+        width = reach.width
+        if reach.cross_section:
+            x, z, _ = np.asarray(reach.cross_section).T
+            width = np.diff(x)[(z[:-1] == 0.0) & (z[1:] == 0.0)].sum()
+        return 0.0, 0.0, width
+    depth = manning_depth(
+        flow,
+        reach,
+        pkg.unit_conversion,
+        depth_tolerance=pkg.depth_tolerance,
+        max_iterations=pkg.max_iterations,
+    )
+    if not reach.cross_section:
+        return 0.6 * depth / flow, 0.6 * depth / reach.manning_n, reach.width
+    width, _, _, _, q, slope = _section(reach, depth, pkg.unit_conversion)
+    if depth <= 1.0e-5:
+        slope = channel_smoothing(depth) * slope + 2.0e5 * (1.0 - depth / 1.0e-5) * q
+    if not np.isfinite(slope) or slope <= 0.0:
+        raise ValueError("Singular channel rating at discharge endpoint")
+    return 1.0 / slope, flow / (slope * reach.manning_n), width
 
 
 def _local(pkg, i, head, state, connected, restricted):
@@ -43,8 +102,10 @@ def _local(pkg, i, head, state, connected, restricted):
     exhausted = supply <= pkg.evaporation[i] * area
     wet = channel_smoothing(depth)
     wet_d = 0.0 if depth > 1.0e-5 - 1.0e-14 else 2.0e5 * (1.0 - depth / 1.0e-5)
-    plan_area = reach.length * reach.width
-    lateral_d = 0.0 if exhausted else -pkg.evaporation[i] * plan_area * _surface_slope(depth)
+    width, perimeter, dw, dp, flow, slope = _section(reach, depth, pkg.unit_conversion)
+    plan_area = reach.length * perimeter
+    surface_d = reach.length * (width * _surface_slope(depth) + dw * _surface_wetting(depth=depth))
+    lateral_d = 0.0 if exhausted else -pkg.evaporation[i] * surface_d
     bed = reach.bed_k * plan_area / reach.bed_thickness if connected else 0.0
     drop = max(head, reach.bed_top - reach.bed_thickness) - reach.bed_top - depth
     capped = (fixed and depth == 0.0 and pkg.constant_stage[i] > reach.bed_top) or wet * bed * drop < -(
@@ -67,7 +128,9 @@ def _local(pkg, i, head, state, connected, restricted):
     elif depth > 0.0 and connected:
         gain[0] = wet * bed if head > reach.bed_top - reach.bed_thickness else 0.0
         gain[4] = wet * plan_area * drop / reach.bed_thickness
-        gain_d = bed * (wet_d * drop - wet)
+        gain_d = (
+            bed * (wet_d * drop - wet) + reach.length * reach.bed_k / reach.bed_thickness * dp * wet * drop
+        )
     coupled = gain_d + lateral_d
     source = lateral + gain
     dd = np.zeros(12)
@@ -75,44 +138,39 @@ def _local(pkg, i, head, state, connected, restricted):
         dd[7] = float(depth > 0.0)
     elif pkg.timestep is not None:
         # Differentiate the active kinematic branch in volumetric units.
-        # The branch selector itself is discrete. Manning depth in a
-        # rectangular reach varies as (discharge * roughness)**0.6.
-        rough = reach.manning_n
+        # The branch selector itself is discrete. Width is the right
+        # derivative of wetted area on the active section.
         old_in, old_out = pkg.previous.upstream[i], pkg.previous.downstream[i]
         fast = state[5] > 1.0
         restricted[2] = old_in == 0.0
         restricted[3] = not fast and old_out == 0.0
-        scale = reach.length * reach.width / pkg.timestep
+        scale = reach.length / pkg.timestep * (1.0 if fast else 0.5)
         weight = 1.0 if fast else pkg.storage_weight
-        if not fast:
-            scale *= 0.5
-        coefficient = rough / (pkg.unit_conversion * reach.width * np.sqrt(reach.slope))
-        da, db, dc, de = (coefficient * np.array([old_in, old_out, inlet, outlet])) ** 0.6
-        ai = 0.6 * da / old_in if old_in else 0.0
-        ci = 0.6 * dc / inlet if inlet else 0.0
-        co = 0.6 * de / outlet if outlet else 0.0
-        # Solve a dry outlet in depth coordinates. Its discharge
-        # derivative vanishes while the area derivative is finite.
-        di, do = 0.5 * ci, 0.5 * co if outlet else 0.5
-        dd = di * du
-        dd[5] = 0.3 * (dc + de) / rough
-        rhs = source + (weight - scale * ci) * du
-        rhs[8] = 1.0 - weight + scale * ai
-        rhs[10] = rhs[8] / ai if ai else scale
-        coefficient_n = dc - da
+        ai, an, wa = _endpoint(pkg, reach, old_in)
+        ci, cn, wc = _endpoint(pkg, reach, inlet)
+        co, en, we = _endpoint(pkg, reach, outlet)
+        do = 0.5 * co if outlet else 0.5
+        dd = 0.5 * ci * du
+        dd[5] = 0.5 * (cn + en)
+        rhs = source + (weight - scale * wc * ci) * du
+        rhs[8] = 1.0 - weight + scale * wa * ai
+        rhs[10] = rhs[8] / ai if ai else scale * wa
+        coefficient_n = wc * cn - wa * an
         denominator = weight - do * coupled
         if not fast:
-            bo = 0.6 * db / old_out if old_out else 0.0
-            denominator += scale * co
-            coefficient_n += de - db
-            rhs[9] = weight - 1.0 + scale * bo
-            rhs[11] = rhs[9] / bo if bo else scale
+            bo, bn, wb = _endpoint(pkg, reach, old_out)
+            denominator += scale * we * co
+            coefficient_n += we * en - wb * bn
+            rhs[9] = weight - 1.0 + scale * wb * bo
+            rhs[11] = rhs[9] / bo if bo else scale * wb
         if not outlet:
-            if depth == 0.0 and (fast or (bed > 0.0 and head > reach.bed_top)):
+            if depth == 0.0 and (
+                fast or we == 0.0 or (connected and reach.bed_k > 0.0 and head > reach.bed_top)
+            ):
                 restricted[4] = True
                 return np.zeros((3, 12))
-            denominator = (0.0 if fast else scale) - do * coupled
-        rhs[5] -= 0.6 * scale * coefficient_n / rough
+            denominator = (0.0 if fast else scale * we) - do * coupled
+        rhs[5] -= scale * coefficient_n
         if not np.isfinite(denominator) or denominator <= 0.0:
             raise ValueError("Singular kinematic reach derivative")
         dq = (rhs + coupled * dd) / denominator
@@ -121,11 +179,7 @@ def _local(pkg, i, head, state, connected, restricted):
             dq.fill(0.0)
         return np.stack((dd, dq, gain + gain_d * dd))
     else:
-        flow = (
-            pkg.unit_conversion * reach.width * np.sqrt(reach.slope) * depth ** (5.0 / 3.0) / reach.manning_n
-        )
-        slope = (5.0 / 3.0) * flow / depth
-        if bed > 0.0 and not capped:
+        if reach.cross_section or (bed > 0.0 and not capped):
             slope = wet * slope + wet_d * flow
             flow *= wet
         denominator = slope - 0.5 * coupled

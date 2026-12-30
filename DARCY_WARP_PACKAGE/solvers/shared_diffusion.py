@@ -46,7 +46,7 @@ def _channels(case, rows, dt, scheduled_splits):
     """Use the compact chain format whenever every active link is consecutive."""
     from ..physics.sfr import _wetted_surface_area
 
-    records, order, connections, surface = [], [], [], []
+    records, order, connections, surface, sections = [], [], [], [], []
     storing = any(pkg.storage_weight is not None for pkg in case.sfr_packages)
     history = [] if storing else None
     variable = scheduled_splits or any(
@@ -63,16 +63,18 @@ def _channels(case, rows, dt, scheduled_splits):
         for group in _routing_groups(net):
             for position, i in enumerate(group):
                 reach = pkg.hydraulic_reach(index=i)
-                if reach.cross_section:
-                    raise ValueError("Direct SFR requires rectangular reaches")
+                sections.append(reach.cross_section)
+                # Tabulated reaches apply their live wetted perimeter,
+                # cross-sectional conveyance and exposed width on device.
+                width = 1. if reach.cross_section else reach.width
                 # Detached reaches keep their Manning law. A zero bed term
                 # gives the addressing row no exchange or head derivative.
                 row = rows[cells[i]] if cells[i] >= 0 else 0
                 if row < 0:
                     raise ValueError("Mapped SFR reach has no free row")
-                bed = reach.bed_k * reach.length * reach.width / reach.bed_thickness if cells[i] >= 0 else 0.
+                bed = reach.bed_k * reach.length * width / reach.bed_thickness if cells[i] >= 0 else 0.
                 inflow, lateral = pkg.inflow[i], pkg.lateral[i] + pkg.rainfall[i]
-                manning = pkg.unit_conversion * reach.width * np.sqrt(reach.slope) / reach.manning_n
+                manning = pkg.unit_conversion * width * np.sqrt(reach.slope) / reach.manning_n
                 tolerance, limit = pkg.depth_tolerance, pkg.max_iterations
                 if pkg.reach_status[i] == 0:
                     inflow = lateral = bed = manning = tolerance = 0.
@@ -81,7 +83,7 @@ def _channels(case, rows, dt, scheduled_splits):
                     depth = max(pkg.constant_stage[i]-reach.bed_top, 0.)
                     tolerance = pkg.evaporation[i]*_wetted_surface_area(reach=reach, depth=depth)
                     limit, manning = 0, depth
-                potential = pkg.evaporation[i]*reach.length*reach.width if limit else 0.
+                potential = pkg.evaporation[i]*reach.length*width if limit else 0.
                 surface.append((potential, pkg.max_picard))
                 if storing:
                     duration = dt if dt is not None and pkg.storage_weight is not None else 0.
@@ -105,8 +107,8 @@ def _channels(case, rows, dt, scheduled_splits):
             if route[b] != route[a]+1 or weight != 1.:
                 network = True
     network = network or bool(allocations)
-    evaporation = surface if storing or any(pair[0] > 0. for pair in surface) else None
-    return records, np.argsort(order), connections if network else None, evaporation, history, allocations
+    evaporation = surface if storing or any(sections) or any(pair[0] > 0. for pair in surface) else None
+    return records, np.argsort(order), connections if network else None, evaporation, history, allocations, sections
 
 
 def _exchanges(drain, river, well, evt, rows):
@@ -178,7 +180,10 @@ def period(case, *, dt=None, ss=None, sy=None, scheduled_splits=False):
         if has_entries:
             step["exchanges"] = _exchanges(*boundaries, rows)
         if case.sfr_packages:
-            step["channels"], order, links, surface, history, allocations = _channels(case, rows, dt, scheduled_splits)
+            channels, order, links, surface, history, allocations, sections = _channels(case, rows, dt, scheduled_splits)
+            step["channels"] = channels
+            if any(sections):
+                step["channel_sections"] = sections
             if allocations:
                 step["allocations"] = allocations
             if history is not None:
