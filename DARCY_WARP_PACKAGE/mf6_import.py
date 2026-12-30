@@ -1448,6 +1448,7 @@ def _vulkan_periods(*, solver, model, schedules, prepared_steps, forcing, elapse
     # Material properties, area and the free-row mask are fixed within a
     # schedule. Reuse the packed coefficients for identical step durations.
     storage_by_duration = {}
+    layouts = {}
     # Budget the uncompressed schedule before any shared-plane savings.
     capacity = min(256, (128 << 20) // max(1, 96 * int(model.active.sum())))
     if capacity < 2:
@@ -1488,7 +1489,7 @@ def _vulkan_periods(*, solver, model, schedules, prepared_steps, forcing, elapse
                     free = (case.active != 0) & (case.fixed == 0)
                     # Prepared steps share immutable forcing objects. Compute
                     # channel order and static planes once per change.
-                    stresses, order = period(case)
+                    stresses, order = period(case, layouts=layouts)
                     if series["steps"] and ("allocations" in stresses) != ("allocations" in series["steps"][0]):
                         # Inactive receivers can change a compact chain into
                         # an explicit network. Keep the common chain fast.

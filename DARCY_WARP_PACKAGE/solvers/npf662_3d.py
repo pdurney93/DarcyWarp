@@ -345,7 +345,7 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
             if _vulkan_series is not None:
                 if _vulkan_series["index"] == 0:
                     _vulkan_series["prescribed"] = prescribed and all(
-                        record[-1] == 0 for step in _vulkan_series["steps"] for record in step["channels"])
+                        not np.any(step["channels"][:, -1]) for step in _vulkan_series["steps"])
                 prescribed = _vulkan_series["prescribed"]
             if prescribed:
                 relative_tolerance = _PROFILES["prescribed_stage"]["npf_final_relative_tolerance"]

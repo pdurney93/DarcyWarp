@@ -19,7 +19,7 @@ def release_plan(session, *, replacing=False):
             cached[1].close()
 
 
-def _routing_groups(net):
+def _routing_layout(net):
     """Group independent components and keep topological order inside each."""
     neighbours = [[] for _ in net.predecessors]
     for a, b in zip(net.connection_sources, net.connection_targets, strict=True):
@@ -39,76 +39,104 @@ def _routing_groups(net):
                             component[other] = component[i]
                             stack.append(other)
             groups[component[i]].append(i)
-    return groups
+    indices = np.concatenate(groups)
+    starts = np.zeros(len(indices))
+    starts[np.cumsum([0] + [len(group) for group in groups[:-1]])] = 1.
+    return indices, np.argsort(indices), starts
 
 
-def _channels(case, rows, dt, scheduled_splits):
-    """Use the compact chain format whenever every active link is consecutive."""
+def _channels(case, rows, dt, scheduled_splits, layouts=None):
+    """Gather the native router geometry in independent, topologically sorted groups."""
     from ..physics.sfr import _wetted_surface_area
 
-    records, order, connections, surface, sections = [], [], [], [], []
-    storing = any(pkg.storage_weight is not None for pkg in case.sfr_packages)
-    history = [] if storing else None
+    packages = case.sfr_packages
+    storing = any(pkg.storage_weight is not None for pkg in packages)
     variable = scheduled_splits or any(
         pkg.network.diversions or np.any(pkg.reach_status == 0)
         or (pkg.upstream_fraction is not None and np.any(np.bincount(pkg.network.connection_sources) > 1))
-        for pkg in case.sfr_packages)
+        for pkg in packages)
+    if layouts is None:
+        layouts = {}
+    count = sum(len(pkg.inflow) for pkg in packages)
+    records = np.empty((count, 10))
+    surface = np.empty((count, 2))
+    history = np.zeros((count, 6)) if storing else None
+    order = np.empty(count, dtype=int)
+    sections, connections = [], []
     allocations = [] if variable else None
     network = False
-    for pkg in case.sfr_packages:
+    offset = 0
+    for pkg in packages:
         net = pkg.network
-        cells = net.groundwater_mapping(active=case.active, fixed=case.fixed)
-        offset = len(order)
-        route = np.empty(len(cells), dtype=int)
-        for group in _routing_groups(net):
-            for position, i in enumerate(group):
-                reach = pkg.hydraulic_reach(index=i)
-                sections.append(reach.cross_section)
-                # Tabulated reaches apply their live wetted perimeter,
-                # cross-sectional conveyance and exposed width on device.
-                width = 1. if reach.cross_section else reach.width
-                # Detached reaches keep their Manning law. A zero bed term
-                # gives the addressing row no exchange or head derivative.
-                row = rows[cells[i]] if cells[i] >= 0 else 0
-                if row < 0:
-                    raise ValueError("Mapped SFR reach has no free row")
-                bed = reach.bed_k * reach.length * width / reach.bed_thickness if cells[i] >= 0 else 0.
-                inflow, lateral = pkg.inflow[i], pkg.lateral[i] + pkg.rainfall[i]
-                manning = pkg.unit_conversion * width * np.sqrt(reach.slope) / reach.manning_n
-                tolerance, limit = pkg.depth_tolerance, pkg.max_iterations
-                if pkg.reach_status[i] == 0:
-                    inflow = lateral = bed = manning = tolerance = 0.
-                    limit = 0
-                elif pkg.reach_status[i] < 0:
-                    depth = max(pkg.constant_stage[i]-reach.bed_top, 0.)
-                    tolerance = pkg.evaporation[i]*_wetted_surface_area(reach=reach, depth=depth)
-                    limit, manning = 0, depth
-                potential = pkg.evaporation[i]*reach.length*width if limit else 0.
-                surface.append((potential, pkg.max_picard))
-                if storing:
-                    duration = dt if dt is not None and pkg.storage_weight is not None else 0.
-                    weight = 1. if pkg.storage_weight is None else pkg.storage_weight
-                    history.append((reach.length, reach.width, duration, weight, 0., 0.))
-                records.append((row, int(position == 0), reach.bed_top, reach.bed_thickness,
-                                bed, manning, inflow, lateral,
-                                tolerance, limit))
-                route[i] = len(order)
-                order.append(offset+i)
-        for i, (a, b, _) in enumerate(net.diversions):
-            connections.append((route[a], route[b], net.diversion_priorities[i]))
-            allocations.append(pkg.diversion_values[i] if pkg.reach_status[b] else -1.)
-        for a, b, weight, ordinary in zip(net.connection_sources, net.connection_targets,
-                                         pkg.connection_weights(), net.ordinary_edges, strict=True):
-            if not ordinary:
-                continue
-            connections.append((route[a], route[b], 0 if variable else weight))
-            if variable:
-                allocations.append(weight if pkg.reach_status[b] else -1.)
-            if route[b] != route[a]+1 or weight != 1.:
-                network = True
-    network = network or bool(allocations)
-    evaporation = surface if storing or any(sections) or any(pair[0] > 0. for pair in surface) else None
-    return records, np.argsort(order), connections if network else None, evaporation, history, allocations, sections
+        # Only connectivity is invariant. Rebind all hydraulic overrides,
+        # cell mappings, surface fluxes and allocation weights each period.
+        if net not in layouts:
+            layouts[net] = _routing_layout(net)
+        indices, inverse, starts = layouts[net]
+        end = offset + len(indices)
+        route = order[offset:end]
+        route[:] = offset + inverse
+        cells = net.groundwater_mapping(active=case.active, fixed=case.fixed)[indices]
+        row = np.where(cells >= 0, rows[cells], 0)
+        if np.any(row < 0):
+            raise ValueError("Mapped SFR reach has no free row")
+        length, width, top, thickness, bed_k, slope, roughness = pkg.hydraulic_geometry()[indices].T
+        if history is not None:
+            history[offset:end, 0] = length
+            history[offset:end, 1] = width
+            history[offset:end, 2] = dt if dt is not None and pkg.storage_weight is not None else 0.
+            history[offset:end, 3] = 1. if pkg.storage_weight is None else pkg.storage_weight
+        if pkg.cross_sections is None:
+            tables = [net.reaches[i].cross_section for i in indices]
+        else:
+            tables = [pkg.hydraulic_reach(index=i).cross_section for i in indices]
+        sections.extend(tables)
+        if any(tables):
+            # The device supplies the live wetted perimeter and width.
+            width[np.fromiter(map(bool, tables), dtype=bool)] = 1.
+        status = pkg.reach_status[indices]
+        fixed = status < 0
+        inactive = status == 0
+        block = records[offset:end]
+        block[:, 0] = row
+        block[:, 1] = starts
+        block[:, 2] = top
+        block[:, 3] = thickness
+        block[:, 4] = np.where(cells >= 0, bed_k * length * width / thickness, 0.)
+        block[:, 5] = pkg.unit_conversion * width * np.sqrt(slope) / roughness
+        block[:, 6] = pkg.inflow[indices]
+        block[:, 7] = (pkg.lateral + pkg.rainfall)[indices]
+        block[:, 8] = pkg.depth_tolerance
+        block[:, 9] = pkg.max_iterations
+        block[inactive, 4:] = 0.
+        evaporation = pkg.evaporation[indices]
+        block[fixed, 5] = np.maximum(pkg.constant_stage[indices[fixed]] - top[fixed], 0.)
+        block[fixed, 8:] = 0.
+        for k in np.flatnonzero(fixed & (evaporation != 0.)):
+            reach = pkg.hydraulic_reach(index=indices[k])
+            block[k, 8] = evaporation[k] * _wetted_surface_area(reach=reach, depth=block[k, 5])
+        surface[offset:end, 0] = np.where(status > 0, evaporation * length * width, 0.)
+        surface[offset:end, 1] = pkg.max_picard
+        if net.diversions:
+            rules = []
+            for i, (a, b, _) in enumerate(net.diversions):
+                rules.append((route[a], route[b], net.diversion_priorities[i]))
+                allocations.append(pkg.diversion_values[i] if pkg.reach_status[b] else -1.)
+            connections.append(np.asarray(rules))
+        ordinary = net.ordinary_edges
+        src = route[net.connection_sources[ordinary]]
+        receivers = net.connection_targets[ordinary]
+        dst = route[receivers]
+        weights = pkg.connection_weights()[ordinary]
+        if variable:
+            allocations.extend(np.where(pkg.reach_status[receivers] != 0, weights, -1.))
+        connections.append(np.column_stack((src, dst, np.zeros_like(weights) if variable else weights)))
+        network |= np.any(dst != src + 1) or np.any(weights != 1.)
+        offset = end
+    links = np.concatenate(connections) if network or allocations else None
+    if not storing and not any(sections) and not np.any(surface[:, 0] > 0.):
+        surface = None
+    return records, order, links, surface, history, allocations, sections
 
 
 def _exchanges(drain, river, well, evt, rows):
@@ -168,7 +196,7 @@ def native_periods(case, times, ss, sy, sources, stream_steps):
     free = (case.active != 0) & (case.fixed == 0)
     splits = any(pkg.upstream_fraction is not None or np.any(pkg.reach_status == 0)
                  for packages in stream_steps for pkg in packages)
-    steps, orders, templates = [], [], {}
+    steps, orders, templates, layouts = [], [], {}, {}
     for index, duration in enumerate(times):
         packages = stream_steps[index]
         key = (float(duration), id(packages))
@@ -178,7 +206,7 @@ def native_periods(case, times, ss, sy, sources, stream_steps):
             raise ValueError("Gross source must be finite and include every signed source")
         if key not in templates:
             inputs = replace(case, source=source, source_gross=gross, sfr_packages=packages)
-            step, order = period(inputs, dt=duration, ss=ss, sy=sy, scheduled_splits=splits)
+            step, order = period(inputs, dt=duration, ss=ss, sy=sy, scheduled_splits=splits, layouts=layouts)
             templates[key] = step, order
         else:
             template, order = templates[key]
@@ -189,7 +217,7 @@ def native_periods(case, times, ss, sy, sources, stream_steps):
                 packing_seconds=perf_counter()-start)
 
 
-def period(case, *, dt=None, ss=None, sy=None, scheduled_splits=False):
+def period(case, *, dt=None, ss=None, sy=None, scheduled_splits=False, layouts=None):
     """Pack owned stresses without constructing a second physical auditor.
 
     Scheduled audits use the actual preceding accepted head. That head
@@ -219,14 +247,14 @@ def period(case, *, dt=None, ss=None, sy=None, scheduled_splits=False):
         if has_entries:
             step["exchanges"] = _exchanges(*boundaries, rows)
         if case.sfr_packages:
-            channels, order, links, surface, history, allocations, sections = _channels(case, rows, dt, scheduled_splits)
+            channels, order, links, surface, history, allocations, sections = _channels(case, rows, dt, scheduled_splits, layouts)
             step["channels"] = channels
             if any(sections):
                 step["channel_sections"] = sections
             if allocations:
                 step["allocations"] = allocations
             if history is not None:
-                step["channel_storage"] = np.asarray(history, dtype=float)
+                step["channel_storage"] = history
             if surface is not None:
                 step["channel_evaporation"] = surface
             if links is not None:

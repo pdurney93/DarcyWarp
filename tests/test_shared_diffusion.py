@@ -369,6 +369,35 @@ def test_fixed_stage_and_depletion():
         assert result.outflow[1] == 0.
 
 
+def test_routing_layout_only_reuses_topology():
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from DARCY_WARP_PACKAGE.physics.sfr import Reach, SFRNetwork, SFRPackage
+    from DARCY_WARP_PACKAGE.solvers.shared_diffusion import _channels
+
+    reach = Reach(10., 3., 9., .5, .01, .01, .1, (0, 0, 0))
+    net = SFRNetwork([reach, replace(reach, cell=(0, 0, 1))], [(1, 0, 1.)])
+    package = SFRPackage(network=net, inflow=[1., 2.], lateral=[0., 0.])
+    case = SimpleNamespace(active=np.ones((1, 1, 2)), fixed=np.zeros((1, 1, 2)),
+                           sfr_packages=(package,))
+    rows = np.arange(2)
+    layouts = {}
+    initial, order, *_ = _channels(case, rows, None, False, layouts)
+    np.testing.assert_array_equal(order, [1, 0])
+    case.fixed[0, 0, 1] = 1
+    case.sfr_packages = (replace(package, cross_sections=(((4., 0., 1.),), None),
+                                 bed_k_values=[.02, .03], manning_values=[.2, .3],
+                                 evaporation=[.002, .001], reach_status=[1, -1],
+                                 constant_stage=[9., 9.5]),)
+    current, order, _, surface, *_ = _channels(case, rows, None, False, layouts)
+    assert len(layouts) == 1
+    np.testing.assert_allclose(initial[:, 4:6], [[.6, 3.], [.6, 3.]])
+    np.testing.assert_allclose(current[:, 4:6], [[0., .5], [1.6, 2.]])
+    np.testing.assert_allclose(surface[:, 0], [0., .08])
+    assert current[0, 8] == pytest.approx(.03)
+
+
 @pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
 def test_shared_solute():
     from DARCY_WARP_PACKAGE.transport import StructuredGrid3D, TransportProblem, TransportSolver
