@@ -185,7 +185,7 @@ class _PhysicalMap:
             np.add.at(rhs.ravel(), cells, -outputs[name])
         if self.channel is not None and self.channel.fields.keys() & seeds.keys():
             outputs["sfr"] = self.channel.tangent(None, seeds)
-            rhs.ravel()[self.channel.cells] -= outputs["sfr"][:, 2]
+            np.add.at(rhs.ravel(), self.channel.cells, -outputs["sfr"][:, 2])
         return rhs, (fixed, direct, ghb, outputs)
 
     def tangent_output(self, response, terms, face_flows, boundary_flows):
@@ -222,7 +222,7 @@ class _PhysicalMap:
             elif name == "sfr" and self.channel is not None:
                 boundaries[name] = _checked(values, (len(self.channel.cells), 3))
                 slope, _ = self.channel.reverse(boundaries[name])
-                rhs.ravel()[self.channel.cells] += slope
+                np.add.at(rhs.ravel(), self.channel.cells, slope)
             elif name in self.records:
                 cells, slope, _ = self.records[name]
                 boundaries[name] = _checked(values, slope.shape)

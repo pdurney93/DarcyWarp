@@ -85,13 +85,13 @@ def _local(pkg, i, head, state):
 
 
 class ChannelMap:
-    """Local partials in package order and the permutation to disjoint chains."""
+    """Local partials in package order and the topological routing permutation."""
 
     def __init__(self, case, head, streams, order):
         n = len(order)
         self.partial = np.empty((n, 3, 8))
         self.cells = np.empty(n, dtype=np.intp)
-        self.parent = np.full(n, -1, dtype=np.intp)
+        self.parents = [[] for _ in range(n)]
         self.route = np.argsort(order)
         self.fields = dict(sfr=(n, 5), sfr_evaporation=(n,))
         offset = 0
@@ -100,11 +100,13 @@ class ChannelMap:
             cells = net.groundwater_mapping(active=case.active, fixed=case.fixed)
             if np.any(pkg.reach_status < 0):
                 self.fields["sfr_stage"] = (n,)
+            for a, b, weight in zip(
+                net.connection_sources, net.connection_targets, pkg.connection_weights(), strict=True
+            ):
+                self.parents[offset + b].append((offset + a, weight))
             for i, cell in enumerate(cells):
                 j = offset + i
                 self.cells[j] = cell
-                if net.predecessors[i]:
-                    self.parent[j] = offset + net.predecessors[i][0][0]
                 self.partial[j] = _local(pkg, i, head.flat[cell], streams[j])
             offset += len(cells)
 
@@ -121,8 +123,8 @@ class ChannelMap:
         inputs[:, 7] = controls.get("sfr_stage", 0.0)
         result = np.einsum("ijk,ik->ij", self.partial, inputs)
         for i in self.route:
-            if self.parent[i] >= 0:
-                result[i] += self.partial[i, :, 1] * result[self.parent[i], 1]
+            for parent, weight in self.parents[i]:
+                result[i] += self.partial[i, :, 1] * (weight * result[parent, 1])
         return result
 
     def reverse(self, flux, adjoint=None):
@@ -132,8 +134,8 @@ class ChannelMap:
         if adjoint is not None:
             forcing[:, 2] -= adjoint.ravel()[self.cells]
         for i in self.route[::-1]:
-            if self.parent[i] >= 0:
-                forcing[self.parent[i], 1] += self.partial[i, :, 1] @ forcing[i]
+            for parent, weight in self.parents[i]:
+                forcing[parent, 1] += weight * (self.partial[i, :, 1] @ forcing[i])
         partial = np.einsum("ijk,ij->ik", self.partial, forcing)
         return partial[:, 0], dict(
             sfr=partial[:, 1:6], sfr_evaporation=partial[:, 6], sfr_stage=partial[:, 7]

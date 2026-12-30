@@ -16,27 +16,46 @@ def release_plan(session):
         cached[1].close()
 
 
+def _routing_groups(net):
+    """Group independent components and keep topological order inside each."""
+    neighbours = [[] for _ in net.predecessors]
+    for a, b in zip(net.connection_sources, net.connection_targets, strict=True):
+        neighbours[a].append(b)
+        neighbours[b].append(a)
+    groups = []
+    component = np.full(len(neighbours), -1, dtype=int)
+    for layer in net.levels:
+        for i in layer:
+            if component[i] < 0:
+                component[i] = len(groups)
+                groups.append([])
+                stack = [i]
+                while stack:
+                    for other in neighbours[stack.pop()]:
+                        if component[other] < 0:
+                            component[other] = component[i]
+                            stack.append(other)
+            groups[component[i]].append(i)
+    return groups
+
+
 def _channels(case, rows):
-    """Group disjoint chains while retaining the original package/reach order."""
+    """Use the compact chain format whenever every active link is consecutive."""
     from ..physics.sfr import _wetted_surface_area
 
-    records = []
-    order = []
+    records, order, connections = [], [], []
+    network = False
     for pkg in case.sfr_packages:
         net = pkg.network
         if (net.diversions or pkg.storage_weight is not None or np.any(pkg.reach_status == 0)
-                or np.any((pkg.evaporation != 0.) & (pkg.reach_status > 0)) or np.any(pkg.connection_weights() != 1.)):
-            raise ValueError("Direct SFR requires rectangular chains without channel storage, inactive reaches or variable-depth evaporation")
+                or np.any((pkg.evaporation != 0.) & (pkg.reach_status > 0))):
+            raise ValueError("Direct SFR requires active or prescribed rectangular reaches without channel "
+                             "storage, diversions or variable-depth evaporation")
         cells = net.groundwater_mapping(active=case.active, fixed=case.fixed)
-        downstream = dict(zip(net.connection_sources, net.connection_targets, strict=True))
-        if len(downstream) != len(net.connection_sources) or any(len(p) > 1 for p in net.predecessors):
-            raise ValueError("Direct SFR requires disjoint chains")
         offset = len(order)
-        for root, parents in enumerate(net.predecessors):
-            if parents:
-                continue
-            i = root
-            while i is not None:
+        route = np.empty(len(cells), dtype=int)
+        for group in _routing_groups(net):
+            for position, i in enumerate(group):
                 reach = pkg.hydraulic_reach(index=i)
                 if reach.cross_section or cells[i] < 0 or rows[cells[i]] < 0:
                     raise ValueError("Direct SFR requires a rectangular reach on a free cell")
@@ -47,12 +66,16 @@ def _channels(case, rows):
                     depth = max(pkg.constant_stage[i]-reach.bed_top, 0.)
                     tolerance = pkg.evaporation[i]*_wetted_surface_area(reach=reach, depth=depth)
                     limit, manning = 0, depth
-                records.append((rows[cells[i]], int(i == root), reach.bed_top, reach.bed_thickness,
+                records.append((rows[cells[i]], int(position == 0), reach.bed_top, reach.bed_thickness,
                                 bed, manning, pkg.inflow[i], pkg.lateral[i] + pkg.rainfall[i],
                                 tolerance, limit))
-                order.append(offset + i)
-                i = downstream.get(i)
-    return records, np.argsort(order)
+                route[i] = len(order)
+                order.append(offset+i)
+        for a, b, weight in zip(net.connection_sources, net.connection_targets, pkg.connection_weights(), strict=True):
+            connections.append((route[a], route[b], weight))
+            if route[b] != route[a]+1 or weight != 1.:
+                network = True
+    return records, np.argsort(order), connections if network else None
 
 
 def _exchanges(drain, river, well, evt, rows):
@@ -124,7 +147,9 @@ def period(case, *, dt=None, ss=None, sy=None):
         if has_entries:
             step["exchanges"] = _exchanges(*boundaries, rows)
         if case.sfr_packages:
-            step["channels"], order = _channels(case, rows)
+            step["channels"], order, links = _channels(case, rows)
+            if links is not None:
+                step["connections"] = links
     return step, order
 
 

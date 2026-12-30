@@ -294,7 +294,7 @@ replay took .081 and .043 s. CUDA remains faster for this case.
 ## Native routed sensitivities
 
 For a steady model or native transient history with rectangular SFR
-chains, pass npf_vulkan_calibration=True and construct NPFLinearization
+networks, pass npf_vulkan_calibration=True and construct NPFLinearization
 as above. Use the direct worker with Session.bind_channel_partials.
 The sfr direction has shape (reaches, 5) in package order with columns
 inflow, lateral, rainfall, bed conductivity and Manning roughness.
@@ -306,7 +306,9 @@ shared parameter gradients. The GPU propagates routed influences during
 both matrix actions and true-residual checks.
 
 These derivatives require a regular wet active reach or prescribed
-stage on a unique free cell. Channel storage, branching networks,
+stage on a free cell. A reach may share that cell with other reaches.
+Confluences and fixed fractional splits work on acyclic networks. The
+schedule must preserve topology and split weights. Channel storage,
 active-stage evaporation and directions through dry active inlets
 remain unsupported. tests/test_shared_channel_adjoint.py checks the
 native parameter and observation ordering against central differences,

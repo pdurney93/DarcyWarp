@@ -12,34 +12,36 @@ from DARCY_WARP_PACKAGE.solvers.npf662_adjoint import NPFLinearization
 pytestmark = pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a direct Vulkan worker")
 
 
-def _response(device, shift=0.0, history=False):
+def _response(device, shift=0.0, history=False, split=False):
     shape = (1, 2, 5)
     fixed = np.zeros(shape, dtype=int)
     fixed[:, :, (0, -1)] = 1
     ones = np.ones(shape)
     values = np.broadcast_to(np.linspace(8.0, 7.0, 5), shape).copy()
     rng = np.random.default_rng(1947)
-    d = rng.normal(size=(3, 5)) * [0.06, 0.03, 0.012, 0.012, 0.002]
-    inputs = np.broadcast_to([0.5, 0.06, 0.02, 0.09, 0.03], (3, 5)) + shift * d
+    cols = [2, 3, 1, 2] if split else [2, 3, 1]
+    n = len(cols)
+    links = [(2, 0, 0.4), (2, 3, 0.6), (0, 1, 1.0), (3, 1, 1.0)] if split else [(2, 0, 1.0), (0, 1, 1.0)]
+    d = rng.normal(size=(n, 5)) * [0.06, 0.03, 0.012, 0.012, 0.002]
+    inputs = np.broadcast_to([0.5, 0.06, 0.02, 0.09, 0.03], (n, 5)) + shift * d
     inputs[2, 0] += 1.8
     reaches = [
         Reach(2.0, 1.7, 6.85 - 0.15 * col, 0.5, inputs[i, 3], 0.002, inputs[i, 4], (0, 1, col))
-        for i, col in enumerate([2, 3, 1])
+        for i, col in enumerate(cols)
     ]
-    network = SFRNetwork(reaches=reaches, connections=[(2, 0, 1.0), (0, 1, 1.0)])
+    network = SFRNetwork(reaches=reaches, connections=links)
+    outlet = np.arange(n) == 1
     package = SFRPackage(
         network=network,
         inflow=inputs[:, 0],
         lateral=inputs[:, 1],
         rainfall=inputs[:, 2],
         depth_tolerance=1.0e-12,
-        reach_status=[1, -1, 1],
-        constant_stage=[0.0, 7.9 + shift * 0.07, 0.0],
-        evaporation=[0.0, 0.001 + shift * 0.0005, 0.0],
+        reach_status=np.where(outlet, -1, 1),
+        constant_stage=outlet * (7.9 + shift * 0.07),
+        evaporation=outlet * (0.001 + shift * 0.0005),
     )
-    direction = dict(
-        sfr=d, sfr_stage=np.array([0.0, 0.07, 0.0]), sfr_evaporation=np.array([0.0, 0.0005, 0.0])
-    )
+    direction = dict(sfr=d, sfr_stage=outlet * 0.07, sfr_evaporation=outlet * 0.0005)
     with create_solver(
         dim=3,
         nx=5,
@@ -89,14 +91,16 @@ def _response(device, shift=0.0, history=False):
         return np.r_[dh.ravel(), ds.ravel()]
 
 
-@pytest.mark.parametrize("history", [False, True])
-def test_routed_channel_actions(history):
+@pytest.mark.parametrize("history,split", [(False, False), (True, False), (False, True)])
+def test_routed_channel_actions(history, split):
     # The input package orders the reaches differently from the channel.
     # The prescribed stage and evaporation affect only the outlet reach.
-    tangent = _response("vulkan:0", history=history)
+    tangent = _response("vulkan:0", history=history, split=split)
     step = 1.0e-4
-    fd = (_response("vulkan:0", step, history) - _response("vulkan:0", -step, history)) / (2.0 * step)
+    fd = (_response("vulkan:0", step, history, split) - _response("vulkan:0", -step, history, split)) / (
+        2.0 * step
+    )
     np.testing.assert_allclose(tangent, fd, rtol=1.0e-5, atol=1.0e-8)
     if not history and wp.is_cuda_available():
-        native = _response("cuda:0")
+        native = _response("cuda:0", split=split)
         np.testing.assert_allclose(tangent, native, rtol=1.0e-6, atol=1.0e-8)
