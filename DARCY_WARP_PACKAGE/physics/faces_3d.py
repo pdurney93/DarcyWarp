@@ -36,6 +36,10 @@ def validate_reciprocal_faces(*, faces, active, canonicalize=False, copy_arrays=
                   for a in (arrays[p], arrays[m]))
         connected = act[here] & act[there]
         invalid = (~connected & ((left != 0.0) | (right != 0.0)))
+        # Physical builders store the same value in each orientation.
+        # Exact pairs need only the inactive-endpoint check above.
+        if np.array_equal(left, right) and not np.any(invalid):
+            continue
         invalid |= np.abs(left - right) > 32.0 * eps * np.maximum(left, right)
         # A roundoff tolerance must never turn a positive connection into zero.
         invalid |= (left == 0.0) != (right == 0.0)

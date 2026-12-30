@@ -119,7 +119,7 @@ class ThreeDOperatorSession:
     def shape(self) -> tuple[int, int, int]:
         return tuple(int(value) for value in self.active.shape)
 
-    def _validated_faces(self, faces):
+    def _validated_faces(self, faces, *, updating=False):
         """Check input reciprocity and preserve positive connections at execution precision.
 
         :param faces: Reciprocal conductance arrays for all six orientations.
@@ -143,6 +143,11 @@ class ThreeDOperatorSession:
         if has_links:
             values[4].ravel()[upper] = coefficient
             values[5].ravel()[lower] = coefficient
+        # An update copies into owned buffers once all six orientations
+        # have passed validation. Snapshot aliases before rotating faces.
+        if updating and all(face.dtype == self.face_dtype for face in values):
+            return tuple(face.copy() if any(np.may_share_memory(face, old) for old in self.faces) else face
+                         for face in values)
         stored = tuple(floating_field(value=face, name="face", dtype=self.face_dtype) for face in values)
         if any(np.any((face > 0.0) & (narrowed == 0.0)) for face, narrowed in zip(values, stored)):
             raise ValueError("positive face conductances must remain representable in the model dtype.")
@@ -185,6 +190,8 @@ class ThreeDOperatorSession:
             from DARCY_WARP_PACKAGE.physics.npf662_layers import layered_geometry
             self.layer_geometry=layered_geometry(z_interfaces=self.z_interfaces,shape=shape,dx=self.dx,dy=self.dy,
                 active=self.active if self.pass_through is not None else None)
+            self.z_interfaces.setflags(write=False)
+            self.layer_geometry["thickness"].setflags(write=False)
 
     def update_rhs(self, rhs: np.ndarray) -> None:
         self._ensure_open()
@@ -419,7 +426,7 @@ class ThreeDOperatorSession:
         faces: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray],
     ) -> None:
         self._ensure_open()
-        values = self._validated_faces(faces)
+        values = self._validated_faces(faces, updating=True)
         topology_changed = any(not np.array_equal(old > 0.0, value > 0.0)
                                for old, value in zip(self.faces, values))
         for old, value in zip(self.faces, values):

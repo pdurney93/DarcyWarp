@@ -90,11 +90,21 @@ def build_layered_dis_faces(*, z_interfaces, kx, ky, kz, active, dx, dy, pass_th
     geometry = layered_geometry(z_interfaces=z_interfaces, shape=shape, dx=dx, dy=dy,
                                 active=active if pass_through is not None else None)
     upper, lower = vertical_pass_through_links(active=active, pass_through=pass_through)
-    prepared = _prepare.layered(active, geometry['thickness'], (kx, ky, kz), dx, dy, (upper, lower))
+    geometry['vertical_links'] = (upper, lower)
+    faces = layered_faces_on_grid(active=active, thickness=geometry["thickness"],
+                                  links=(upper, lower), fields=(kx, ky, kz), dx=dx, dy=dy)
+    return faces, geometry
+
+
+def layered_faces_on_grid(*, active, thickness, links, fields, dx, dy):
+    """Recompute conductance on a validated DIS grid, including pass-through links."""
+    prepared = _prepare.layered(active, thickness, fields, dx, dy, links)
     if prepared is not None:
-        geometry['vertical_links'] = (upper, lower)
-        return prepared, geometry
-    thickness = geometry['thickness'].astype(np.longdouble)
+        return prepared
+    shape = active.shape
+    upper, lower = links
+    kx, ky, kz = fields
+    thickness = thickness.astype(np.longdouble)
     faces = [np.zeros(shape, dtype=float) for unused in range(6)]
     for axis, field, p in ((2, kx, 0), (1, ky, 2), (0, kz, 4)):
         conductivity = np.asarray(field, dtype=np.longdouble)
@@ -128,5 +138,4 @@ def build_layered_dis_faces(*, z_interfaces, kx, ky, kz, active, dx, dy, pass_th
             raise ValueError('Unrepresentable pass-through conductance')
         faces[4].ravel()[upper] = coefficient
         faces[5].ravel()[lower] = coefficient
-    geometry['vertical_links'] = (upper, lower)
-    return tuple(faces),geometry
+    return tuple(faces)

@@ -1,7 +1,7 @@
 # Canterbury 100 m conditional MAP
 
 Run from the personal DarcyWarp dev checkout with Model Optimizers dev
-b57548a, the release GPU Execution hydrology worker 3be813c and the Rust
+b57548a, the release GPU Execution hydrology worker 341606d and the Rust
 CPU extension available. Use FP64 and one process per device. The run
 used the four original Model Optimizers modules adjoint, bayes, dsi and
 worth in a temporary Python import directory.
@@ -33,12 +33,12 @@ demonstrates calibration execution and leaves substantial model error.
 
 | Seconds on the same host | GTX 1050 direct Vulkan | GTX 1050 packed Warp CUDA | Rust CPU |
 |---|---:|---:|---:|
-| Input and construction | 0.279 | 0.436 | 0.259 |
-| Fit including first evaluation | 7.841 | 9.904 | 9.232 |
-| Warm median forward, bind and gradient | 0.761 | 0.959 | 0.929 |
-| Four tangent projections, derivative check and close | 1.039 | 1.272 | 1.063 |
+| Input and construction | 0.294 | 0.424 | 0.259 |
+| Fit including first evaluation | 7.114 | 8.957 | 9.232 |
+| Warm median forward, bind and gradient | 0.685 | 0.858 | 0.929 |
+| Four tangent projections, derivative check and close | 1.047 | 1.242 | 1.063 |
 | Local uncertainty and data worth | 0.005 | 0.004 | 0.009 |
-| Total excluding imports and report output | 9.163 | 11.616 | 10.564 |
+| Total excluding imports and report output | 8.459 | 10.628 | 10.564 |
 
 Each JSON records per-evaluation timings within the fit. Warm medians
 exclude the first call. Geometry stays fixed, each K update refreshes
@@ -57,3 +57,20 @@ variance reduction among the reserved sites, 6.31e-7 m². These local
 Gaussian estimates omit bound truncation, structural discrepancy and
 uncertainty outside the four multipliers. They cannot establish nonlinear
 predictive coverage or individual head accuracy.
+
+## Conductivity update comparison
+
+On this i7-8750H laptop, the Rust run used four workers on a six-core
+processor. The CPU receipt is reused from 1a3aeca because that backend
+has its own conductivity preparation. Before fixed-grid reuse, the same
+ten-evaluation fit took 7.841 s on Vulkan and 9.904 s on CUDA. The updated
+GPU runs preserved every outer evaluation's Krylov and reverse counts,
+parameter estimates and predictions. Both used the same device and ran
+sequentially with a populated shader cache. A profiled packed CUDA
+conductivity update took 37 ms compared with 101 ms previously.
+
+Compare complete fit times and warm evaluation medians. Rust solve_s
+spans the native call, including its internal setup. Warp solve_s
+excludes operator setup and retrieval. The component timers have
+different boundaries. Each receipt represents one fit, and small
+differences between CUDA and CPU can be sensitive to host load.

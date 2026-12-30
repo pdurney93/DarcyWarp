@@ -1094,3 +1094,41 @@ def test_cuda_native_history_profiles_and_explicit_overrides():
         cpu = {}
         _cuda_history_defaults("cpu", case, cpu)
         assert not cpu
+
+
+def test_layered_rebind_preserves_links_barriers_and_owned_fields(monkeypatch):
+    from DARCY_WARP_PACKAGE.physics import npf662_layers
+    from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
+
+    shape = (3, 1, 3)
+    active = np.ones(shape, dtype=bool)
+    active[1] = False
+    fixed = np.zeros_like(active)
+    fixed[:, :, 0] = active[:, :, 0]
+    z = np.broadcast_to(np.array([10., 8., 6., 1.])[:, None, None], (4, 1, 3)).copy()
+    controls = dict(nx=3, ny=1, nz=3, dx=2., dy=1., device="cpu",
+                    formulation="mf6_6_6_2_npf", implementation="fast", solver="kcycle")
+    grid = dict(z_interfaces=z, active=active, pass_through=~active, bc_mask=fixed,
+                bc_values=np.ones(shape), hfb_entries=[((0, 0, 1), (0, 0, 2), .5)])
+    ones = np.ones(shape)
+    changed = np.arange(1., 10.).reshape(shape)
+    with WarpDarcySolver3D(**controls) as model, WarpDarcySolver3D(**controls) as fresh:
+        model.build_from_layers(**grid, kx_field=ones, ky_field=ones, kz_field=ones)
+        fresh.build_from_layers(**grid, kx_field=changed, ky_field=changed, kz_field=changed)
+
+        def unexpected_geometry(**kwargs):
+            pytest.fail("Rebuilt fixed grid on a conductivity update")
+
+        monkeypatch.setattr(npf662_layers, "layered_geometry", unexpected_geometry)
+        monkeypatch.setattr(npf662_layers, "vertical_pass_through_links", unexpected_geometry)
+        model.update_K_fields(kx_field=changed, ky_field=changed, kz_field=changed)
+        changed.fill(0.)
+        assert model._session.faces[4][0, 0, 1] > 0.
+        assert model._session.faces[0][0, 0, 1] < model._session.hfb_base_faces[0][0, 0, 1]
+        np.testing.assert_array_equal(model._kx_field, fresh._kx_field)
+        revision = model._session.face_revision
+        with pytest.raises(ValueError, match="positive"):
+            model.update_K_fields(kx_field=ones, ky_field=ones, kz_field=changed)
+        assert model._session.face_revision == revision
+        for actual, expected in zip(model._session.faces, fresh._session.faces, strict=True):
+            np.testing.assert_allclose(actual, expected)

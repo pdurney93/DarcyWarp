@@ -749,8 +749,17 @@ class WarpDarcySolver3D(NativeTransportMethods):
         return self._verify_accepted_state(head=head, info=info, package="riv")
 
     def _validated_K_fields(self, *, kx_field, ky_field, kz_field, require_nonnegative=True):
-        fields = tuple(floating_field(value=value, name=name, dtype=np.float64) for name, value in
-                       (("kx", kx_field), ("ky", ky_field), ("kz", kz_field)))
+        # Isotropic inputs need only one owned immutable snapshot. Do
+        # not merge equal but distinct arrays or freeze caller storage.
+        kx = floating_field(value=kx_field, name="kx", dtype=np.float64)
+        ky = kx if ky_field is kx_field else floating_field(value=ky_field, name="ky", dtype=np.float64)
+        if kz_field is kx_field:
+            kz = kx
+        elif kz_field is ky_field:
+            kz = ky
+        else:
+            kz = floating_field(value=kz_field, name="kz", dtype=np.float64)
+        fields = kx, ky, kz
         if any(value.shape != self.shape for value in fields):
             raise ValueError("conductivity fields must match the model shape")
         if require_nonnegative and any(np.any(value < 0.) for value in fields):
@@ -772,10 +781,10 @@ class WarpDarcySolver3D(NativeTransportMethods):
         if self.formulation == 'mf6_6_6_2_npf' and any(np.any(value[self._active != 0] <= 0.) for value in fields):
             raise ValueError("NPF requires positive physical conductivity in all active cells")
         if self.geometry == "structured_dis_layered":
-            from DARCY_WARP_PACKAGE.physics.npf662_layers import build_layered_dis_faces
-            faces, geometry = build_layered_dis_faces(z_interfaces=self._session.z_interfaces,
-                kx=fields[0], ky=fields[1], kz=fields[2], active=self._active, dx=self.dx, dy=self.dy,
-                pass_through=self._session.pass_through)
+            from DARCY_WARP_PACKAGE.physics.npf662_layers import layered_faces_on_grid
+            geometry = self._session.layer_geometry
+            faces = layered_faces_on_grid(active=self._active, thickness=geometry["thickness"],
+                                          links=self._session.vertical_links, fields=fields, dx=self.dx, dy=self.dy)
             barriers = self._session.hfb_entries
             if barriers is not None:
                 from DARCY_WARP_PACKAGE.physics.hfb_3d import modify_saturated_faces
