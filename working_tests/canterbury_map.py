@@ -12,6 +12,19 @@ import numpy as np
 from .benchmark_npf_canterbury import NPFLinearization, build, bundled_inputs
 
 
+def _settings(device):
+    settings = dict(npf_final_relative_tolerance=1.e-11, acceptance_mode="device")
+    if device == "vulkan:0":
+        settings["npf_vulkan_calibration"] = True
+    elif device == "cpu":
+        settings.update(linear_tolerance=1.e-12, max_cycles=800)
+    elif device == "cuda:0":
+        settings.update(npf_layout="packed", krylov_restart=10)
+    else:
+        raise ValueError("Choose vulkan:0, cuda:0 or cpu")
+    return settings
+
+
 def fit_region(device="vulkan:0", *, threads=4):
     """Fit zonal K multipliers, then predict mean head at reserved sites."""
     from model_optimizer.bayes import Gaussian, Inversion
@@ -31,15 +44,7 @@ def fit_region(device="vulkan:0", *, threads=4):
     variance = sigma**2
     prior_sd = .15
     prior = Gaussian.isotropic(4, prior_sd)
-    settings = dict(npf_final_relative_tolerance=1.e-11, acceptance_mode="device")
-    if device == "vulkan:0":
-        settings["npf_vulkan_calibration"] = True
-    elif device == "cpu":
-        settings.update(linear_tolerance=1.e-12, max_cycles=800)
-    elif device == "cuda:0":
-        settings.update(npf_layout="packed", krylov_restart=10)
-    else:
-        raise ValueError("Choose vulkan:0, cuda:0 or cpu")
+    settings = _settings(device)
     model, base, _, build_s = build(data, device, rust=device == "cpu", threads=threads)
     op = None
     timings = []
