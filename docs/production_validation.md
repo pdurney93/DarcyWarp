@@ -264,3 +264,29 @@ trials took 0.125 s on Vulkan and 0.448 s on Warp CUDA, with wall times
 of 0.978 and 1.152 s respectively. Both used 152 iterations and zero
 retries. Maximum concentration difference was 1.89e-15. Relative mass
 errors were -4.04e-10 on both against the native 1e-9 bound.
+
+## Direct heat transport
+
+Use HeatSolver or DarcyHeat with device="vulkan:0", FP64 and upwind
+advection. Heat and solute share the same orthogonal face grid. Thermal
+steps use harmonic conductivity, bulk solid and fluid storage, thermal
+dispersion, gross sources and withdrawals, prescribed inflow temperature,
+specified boundary temperature or flux, and signed heat input. The solve
+uses temperature increments with true residual tolerances of 1e-11 W
+absolute and 1e-11 relative. Each steady component needs a thermal anchor.
+The water and energy checks precede acceptance. Checkpoints restore the
+accepted temperature, water inventory, clock and budget. For repeated
+histories restore a checkpoint on the same solver to reuse preparation.
+
+Specify upwind explicitly if moving a TVD case to this backend is a
+scientifically justified change. Direct TVD support remains outstanding.
+Use the heat case in working_tests.benchmark_resident_models for four
+changing volumes with reversing flow. Run the auto and vulkan profiles
+one after the other. Each records warm reconstruction and an additional
+evaluation from the same initial checkpoint.
+
+The GTX 1050 used 67 Krylov iterations per four-step case. Maximum
+temperature difference was 6.22e-15 °C. Sharing the face grid cut setup
+from .118 to .094 s on Vulkan and .046 to .015 s on CUDA. Warm wall time
+including setup was .161 s on Vulkan and .067 s on CUDA. Restore and
+replay took .081 and .043 s. CUDA remains faster for this case.

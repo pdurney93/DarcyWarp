@@ -198,14 +198,82 @@ def interval_solute(profile, implicit=False):
         **snap, observations=np.stack(observations), mass=np.stack(masses))
 
 
+def heat(profile):
+    """Changing storage and flow reversals from the native heat regression."""
+    from DARCY_WARP_PACKAGE.heat import HeatProperties, HeatSolver
+    from DARCY_WARP_PACKAGE.transport import StructuredGrid3D
+
+    start = perf_counter()
+    grid = StructuredGrid3D(64, 64, 8, x_faces=np.arange(65), y_faces=np.arange(65), z_faces=np.arange(9))
+    initial = np.random.default_rng(825).uniform(-3., 17., grid.shape)
+    water = .24
+    steps = []
+    for i, (dt, q, end) in enumerate(((15000., 1.2e-5, .26), (7000., -1.7e-5, .19),
+                                     (9000., 9.e-6, .19), (11000., -1.4e-5, .30))):
+        steps.append(dict(duration_s=dt, qx=q, qy=-4.e-6, water_start=water, water_end=end,
+                          theta_end=end, injection=max(end-water, 0.)/dt,
+                          extraction=max(water-end, 0.)/dt, injection_temperature=8.+i,
+                          inflow_temperatures={"xmin": 21., "xmax": -2., "ymax": 8.},
+                          temperature_boundaries={"zmax": 15.-i}))
+        water = end
+    prepare = perf_counter()-start
+    device = "vulkan:0" if profile == "vulkan" else "cuda:0"
+    sessions = []
+    for run in ("cold", "warm", "restore"):
+        start = perf_counter()
+        if run == "restore":
+            solver.restore(saved)
+        else:
+            solver = HeatSolver(grid, HeatProperties(.32), initial, device=device)
+        setup = perf_counter()-start
+        before = perf_counter()
+        if run == "warm":
+            saved = solver.checkpoint()
+        checkpoint = perf_counter()-before
+        advance = read = 0.
+        budgets, fields, worker, uploads = [], [], [], []
+        for step in steps:
+            before = perf_counter()
+            budget = solver.advance(**step)
+            advance += perf_counter()-before
+            budgets.append(asdict(budget))
+            if profile == "vulkan":
+                worker.append(solver._solver.seconds)
+                uploads.append(solver._solver.upload_bytes)
+            before = perf_counter()
+            fields.append(solver.temperature)
+            read += perf_counter()-before
+        elapsed = perf_counter()-start
+        check = perf_counter()
+        assert np.all(np.isfinite(fields))
+        assert max(abs(row["error_w"]) for row in budgets) < 1.e-4
+        if run == "warm":
+            reference = np.stack(fields)
+        if run == "restore":
+            np.testing.assert_allclose(fields, reference, atol=1.e-10, rtol=0.)
+        sessions.append(dict(setup_s=setup, checkpoint_s=checkpoint, wall_s=elapsed, advance_s=advance,
+                             worker_setup=solver._solver.settings if worker else None,
+                             forcing_bytes=sum(uploads) if uploads else None,
+                             worker_s=sum(worker) if worker else None, read_s=read, audit_s=perf_counter()-check,
+                             iterations=sum(row["iterations"] for row in budgets), graph=solver.graph_status,
+                             budgets=budgets))
+        if profile == "vulkan" and run != "warm":
+            solver.close()
+    return dict(prepare_s=prepare, cold=sessions[0], warm=sessions[1], restore=sessions[2]), dict(temperature=reference)
+
+
 def main():
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument("case", choices=["solute", "interval", "implicit", "transient", "large"])
+    parser.add_argument("case", choices=["solute", "interval", "implicit", "heat", "transient", "large"])
     parser.add_argument("profile", choices=["auto", "mixed", "packed", "vulkan"])
     parser.add_argument("out", type=Path)
     parser.add_argument("--acceptance", choices=("device", "independent"), default="device")
     args = parser.parse_args()
-    if args.case in ("solute", "interval", "implicit"):
+    if args.case == "heat":
+        if args.profile not in ("auto", "vulkan"):
+            parser.error("Heat supports auto (CUDA) and vulkan only")
+        stats, arrays = heat(args.profile)
+    elif args.case in ("solute", "interval", "implicit"):
         if args.profile not in ("auto", "vulkan"):
             parser.error("Solute supports auto (CUDA) and vulkan only")
         stats, arrays = solute(args.profile) if args.case == "solute" else interval_solute(args.profile, args.case == "implicit")

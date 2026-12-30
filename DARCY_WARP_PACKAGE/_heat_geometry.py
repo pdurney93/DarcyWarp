@@ -4,7 +4,7 @@ from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 import numpy as np
 import warp as wp
 
-from ._transport_core.transport.model import TransportProblem
+from ._transport_core.transport.model import _FaceGrid
 
 
 @wp.kernel
@@ -66,23 +66,26 @@ def _harmonic(
             offset[f] = -g * fixed[f]
 
 
+def heat_faces(grid):
+    """Fixed CSR columns including one-sided thermal boundary faces."""
+    model = _FaceGrid(grid, 0., 0., 0.)
+    adjacent = np.column_stack((model.left, model.right))
+    used = model._open_face[:, None] & (adjacent >= 0)
+    return model, np.r_[0, np.cumsum(used.sum(axis=1))], adjacent[used]
+
+
 class Conduction:
     """Orthogonal half-cell resistances, with a fixed sparse face stencil."""
 
     def __init__(self, grid, device):
         self.device = device
-        model = TransportProblem(
-            grid, grid.active * grid.cell_volumes, 0.0, 0.0, 0.0, allow_dry=True
-        )
+        model, pointers, indices = heat_faces(grid)
         self.model = model
         self.area = wp.array(model.face_area, dtype=wp.float64, device=device)
         self.widths = wp.array(model.cell_widths, dtype=wp.float64, device=device)
         self.axis = wp.array(model.axis, dtype=wp.int32, device=device)
-        adjacent = np.column_stack((model.left, model.right))
-        used = model._open_face[:, None] & (adjacent >= 0)
-        pointers = np.r_[0, np.cumsum(used.sum(axis=1))]
         self.pointers = wp.array(pointers, dtype=wp.int32, device=device)
-        self.indices = wp.array(adjacent[used], dtype=wp.int32, device=device)
+        self.indices = wp.array(indices, dtype=wp.int32, device=device)
         self.coefficients = wp.empty(self.indices.size, dtype=wp.float64, device=device)
         self.offsets = wp.empty(model.n_faces, dtype=wp.float64, device=device)
         self.k = wp.empty(grid.size, dtype=wp.float64, device=device)

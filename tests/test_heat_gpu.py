@@ -1,5 +1,7 @@
 """Resident FP64 heat solve, changing graph inputs and failed-step recovery."""
 
+import os
+
 import numpy as np
 import pytest
 import warp as wp
@@ -53,6 +55,14 @@ def history(scheme, device, method, graph):
         results.append(model.temperature)
         water = end
     return model, np.stack(results)
+
+
+@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires the direct Vulkan release worker")
+def test_upwind_vulkan_flow_reversals():
+    _, reference = history("upwind", "cpu", "auto", False)
+    model, actual = history("upwind", "vulkan:0", "auto", False)
+    assert model.device == "vulkan:0" and model.linear_solver == "resident"
+    np.testing.assert_allclose(actual, reference, rtol=0., atol=2.e-9)
 
 
 def test_resident_eager_and_graph_match_reference(subtests):

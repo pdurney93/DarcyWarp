@@ -64,67 +64,10 @@ def _dispersion_tensor(values: Any, shape: tuple[int, ...]) -> np.ndarray:
     return tensor
 
 
-class TransportProblem:
-    """A prepared passive-solute stage with shared physical face fluxes.
+class _FaceGrid:
+    """Orthogonal active faces shared by heat and solute assembly."""
 
-    Every internal face owns one signed water discharge and one dispersive
-    solute-flux expression. The same flux enters adjacent cells with opposite
-    signs. Concentration is mass per water volume; cell storage is ``W * c``.
-    Dispersive flux uses ``K = (W / cell_volume) * D``. Full symmetric tensors
-    retain cross terms; their centred discretisation is not universally monotone.
-
-    Boundary concentration mappings use xmin/xmax/ymin/ymax/zmin/zmax keys.
-    Side-shaped arrays use the remaining grid axes in z, y, x order. Advective
-    inflow concentrations and dispersive Dirichlet concentrations are separate;
-    an omitted dispersive boundary means zero normal solute flux.
-
-    Prepared arrays are fixed after construction and must not be modified.
-    Build a new ``TransportProblem`` when flow fields, water storage, dispersion
-    or boundary data change. Changing storage and dry cells require the transient
-    transport solver; the legacy solver accepts fixed, positive storage only.
-
-    :param grid: Three-dimensional orthogonal grid, coordinates in metres.
-    :param water_volume: Stage water volumes in m3, positive unless allow_dry is true.
-    :param qx: Signed x-face water discharge, shape ``(nz, ny, nx+1)``, m3/s.
-    :param qy: Signed y-face water discharge, shape ``(nz, ny+1, nx)``, m3/s.
-    :param qz: Signed z-face water discharge, shape ``(nz+1, ny, nx)``, m3/s.
-    :param dispersion: Scalar, diagonal or symmetric positive-semidefinite tensor, m2/s.
-    :param inflow_concentrations: Prescribed concentrations wherever boundary water enters.
-    :param dispersion_boundaries: Independently prescribed dispersive boundary concentrations.
-    :param injection_rate: Nonnegative injected water rate per cell, m3/s.
-    :param injection_concentration: Injected solute concentration per cell.
-    :param extraction_rate: Nonnegative extracted water rate per cell, m3/s.
-    :param mass_loading_rate: Nonnegative external solute mass rate per cell, mass/s.
-    :param water_volume_rate: Signed prescribed change of cell water volume, m3/s.
-    :param water_loss_rate: Nonnegative solute-free water loss per cell, m3/s.
-    :param allow_dry: Permit zero water volume in active cells for transient stages.
-    :param precision_policy: FP32/FP64 concentration storage with FP64 reductions.
-    :param water_balance_atol: Absolute permitted stage water defect, m3/s.
-    :param water_balance_rtol: Relative permitted water defect against cell throughput.
-    """
-
-    def __init__(
-        self,
-        grid: StructuredGrid3D,
-        water_volume: Any,
-        qx: Any,
-        qy: Any,
-        qz: Any,
-        *,
-        dispersion: Any = 0.0,
-        inflow_concentrations: Mapping[str, Any] | None = None,
-        dispersion_boundaries: Mapping[str, Any] | None = None,
-        injection_rate: Any = 0.0,
-        injection_concentration: Any = 0.0,
-        extraction_rate: Any = 0.0,
-        mass_loading_rate: Any = 0.0,
-        water_volume_rate: Any = 0.0,
-        water_loss_rate: Any = 0.0,
-        allow_dry: bool = False,
-        precision_policy: PrecisionPolicy | None = None,
-        water_balance_atol: float = 1.0e-12,
-        water_balance_rtol: float = 1.0e-10,
-    ) -> None:
+    def __init__(self, grid, qx, qy, qz):
         if not isinstance(grid, StructuredGrid3D):
             raise TypeError("grid must be a StructuredGrid3D.")
         self.grid = grid
@@ -133,113 +76,14 @@ class TransportProblem:
         self.active = grid.active.reshape(-1).copy()
         if not np.any(self.active):
             raise ValueError("TransportProblem requires at least one active cell.")
-        self.precision_policy = precision_policy or PrecisionPolicy()
-        if not isinstance(self.precision_policy, PrecisionPolicy):
-            raise TypeError("precision_policy must be a PrecisionPolicy.")
-        if self.precision_policy.reduction_dtype != np.dtype(np.float64):
-            raise ValueError(
-                "Transport requires FP64 reductions for both FP32 and FP64 storage."
-            )
-        self.storage_dtype = self.precision_policy.storage_dtype
-        if not isinstance(allow_dry, (bool, np.bool_)):
-            raise TypeError("allow_dry must be boolean.")
-        self.allow_dry = bool(allow_dry)
-        self.water_volume = _field(water_volume, self.shape, "water_volume").reshape(-1)
-        if not self.allow_dry and np.any(self.water_volume[self.active] <= 0.0):
-            raise ValueError("water_volume must be strictly positive in active cells.")
-        if self.allow_dry and np.any(self.water_volume[~self.active] != 0.0):
-            raise ValueError("water_volume must vanish in inactive cells.")
-        self.water_volume[~self.active] = 0.0
-        self.water_volume_rate = _field(
-            water_volume_rate, self.shape, "water_volume_rate", signed=True
-        ).reshape(-1)
-        self.water_loss_rate = _field(
-            water_loss_rate, self.shape, "water_loss_rate"
-        ).reshape(-1)
-        self.injection_rate = _field(
-            injection_rate, self.shape, "injection_rate"
-        ).reshape(-1)
-        self.injection_concentration = _field(
-            injection_concentration, self.shape, "injection_concentration"
-        ).reshape(-1)
-        self.extraction_rate = _field(
-            extraction_rate, self.shape, "extraction_rate"
-        ).reshape(-1)
-        self.mass_loading_rate = _field(
-            mass_loading_rate, self.shape, "mass_loading_rate"
-        ).reshape(-1)
-        for name in (
-            "injection_rate",
-            "extraction_rate",
-            "mass_loading_rate",
-            "water_volume_rate",
-            "water_loss_rate",
-        ):
-            if np.any(getattr(self, name)[~self.active] != 0.0):
-                raise ValueError(f"{name} must vanish in inactive cells.")
         self.qx = _field(qx, (grid.nz, grid.ny, grid.nx + 1), "qx", signed=True)
         self.qy = _field(qy, (grid.nz, grid.ny + 1, grid.nx), "qy", signed=True)
         self.qz = _field(qz, (grid.nz + 1, grid.ny, grid.nx), "qz", signed=True)
-        z, y, x = np.meshgrid(
-            grid.z_centres, grid.y_centres, grid.x_centres, indexing="ij"
-        )
-        self.centres = np.column_stack((x.reshape(-1), y.reshape(-1), z.reshape(-1)))
         dz, dy, dx = np.meshgrid(grid.dz, grid.dy, grid.dx, indexing="ij")
         self.cell_widths = np.column_stack(
             (dx.reshape(-1), dy.reshape(-1), dz.reshape(-1))
         )
         self._prepare_faces()
-        self._check_water_balance(water_balance_atol, water_balance_rtol)
-        inflow_data = self._boundary_data(
-            inflow_concentrations, "inflow_concentrations"
-        )
-        dispersion_data = self._boundary_data(
-            dispersion_boundaries, "dispersion_boundaries"
-        )
-        self.inflow = np.zeros(self.n_faces, dtype=np.float64)
-        self._dispersive_boundary = np.full(self.n_faces, np.nan, dtype=np.float64)
-        for side, indices in self._side_face_indices.items():
-            incoming = (
-                self.face_flow[indices] > 0.0
-                if side.endswith("min")
-                else self.face_flow[indices] < 0.0
-            )
-            if np.any(incoming) and side not in inflow_data:
-                raise ValueError(
-                    f"Incoming water on {side} needs an explicit inflow concentration."
-                )
-            if side in inflow_data:
-                self.inflow[indices] = inflow_data[side]
-            if side in dispersion_data:
-                self._dispersive_boundary[indices] = dispersion_data[side]
-        self.dispersion = _dispersion_tensor(dispersion, self.shape)
-        self._dispersion_boundaries = dispersion_data
-        self._prepare_storage()
-
-    def _stage_at_water(self, water):
-        """Bind a private SSPRK or implicit stage within one validated interval.
-
-        Flow rates and faces are constant within an interval. The endpoint
-        owns every water-dependent field. No field on the start stage changes.
-        """
-        if np.array_equal(water, self.water_volume):
-            return self
-        stage = copy(self)
-        stage.water_volume = _field(water, self.shape, "water_volume").reshape(-1)
-        if np.any(stage.water_volume[~self.active] != 0.):
-            raise ValueError("water_volume must vanish in inactive cells.")
-        stage._prepare_storage()
-        return stage
-
-    def _prepare_storage(self):
-        theta = self.water_volume / self.grid.cell_volumes.reshape(-1)
-        self.volumetric_water_content = theta.reshape(self.shape)
-        conductivity = theta[:, None, None] * self.dispersion.reshape(self.size, 3, 3)
-        normal = self._prepare_dispersion(conductivity, self._dispersion_boundaries)
-        if normal is None:
-            self._prepare_diagonal_and_rate()
-        else:
-            self._normal_rates(normal)
 
     def _prepare_faces(self) -> None:
         grid = self.grid
@@ -337,6 +181,169 @@ class TransportProblem:
                 self.active & (adjacent >= 0) & self.active[np.maximum(adjacent, 0)]
             )
             self.neighbours[usable, side] = adjacent[usable]
+
+
+class TransportProblem(_FaceGrid):
+    """A prepared passive-solute stage with shared physical face fluxes.
+
+    Every internal face owns one signed water discharge and one dispersive
+    solute-flux expression. The same flux enters adjacent cells with opposite
+    signs. Concentration is mass per water volume; cell storage is ``W * c``.
+    Dispersive flux uses ``K = (W / cell_volume) * D``. Full symmetric tensors
+    retain cross terms; their centred discretisation is not universally monotone.
+
+    Boundary concentration mappings use xmin/xmax/ymin/ymax/zmin/zmax keys.
+    Side-shaped arrays use the remaining grid axes in z, y, x order. Advective
+    inflow concentrations and dispersive Dirichlet concentrations are separate;
+    an omitted dispersive boundary means zero normal solute flux.
+
+    Prepared arrays are fixed after construction and must not be modified.
+    Build a new ``TransportProblem`` when flow fields, water storage, dispersion
+    or boundary data change. Changing storage and dry cells require the transient
+    transport solver; the legacy solver accepts fixed, positive storage only.
+
+    :param grid: Three-dimensional orthogonal grid, coordinates in metres.
+    :param water_volume: Stage water volumes in m3, positive unless allow_dry is true.
+    :param qx: Signed x-face water discharge, shape ``(nz, ny, nx+1)``, m3/s.
+    :param qy: Signed y-face water discharge, shape ``(nz, ny+1, nx)``, m3/s.
+    :param qz: Signed z-face water discharge, shape ``(nz+1, ny, nx)``, m3/s.
+    :param dispersion: Scalar, diagonal or symmetric positive-semidefinite tensor, m2/s.
+    :param inflow_concentrations: Prescribed concentrations wherever boundary water enters.
+    :param dispersion_boundaries: Independently prescribed dispersive boundary concentrations.
+    :param injection_rate: Nonnegative injected water rate per cell, m3/s.
+    :param injection_concentration: Injected solute concentration per cell.
+    :param extraction_rate: Nonnegative extracted water rate per cell, m3/s.
+    :param mass_loading_rate: Nonnegative external solute mass rate per cell, mass/s.
+    :param water_volume_rate: Signed prescribed change of cell water volume, m3/s.
+    :param water_loss_rate: Nonnegative solute-free water loss per cell, m3/s.
+    :param allow_dry: Permit zero water volume in active cells for transient stages.
+    :param precision_policy: FP32/FP64 concentration storage with FP64 reductions.
+    :param water_balance_atol: Absolute permitted stage water defect, m3/s.
+    :param water_balance_rtol: Relative permitted water defect against cell throughput.
+    """
+
+    def __init__(
+        self,
+        grid: StructuredGrid3D,
+        water_volume: Any,
+        qx: Any,
+        qy: Any,
+        qz: Any,
+        *,
+        dispersion: Any = 0.0,
+        inflow_concentrations: Mapping[str, Any] | None = None,
+        dispersion_boundaries: Mapping[str, Any] | None = None,
+        injection_rate: Any = 0.0,
+        injection_concentration: Any = 0.0,
+        extraction_rate: Any = 0.0,
+        mass_loading_rate: Any = 0.0,
+        water_volume_rate: Any = 0.0,
+        water_loss_rate: Any = 0.0,
+        allow_dry: bool = False,
+        precision_policy: PrecisionPolicy | None = None,
+        water_balance_atol: float = 1.0e-12,
+        water_balance_rtol: float = 1.0e-10,
+    ) -> None:
+        super().__init__(grid, qx, qy, qz)
+        self.precision_policy = precision_policy or PrecisionPolicy()
+        if not isinstance(self.precision_policy, PrecisionPolicy):
+            raise TypeError("precision_policy must be a PrecisionPolicy.")
+        if self.precision_policy.reduction_dtype != np.dtype(np.float64):
+            raise ValueError(
+                "Transport requires FP64 reductions for both FP32 and FP64 storage."
+            )
+        self.storage_dtype = self.precision_policy.storage_dtype
+        if not isinstance(allow_dry, (bool, np.bool_)):
+            raise TypeError("allow_dry must be boolean.")
+        self.allow_dry = bool(allow_dry)
+        self.water_volume = _field(water_volume, self.shape, "water_volume").reshape(-1)
+        if not self.allow_dry and np.any(self.water_volume[self.active] <= 0.0):
+            raise ValueError("water_volume must be strictly positive in active cells.")
+        if self.allow_dry and np.any(self.water_volume[~self.active] != 0.0):
+            raise ValueError("water_volume must vanish in inactive cells.")
+        self.water_volume[~self.active] = 0.0
+        self.water_volume_rate = _field(
+            water_volume_rate, self.shape, "water_volume_rate", signed=True
+        ).reshape(-1)
+        self.water_loss_rate = _field(
+            water_loss_rate, self.shape, "water_loss_rate"
+        ).reshape(-1)
+        self.injection_rate = _field(
+            injection_rate, self.shape, "injection_rate"
+        ).reshape(-1)
+        self.injection_concentration = _field(
+            injection_concentration, self.shape, "injection_concentration"
+        ).reshape(-1)
+        self.extraction_rate = _field(
+            extraction_rate, self.shape, "extraction_rate"
+        ).reshape(-1)
+        self.mass_loading_rate = _field(
+            mass_loading_rate, self.shape, "mass_loading_rate"
+        ).reshape(-1)
+        for name in (
+            "injection_rate",
+            "extraction_rate",
+            "mass_loading_rate",
+            "water_volume_rate",
+            "water_loss_rate",
+        ):
+            if np.any(getattr(self, name)[~self.active] != 0.0):
+                raise ValueError(f"{name} must vanish in inactive cells.")
+        z, y, x = np.meshgrid(
+            grid.z_centres, grid.y_centres, grid.x_centres, indexing="ij"
+        )
+        self.centres = np.column_stack((x.reshape(-1), y.reshape(-1), z.reshape(-1)))
+        self._check_water_balance(water_balance_atol, water_balance_rtol)
+        inflow_data = self._boundary_data(
+            inflow_concentrations, "inflow_concentrations"
+        )
+        dispersion_data = self._boundary_data(
+            dispersion_boundaries, "dispersion_boundaries"
+        )
+        self.inflow = np.zeros(self.n_faces, dtype=np.float64)
+        self._dispersive_boundary = np.full(self.n_faces, np.nan, dtype=np.float64)
+        for side, indices in self._side_face_indices.items():
+            incoming = (
+                self.face_flow[indices] > 0.0
+                if side.endswith("min")
+                else self.face_flow[indices] < 0.0
+            )
+            if np.any(incoming) and side not in inflow_data:
+                raise ValueError(
+                    f"Incoming water on {side} needs an explicit inflow concentration."
+                )
+            if side in inflow_data:
+                self.inflow[indices] = inflow_data[side]
+            if side in dispersion_data:
+                self._dispersive_boundary[indices] = dispersion_data[side]
+        self.dispersion = _dispersion_tensor(dispersion, self.shape)
+        self._dispersion_boundaries = dispersion_data
+        self._prepare_storage()
+
+    def _stage_at_water(self, water):
+        """Bind a private SSPRK or implicit stage within one validated interval.
+
+        Flow rates and faces are constant within an interval. The endpoint
+        owns every water-dependent field. No field on the start stage changes.
+        """
+        if np.array_equal(water, self.water_volume):
+            return self
+        stage = copy(self)
+        stage.water_volume = _field(water, self.shape, "water_volume").reshape(-1)
+        if np.any(stage.water_volume[~self.active] != 0.):
+            raise ValueError("water_volume must vanish in inactive cells.")
+        stage._prepare_storage()
+        return stage
+
+    def _prepare_storage(self):
+        theta = self.water_volume / self.grid.cell_volumes.reshape(-1)
+        self.volumetric_water_content = theta.reshape(self.shape)
+        conductivity = theta[:, None, None] * self.dispersion.reshape(self.size, 3, 3)
+        normal = self._prepare_dispersion(conductivity, self._dispersion_boundaries)
+        if normal is None:
+            self._prepare_diagonal_and_rate()
+        else:
+            self._normal_rates(normal)
 
     def _check_water_balance(self, atol: float, rtol: float) -> None:
         if not np.isfinite(atol) or not np.isfinite(rtol) or atol < 0.0 or rtol < 0.0:
