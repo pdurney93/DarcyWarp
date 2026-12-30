@@ -5,6 +5,7 @@ Imports and execution use only this native package and its declared dependencies
 """
 
 from dataclasses import asdict
+import os
 
 import numpy as np
 import pytest
@@ -280,6 +281,11 @@ def test_three_dimensional_transient_cpu_warp_parity(subtests):
                 _check_three_dimensional_transient_cpu_warp_parity(method, device)
 
 
+@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires the direct Vulkan release worker")
+def test_transient_vulkan_water_and_dispersion():
+    _check_three_dimensional_transient_cpu_warp_parity("ssprk2", "vulkan:0")
+
+
 def _check_three_dimensional_transient_cpu_warp_parity(method, device):
     wp = pytest.importorskip("warp")
     if device == "cuda" and not wp.is_cuda_available():
@@ -318,9 +324,12 @@ def _check_three_dimensional_transient_cpu_warp_parity(method, device):
     initial = 0.3 + np.exp(-((x - 0.3) ** 2 + (y - 0.4) ** 2 + (z - 0.6) ** 2) / 0.1)
     options = dict(method=method, advection="upwind", maximum_time_step=0.025)
     reference = TransientTransportSolver(grid, **options).run(initial, packets)
+    backend = None if device == "vulkan:0" else "warp"
     result = TransientTransportSolver(
-        grid, backend="warp", device=device, **options
+        grid, backend=backend, device=device, **options
     ).run(initial, packets)
+    if device == "vulkan:0":
+        assert result.backend == "vulkan"
     np.testing.assert_allclose(
         result.final_concentration,
         reference.final_concentration,
@@ -476,3 +485,47 @@ def _check_interchange_owns_arrays_and_keeps_version_and_physical_rejection_gate
     for domain, state in solver.snapshot().items():
         _assert_snapshot_equal(state, before[domain])
     assert solver.current_time == 0.0
+
+
+@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires the direct Vulkan release worker")
+def test_vulkan_inventory_rollback_and_updated_forcing(monkeypatch):
+    grid = StructuredGrid3D(13, 7, 3)
+    water = .3*grid.cell_volumes
+    first = _packet(grid, 0., .1, water, 1.1*water, injection_volume=.1*water,
+                    injection_concentration=2., dispersion=.002)
+    second = _packet(grid, .1, .2, 1.1*water, water, extraction_volume=.1*water,
+                     mass_loading=.01*water, dispersion=.002)
+    initial = np.random.default_rng(47).uniform(.2, 2., grid.shape)
+    options = dict(maximum_time_step=.025, minimum_time_step=.01)
+    reference = TransientTransportSolver(grid, **options).run(initial, [first, second])
+    solver = TransientTransportSolver(grid, device="vulkan:0", **options)
+    solver.reset(initial, water_volume=water)
+    solver.advance(first)
+    before = solver.snapshot()
+    checkpoint = solver.checkpoint()
+    worker = solver.backend.worker
+    trial = solver.backend.trial_step
+    calls = 0
+
+    def reject_second_step(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        metrics = trial(*args, **kwargs)
+        if calls >= 2:
+            metrics["mass_after"] += 1.
+        return metrics
+
+    monkeypatch.setattr(solver.backend, "trial_step", reject_second_step)
+    with pytest.raises(RuntimeError, match="mass defect"):
+        solver.advance(second)
+    assert solver.current_time == .1
+    _assert_snapshot_equal(solver.snapshot(), before)
+    monkeypatch.setattr(solver.backend, "trial_step", trial)
+    report = solver.advance(second, observation_cells=[0, 151])
+    assert solver.backend.worker is worker
+    _budget_closes(report.budget)
+    np.testing.assert_allclose(solver.snapshot()["solute_mass"], reference.solute_masses[-1], atol=1.e-12)
+    np.testing.assert_allclose(report.observation_history[-1],
+                               reference.final_concentration.ravel()[[0, 151]], atol=1.e-12)
+    solver.restore(checkpoint)
+    _assert_snapshot_equal(solver.snapshot(), before)

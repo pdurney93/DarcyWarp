@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from copy import copy
 from typing import Any
 
 import numpy as np
@@ -212,10 +213,29 @@ class TransportProblem:
             if side in dispersion_data:
                 self._dispersive_boundary[indices] = dispersion_data[side]
         self.dispersion = _dispersion_tensor(dispersion, self.shape)
-        theta = self.water_volume / grid.cell_volumes.reshape(-1)
+        self._dispersion_boundaries = dispersion_data
+        self._prepare_storage()
+
+    def _stage_at_water(self, water):
+        """Bind a private SSPRK or implicit stage within one validated interval.
+
+        Flow rates and faces are constant within an interval. The endpoint
+        owns every water-dependent field. No field on the start stage changes.
+        """
+        if np.array_equal(water, self.water_volume):
+            return self
+        stage = copy(self)
+        stage.water_volume = _field(water, self.shape, "water_volume").reshape(-1)
+        if np.any(stage.water_volume[~self.active] != 0.):
+            raise ValueError("water_volume must vanish in inactive cells.")
+        stage._prepare_storage()
+        return stage
+
+    def _prepare_storage(self):
+        theta = self.water_volume / self.grid.cell_volumes.reshape(-1)
         self.volumetric_water_content = theta.reshape(self.shape)
         conductivity = theta[:, None, None] * self.dispersion.reshape(self.size, 3, 3)
-        normal = self._prepare_dispersion(conductivity, dispersion_data)
+        normal = self._prepare_dispersion(conductivity, self._dispersion_boundaries)
         if normal is None:
             self._prepare_diagonal_and_rate()
         else:

@@ -112,7 +112,7 @@ class TransientTransportSolver:
 
     :param grid: Fixed orthogonal 3D geometry and geometric active mask.
     :param precision_policy: FP32/FP64 concentration with FP64 inventory/reductions.
-    :param backend: ``numpy``, ``warp`` or ``rust``.
+    :param backend: NumPy, Warp, Rust or direct Vulkan for wet FP64 SSPRK2 intervals.
     :param threads: Worker count for the Rust CPU backend.
     :param device: Warp device name; NumPy requires ``cpu``.
     :param method: ``ssprk2`` or ``backward_euler`` for ordinary wet steps.
@@ -139,7 +139,7 @@ class TransientTransportSolver:
         grid: StructuredGrid3D,
         *,
         precision_policy: PrecisionPolicy | None = None,
-        backend: str = "numpy",
+        backend: str | None = None,
         threads: int | None = None,
         device: str = "cpu",
         method: str = "ssprk2",
@@ -164,8 +164,13 @@ class TransientTransportSolver:
         self.precision_policy = precision_policy or PrecisionPolicy()
         if self.precision_policy.reduction_dtype != np.dtype(np.float64):
             raise ValueError("Transient transport requires FP64 inventory reductions.")
-        if backend not in ("numpy", "warp", "rust") or (backend in ("numpy", "rust") and device != "cpu"):
-            raise ValueError("Choose numpy or rust on CPU, or warp on an available device.")
+        if backend is None:
+            backend = "vulkan" if str(device).startswith("vulkan:") else "numpy"
+        if backend == "vulkan":
+            if device != "vulkan:0" or method != "ssprk2":
+                raise ValueError("Direct transient transport requires vulkan:0 and ssprk2.")
+        elif backend not in ("numpy", "warp", "rust") or (backend in ("numpy", "rust") and device != "cpu"):
+            raise ValueError("Choose numpy or rust on CPU, Warp on a supported device or direct Vulkan.")
         if method not in ("ssprk2", "backward_euler") or advection not in (
             "muscl",
             "upwind",
@@ -270,6 +275,10 @@ class TransientTransportSolver:
         )
         if self.backend_name == "numpy":
             backend = NumpyTransientTransportBackend(problem)
+        elif self.backend_name == "vulkan":
+            from .vulkan_backend import VulkanTransientTransportBackend
+
+            backend = VulkanTransientTransportBackend(problem)
         else:
             from .warp_transient import WarpTransientTransportBackend
 
@@ -490,10 +499,10 @@ class TransientTransportSolver:
         observed = [self.backend.sample(observations)]
         next_step = self.maximum_time_step
         try:
+            start_problem = prepared.problem_at(self.current_time)
             while self.current_time < prepared.end_time:
                 remaining = prepared.end_time - self.current_time
                 dt = min(next_step, self.maximum_time_step, remaining)
-                start_problem = prepared.problem_at(self.current_time)
                 while True:
                     end_time = (
                         prepared.end_time if dt >= remaining else self.current_time + dt
@@ -503,7 +512,10 @@ class TransientTransportSolver:
                             "Transport timestep cannot advance the floating-point clock."
                         )
                     dt = end_time - self.current_time
-                    end_problem = prepared.problem_at(end_time)
+                    if isinstance(start_problem, TransportProblem):
+                        end_problem = start_problem._stage_at_water(prepared.water_at(end_time))
+                    else:
+                        end_problem = prepared.problem_at(end_time)
                     dry_event = bool(
                         np.any(
                             (
@@ -565,6 +577,7 @@ class TransientTransportSolver:
                     next_step = retry
                     continue
                 self.backend.accept()
+                start_problem = end_problem
                 self._water = end_problem.water_volume.copy()
                 self.current_time = end_time
                 for key, accumulator in self._ledger.items():

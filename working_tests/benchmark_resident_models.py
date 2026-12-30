@@ -70,6 +70,21 @@ class TimedTransport:
         self.backend = backend
         self.name = backend.name
         self.device = backend.device
+        self.upload_s = self.trial_s = self.read_s = 0.
+
+    def __getattr__(self, name):
+        return getattr(self.backend, name)
+
+    def prepare_step(self, start_problem, end_problem):
+        start = perf_counter()
+        self.backend.prepare_step(start_problem, end_problem)
+        self.upload_s += perf_counter()-start
+
+    def snapshot(self):
+        start = perf_counter()
+        result = self.backend.snapshot()
+        self.read_s += perf_counter()-start
+        return result
 
     def reset(self, values):
         start = perf_counter()
@@ -135,17 +150,62 @@ def solute(profile):
     return stats, dict(states=result.states, observations=result.observation_history, mass=result.mass_history)
 
 
+def interval_solute(profile):
+    from DARCY_WARP_PACKAGE.transport import FlowInterval, StructuredGrid3D, TransientTransportSolver
+
+    start = perf_counter()
+    grid = StructuredGrid3D(64, 64, 8)
+    initial = np.random.default_rng(1947).random(grid.shape)
+    volume = .3*grid.cell_volumes
+    q = np.full((grid.nz, grid.ny, grid.nx+1), .1*volume.flat[0])
+    packets = []
+    water = volume
+    for i, fraction in enumerate((1.1, 1., 1.05, 1.)):
+        end = fraction*volume
+        packets.append(FlowInterval(i, i+1., water, end, q, 0., 0., dispersion=1.e-5,
+                       inflow_concentrations={"xmin": .8}, injection_volume=np.maximum(end-water, 0.),
+                       extraction_volume=np.maximum(water-end, 0.), injection_concentration=1.2))
+        water = end
+    prepare = perf_counter()-start
+    controls = dict(device="vulkan:0") if profile == "vulkan" else dict(backend="warp", device="cuda:0")
+    sessions = []
+    for _ in range(2):
+        started = perf_counter()
+        solver = TransientTransportSolver(grid, maximum_time_step=.125, **controls)
+        solver.reset(initial, water_volume=volume)
+        solver.backend = timer = TimedTransport(solver.backend)
+        reset = perf_counter()-started
+        observations, masses = [], []
+        for interval in packets:
+            report = solver.advance(interval, observation_cells=[1, 7, 241])
+            observations.append(report.observation_history)
+            masses.append(report.mass_history)
+        snap = timer.snapshot()
+        elapsed = perf_counter()-started
+        audit = perf_counter()
+        np.testing.assert_allclose(snap["concentration"]*volume, snap["solute_mass"], atol=1.e-15)
+        np.testing.assert_allclose(snap["solute_mass"].sum(), report.budget.final_mass, rtol=1.e-12)
+        assert abs(report.budget.relative_mass_error) < 1.e-12
+        sessions.append(dict(reset_s=reset, wall_s=elapsed, trial_s=timer.trial_s,
+                             staging_s=timer.upload_s, read_s=timer.read_s, audit_s=perf_counter()-audit,
+                             steps=solver.accepted_steps, rejected=solver.rejected_steps,
+                             cuda_graphs=bool(getattr(timer.backend, "_graphs", {})),
+                             budget=asdict(report.budget)))
+    return dict(prepare_s=prepare, cold=sessions[0], warm=sessions[1]), dict(
+        **snap, observations=np.stack(observations), mass=np.stack(masses))
+
+
 def main():
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument("case", choices=["solute", "transient", "large"])
+    parser.add_argument("case", choices=["solute", "interval", "transient", "large"])
     parser.add_argument("profile", choices=["auto", "mixed", "packed", "vulkan"])
     parser.add_argument("out", type=Path)
     parser.add_argument("--acceptance", choices=("device", "independent"), default="device")
     args = parser.parse_args()
-    if args.case == "solute":
+    if args.case in ("solute", "interval"):
         if args.profile not in ("auto", "vulkan"):
             parser.error("Solute supports auto (CUDA) and vulkan only")
-        stats, arrays = solute(args.profile)
+        stats, arrays = solute(args.profile) if args.case == "solute" else interval_solute(args.profile)
     else:
         stats, arrays = transient(args.profile, args.case == "large", args.acceptance)
     stats.update(profile=args.profile, case=args.case, process_peak_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)

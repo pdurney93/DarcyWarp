@@ -233,3 +233,22 @@ GHB totals use the accepted device state. Earlier direct runs took
 The saved Vulkan heads were unchanged. Against Warp CUDA, the active
 head difference was 5.53e-6 m RMS and 0.00808 m maximum. The separate
 offline storage comparison took 37.98 s for both histories.
+
+## Transient solute on direct Vulkan
+
+Use TransientTransportSolver(grid, device="vulkan:0") for FP64 SSPRK2
+on wet active cells. The shared worker updates solute mass at both
+water stages and derives concentration from the new volume. It keeps
+trial and accepted mass separate. An interval checkpoint copies both
+accepted fields on the device. Upwind and MUSCL share the stationary
+flux, dispersion and donor limiter implementation. Changed dispersion
+connectivity across intervals requires a new plan. Wet/dry events,
+retained dry inventory and backward Euler currently require a different
+explicitly selected backend.
+
+Run working_tests.benchmark_resident_models with case interval and
+profiles auto and vulkan separately. On the GTX 1050, carrying forward
+each accepted stage and reusing the grid cut 32-step wall time from
+2.759 to 0.871 s on CUDA and 2.836 to 0.906 s on Vulkan. Trial requests
+with scalar reports took 0.099 and 0.037 s respectively. Both accepted
+all steps without retry and preserved mass to better than 1e-12 relative.
