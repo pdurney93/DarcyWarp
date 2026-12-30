@@ -234,6 +234,31 @@ def period(case, *, dt=None, ss=None, sy=None, scheduled_splits=False):
     return step, order
 
 
+def physical_faces(session):
+    """Bind the validated positive DIS faces used by the direct worker.
+
+    Keep a private coefficient snapshot for derivatives across later K
+    updates. Session validation already checked the opposite orientation.
+    """
+    _, ny, nx = session.shape
+    left, right, coefficients, axes = [], [], [], []
+    for axis, stride, face in zip((2, 1, 0), (1, nx, nx*ny), session.faces[::2], strict=True):
+        owners = np.flatnonzero(face).astype(np.int32)
+        neighbours = owners + stride
+        if axis == 0 and session.vertical_links is not None:
+            upper, lower = session.vertical_links
+            if upper.size:
+                positions = np.searchsorted(owners, upper)
+                if not np.array_equal(owners[positions], upper):
+                    raise ValueError("Missing vertical pass-through conductance")
+                neighbours[positions] = lower
+        left.append(owners)
+        right.append(neighbours)
+        coefficients.append(np.take(face, owners))
+        axes.append(np.full(owners.size, axis, dtype=np.int8))
+    return tuple(np.concatenate(fields) for fields in (left, right, coefficients, axes))
+
+
 def grid(model, case, free, initial, directed):
     fixed = case.fixed != 0
     state = np.where(case.active, 1 + fixed.astype(np.uint8), 0)

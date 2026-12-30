@@ -478,7 +478,7 @@ class NPF662Reference:
             active=case.active, fixed=case.fixed)
         self.operator_shape = (self.free.size, self.free.size)
         if _face_arrays is not None:
-            # Only independently assembled faces of a verified identical grid.
+            # The caller distinguishes audited faces from a production binding.
             self.left, self.right, self.c0, self.axes = _face_arrays
             return
         index_type = np.int32 if case.active.size <= np.iinfo(np.int32).max else np.int64

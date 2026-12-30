@@ -86,6 +86,22 @@ def test_real_shared_replay():
 
 
 @pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+def test_device_face_binding_never_supplies_an_independent_audit():
+    model, expected = model_for_test()
+    with model:
+        # Inject a reciprocal preparation error after physical K construction.
+        # Device acceptance sees the supplied equation. A subsequent audit
+        # must use K to rebuild the operator even though no inputs changed.
+        model._session.faces[0][0, 1, 1] *= 2.
+        model._session.faces[1][0, 1, 2] *= 2.
+        head, info = model.solve(acceptance_mode="device")
+        assert not info["independent_audit_performed"]
+        assert np.max(abs(head-expected)) > .01
+        with pytest.raises(RuntimeError, match="independent physical"):
+            model.solve(acceptance_mode="independent")
+
+
+@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
 def test_trajectory_reseed_and_gradient():
     model, expected = model_for_test()
     k = np.broadcast_to(np.linspace(.5, 1., 5), expected.shape).copy()

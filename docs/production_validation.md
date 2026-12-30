@@ -491,3 +491,18 @@ The additional input snapshot raised Python peak RSS to 620,100 KiB.
 The latest head, tangent and three gradient fields matched the previous
 Vulkan run. The largest absolute difference from packed CUDA was below
 3e-14. The earlier iteration counts and acceptance settings apply.
+
+Device-accepted native Vulkan models now bind the validated positive
+session faces for flux and derivative output. This includes barrier and
+vertical pass-through connections. The cache distinguishes the prepared
+face revision from independent assembly. The audit regression injects
+a reciprocal face error and verifies that an independent run rejects
+the resulting heads. Imported models retain their own setup.
+
+With GPU Execution 0e36479 the GTX 1050 warm Canterbury setup was
+0.092 s. Worker submission took 0.008 s within setup. Numerical forward
+took 0.195 s, retrieval 0.016 s, tangent 0.175 s and reverse 0.187 s.
+The warm objective and gradient took 0.633 s compared with 0.914 s for
+packed Warp CUDA. Python peak RSS was 618,616 KiB. Centered derivative
+error remained below 7.08e-10 relative. The same physical gates passed
+in 11 outer and 63 Krylov iterations with no recovery.

@@ -46,6 +46,12 @@ def independent_reference(*, model, case, storage=None):
     Forcing, prescribed values and initial heads remain live case inputs.
     Owned snapshots detect in-place mutation as well as public updates.
     """
+    return _physical_reference(model=model, case=case, storage=storage, prepared=False)
+
+
+def _physical_reference(*, model, case, storage, prepared):
+    """Keep a production binding out of the independent verification path."""
+    face_revision = model._session.face_revision if prepared else None
     package_values = ('drn_conductance', 'drn_elevation', 'drn_mask', 'riv_conductance',
                       'riv_stage', 'riv_bottom', 'riv_mask', 'drn_entries', 'riv_entries',
                       'reducing_wel_entries', 'evt_entries', 'hfb_entries', 'sfr_packages')
@@ -56,6 +62,7 @@ def independent_reference(*, model, case, storage=None):
     reference_type = NPF662Reference if storage is None else NPF662TransientReference
     cached = holder.get('reference')
     same_grid = (cached is not None and cached[0] == names
+        and getattr(cached[2], "_prepared_faces_revision", None) == face_revision
         and cached[2].case.hfb_entries == case.hfb_entries and all(
             np.array_equal(saved, current) for saved, current in zip(cached[1], values, strict=True)))
     reused = same_grid and type(cached[2]) is reference_type
@@ -68,7 +75,7 @@ def independent_reference(*, model, case, storage=None):
             reference.initial_datum = np.array(case.initial, dtype=np.float64, copy=True)
             reference.refresh_storage(**storage)
     else:
-        # Carry only verified, independently assembled geometry across a
+        # Reuse verified geometry from the same assembly method across a
         # steady/transient switch. Release any sparse operators before STO.
         faces = snapshots = None
         if same_grid:
@@ -76,9 +83,14 @@ def independent_reference(*, model, case, storage=None):
             prior = cached[2]
             faces = (prior.left, prior.right, prior.c0, prior.axes)
             del prior
+        elif prepared:
+            from .shared_diffusion import physical_faces
+            faces = physical_faces(model._session)
         holder.pop('reference', None)
         del cached
         reference = reference_type(case=case, _face_arrays=faces, **(storage or {}))
+        if prepared:
+            reference._prepared_faces_revision = face_revision
         if snapshots is None:
             # The importer owns its grid and replaces the session if the
             # fixed mask changes. GHB fields can still change in place.
@@ -369,7 +381,8 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
             reference_reused = False
         else:
             storage = dict(previous=head_prev, dt=dt, ss=ss, sy=sy) if transient else None
-            reference, reference_reused = independent_reference(model=model, case=case, storage=storage)
+            reference, reference_reused = _physical_reference(
+                model=model, case=case, storage=storage, prepared=not verify and not importer_owned)
             # Binding proves structural grounding on every schedule, including
             # plans rebound after calibration. Repeat the host proof on audit.
             if verify:
