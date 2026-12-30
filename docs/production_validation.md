@@ -407,3 +407,17 @@ rates within 9e-13. Device iteration times were 0.284 s on Vulkan,
 11.005 s on packed CUDA and 13.509 s on automatic dense CUDA. See
 [the matched measurement](https://github.com/pdurney93/Gpu-execution/tree/main/platform/results/darcy-consolidation)
 for timing scope and independent audits.
+
+## Reading NPF timings
+
+Use solve_seconds for the iterative work, including nonlinear updates,
+preconditioner refreshes, recovery inside the solve and convergence checks.
+The direct native call also exposes this as seconds. numerical_solution_seconds
+is the established inclusive interval of numerical_setup_seconds,
+solve_seconds and solution_retrieval_seconds. Report independent_acceptance_seconds
+and public wall time separately. A resident schedule charges bulk setup
+and retrieval only once. Use the existing solve_seconds or seconds field
+for historical Vulkan receipts before this change, where the inclusive
+field omitted setup and retrieval. Compensated retry diagnostics report
+the failed attempt separately. Model translation and output writing are
+outside the iteration timer.

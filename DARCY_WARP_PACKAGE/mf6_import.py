@@ -2620,12 +2620,10 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                         setup_seconds = step_assembly + state_update_seconds
                         timing = dict(operator_assembly_seconds=step_assembly,
                             numerical_setup_seconds=setup_seconds + info["numerical_setup_seconds"],
-                            numerical_solution_seconds=(0. if direct else setup_seconds) + info["numerical_solution_seconds"],
                             solution_retrieval_seconds=info["solution_retrieval_seconds"],
                             production_acceptance_seconds=info["production_acceptance_seconds"],
                             independent_acceptance_seconds=info["independent_acceptance_seconds"])
                     if direct:
-                        timing["numerical_setup_seconds"] += info["reference_setup_seconds"]
                         timing.update(resident_steps=info["resident_steps"], resident_index=info["resident_index"],
                                       peak_device_bytes=info["peak_device_bytes"],
                                       krylov_restarts=info["krylov_restarts"])
@@ -2633,6 +2631,11 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                             timing["numerical_setup_seconds"] += vulkan_series.pop("preparation", 0.)
                             if vulkan_series["index"] == info["resident_steps"]:
                                 vulkan_series = None
+                    if "numerical_setup_seconds" in timing:
+                        # Keep the established inclusive numerical interval
+                        # separate from solve_seconds on every backend.
+                        timing["numerical_solution_seconds"] = (timing["numerical_setup_seconds"]
+                            + info["seconds"] + timing["solution_retrieval_seconds"])
                     timing.update(acceptance_mode=info.get('acceptance_mode'),
                                   acceptance_safeguard=info.get('acceptance_safeguard'),
                                   independent_audit_performed=info.get('independent_audit_performed'))

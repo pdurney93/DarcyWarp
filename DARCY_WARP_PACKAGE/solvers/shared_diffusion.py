@@ -576,7 +576,8 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
                        hierarchy_reused=reused, smoother="vertical_lines" if lines else "red_black"),
         resident_steps=settings["steps"], resident_index=index,
         adapter=settings["device"], dispatches=report["dispatches"], peak_device_bytes=settings["allocated_bytes"],
-        seconds=seconds, numerical_solution_seconds=seconds, setup_seconds=setup,
+        seconds=seconds, solve_seconds=seconds, setup_seconds=setup,
+        numerical_solution_seconds=setup + report["restore_s"] + seconds + info["solution_retrieval_seconds"],
         numerical_setup_seconds=setup + report["restore_s"], acceptance_mode=acceptance_mode,
         final_acceptance_thresholds=thresholds, effective_solver_settings=dict(
             backend="shared_rust_vulkan", npf_profile="prescribed_stage" if prescribed else "strict",

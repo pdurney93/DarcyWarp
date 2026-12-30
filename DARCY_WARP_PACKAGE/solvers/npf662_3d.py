@@ -367,6 +367,8 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
         except Exception:
             shared_diffusion.release_plan(model._session)
             raise
+        info["numerical_setup_seconds"] += reference_seconds
+        info["numerical_solution_seconds"] += reference_seconds
         info.update(device=model.device, formulation=model.formulation, geometry=case.geometry,
                     precision="float64", source_budgets=model.physical_source_budgets(),
                     reference_reused=reference_reused, reference_setup_seconds=reference_seconds,
@@ -454,6 +456,7 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
             progress_callback=progress_callback,acceptance_mode=acceptance_mode,
             acceptance_interval=acceptance_interval,acceptance_step=acceptance_step,
             resident_head=_resident_head,initial_head_device=_initial_head_device,defer_sfr_output=_resident_head)
+        info['solve_seconds'] = info['seconds']
         info['numerical_solution_seconds'] += preparation_seconds
         info['numerical_setup_seconds'] = preparation_seconds + info['setup_seconds']
         info.update(formulation='mf6_6_6_2_npf',geometry=case.geometry,

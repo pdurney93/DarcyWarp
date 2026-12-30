@@ -209,6 +209,7 @@ def solve_step(solver, controls, *, rebuilt, progress, allow_compensated_retry=F
     )
     info.update(
         workspace_reused=not rebuilt,
+        solve_seconds=info["seconds"],
         setup_seconds=info["numerical_setup_seconds"],
         numerical_solution_seconds=info["numerical_setup_seconds"]
         + info["seconds"]

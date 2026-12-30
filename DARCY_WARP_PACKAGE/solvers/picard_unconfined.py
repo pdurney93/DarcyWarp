@@ -431,7 +431,8 @@ def solve_unconfined_picard(*, model: Any, state: dict[str, Any]):
     # K-cycle has no useful two-axis hierarchy on thin domains. Solve
     # only the frozen linear equations here. The outer physical test is shared.
     band_solves = 0
-    direct_totals = dict(numerical_solution_seconds=0., numerical_setup_seconds=0., krylov_iterations=0,
+    direct_totals = dict(numerical_solution_seconds=0., numerical_setup_seconds=0., solve_seconds=0.,
+                         solution_retrieval_seconds=0., krylov_iterations=0,
                          krylov_restarts=0, nonlinear_backtracks=0, fallback_count=0)
     reuses = 0
     linear_solves = 0

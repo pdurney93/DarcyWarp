@@ -141,6 +141,9 @@ def test_prepared_resident_restart(tmp_path, monkeypatch):
     assert report["recovered_step_count"] == 2
     assert report["accepted_steps"] == 4
     assert report["steps"][-1]["resident_steps"] == 2
+    for row in report["steps"]:
+        assert row["numerical_solution_seconds"] == pytest.approx(
+            row["numerical_setup_seconds"] + row["solve_seconds"] + row["solution_retrieval_seconds"])
     assert all(row["physical_acceptance"]["local_balance_valid"] for row in report["steps"])
 
 
@@ -206,7 +209,10 @@ def test_vulkan_npf_linearization():
                                 reducing_wel_entries=[(cell, .1, 9., 3.)],
                                 evt_entries=[(cell, .2, 7.9, 3., [.6], [.45], .8)])
         options = dict(transient=True, head_prev=values, dt=2., ss=.001, sy=.1, unconfined=True, npf_cell_type=1)
-        model.solve(**options, npf_vulkan_calibration=True)
+        _, info = model.solve(**options, npf_vulkan_calibration=True)
+        assert info["seconds"] == info["solve_seconds"]
+        assert info["numerical_solution_seconds"] == pytest.approx(
+            info["numerical_setup_seconds"] + info["solve_seconds"] + info["solution_retrieval_seconds"])
         op = NPFLinearization(model)
         direction = {key: rng.normal(size=size) for key, size in op.fields.items()}
         dh, dq, obs = op.jvp(direction, face_flows=True, boundary_flows=True)
