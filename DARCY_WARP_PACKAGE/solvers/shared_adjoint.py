@@ -114,6 +114,16 @@ class _PhysicalMap:
         q = conductance*(head.ravel()[self.left]-head.ravel()[self.right])
         self._conductivity(case, q, ref.c0)
 
+    def retained_bytes(self):
+        """Conservative array cost for another endpoint on this fixed grid."""
+        arrays = [self.fixed, self.axis, self.ghb_level, self.dl, self.dr, self.dk_left, self.dk_right]
+        arrays.extend(self.storage.values())
+        for record in self.records.values():
+            arrays.extend(record)
+        if self.barriers is not None:
+            arrays.extend(self.barriers)
+        return sum(a.nbytes for a in arrays if a is not None)
+
     def _conductivity(self, case, q, full):
         dx = np.broadcast_to(case.dx, self.shape).ravel()
         dy = np.broadcast_to(np.asarray(case.dy).reshape(-1, 1), self.shape).ravel()
@@ -262,7 +272,11 @@ class VulkanLinearization:
         self.history = isinstance(endpoint, Trajectory)
         self.steps = plan.settings["steps"]
         self.shape = (self.steps, *ref.shape) if self.history else ref.shape
+        self._cached_maps = []
         self.first = self._map(0)
+        # Short repeated calibration sweeps can reuse all physical partials.
+        # Keep streaming long trajectories with one scratch endpoint.
+        self._retain_maps = self.history and (self.steps-1)*self.first.retained_bytes() <= 64 << 20
         self.fields = dict(self.first.fields)
         self.fields["source"] = self.shape
         self.diagnostics = {}
@@ -281,10 +295,15 @@ class VulkanLinearization:
         return _PhysicalMap(ref, head, previous, endpoint.durations[index], endpoint.initial_tangent)
 
     def _maps(self):
-        # Avoid retaining a full face Jacobian per step on long trajectories.
         yield self.first
         for index in range(1, self.steps):
-            yield self._map(index)
+            if index <= len(self._cached_maps):
+                yield self._cached_maps[index-1]
+            else:
+                mapping = self._map(index)
+                if self._retain_maps:
+                    self._cached_maps.append(mapping)
+                yield mapping
 
     def _check(self, keys, device):
         if device:
@@ -312,6 +331,8 @@ class VulkanLinearization:
         source = None
         if "source" in seeds:
             source = _checked(seeds.pop("source"), self.shape)
+        if source is not None and not seeds and not face_flows and not boundary_flows:
+            return self._solve(source, False)
         rhs = np.empty(self.shape)
         for index, mapping in enumerate(self._maps()):
             if index:
@@ -324,7 +345,7 @@ class VulkanLinearization:
             if "fixed" in direction:
                 result += np.where(self.first.fixed, direction["fixed"], 0.)
             return result
-        # Rebuild the optional observation maps one endpoint at a time.
+        # Apply the optional observation maps one endpoint at a time.
         faces = np.empty((*self.shape, 3)) if face_flows else None
         boundaries = {}
         seeds = dict(direction)
@@ -399,3 +420,4 @@ class VulkanLinearization:
         self.closed = True
         self.state = None
         self.first = None
+        self._cached_maps.clear()

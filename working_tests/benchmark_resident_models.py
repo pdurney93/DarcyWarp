@@ -10,11 +10,9 @@ from time import perf_counter
 import numpy as np
 
 
-def transient(profile, large, acceptance):
-    from .validate_npf662_confined import make_case, make_gpu_model
-    from DARCY_WARP_PACKAGE.solvers.npf662_kcycle import NPF662KCycleControls
+def transient_inputs(large, acceptance):
+    from .validate_npf662_confined import make_case
 
-    start = perf_counter()
     shape = (3, 385, 513) if large else (3, 161, 257)
     case = make_case(shape=shape, spacing=(2., 3., 1.), variant="masked",
                      end_heads=(9.9, 9.4), contrast=(-1., 1.), source=-.02, seed=561,
@@ -26,6 +24,16 @@ def transient(profile, large, acceptance):
     options = dict(npf_final_relative_tolerance=1.e-11, acceptance_mode=acceptance,
                    unconfined=True, npf_cell_type=types, top_elevation=10., ss=1.e-5, sy=.15,
                    head_prev=case.initial, dt=[.5, 1., 2., .75], source_factors=[1., 1.5, .25, 1.])
+    return case, options
+
+
+def transient(profile, large, acceptance):
+    from .validate_npf662_confined import make_gpu_model
+    from DARCY_WARP_PACKAGE.solvers.npf662_kcycle import NPF662KCycleControls
+
+    start = perf_counter()
+    case, options = transient_inputs(large, acceptance)
+    shape = case.active.shape
     if profile == "packed":
         options["npf_layout"] = profile
     if profile == "mixed":

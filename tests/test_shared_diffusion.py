@@ -234,9 +234,23 @@ def test_linearized_history_duality():
     with model:
         heads, _ = model.solve_transient_npf(head_prev=values, ss=.05, sy=0., dt=[1., .5],
                                              npf_vulkan_calibration=True)
+        from DARCY_WARP_PACKAGE.solvers.npf662_adjoint import NPFLinearization
         source = np.cos(heads)
         seed = np.sin(heads)
         tangent, _ = model.solve_linearized_vulkan(source)
+        op = NPFLinearization(model)
+        np.testing.assert_allclose(op.jvp(dict(source=source)), tangent)
+        assert not op._cached_maps
+        direction = dict(conductivity=np.ones((*values.shape, 3)))
+        first = op.jvp(direction)
+        assert len(op._cached_maps) == 1
+        np.testing.assert_allclose(op.jvp(direction), first)
+        op.refresh()
+        assert not op._cached_maps
+        op._retain_maps = False
+        np.testing.assert_allclose(op.jvp(direction), first)
+        assert not op._cached_maps
+        op.close()
         reverse, reports = model.solve_linearized_vulkan(seed, transpose=True)
         assert [row["step"] for row in reports] == [1, 0]
         assert np.vdot(seed, tangent) == pytest.approx(np.vdot(source, reverse), abs=1.e-9)
