@@ -1044,3 +1044,29 @@ def test_cuda_layered_defaults_and_eager_override(convertible):
         assert check["fgmres_graph_solves"] == 0
         assert check["independent_acceptance"]["independent_accepted"]
         np.testing.assert_allclose(head[active], dense[active], atol=1.e-6, rtol=0.)
+
+
+def test_cuda_native_history_profiles_and_explicit_overrides():
+    from DARCY_WARP_PACKAGE.solvers.npf662_history import _cuda_history_defaults
+    from DARCY_WARP_PACKAGE.validation.npf662_reference import NPF662Case
+
+    for rows, columns, layout in ((161, 257, "packed"), (385, 513, "dense")):
+        shape = (3, rows, columns)
+        grid = np.ones(shape)
+        case = NPF662Case(kx=grid, ky=grid, kz=grid, active=grid, fixed=grid, values=grid,
+                          source=grid, initial=grid, dx=2., dy=3., dz=1.,
+                          cell_type=np.array([1, 0, 0])[:, None, None])
+        options = {}
+        _cuda_history_defaults("cuda:0", case, options)
+        assert options["npf_layout"] == layout
+        if layout == "dense":
+            controls = options["npf_kcycle_controls"]
+            assert controls.preconditioner_precision == "float32" and controls.use_cuda_graph
+        for override in (dict(npf_layout="dense"), dict(npf_layout="packed"),
+                         dict(npf_kcycle_controls=NPF662KCycleControls(use_cuda_graph=False))):
+            actual = override.copy()
+            _cuda_history_defaults("cuda:0", case, actual)
+            assert actual == override
+        cpu = {}
+        _cuda_history_defaults("cpu", case, cpu)
+        assert not cpu

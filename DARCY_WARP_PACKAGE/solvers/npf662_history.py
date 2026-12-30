@@ -23,6 +23,39 @@ from . import npf662_kernels as kernels
 from DARCY_WARP_PACKAGE.validation.npf662_transient_reference import NPF662TransientReference, storage_previous_heads
 
 
+def _cuda_history_defaults(device, case, options):
+    """Select a qualified hierarchy for native multilayer convertible storage."""
+    if (not str(device).startswith("cuda") or case.geometry != "orthogonal_cartesian_uniform_dz"
+            or case.active.shape[0] != 3 or case.active.size < 100_000
+            or options.get("npf_layout") not in (None, "auto")
+            or any(options.get(name) is not None for name in
+                   ("npf_kcycle_controls", "npf_newton_controls", "npf_krylov_method"))
+            or case.sfr_packages or case.ghb_conductance is not None
+            or case.drn_conductance is not None or case.riv_conductance is not None
+            or case.drn_entries is not None or case.riv_entries is not None
+            or case.evt_entries is not None or case.reducing_wel_entries is not None
+            or not np.any(case.cell_types[0]) or np.any(case.cell_types[1:])):
+        return
+    if case.active.size < 500_000:
+        options["npf_layout"] = "packed"
+        return
+    # Mixed precision applies to the inverse only. Keep FP64 on highly
+    # heterogeneous grids and when conductivities approach FP32 range limits.
+    active = case.active != 0
+    for field in (case.kx, case.ky, case.kz):
+        values = field[active]
+        if not values.size:
+            return
+        low, high = float(values.min()), float(values.max())
+        if low < np.finfo(np.float32).tiny or high > np.finfo(np.float32).max or high > 100.*low:
+            options["npf_layout"] = "packed"
+            return
+    options["npf_layout"] = "dense"
+    options["npf_kcycle_controls"] = NPF662KCycleControls(
+        cached_line_factors=True, device_hierarchy_build=True, coarse_sweeps=2,
+        preconditioner_precision="float32", use_cuda_graph=True)
+
+
 def _history_inputs(*, dt, source_factors, recharge_rates, wel_rates, surface_shape, model):
     """Validate and align the timestep, multiplier and source schedule inputs.
 
@@ -516,6 +549,7 @@ def solve_transient_history(*, model, dt, head_prev, ss, sy,
     case = case_from_model(model=model, top=options.get('top_elevation', 0.), cell_type=types)
     initial = storage_previous_heads(case=case, previous=head_prev, ss=ss, sy=sy)
     base = replace(case, source=source_host, initial=initial)
+    _cuda_history_defaults(model.device, base, options)
     from DARCY_WARP_PACKAGE.transport_receipts import prepare_water_receipt_3d, attach_history_water_receipts
     receipt_options = dict(options, transient=True, dt=float(times[0]), head_prev=head_prev, ss=ss, sy=sy)
     receipt_context = prepare_water_receipt_3d(

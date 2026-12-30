@@ -188,3 +188,20 @@ The standard solver applies its existing step and cumulative mass tests,
 positivity checks and retry rules. Changing water storage and implicit
 transport are separate paths. Run tests/test_shared_diffusion.py with
 FINITE_VOLUME_BIN pointing to a release worker to exercise the bridge.
+
+## Native CUDA storage histories
+
+For three uniform layers with a convertible top, no head-dependent
+packages and no explicit hierarchy, Krylov or Newton override, the
+history driver selects a packed FP64 V-cycle from 100,000 sites and
+cached mixed K-cycle line factors from 500,000 sites for moderate
+conductivity contrast. Contrast over 100 in any direction keeps the
+packed FP64 inverse. The outer solve and physical stopping tests remain
+FP64. Explicit layout and graph settings take precedence.
+
+On a physical GTX 1050 the four-step 124,131-site solve took 0.497 s
+and the 592,515-site solve took 2.144 s using the new defaults.
+Both reproduced their corresponding explicit profiles without recovery.
+Use working_tests.benchmark_resident_models with transient or large
+and the auto profile. See the [native comparison data](https://github.com/pdurney93/Gpu-execution/blob/013b24e/platform/results/darcy-consolidation/README.md)
+for earlier automatic, explicit and direct Vulkan controls.
