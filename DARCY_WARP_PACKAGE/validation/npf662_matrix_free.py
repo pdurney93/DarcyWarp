@@ -45,6 +45,7 @@ class NPF662MatrixFreeReference:
         self.riv = (case.riv_entries if case.riv_entries is not None
             else (csr_from_boundary_field(conductance=riv_c, levels=[riv_s, riv_b], shape=self.shape)
                 if riv_c is not None else None))
+        self.drn_csr, self.riv_csr = self.drn, self.riv
         ids = np.arange(case.active.size).reshape(self.shape)
         left = []; right = []; axes = []; coefficients = []
         thickness = case.thicknesses
@@ -107,31 +108,19 @@ class NPF662MatrixFreeReference:
                 weights=np.abs(riv_entries), minlength=flat.size).reshape(shape))
         return drn_entries, drn, riv_entries, riv
 
-    def evaluate(self, *, head, physical_tolerance=1e-12, relative_tolerance=1e-8,
-                 head_tolerance_m=1e-6, boundary_tolerance_m=1e-10, roundoff_acceptance=False, head_low=None):
+    def face_partials(self, *, head, head_low):
+        """Evaluate directed face fluxes and their two physical slopes."""
         case = self.case
-        thresholds = final_tolerances(physical_tolerance=physical_tolerance, relative_tolerance=relative_tolerance,
-            head_tolerance_m=head_tolerance_m, boundary_tolerance_m=boundary_tolerance_m)
-        checks = inspect_heads(head=head, active=case.active, fixed=case.fixed,
-            values=case.values, boundary_tolerance_m=boundary_tolerance_m)
         h = np.where(case.active, head, 0.).ravel()
         # A small remainder can disappear even in long double if added
         # to an absolute head. Subtract the local datum first, including
         # for donor selection on faces whose high terms are identical.
         delta = h[self.left] - h[self.right]
         depth = np.asarray(head) - case.bottoms
-        low = None
         if head_low is not None:
-            if (case.active.shape[0] != 1 or self.riv is not None or case.sfr_packages
-                    or case.evt_entries is not None or case.reducing_wel_entries is not None
-                    or roundoff_acceptance):
-                raise ValueError("Paired audit requires a steady drain plane")
-            tail = np.asarray(head_low, dtype=float)
-            if tail.shape != self.shape or not np.all(np.isfinite(tail)) or np.any(tail[~self.free]):
-                raise ValueError("Invalid head remainder")
-            low = tail.ravel()
+            low = head_low.ravel()
             delta += low[self.left] - low[self.right]
-            depth += tail
+            depth += head_low
         saturation, derivative = quadratic_saturation_derivative(head=depth, bottom=0.,
             thickness=case.thicknesses, cell_type=case.cell_types)
         choose_left = (delta > 0.) | ((delta == 0.) & (self.axes == 1))
@@ -142,6 +131,26 @@ class NPF662MatrixFreeReference:
         dl = conductance+np.where(choose_left, extra, 0.)
         dr = -conductance+np.where(~choose_left, extra, 0.)
         flux = conductance*delta
+        return conductance, dl, dr, saturation, derivative, flux
+
+    def evaluate(self, *, head, physical_tolerance=1e-12, relative_tolerance=1e-8,
+                 head_tolerance_m=1e-6, boundary_tolerance_m=1e-10, roundoff_acceptance=False, head_low=None):
+        case = self.case
+        thresholds = final_tolerances(physical_tolerance=physical_tolerance, relative_tolerance=relative_tolerance,
+            head_tolerance_m=head_tolerance_m, boundary_tolerance_m=boundary_tolerance_m)
+        checks = inspect_heads(head=head, active=case.active, fixed=case.fixed,
+            values=case.values, boundary_tolerance_m=boundary_tolerance_m)
+        low = tail = None
+        if head_low is not None:
+            if (case.active.shape[0] != 1 or self.riv is not None or case.sfr_packages
+                    or case.evt_entries is not None or case.reducing_wel_entries is not None
+                    or roundoff_acceptance):
+                raise ValueError("Paired audit requires a steady drain plane")
+            tail = np.asarray(head_low, dtype=float)
+            if tail.shape != self.shape or not np.all(np.isfinite(tail)) or np.any(tail[~self.free]):
+                raise ValueError("Invalid head remainder")
+            low = tail.ravel()
+        conductance, dl, dr, saturation, derivative, flux = self.face_partials(head=head, head_low=tail)
         # A compensated iterate may arrive in long double. Keep its extra
         # bits through depth and face subtraction. NumPy's weighted
         # bincount takes double inputs, including for the local audit.

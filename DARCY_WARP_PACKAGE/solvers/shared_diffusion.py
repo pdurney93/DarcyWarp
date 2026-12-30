@@ -304,7 +304,11 @@ def grid(model, case, free, initial, directed):
         principal = sum(faces)[free]
         ratio = np.asarray(case.dy).reshape(-1, 1) / np.asarray(case.dx)
         sample = (.5 * case.kx * ratio + .5 * case.ky / ratio) * thickness
-        inputs["drain"] = (.08 * np.median(sample[free]), np.median(principal[principal > 0.]),
+        # An isolated drain can be physically grounded with no active faces.
+        # Its zero row sum never increases the continuation shift.
+        scale = np.median(sample[free])
+        positive = principal[principal > 0.]
+        inputs["drain"] = (.08 * scale, np.median(positive) if positive.size else scale,
                            5. * np.median(thickness[free]))
     return inputs
 
@@ -409,8 +413,14 @@ def _device_budgets(reference, head, report, limits):
     if (case.drn_entries is not None or case.drn_conductance is not None
             or case.riv_entries is not None or case.riv_conductance is not None):
         drn, drains, riv, rivers = reference.boundary_terms(head=head)
-        record("drn", -drains.discharge[free] if drn is None else -drn)
-        record("riv", -rivers.discharge[free] if riv is None else -riv)
+        # A directed plane has only DRN. Its matrix-free auditor returns
+        # empty component totals for absent packages, with no dense field.
+        if drn is None and case.drn_conductance is not None:
+            drn = drains.discharge[free]
+        if riv is None and case.riv_conductance is not None:
+            riv = rivers.discharge[free]
+        record("drn", None if drn is None else -drn)
+        record("riv", None if riv is None else -riv)
     else:
         record("drn", None)
         record("riv", None)
@@ -549,8 +559,6 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
     holder.pop("vulkan_linearization", None)
     linearize = calibration is True
     if linearize:
-        if directed:
-            raise ValueError("Vulkan linearization requires an undirected schedule")
         calibration = None
     limits = dict(physical_tolerance=1.e-12, relative_tolerance=relative if prescribed else min(relative, 1.e-10 if directed else 1.e-11),
                   head_tolerance_m=1.e-8 if directed else 1.e-6)
@@ -601,7 +609,7 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
         rolling = False
         if calibration is not None:
             if directed:
-                raise ValueError("Directed continuation does not support calibration")
+                raise ValueError("Use npf_vulkan_calibration=True and NPFLinearization for directed drain planes")
             inputs["calibration"] = _calibration(case, reference.free, calibration)
             rolling = calibration.get("gradient_only", False)
         plan, reused = _prepare(model, inputs, restart, lines, bool(pair), rolling, linearize, prescribed)
@@ -631,7 +639,7 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
             raise
         retry = dict(reason=str(error), elapsed_seconds=perf_counter()-start)
         start = perf_counter()
-        plan, reused = _prepare(model, inputs, restart, lines, True)
+        plan, reused = _prepare(model, inputs, restart, lines, True, linearize=linearize)
         setup = perf_counter() - start
         report, = plan.run()
         head, info = _endpoint(plan, 0, report, reference, order, limits, True)
@@ -656,6 +664,8 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
         if series is not None and "initial_storage" in series:
             from .shared_adjoint import Trajectory
             endpoint = Trajectory(np.array(series["durations"]), *series["initial_storage"], bulk["heads"])
+        if directed and "head_low" in info:
+            reference._vulkan_head_low = info["head_low"].copy()
         holder["vulkan_linearization"] = (model._session.revision, plan, reference, endpoint, channels)
         info["linearization_ready"] = True
     # Bulk schedule transfers are charged once, to the endpoint that

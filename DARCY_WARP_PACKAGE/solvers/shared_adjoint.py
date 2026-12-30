@@ -47,13 +47,15 @@ def _solve_state(state, forcing, transpose, checkpoint=None):
     return result, reports
 
 
-def _records(ref, head):
+def _records(ref, head, low):
     """Outflow derivatives with respect to head and each physical entry."""
     result = {}
     h = head.ravel()
     drn = ref.drn_csr
     if drn is not None:
         rise = h[drn.flat_cells]-drn.first_level
+        if low is not None:
+            rise += low.ravel()[drn.flat_cells]
         slope = drn.conductance*(rise > 0.)
         result["drn"] = drn.flat_cells, slope, np.column_stack((np.maximum(rise, 0.), -slope))
     riv = ref.riv_csr
@@ -105,7 +107,8 @@ class _PhysicalMap:
         self.shape = ref.shape
         self.fixed = case.fixed.astype(bool)
         self.free = ref.free
-        self.records = _records(ref, head)
+        low = getattr(ref, "_vulkan_head_low", None)
+        self.records = _records(ref, head, low)
         self.fields = dict.fromkeys(("source", "fixed", "ss", "sy", "previous", "ghb_conductance", "ghb_head"),
                                     self.shape)
         self.fields["conductivity"] = self.shape+(3,)
@@ -117,6 +120,8 @@ class _PhysicalMap:
         self.ghb = ref.ghb_conductance
         self.ghb_level = head-ref.ghb_head if case.ghb_conductance is not None else np.zeros(self.shape)
         self.has_ghb = case.ghb_conductance is not None
+        if low is not None and self.has_ghb:
+            self.ghb_level += low
         self.left, self.right, self.axis = ref.left, ref.right, 2-ref.axes
         # DIS owns one positive and one negative face per axis per cell.
         # A vertical pass-through link replaces the absent adjacent face.
@@ -124,7 +129,11 @@ class _PhysicalMap:
         if slots is None:
             slots = ref._vulkan_face_slots = (3*self.left+self.axis, 3*self.right+self.axis)
         self.left_slot, self.right_slot = slots
-        conductance, self.dl, self.dr, sat = ref.face_terms(head=head)
+        if hasattr(ref, "face_partials"):
+            _, self.dl, self.dr, sat, _, q = ref.face_partials(head=head, head_low=low)
+        else:
+            conductance, self.dl, self.dr, sat = ref.face_terms(head=head)
+            q = conductance*(head.ravel()[self.left]-head.ravel()[self.right])
         self.storage = {}
         if previous is not None:
             old, _ = quadratic_saturation_derivative(head=previous, bottom=case.bottoms,
@@ -133,7 +142,6 @@ class _PhysicalMap:
             elastic = sat*(head-previous)+(sat-old)*(
                 previous-case.bottoms-.5*case.thicknesses*(sat+old))
             self.storage = dict(ss=scale*elastic, sy=scale*(sat-old), previous=initial_tangent)
-        q = conductance*(head.ravel()[self.left]-head.ravel()[self.right])
         self._conductivity(case, q, ref.c0)
 
     def retained_bytes(self):

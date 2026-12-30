@@ -351,3 +351,23 @@ from op.diagnostics after each JVP or VJP. They cover staged host copies
 and fence waits for the action, excluding the earlier forward solve.
 A saved device checkpoint stays on the GPU. A multistep action reports
 the totals for its complete trajectory.
+
+### Steady directed drain planes
+
+With GPU Execution 9105394 or later, use the same
+`npf_vulkan_calibration=True` and `NPFLinearization` interface on
+convertible single-layer drain models initialized at the switches.
+The direct worker evaluates the physical tangent and transpose at
+the accepted endpoint. It omits the Newton shift and the initial
+drain-opening rule. Compensated head remainders survive retries,
+local face and drain differences, and saved Jacobian actions.
+An exact drain switch or an equal-head donor with unequal saturations
+has no unique derivative. A derivative request there fails explicitly.
+Use the native operator for these planes. The optional fused log-K
+dictionary is for ordinary schedules.
+
+The native tests in tests/test_shared_diffusion.py selected by
+`-k directed_drain` exercise centered differences, packed Warp CUDA
+agreement, the transpose identity and an isolated drain with a
+sub-ULP rise. The [GTX 1050 receipt](https://github.com/pdurney93/Gpu-execution/blob/9105394/platform/results/darcy-consolidation/README.md#native-steady-drain-derivatives-on-the-gtx-1050)
+records the model and timings.

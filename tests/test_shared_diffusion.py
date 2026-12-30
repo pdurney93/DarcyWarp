@@ -399,6 +399,89 @@ def test_routing_layout_only_reuses_topology():
 
 
 @pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+def test_native_directed_drain_adjoint():
+    import warp as wp
+    from DARCY_WARP_PACKAGE.solvers.npf662_adjoint import NPFLinearization
+
+    shape = (1, 1, 4)
+    ones = np.ones(shape)
+    ghb = np.zeros(shape)
+    ghb[0, 0, -1] = 1.
+    source = np.zeros(shape)
+    source[0, 0, 0] = .75
+    seed = np.array([[[-.2, .55, .142, .037]]])
+    dk = np.zeros(shape+(3,))
+    dk[..., 0] = [.12, -.03, .1, .2]
+    direction = dict(conductivity=dk, source=source, drn=np.array([[.1, 0.]]))
+
+    def response(device, offset):
+        with create_solver(dim=3, nx=4, ny=1, nz=1, dx=1., dz=10.,
+                           formulation="mf6_6_6_2_npf", device=device) as model:
+            model.build_from_layers(z_interfaces=np.concatenate((10.*ones, 0.*ones)),
+                                    kx_field=.1*ones + offset*dk[..., 0], ky_field=.1*ones, kz_field=ones,
+                                    active=ones, bc_mask=0.*ones, bc_values=5.*ones, initial_head=5.*ones,
+                                    rhs=source*(1.+offset), ghb_conductance=ghb, ghb_head=5.*ones,
+                                    ghb_mask=ghb > 0., drn_entries=[((0, 0, 0), 1.+.1*offset, 5.)])
+            options = dict(unconfined=True, npf_cell_type=1)
+            if device == "vulkan:0":
+                options.update(npf_vulkan_calibration=True, npf_compensated_head=False)
+            else:
+                options.update(npf_layout="packed")
+            heads, info = model.solve(**options)
+            if offset:
+                return heads
+            if device == "vulkan:0":
+                assert info["effective_solver_settings"]["max_outer"] == 80
+                assert info["riv_budget"]["net"] == 0.
+            op = NPFLinearization(model)
+            try:
+                dh, dq, rates = op.jvp(direction, face_flows=True, boundary_flows=True)
+                gradients = op.vjp(seed, fields=tuple(direction))
+                inner = sum(np.vdot(gradients[key], value) for key, value in direction.items())
+                assert inner == pytest.approx(np.vdot(seed, dh), abs=1.e-8)
+                return heads, dh, dq, rates["drn"], gradients["conductivity"], gradients["source"]
+            finally:
+                op.close()
+
+    direct = response("vulkan:0", 0.)
+    delta = 1.e-5
+    fd = (response("vulkan:0", delta)-response("vulkan:0", -delta))/(2.*delta)
+    np.testing.assert_allclose(direct[1], fd, rtol=1.e-6, atol=1.e-7)
+    if wp.is_cuda_available():
+        for vk, cu in zip(direct, response("cuda:0", 0.), strict=True):
+            np.testing.assert_allclose(vk, cu, rtol=1.e-7, atol=1.e-8)
+
+
+@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+def test_directed_drain_remainder_survives_automatic_retry_and_adjoint():
+    from DARCY_WARP_PACKAGE.solvers.npf662_adjoint import NPFLinearization
+
+    ones = np.ones((1, 1, 1))
+    conductance = 2.**18
+    source = 2.**-28
+    with create_solver(dim=3, nx=1, ny=1, nz=1, dx=1., dz=1., device="vulkan:0") as model:
+        model.build_from_layers(z_interfaces=np.concatenate((1024.*ones, 1023.*ones)),
+                                kx_field=ones, ky_field=ones, kz_field=ones, active=ones,
+                                bc_mask=0.*ones, bc_values=1024.*ones, initial_head=1024.*ones,
+                                rhs=source*ones, drn_entries=[((0, 0, 0), conductance, 1024.)])
+        head, info = model.solve(npf_vulkan_calibration=True, unconfined=True, npf_cell_type=1)
+        assert info["compensated_retry"]["elapsed_seconds"] > 0.
+        assert head.item() == 1024.
+        assert info["head_low"].item() == pytest.approx(source / conductance, abs=1.e-19)
+        assert info["drn_budget"]["outflow"] == pytest.approx(source, abs=1.e-14)
+        op = NPFLinearization(model)
+        try:
+            dh, rates = op.jvp(dict(source=ones), boundary_flows=True)
+            assert dh.item() == pytest.approx(1./conductance)
+            assert rates["drn"].item() == pytest.approx(1.)
+            gradient = op.vjp(ones, fields=("drn", "source"))
+            assert gradient["source"].item() == pytest.approx(1./conductance)
+            assert gradient["drn"][0, 0] == pytest.approx(-source / conductance**2, abs=1.e-25)
+        finally:
+            op.close()
+
+
+@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
 def test_shared_solute():
     from DARCY_WARP_PACKAGE.transport import StructuredGrid3D, TransportProblem, TransportSolver
 
