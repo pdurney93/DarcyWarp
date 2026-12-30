@@ -222,18 +222,8 @@ def heat(profile, advection="upwind"):
         water = end
     prepare = perf_counter()-start
     device = "vulkan:0" if profile == "vulkan" else "cuda:0"
-    sessions = []
-    for run in ("cold", "warm", "restore"):
-        start = perf_counter()
-        if run == "restore":
-            solver.restore(saved)
-        else:
-            solver = HeatSolver(grid, HeatProperties(.32), initial, device=device, advection=advection)
-        setup = perf_counter()-start
-        before = perf_counter()
-        if run == "warm":
-            saved = solver.checkpoint()
-        checkpoint = perf_counter()-before
+
+    def measure(solver, start, setup, checkpoint, reference=None):
         advance = read = 0.
         budgets, fields, worker, uploads = [], [], [], []
         for step in steps:
@@ -251,19 +241,38 @@ def heat(profile, advection="upwind"):
         check = perf_counter()
         assert np.all(np.isfinite(fields))
         assert max(abs(row["error_w"]) for row in budgets) < 1.e-4
-        if run == "warm":
-            reference = np.stack(fields)
-        if run == "restore":
+        if reference is not None:
             np.testing.assert_allclose(fields, reference, atol=1.e-10, rtol=0.)
-        sessions.append(dict(setup_s=setup, checkpoint_s=checkpoint, wall_s=elapsed, advance_s=advance,
-                             worker_setup=solver._solver.settings if worker else None,
-                             forcing_bytes=sum(uploads) if uploads else None,
-                             worker_s=sum(worker) if worker else None, read_s=read, audit_s=perf_counter()-check,
-                             iterations=sum(row["iterations"] for row in budgets), graph=solver.graph_status,
-                             budgets=budgets))
-        if profile == "vulkan" and run != "warm":
+        stats = dict(setup_s=setup, checkpoint_s=checkpoint, wall_s=elapsed, advance_s=advance,
+                     worker_setup=solver._solver.settings if worker else None,
+                     forcing_bytes=sum(uploads) if uploads else None,
+                     worker_s=sum(worker) if worker else None, read_s=read, audit_s=perf_counter()-check,
+                     iterations=sum(row["iterations"] for row in budgets), graph=solver.graph_status,
+                     budgets=budgets)
+        return stats, fields
+
+    start = perf_counter()
+    cold_solver = HeatSolver(grid, HeatProperties(.32), initial, device=device, advection=advection)
+    try:
+        cold, _ = measure(cold_solver, start, perf_counter()-start, 0.)
+    finally:
+        if profile == "vulkan":
+            cold_solver.close()
+    start = perf_counter()
+    solver = HeatSolver(grid, HeatProperties(.32), initial, device=device, advection=advection)
+    try:
+        setup = perf_counter()-start
+        before = perf_counter()
+        saved = solver.checkpoint()
+        warm, fields = measure(solver, start, setup, perf_counter()-before)
+        reference = np.stack(fields)
+        start = perf_counter()
+        solver.restore(saved)
+        restore, _ = measure(solver, start, perf_counter()-start, 0., reference)
+    finally:
+        if profile == "vulkan":
             solver.close()
-    return dict(prepare_s=prepare, cold=sessions[0], warm=sessions[1], restore=sessions[2]), dict(temperature=reference)
+    return dict(prepare_s=prepare, cold=cold, warm=warm, restore=restore), dict(temperature=reference)
 
 
 def main():

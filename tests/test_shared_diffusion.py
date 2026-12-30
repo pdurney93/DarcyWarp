@@ -10,6 +10,9 @@ import pytest
 from DARCY_WARP_PACKAGE import create_solver
 
 
+requires_worker = pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+
+
 def model_for_test():
     shape = (1, 3, 5)
     fixed = np.zeros(shape, dtype=int)
@@ -62,7 +65,7 @@ def test_shared_rejects_bad_heads_and_unsupported_controls(monkeypatch):
         assert len(created) == 1
 
 
-@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+@requires_worker
 def test_real_shared_replay():
     model, expected = model_for_test()
     with model:
@@ -85,7 +88,7 @@ def test_real_shared_replay():
         assert np.all(updated[:, :, 1:-1] > head[:, :, 1:-1])
 
 
-@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+@requires_worker
 def test_device_face_binding_never_supplies_an_independent_audit():
     model, expected = model_for_test()
     with model:
@@ -101,7 +104,7 @@ def test_device_face_binding_never_supplies_an_independent_audit():
             model.solve(acceptance_mode="independent")
 
 
-@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+@requires_worker
 def test_trajectory_reseed_and_gradient():
     model, expected = model_for_test()
     k = np.broadcast_to(np.linspace(.5, 1., 5), expected.shape).copy()
@@ -129,7 +132,7 @@ def test_trajectory_reseed_and_gradient():
         assert np.sum(result["log_gradient"]*direction) == pytest.approx(derivative, abs=1.e-7)
 
 
-@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+@requires_worker
 def test_prepared_resident_restart(tmp_path, monkeypatch):
     from pathlib import Path
     from DARCY_WARP_PACKAGE.mf6_checkpoint import RunCheckpoint
@@ -163,7 +166,7 @@ def test_prepared_resident_restart(tmp_path, monkeypatch):
     assert all(row["physical_acceptance"]["local_balance_valid"] for row in report["steps"])
 
 
-@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+@requires_worker
 def test_2d_storage_and_updates():
     expected = np.tile(np.linspace(12., 8., 5), (3, 1))
     mask = np.zeros_like(expected, dtype=int)
@@ -181,7 +184,7 @@ def test_2d_storage_and_updates():
         assert np.all(transient[:, 1:-1] > head[:, 1:-1])
 
 
-@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+@requires_worker
 def test_shared_withdrawal_and_segmented_evt():
     fixed = np.zeros((1, 3, 5), dtype=int)
     fixed[:, :, (0, -1)] = 1
@@ -202,7 +205,7 @@ def test_shared_withdrawal_and_segmented_evt():
         assert info["physical_acceptance"]["local_balance_valid"]
 
 
-@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+@requires_worker
 def test_vulkan_npf_linearization():
     from DARCY_WARP_PACKAGE.solvers.npf662_adjoint import NPFLinearization
 
@@ -264,7 +267,7 @@ def test_vulkan_npf_linearization():
         op.close()
 
 
-@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+@requires_worker
 def test_linearized_history_duality():
     model, values = model_for_test()
     with model:
@@ -292,7 +295,7 @@ def test_linearized_history_duality():
         assert np.vdot(seed, tangent) == pytest.approx(np.vdot(source, reverse), abs=1.e-9)
 
 
-@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+@requires_worker
 def test_mf6_calibration_output(tmp_path):
     from pathlib import Path
     from DARCY_WARP_PACKAGE.mf6_import import run_mf6_model
@@ -310,7 +313,7 @@ def test_mf6_calibration_output(tmp_path):
         assert np.any(fields["tangent"])
 
 
-@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+@requires_worker
 def test_shared_vertical_gaps():
     shape = (4, 9, 9)
     field = np.ones(shape)
@@ -346,7 +349,7 @@ def test_shared_vertical_gaps():
         op.close()
 
 
-@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+@requires_worker
 def test_fixed_stage_and_depletion():
     from DARCY_WARP_PACKAGE.physics.sfr import Reach, SFRNetwork, SFRPackage
 
@@ -398,7 +401,7 @@ def test_routing_layout_only_reuses_topology():
     assert current[0, 8] == pytest.approx(.03)
 
 
-@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+@requires_worker
 def test_native_directed_drain_adjoint():
     import warp as wp
     from DARCY_WARP_PACKAGE.solvers.npf662_adjoint import NPFLinearization
@@ -452,7 +455,7 @@ def test_native_directed_drain_adjoint():
             np.testing.assert_allclose(vk, cu, rtol=1.e-7, atol=1.e-8)
 
 
-@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+@requires_worker
 def test_directed_drain_remainder_survives_automatic_retry_and_adjoint():
     from DARCY_WARP_PACKAGE.solvers.npf662_adjoint import NPFLinearization
 
@@ -481,7 +484,7 @@ def test_directed_drain_remainder_survives_automatic_retry_and_adjoint():
             op.close()
 
 
-@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+@requires_worker
 def test_shared_solute():
     from DARCY_WARP_PACKAGE.transport import StructuredGrid3D, TransportProblem, TransportSolver
 
@@ -507,6 +510,7 @@ def test_shared_solute():
         backend.close()
 
 
+@requires_worker
 def test_implicit_solute_retry_and_fixed_stencil():
     from DARCY_WARP_PACKAGE.transport import StructuredGrid3D, TransportProblem, TransportSolver
 
@@ -544,7 +548,7 @@ def test_device_certificate_rejects_failed_local_row():
         _device_budgets(ref, np.array([9.]), report, {})
 
 
-@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+@requires_worker
 def test_native_trajectory_gradient_and_flux_transpose():
     from DARCY_WARP_PACKAGE.solvers.npf662_adjoint import NPFLinearization
 
@@ -582,7 +586,7 @@ def test_native_trajectory_gradient_and_flux_transpose():
         op.close()
 
 
-@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+@requires_worker
 def test_convertible_history_storage_direction():
     from DARCY_WARP_PACKAGE.solvers.npf662_adjoint import NPFLinearization
 
@@ -668,7 +672,7 @@ def test_resident_storage_reuses_only_unchanged_audit_fields():
         np.testing.assert_array_equal(original.values, values)
 
 
-@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+@requires_worker
 def test_unconfined_2d_picard_and_storage_history():
     active = np.ones((8, 8))
     fixed = np.zeros_like(active)
@@ -701,7 +705,7 @@ def test_unconfined_2d_picard_and_storage_history():
                 np.testing.assert_allclose(heads, expected[1], rtol=0., atol=1.e-7)
 
 
-@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+@requires_worker
 def test_unconfined_2d_thin_ghb():
     a = np.ones((1, 1))
     with create_solver(dim=2, nx=1, ny=1, dx=1., device="vulkan:0", use_ghb=True) as model:
@@ -714,7 +718,7 @@ def test_unconfined_2d_thin_ghb():
         np.testing.assert_allclose(head, 5., atol=1.e-8, rtol=0.)
 
 
-@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+@requires_worker
 def test_transient_distinct_initial_and_previous():
     shape = (1, 1, 3)
     a = np.ones(shape)
@@ -728,7 +732,7 @@ def test_transient_distinct_initial_and_previous():
             assert abs(info["storage_budget"]["net"]) < 1.e-10
 
 
-@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+@requires_worker
 def test_native_optimizer_conductivity():
     """Recover a uniform K under a known source and two fixed heads."""
     from DARCY_WARP_PACKAGE.solvers.npf662_adjoint import NPFLinearization
@@ -763,7 +767,7 @@ def test_native_optimizer_conductivity():
         np.testing.assert_allclose(result.predictions, truth.ravel(), atol=1.e-7, rtol=0.)
 
 
-@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a Vulkan release worker")
+@requires_worker
 def test_resident_history_periodic_acceptance():
     """Fixed geometry may be shared, forcing and storage datums must advance."""
     model, initial = model_for_test()
