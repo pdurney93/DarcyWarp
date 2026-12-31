@@ -3,6 +3,7 @@
 No Warp imports or production conductance arrays. Outward flux has positive
 incidence on its first endpoint. The sparse Jacobian is D(div q)=-D(R).
 """
+from typing import NamedTuple
 from contextlib import nullcontext
 from dataclasses import dataclass
 from functools import cached_property
@@ -113,7 +114,7 @@ def solve_reference_correction(*, matrix, rhs, controls, grid_ordering=False, fa
 
 def serialized_case_fields(*,case):
     names=tuple(name for name in case.__dataclass_fields__
-                if name not in ('drn_entries', 'riv_entries', 'reducing_wel_entries', 'evt_entries', 'hfb_entries', 'sfr_packages')
+                if name not in ('drn_entries', 'riv_entries', 'reducing_wel_entries', 'evt_entries', 'hfb_entries', 'sfr_packages', 'uzf_packages', 'lak_packages')
                 and (name not in ('ghb_conductance', 'ghb_head', 'drn_conductance',
                                   'drn_elevation', 'drn_mask', 'riv_conductance', 'riv_stage',
                                   'riv_bottom', 'riv_mask', 'source_gross', 'pass_through')
@@ -317,6 +318,8 @@ class NPF662LayeredCase:
     hfb_entries: tuple | None = None
     sfr_packages: tuple = ()
     pass_through: np.ndarray | None = None
+    uzf_packages: tuple = ()
+    lak_packages: tuple = ()
 
     validate_active_heads = NPF662Case.validate_active_heads
 
@@ -364,8 +367,8 @@ class NPF662LayeredCase:
 
 
 def save_npf662_case(*,case,path):
-    if case.sfr_packages:
-        raise ValueError('NPF case serialization does not yet support SFR package data')
+    if case.sfr_packages or getattr(case, 'uzf_packages', ()) or getattr(case, 'lak_packages', ()):
+        raise ValueError('NPF case serialization does not yet support SFR, UZF or LAK package data')
     case.validate()
     arrays={name:np.asarray(getattr(case,name)) for name in serialized_case_fields(case=case)}
     for name, package in (('drn_entries', 'DRN'), ('riv_entries', 'RIV'),
@@ -402,7 +405,7 @@ def load_npf662_case(*,path):
         optional_fields = {'ghb_conductance', 'ghb_head', 'drn_conductance', 'drn_elevation',
                            'drn_mask', 'riv_conductance', 'riv_stage', 'riv_bottom', 'riv_mask',
                            'drn_entries', 'riv_entries', 'source_gross', 'reducing_wel_entries',
-                           'evt_entries', 'hfb_entries', 'sfr_packages', 'pass_through'}
+                           'evt_entries', 'hfb_entries', 'sfr_packages', 'pass_through', 'uzf_packages', 'lak_packages'}
         missing=set(cls.__dataclass_fields__)-set(saved.files)-optional_fields
         implicit=bool(schema==1 and missing=={'cell_type'})
         if missing and not implicit:raise ValueError(f'Missing NPF input fields: {sorted(missing)}')
@@ -458,6 +461,65 @@ def reference_pass_through_faces(*, case):
     if np.any(~np.isfinite(coefficient)) or np.any(coefficient <= 0.):
         raise ValueError('Unrepresentable reference pass-through conductance')
     return upper, lower, coefficient
+
+
+
+class SurfaceUzfLakTerms(NamedTuple):
+    flow: np.ndarray
+    tangent: np.ndarray
+    gross: np.ndarray
+    cross: tuple
+    rates: list
+    uzf_results: list
+    lak_results: list
+
+
+def surface_uzf_lak_terms(*, case, head):
+    """Evaluate UZF6/LAK6 outward exchange and local tangents on GWF cells.
+
+    :param case: Layered case carrying uzf_packages and lak_packages.
+    :param head: Full grid groundwater heads at current iterate.
+    :return: SurfaceUzfLakTerms with exact local tangent and off-diagonal LAK triplets.
+    """
+    flow = np.zeros(case.active.shape)
+    tangent = np.zeros(case.active.shape)
+    gross = np.zeros(case.active.shape)
+    cross = []
+    rates = []
+    uzf_results, lak_results = [], []
+    active_flat = (case.active != 0).ravel()
+    free_flat = active_flat & (case.fixed.ravel() == 0)
+    head_flat = np.asarray(head, dtype=np.float64).ravel()
+    if getattr(case, 'uzf_packages', ()):
+        from DARCY_WARP_PACKAGE.physics.uzf6 import evaluate_uzf, initial_uzf6_state
+        for pkg in case.uzf_packages:
+            start = (pkg.state if pkg.state is not None else
+                      initial_uzf6_state(pkg.static, np.asarray(case.initial, dtype=np.float64).ravel()))
+            cells = pkg.static.cell
+            w = free_flat[cells]
+            res = evaluate_uzf(pkg.static, pkg.forcing, start, head_flat,
+                               active=free_flat[cells].astype(np.float64))
+            uzf_results.append(res)
+            np.add.at(flow.reshape(-1), cells, res.outflow_gw * w)
+            np.add.at(tangent.reshape(-1), cells, res.local_slope * w)
+            np.add.at(gross.reshape(-1), cells, np.abs(res.outflow_gw) * w)
+            rates.append(res.outflow_gw[w])
+    if getattr(case, 'lak_packages', ()):
+        from DARCY_WARP_PACKAGE.physics.lak6 import evaluate_lak, initial_lak6_state
+        ib = free_flat.astype(np.int64)
+        for pkg in case.lak_packages:
+            start = pkg.state if pkg.state is not None else initial_lak6_state(pkg.static)
+            res = evaluate_lak(pkg.static, pkg.forcing, start, head_flat, ibound=ib,
+                               include_cross=True)
+            lak_results.append(res)
+            cells = res.conn_cell
+            w = free_flat[cells]
+            np.add.at(flow.reshape(-1), cells, res.outflow_gw * w)
+            np.add.at(tangent.reshape(-1), res.tangent_cells, res.tangent_diag)
+            np.add.at(gross.reshape(-1), cells, np.abs(res.outflow_gw) * w)
+            rates.append(res.outflow_gw[w])
+            cross.extend(res.cross_tangent)
+    return SurfaceUzfLakTerms(flow, tangent, gross, tuple(cross), rates, uzf_results, lak_results)
 
 
 class NPF662Reference:
@@ -531,10 +593,6 @@ class NPF662Reference:
     def matrix(self):
         return (self.incidence @ sparse.diags(self.c0) @ self.incidence.T
                 + sparse.diags(self.ghb_conductance.ravel())).tocsr()
-
-    def _selector(self, cells):
-        m = cells.size
-        return sparse.csr_matrix((np.ones(m), (np.arange(m), cells)), shape=(m, self.free.size))
 
     @cached_property
     def select_left(self):
@@ -680,7 +738,7 @@ class NPF662Reference:
         """Assemble derivatives for the independent sparse correction.
 
         :param head: Current groundwater heads in grid order.
-        :param include_sfr: Include the standard local SFR approximation.
+        :param include_sfr: Include SFR, UZF and LAK exchange derivatives.
         :return: Groundwater and boundary Jacobian.
         """
         unused,dl,dr,unused_saturation=self.face_terms(head=head)
@@ -697,8 +755,19 @@ class NPF662Reference:
             unused_flow, tangent, unused_gross, unused_rates = sfr_groundwater_terms(
                 packages=self.case.sfr_packages, head=head, active=self.case.active, fixed=self.case.fixed)
             diagonal += tangent
-        return (self.incidence@(self.select_left.multiply(dl[:,None])+self.select_right.multiply(dr[:,None]))
-                + sparse.diags(diagonal.ravel())).tocsr()
+        cross = ()
+        if include_sfr and (getattr(self.case, 'uzf_packages', ()) or getattr(self.case, 'lak_packages', ())):
+            terms = surface_uzf_lak_terms(case=self.case, head=head)
+            diagonal += terms.tangent
+            cross = terms.cross
+        op = (self.incidence@(self.select_left.multiply(dl[:,None])+self.select_right.multiply(dr[:,None]))
+              + sparse.diags(diagonal.ravel())).tocsr()
+        if cross:
+            rows = np.fromiter((t[0] for t in cross), dtype=np.int64, count=len(cross))
+            cols = np.fromiter((t[1] for t in cross), dtype=np.int64, count=len(cross))
+            vals = np.fromiter((t[2] for t in cross), dtype=np.float64, count=len(cross))
+            op = (op + sparse.coo_matrix((vals, (rows, cols)), shape=op.shape).tocsr()).tocsr()
+        return op
 
     def boundary_occupancy(self):
         """Flat conducting-cell indicator covering dense fields and entries."""
@@ -1198,6 +1267,15 @@ class NPF662Reference:
             boundary_exchange += sfr_flow
             boundary_tangent += sfr_tangent
             boundary_gross += sfr_gross
+        uzf_results, lak_results, sf_rates = [], [], []
+        if getattr(c, 'uzf_packages', ()) or getattr(c, 'lak_packages', ()):
+            sf_terms = surface_uzf_lak_terms(case=c, head=head)
+            boundary_exchange += sf_terms.flow
+            boundary_tangent += np.abs(sf_terms.tangent)
+            boundary_gross += sf_terms.gross
+            uzf_results = sf_terms.uzf_results
+            lak_results = sf_terms.lak_results
+            sf_rates = [r for r in sf_terms.rates if r.size]
         residual=np.where(self.free,c.source-divergence-boundary_exchange,0.)
         diagonal=np.asarray(abs(self.incidence)@conductance).reshape(self.shape)+boundary_tangent
         # Audit the actual equation once. Transient storage contributes
@@ -1211,8 +1289,11 @@ class NPF662Reference:
         boundary=self.free.ravel()[self.left]&c.fixed.ravel()[self.right].astype(bool)
         reverse=self.free.ravel()[self.right]&c.fixed.ravel()[self.left].astype(bool)
         drain_rates = (drain.discharge[self.free] if drn_entries_discharge is None else drn_entries_discharge)
-        river_rates = (river.discharge[self.free] if riv_entries_discharge is None else riv_entries_discharge)
+        river_rates = (river.discharge[self.free] if riv_entries_discharge is None else river_rates)
         exchange_parts = [flux[boundary], -flux[reverse], ghb_exchange[self.free], drain_rates, river_rates]
+        surface_parts = sf_rates
+        if surface_parts:
+            exchange_parts.append(np.concatenate(surface_parts))
         if well_rates is not None:
             exchange_parts.append(well_rates)
         if evt_rates is not None:
@@ -1237,8 +1318,11 @@ class NPF662Reference:
         evt_out = 0. if evt_rates is None else stable_sum(values=np.maximum(evt_rates, 0.))
         sfr_in = 0. if sfr_rates is None else stable_sum(values=np.maximum(-sfr_rates, 0.))
         sfr_out = 0. if sfr_rates is None else stable_sum(values=np.maximum(sfr_rates, 0.))
-        inflow=stable_sum(values=[chd_in,ghb_in,drn_in,riv_in,evt_in,sfr_in])
-        outflow=stable_sum(values=[chd_out,ghb_out,drn_out,riv_out,well_out,evt_out,sfr_out])
+        surface_rates = np.concatenate(surface_parts) if surface_parts else np.zeros(0)
+        uzf_lak_in = stable_sum(values=np.maximum(-surface_rates, 0.))
+        uzf_lak_out = stable_sum(values=np.maximum(surface_rates, 0.))
+        inflow=stable_sum(values=[chd_in,ghb_in,drn_in,riv_in,evt_in,sfr_in,uzf_lak_in])
+        outflow=stable_sum(values=[chd_out,ghb_out,drn_out,riv_out,well_out,evt_out,sfr_out,uzf_lak_out])
         gross_source = np.abs(c.source) if c.source_gross is None else np.asarray(c.source_gross)
         throughput=stable_sum(values=np.concatenate([gross_source[self.free],np.abs(free_exchange)]))
         equation_throughput=stable_sum(values=np.concatenate([np.abs(c.source[self.free]),np.abs(free_exchange)]))
@@ -1305,6 +1389,8 @@ class NPF662Reference:
                 reducing_wel_outflow=well_out)
         if evt_rates is not None:
             result.update(evt_inflow=evt_in, evt_outflow=evt_out)
+        if surface_parts:
+            result.update(uzf_lak_inflow=uzf_lak_in, uzf_lak_outflow=uzf_lak_out)
         result['physical_metrics_valid']=bool(metrics_valid and np.all(np.isfinite([
             result['signed_imbalance'],result['fixed_cell_source_total'],result['fixed_reservoir_required_inflow']])))
         result['independent_accepted']=bool(checks['input_valid'] and checks['boundary_condition_valid'] and
@@ -1338,6 +1424,7 @@ class NPF662Reference:
             physical_nullspaces=nullspaces, sfr_floating=sfr_floating, sfr_datum_modes=sfr_datum_modes,
             reducing_wel_outflow=None if well is None else well.discharge,
             evt_outflow=None if evt is None else evt.discharge,
+            uzf_results=uzf_results, lak_results=lak_results,
             conductance=conductance,dflux_left=dl,dflux_right=dr)
         if storage is not None:
             result['storage_accumulation_m3_day'] = stable_sum(values=storage[self.free])
