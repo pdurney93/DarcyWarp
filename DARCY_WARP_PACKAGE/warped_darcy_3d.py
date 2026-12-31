@@ -374,7 +374,8 @@ class WarpDarcySolver3D(NativeTransportMethods):
                           drn_conductance=None, drn_elevation=None, drn_mask=None,
                           riv_conductance=None, riv_stage=None, riv_bottom=None, riv_mask=None,
                           drn_entries=None, riv_entries=None, reducing_wel_entries=None,
-                          evt_entries=None, hfb_entries=None, sfr_packages=(), pass_through=None):
+                          evt_entries=None, hfb_entries=None, sfr_packages=(), pass_through=None,
+                          uzf_packages=(), lak_packages=()):
         """Build conventional layered DIS/NPF connections (not terrain metrics).
 
         Interfaces (nz+1,ny,nx) are authoritative. Constructor dz is unused;
@@ -410,6 +411,8 @@ class WarpDarcySolver3D(NativeTransportMethods):
             rhs=rhs, R_field=R_field, wel_entries=wel_entries, active=active, bc_mask=bc_mask,
         )
         initial=np.zeros(self.shape) if initial_head is None else np.asarray(initial_head,dtype=self._np_dtype)
+        if uzf_packages or lak_packages:
+            raise ValueError("MF6 UZF6 and LAK6 packages require backend='rust' (native Rust CPU solver)")
         case=NPF662LayeredCase(kx=np.asarray(kx_field,dtype=self._np_dtype),ky=np.asarray(ky_field,dtype=self._np_dtype),
             kz=np.asarray(kz_field,dtype=self._np_dtype),active=np.asarray(active),fixed=np.asarray(bc_mask),
             values=np.asarray(bc_values,dtype=self._np_dtype),source=source,initial=initial,
