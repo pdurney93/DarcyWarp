@@ -184,9 +184,6 @@ def local_balance_valid(*, case, free, left, right, head, residual, flux, conduc
     if storage is not None:
         throughput += np.abs(storage.ravel())
         anchor += tangent.ravel()
-    if component_anchor is not None:
-        shared = component_anchor.ravel()
-        anchor = np.where(shared > 0.0, shared, anchor)
     roundoff = np.zeros_like(head)
     eps = np.finfo(np.float64).eps
     for owner, neighbour in ((left, right), (right, left)):
@@ -197,7 +194,12 @@ def local_balance_valid(*, case, free, left, right, head, residual, flux, conduc
     flow_allowance = np.maximum(thresholds['physical_rms_m3_day'],
                                 throughput * thresholds['relative_cell_imbalance'])
     anchored_head_tolerance = thresholds.get('anchored_cell_head_error_m', thresholds['head_equivalent_rms_m'])
-    allowance = np.where(anchor > 0.0, anchor * anchored_head_tolerance, flow_allowance) + roundoff
+    local_loss = eps * np.abs(head) * np.abs(anchor)
+    if component_anchor is not None:
+        shared = component_anchor.ravel()
+        anchor = np.where(shared > 0.0, shared, anchor)
+    bound = np.minimum(anchor * anchored_head_tolerance, flow_allowance + local_loss)
+    allowance = np.where(anchor > 0.0, bound, flow_allowance) + roundoff
     free = free.ravel()
     return bool(np.isfinite(allowance[free]).all() and
                 np.all(np.abs(residual.ravel()[free]) <= allowance[free]))

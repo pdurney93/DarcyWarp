@@ -748,3 +748,54 @@ fn weak_storage_after_steady_uses_the_previous_head() {
         assert!((h - 8.).abs() < 1e-7);
     }
 }
+
+#[test]
+fn remote_ghb_cannot_mask_an_unbalanced_interior_row() {
+    let (mut m, mut s) = system(vec![1, 1, 1], 1);
+    s.initial.fill(1.);
+    s.ghb[0] = 1e10;
+    s.source[0] = 1e10;
+    // Global relative, head RMS and component-mean tests all pass at
+    // the initial state. The last cell has no discharge yet.
+    s.source[2] = 5e-9;
+    let report = m.solve(s, Controls::default()).unwrap();
+    let a = m.state().unwrap();
+    assert!(report.outer > 0);
+    assert!(a.head[2] > a.head[1]);
+    assert!(a.residual[2].abs() < 1e-12);
+}
+
+#[test]
+fn wet_northern_tie_and_connected_dry_group() {
+    // At equal heads the northern donor stays wet. A trial below the
+    // perched bottom must not settle on that end of the zero-flow interval.
+    let (_, mut s) = system(vec![2, 1, 1, 0, 1], 1);
+    let grid = Grid {
+        shape: [1, 5, 1],
+        dx: vec![1.],
+        dy: vec![1.; 5],
+        interfaces: vec![4., 4., 4., 4., 4., 0., 2., 2., 0., 0.],
+        status: vec![2, 1, 1, 0, 1],
+        barriers: vec![],
+    };
+    let mut m = Model::new(grid, vec![1.; 15], 1).unwrap();
+    s.initial.fill(4.);
+    s.convertible.fill(1);
+    s.source[4] = 0.25;
+    s.stresses.push(Stress {
+        cell: 4,
+        kind: 0,
+        values: [1., 4., 0., 0.],
+        knots: vec![],
+    });
+    for fixed in [1., 3.] {
+        s.fixed[0] = fixed;
+        m.solve(s.clone(), Controls::default()).unwrap();
+        let a = m.state().unwrap();
+        for i in [1, 2] {
+            assert!((a.head[i] - fixed.max(2.)).abs() < 1e-8, "{:?}", a.head);
+            assert!(a.residual[i].abs() < 1e-11);
+        }
+        assert!((a.head[4] - 4.25).abs() < 1e-9);
+    }
+}

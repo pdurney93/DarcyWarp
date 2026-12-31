@@ -1225,15 +1225,19 @@ impl Model {
                 // An initially wet, unforced, steady plane cell below
                 // bottom cannot export water. Incoming wet flow can only
                 // decrease as its trial head rises to bottom. Use that
-                // endpoint of the dry interval in compensated solves.
-                // Recompute the full equations, including inbound faces.
-                if !low.is_empty() && s.source[i] == 0. && s.ghb[i] == 0. {
+                // endpoint in either precision. Continuation excludes
+                // storage, vertical faces and drains below bottom. This is
+                // a trial only, subject to the full residual and line search.
+                if continuation.is_some() && s.source[i] == 0. && s.ghb[i] == 0. {
                     let bottom = self.grid.interfaces[self.size() + i];
-                    let depth = (trial[i] - bottom) + low[i];
+                    let depth = (trial[i] - bottom) + low.get(i).copied().unwrap_or(0.);
                     if s.initial[i] > bottom && depth < 0. {
                         trial[i] = bottom;
-                        low[i] = 0.;
-                    } else if s.initial[i] > bottom
+                        if !low.is_empty() {
+                            low[i] = 0.;
+                        }
+                    } else if !low.is_empty()
+                        && s.initial[i] > bottom
                         && x < 0.
                         && depth > 0.
                         && depth < self.height[i] * SATURATION_EPS
@@ -1709,12 +1713,73 @@ impl Model {
             } else {
                 shared[group]
             };
+            // A common displacement bound says nothing about a single
+            // row next to a distant stiff boundary. Also require a local
+            // flux balance, allowing for rounding of this head only.
+            let local = opts.absolute.max(flow[i] * opts.relative);
+            let loss = f64::EPSILON * a.head[i].abs() * anchor[i].abs();
             let bound = if restraint > 0. {
-                restraint * opts.head_tol
+                (restraint * opts.head_tol).min(local + loss)
             } else {
-                opts.absolute.max(flow[i] * opts.relative)
+                local
             } + roundoff[i];
             bound.is_finite() && a.residual[i].abs() <= bound
         })
+    }
+}
+
+#[cfg(test)]
+mod row_derivatives {
+    use super::*;
+
+    #[test]
+    fn saturation_and_storage_on_both_sides_of_bottom_and_face_switch() {
+        let grid = Grid {
+            shape: [1, 1, 2],
+            dx: vec![1.; 2],
+            dy: vec![1.],
+            interfaces: vec![4., 4., 0., 2.],
+            status: vec![1, 1],
+            barriers: vec![],
+        };
+        let m = Model::new(grid, vec![1.; 6], 1).unwrap();
+        let s = Step {
+            initial: vec![3.; 2],
+            fixed: vec![0.; 2],
+            source: vec![0.; 2],
+            ghb: vec![0.; 2],
+            ghb_head: vec![0.; 2],
+            convertible: vec![1; 2],
+            previous: vec![3., 1.5],
+            ss: vec![0.01; 2],
+            sy: vec![0.2; 2],
+            dt: 0.5,
+            stresses: vec![],
+            streams: Network::default(),
+        };
+        for h in [1.9, 2.1, 3.1, 4.1] {
+            let d = 1e-6;
+            let a = m.evaluate(&s, vec![3., h]).unwrap();
+            let lo = m.evaluate(&s, vec![3., h - d]).unwrap();
+            let hi = m.evaluate(&s, vec![3., h + d]).unwrap();
+            for (x, y, z) in [
+                (lo.sat[1].0, hi.sat[1].0, a.sat[1].1),
+                (lo.storage[1], hi.storage[1], a.diag[1]),
+                (lo.flux[0], hi.flux[0], a.linear_faces[0].slope[1]),
+            ] {
+                assert!(((y - x) / (2. * d) - z).abs() < 1e-8);
+            }
+        }
+        let a = m.evaluate(&s, vec![3., 3.]).unwrap();
+        for side in [-1., 1.] {
+            let d = side * 1e-7;
+            let b = m.evaluate(&s, vec![3., 3. + d]).unwrap();
+            let donor = usize::from(side > 0.);
+            assert!(((b.flux[0] - a.flux[0]) / d + m.faces[0].c * a.sat[donor].0).abs() < 1e-6);
+        }
+        for d in [-1e-10, 1e-10] {
+            assert_eq!(sat(2., 2., 2., true).1, 0.);
+            assert!((sat(2., 2., 2. + d, true).0 / d).abs() < 2e-5);
+        }
     }
 }

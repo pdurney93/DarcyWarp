@@ -769,11 +769,14 @@ def check_local_balance(head: wp.array(dtype=wp.float64), free: wp.array(dtype=w
                     anchor += c
                 if q != wp.float64(0.0):
                     roundoff += (eps * wp.abs(head[i]) + eps * wp.abs(head[j])) * c
+    loss = eps * wp.abs(head[i]) * wp.abs(anchor)
     if has_component_anchor != 0 and component_anchor[i] > wp.float64(0.0):
         anchor = component_anchor[i]
     allowance = wp.max(absolute_tolerance, relative_tolerance * throughput)
     if anchor > wp.float64(0.0):
-        allowance = anchor * anchored_head_tolerance
+        # Shared restraint only limits a common displacement. A distant
+        # boundary must never supply this cell's flux or rounding scale.
+        allowance = wp.min(anchor * anchored_head_tolerance, allowance + loss)
     allowance += roundoff
     if not wp.isfinite(allowance) or wp.abs(residual[i]) > allowance:
         wp.atomic_max(failed, 0, wp.float64(1.0))
@@ -1100,11 +1103,14 @@ def check_local_balance_drn_riv(head: wp.array(dtype=wp.float64), free: wp.array
                     anchor += c
                 if q != wp.float64(0.0):
                     roundoff += (eps * wp.abs(head[i]) + eps * wp.abs(head[j])) * c
+    loss = eps * wp.abs(head[i]) * wp.abs(anchor)
     allowance = wp.max(absolute_tolerance, relative_tolerance * throughput)
     if component_anchor[i] > wp.float64(0.0):
         anchor = component_anchor[i]
     if anchor > wp.float64(0.0):
-        allowance = anchor * anchored_head_tolerance
+        # Shared restraint only limits a common displacement. A distant
+        # boundary must never supply this cell's flux or rounding scale.
+        allowance = wp.min(anchor * anchored_head_tolerance, allowance + loss)
     allowance += roundoff
     if not wp.isfinite(allowance) or wp.abs(residual[i]) > allowance:
         wp.atomic_max(failed, 0, wp.float64(1.0))
