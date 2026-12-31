@@ -1190,6 +1190,19 @@ impl Model {
         (state.physical <= self.opts.absolute || state.relative <= self.opts.relative)
             && state.head_rms <= self.opts.head_tol
     }
+    fn trial_improves(&self, s: &Step, a: &State, candidate: &State, polishing: bool) -> bool {
+        if !polishing {
+            return candidate.physical < a.physical;
+        }
+        // A stiff boundary can round in either direction. During polishing
+        // a globally and locally closed trial also improves an open row,
+        // even if the global RMS increases within the existing limits.
+        self.accepted_step(candidate)
+            && (candidate.physical < a.physical
+                || (self.local_balance_valid(s, candidate, self.opts)
+                    && !self.local_balance_valid(s, a, self.opts)))
+    }
+
     fn line_search(
         &self,
         s: &Step,
@@ -1281,8 +1294,7 @@ impl Model {
             }
             report.trials += 1;
             if let Ok(candidate) = self.evaluate_parts(s, trial, low) {
-                if candidate.physical < a.physical && (!polishing || self.accepted_step(&candidate))
-                {
+                if self.trial_improves(s, a, &candidate, polishing) {
                     return Some(candidate);
                 }
             }
@@ -1731,6 +1743,48 @@ impl Model {
 #[cfg(test)]
 mod row_derivatives {
     use super::*;
+
+    #[test]
+    fn local_closure_can_improve_while_global_rms_rounds_up() {
+        let grid = Grid {
+            shape: [1, 1, 2],
+            dx: vec![1.; 2],
+            dy: vec![1.],
+            interfaces: vec![4., 4., 0., 2.],
+            status: vec![1, 1],
+            barriers: vec![],
+        };
+        let m = Model::new(grid, vec![1.; 6], 1).unwrap();
+        let s = Step {
+            initial: vec![3.; 2],
+            fixed: vec![0.; 2],
+            source: vec![0.; 2],
+            ghb: vec![0.; 2],
+            ghb_head: vec![0.; 2],
+            convertible: vec![1; 2],
+            previous: vec![3., 1.5],
+            ss: vec![0.01; 2],
+            sy: vec![0.2; 2],
+            dt: 0.5,
+            stresses: vec![],
+            streams: Network::default(),
+        };
+        // Isolate the merit comparison with synthetic reduction values.
+        let mut open = m.evaluate(&s, vec![3., 3.]).unwrap();
+        let mut closed = m.evaluate(&s, vec![3., 3.]).unwrap();
+        open.physical = 1e-13;
+        open.head_rms = 0.;
+        closed.physical = 2e-13;
+        closed.head_rms = 0.;
+        closed.residual.fill(0.);
+        closed.worst = 0.;
+        assert!(!m.local_balance_valid(&s, &open, m.opts));
+        assert!(m.trial_improves(&s, &open, &closed, true));
+        assert!(!m.trial_improves(&s, &open, &closed, false));
+        assert!(!m.trial_improves(&s, &closed, &closed, true));
+        closed.head_rms = 2. * m.opts.head_tol;
+        assert!(!m.trial_improves(&s, &open, &closed, true));
+    }
 
     #[test]
     fn saturation_and_storage_on_both_sides_of_bottom_and_face_switch() {
