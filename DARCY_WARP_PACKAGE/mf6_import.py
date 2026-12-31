@@ -26,11 +26,56 @@ class UnsupportedMF6Model(ValueError):
     """An MF6 input requires physics outside the supported import contract."""
 
 
+def _normalize_sto_periods(text):
+    """Fill empty STO PERIOD blocks with the persistent ISS keyword.
+
+    FloPy 3.9.4 passes [] to the steady-state scalar dataset for an empty
+    period block. MF6 carries ISS forward when a block omits both flags, so
+    writing the current flag explicitly preserves MF6 semantics.
+    """
+    lines = text.splitlines(keepends=True)
+    out = []
+    in_period = False
+    period_open_idx = None
+    period_had_data = False
+    current_steady = False
+    changed = False
+    for line in lines:
+        code = line.split('#', 1)[0].strip()
+        fields = code.upper().split()
+        if not in_period:
+            if len(fields) >= 2 and fields[0] == 'BEGIN' and fields[1] == 'PERIOD':
+                in_period = True
+                period_open_idx = len(out)
+                period_had_data = False
+                out.append(line)
+                continue
+            out.append(line)
+            continue
+        if fields and fields[0] == 'END':
+            if not period_had_data:
+                out.insert(period_open_idx + 1, '  STEADY-STATE\n' if current_steady else '  TRANSIENT\n')
+                changed = True
+            out.append(line)
+            in_period = False
+            continue
+        if fields:
+            period_had_data = True
+            if 'STEADY-STATE' in fields:
+                current_steady = True
+            elif 'TRANSIENT' in fields:
+                current_steady = False
+        out.append(line)
+    return ''.join(out), changed
+
+
 def load_mf6_workspace(*, directory):
     """Load FloPy data while preserving native solution-group option ordering.
 
     MF6 accepts MXITER after an IMS6 record, but FloPy reads it as a
     package. Move that option in a temporary copy of the name file only.
+    Empty STO PERIOD blocks are likewise written explicitly in staged copies
+    to avoid a FloPy 3.9.4 scalar-list loader error without altering MF6 ISS.
 
     :param directory: Original workspace containing mfsim.nam.
     :return: Loaded FloPy simulation with external arrays based at the original workspace.
@@ -56,26 +101,46 @@ def load_mf6_workspace(*, directory):
                 continue
             solution_seen |= fields[0].endswith("6")
         normalized.append(line)
-    # The Pandas list backend asks for a fully materialized model grid while
-    # constructing each package. DarcyWarp consumes structured NumPy records.
+    staged_text = {}
+    for nam_file in directory.glob('*.nam'):
+        for raw in nam_file.read_text().splitlines():
+            parts = raw.split('#', 1)[0].split()
+            if len(parts) >= 2 and parts[0].upper() == 'STO6':
+                sto_rel = parts[1].strip("'\"")
+                sto_path = (nam_file.parent / sto_rel).resolve()
+                if sto_path.is_file() and sto_path not in staged_text:
+                    new_text, changed = _normalize_sto_periods(sto_path.read_text())
+                    if changed:
+                        staged_text[sto_path] = new_text
+    staged_paths = {}
+    for sto_path, new_text in staged_text.items():
+        rel = sto_path.relative_to(directory) if sto_path.is_relative_to(directory) else Path(sto_path.name)
+        staged_paths[rel] = new_text
+    name_rel = name.relative_to(directory)
     options = dict(strict=True, verbosity_level=0, use_pandas=False)
-    if normalized == original:
+    if normalized == original and not staged_paths:
         simulation = flopy.mf6.MFSimulation.load(sim_ws=directory, **options)
         _validate_loaded_list_series(simulation=simulation)
         return simulation
-    warnings.warn("Reading the MF6 solution group through a temporary name file with MXITER before IMS6.",
-                  UserWarning, stacklevel=2)
+    if normalized != original:
+        warnings.warn("Reading the MF6 solution group through a temporary name file with MXITER before IMS6.",
+                      UserWarning, stacklevel=2)
     with TemporaryDirectory(prefix=".darcywarp-mf6-", dir=directory.parent) as temporary:
         staged = Path(temporary)
-        (staged / name.name).write_text("".join(normalized))
         for path in directory.iterdir():
-            if path != name:
-                (staged / path.name).symlink_to(path, target_is_directory=path.is_dir())
+            (staged / path.name).symlink_to(path, target_is_directory=path.is_dir())
+        staged_map = dict(staged_paths)
+        staged_map[name_rel] = ''.join(normalized)
+        for rel, text in staged_map.items():
+            dest = staged / rel
+            if dest.is_symlink() or dest.exists():
+                dest.unlink()
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(text)
         simulation = flopy.mf6.MFSimulation.load(sim_ws=staged, **options)
         simulation.set_sim_path(path=directory)
     _validate_loaded_list_series(simulation=simulation)
     return simulation
-
 
 def _validate_loaded_list_series(*, simulation):
     """Reject undeclared names in on-disk TS6 boundary lists before numerical translation.
@@ -326,7 +391,8 @@ def import_simulation(simulation):
     if not gwf.model_type.lower().startswith("gwf"):
         raise UnsupportedMF6Model("Only groundwater flow (GWF) is supported")
     supported = {"nam", "dis", "ic", "npf", "sto", "chd", "ghb", "wel", "hfb",
-                 "rch", "rcha", "drn", "riv", "evt", "evta", "sfr", "sfrtab", "oc", "obs", "ts"}
+                 "rch", "rcha", "drn", "riv", "evt", "evta", "sfr", "sfrtab", "oc", "obs", "ts",
+                 "uzf", "lak", "laktab"}
     packages = tuple(gwf.packagelist)
     unsupported = sorted({p.package_type.lower() for p in packages} - supported)
     if unsupported:
@@ -426,11 +492,16 @@ def import_simulation(simulation):
         raise UnsupportedMF6Model("TDIS contains no stress periods")
 
     boundaries = tuple(p for p in packages if p.package_type.lower() in
-                       {"chd", "ghb", "wel", "rch", "rcha", "drn", "riv", "evt", "evta", "sfr", "hfb"})
+                       {"chd", "ghb", "wel", "rch", "rcha", "drn", "riv", "evt", "evta", "sfr", "hfb", "uzf", "lak"})
     from DARCY_WARP_PACKAGE.mf6_timeseries import scalar_series
     time_series = {}
     for package in boundaries:
-        if package.package_type == 'sfr':
+        kind_u = package.package_type.lower()
+        if kind_u == 'uzf':
+            _reject_options(package, "mover", "auxiliary", "auxmultname")
+        elif kind_u == 'lak':
+            _reject_options(package, "mover", "auxiliary")
+        elif package.package_type == 'sfr':
             _reject_options(package, "auxiliary")
             # MOVER only enables registration. An actual MVR package was
             # already rejected above, so no transfers can be requested here.
@@ -1219,6 +1290,7 @@ def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
     overlapping_ghb = {}
     recharge_gross = np.zeros(2)
     wel, reducing_wel, drn, riv, evt, sfr = [], [], [], [], [], []
+    uzf_packages, lak_packages = [], []
     hfb = []
     hfb_present = False
     for package, rows, layers in schedules:
@@ -1238,6 +1310,85 @@ def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
         if kind == 'sfr':
             sfr.append(_sfr_forcing(records=rows[kper], controls=layers,
                                     series_values=time_values.get(package.package_name)))
+            continue
+        if kind == 'uzf':
+            from DARCY_WARP_PACKAGE.physics.uzf6 import Uzf6Forcing, Uzf6Package
+            st = layers['static']
+            n = st.n
+            series_values = time_values.get(package.package_name)
+            recs = rows[kper]
+            cols = {}
+            for name in _UZF_PERIOD_FIELDS:
+                arr = np.empty(n, dtype=np.float64)
+                for i in range(n):
+                    arr[i] = _number(recs[i][name], f'UZF {name}', series_values=series_values)
+                cols[name] = arr
+            steady = not bool(model.periods[kper][0])
+            prev_steady = (not bool(model.periods[kper - 1][0])) if kper > 0 else False
+            reset_waves = (kper == 0 and not steady) or (kper == 1 and prev_steady)
+            dt_uz = (float(time_window[1] - time_window[0]) if time_window is not None
+                     else float(model.periods[kper][1][0]))
+            if not dt_uz > 0.0:
+                raise UnsupportedMF6Model("UZF requires positive timestep duration (zero-duration periods unsupported)")
+            try:
+                forcing_u = Uzf6Forcing.create(
+                    n=n, finf=cols['finf'], pet=cols['pet'], extdp=cols['extdp'],
+                    extwc=cols['extwc'], ha=cols['ha'], hroot=cols['hroot'], rootact=cols['rootact'],
+                    ietflag=layers['ietflag'], igwetflag=layers['igwetflag'], iseepflag=layers['iseepflag'],
+                    steady=steady, reset_waves=reset_waves, dt=dt_uz,
+                    time_units=layers['time_units'])
+            except ValueError as error:
+                raise UnsupportedMF6Model(str(error)) from error
+            uzf_packages.append(Uzf6Package(st, forcing_u))
+            continue
+        if kind == 'lak':
+            from DARCY_WARP_PACKAGE.physics.lak6 import Lak6Forcing, Lak6Package, status_code
+            st = layers['static']
+            nl, nout = st.nlakes, st.noutlets
+            series_values = time_values.get(package.package_name)
+            ib = np.full(nl, 1, dtype=np.int64)
+            ss = np.zeros(nl)
+            rain = np.zeros(nl); ev = np.zeros(nl); ro = np.zeros(nl); qin = np.zeros(nl); wr = np.zeros(nl)
+            orate = np.zeros(nout)
+            oinv = st.outinvert0.copy(); owid = st.outwidth0.copy()
+            orgh = st.outrough0.copy(); oslp = st.outslope0.copy()
+            for r in rows[kper]:
+                num = int(r['number'])
+                kw = str(r['laksetting'])
+                val = r['laksetting_data']
+                if kw in _LAK_OUTLET_SETTINGS:
+                    if kw == 'rate': orate[num] = _number(val, 'LAK rate', series_values=series_values)
+                    elif kw == 'invert': oinv[num] = _number(val, 'LAK invert', series_values=series_values)
+                    elif kw == 'width': owid[num] = _number(val, 'LAK width', series_values=series_values)
+                    elif kw == 'rough': orgh[num] = _number(val, 'LAK rough', series_values=series_values)
+                    elif kw == 'slope': oslp[num] = _number(val, 'LAK slope', series_values=series_values)
+                elif kw == 'status':
+                    ib[num] = status_code(val)
+                elif kw == 'stage':
+                    ss[num] = _number(val, 'LAK stage', series_values=series_values)
+                elif kw == 'rainfall':
+                    rain[num] = _number(val, 'LAK rainfall', series_values=series_values)
+                elif kw == 'evaporation':
+                    ev[num] = _number(val, 'LAK evaporation', series_values=series_values)
+                elif kw == 'runoff':
+                    ro[num] = _number(val, 'LAK runoff', series_values=series_values)
+                elif kw == 'inflow':
+                    qin[num] = _number(val, 'LAK inflow', series_values=series_values)
+                elif kw == 'withdrawal':
+                    wr[num] = _number(val, 'LAK withdrawal', series_values=series_values)
+            steady = not bool(model.periods[kper][0])
+            dt_lk = (float(time_window[1] - time_window[0]) if time_window is not None
+                     else float(model.periods[kper][1][0]))
+            if not dt_lk > 0.0:
+                raise UnsupportedMF6Model("LAK requires positive timestep duration (zero-duration periods unsupported)")
+            try:
+                forcing_l = Lak6Forcing.create(
+                    st, iboundpak=ib, stage_spec=ss, rainfall=rain, evaporation=ev,
+                    runoff=ro, inflow=qin, withdrawal=wr, outrate=orate, outinvert=oinv,
+                    outwidth=owid, outrough=orgh, outslope=oslp, steady=steady, dt=dt_lk)
+            except ValueError as error:
+                raise UnsupportedMF6Model(str(error)) from error
+            lak_packages.append(Lak6Package(st, forcing_l))
             continue
         if kind == "rcha":
             recharge_gross += _add_array_recharge(rhs, model, rows[kper], layers[kper], fixed)
@@ -1349,7 +1500,8 @@ def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
                 ghb_head=ghb_head if has_ghb else None,
                 wel_entries=wel or None, drn_entries=drn or None,
                 riv_entries=riv or None, reducing_wel_entries=reducing_wel or None,
-                evt_entries=evt or None, sfr_packages=tuple(sfr))
+                evt_entries=evt or None, sfr_packages=tuple(sfr),
+                uzf_packages=tuple(uzf_packages), lak_packages=tuple(lak_packages))
     if overlapping_ghb:
         forcing["gross_ghb_entries"] = [(int(np.ravel_multi_index(cell, model.shape)), cond, stage)
                                         for cell, group in overlapping_ghb.items() for cond, stage in group]
@@ -1365,6 +1517,331 @@ def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
     return forcing
 
 
+_UZF_PERIOD_FIELDS = ('finf', 'pet', 'extdp', 'extwc', 'ha', 'hroot', 'rootact')
+_LAK_LAKE_SETTINGS = ('status', 'stage', 'rainfall', 'evaporation', 'runoff', 'inflow', 'withdrawal')
+_LAK_OUTLET_SETTINGS = ('rate', 'invert', 'width', 'rough', 'slope')
+
+
+def _period_block_map(package):
+    """Return explicit perioddata blocks as {kper: records} without reusing omitted blocks."""
+    field = getattr(package, 'perioddata', None)
+    if field is None:
+        return {}
+    data = field.get_data()
+    if data is None:
+        return {}
+    if isinstance(data, dict):
+        return {int(k): v for k, v in data.items() if v is not None}
+    return {0: data}
+
+
+def _read_lak_tab6(path):
+    """Read an external MF6 TAB6 table file into (stage, vol, sarea[, warea]) tuples."""
+    ncol = 3
+    in_table = False
+    rows = []
+    for raw in Path(path).read_text().splitlines():
+        line = raw.split('#', 1)[0].strip()
+        if not line:
+            continue
+        parts = line.split()
+        key = parts[0].upper()
+        if key == 'NCOL' and len(parts) > 1:
+            ncol = int(parts[1])
+        elif key == 'BEGIN' and len(parts) > 1 and parts[1].upper() == 'TABLE':
+            in_table = True
+        elif key == 'END' and len(parts) > 1 and parts[1].upper() == 'TABLE':
+            in_table = False
+        elif in_table:
+            vals = tuple(float(x) for x in parts)
+            if len(vals) < 3:
+                raise UnsupportedMF6Model(f"LAK TAB6 row in {path} has fewer than 3 columns")
+            rows.append(vals[:4] if ncol >= 4 and len(vals) >= 4 else vals[:3])
+    if not rows:
+        raise UnsupportedMF6Model(f"LAK TAB6 table {path} has no rows")
+    return rows
+
+
+def _uzf_option_flags(package):
+    """Resolve UZF ET/GWET/seep flags by reading OPTIONS keywords in file order.
+
+    MF6 applies option keywords sequentially: SIMULATE_ET resets GWET to 0 and
+    IET to 1, while UNSAT_ETAE sets IET=2 and GWET keywords set IGWT.
+    """
+    ietflag, igwetflag, iseepflag = 0, 0, 0
+    path = Path(package.get_file_path())
+    found = False
+    if path.is_file():
+        in_opt = False
+        for raw in path.read_text().splitlines():
+            line = raw.split('#', 1)[0].strip()
+            if not line:
+                continue
+            words = line.upper().split()
+            if words[0] == 'BEGIN' and len(words) > 1 and words[1] == 'OPTIONS':
+                in_opt = True
+                found = True
+                continue
+            if words[0] == 'END' and len(words) > 1 and words[1] == 'OPTIONS':
+                in_opt = False
+                continue
+            if in_opt:
+                key = words[0]
+                if key == 'SIMULATE_ET':
+                    ietflag, igwetflag = 1, 0
+                elif key == 'UNSAT_ETWC':
+                    ietflag = 1
+                elif key == 'UNSAT_ETAE':
+                    ietflag = 2
+                elif key == 'LINEAR_GWET':
+                    igwetflag = 1
+                elif key == 'SQUARE_GWET':
+                    igwetflag = 2
+                elif key == 'SIMULATE_GWSEEP':
+                    iseepflag = 1
+    if not found:
+        if bool(_data(package, 'unsat_etae', False)):
+            ietflag = 2
+        elif bool(_data(package, 'simulate_et', False)) or bool(_data(package, 'unsat_etwc', False)):
+            ietflag = 1
+        if bool(_data(package, 'square_gwet', False)):
+            igwetflag = 2
+        elif bool(_data(package, 'linear_gwet', False)):
+            igwetflag = 1
+        iseepflag = 1 if bool(_data(package, 'simulate_gwseep', False)) else 0
+    return ietflag, igwetflag, iseepflag
+
+
+
+def _uzf_schedule(package, model, nper):
+    from DARCY_WARP_PACKAGE.physics.uzf6 import Uzf6Static
+    pd = package.packagedata.get_data()
+    if pd is None or not len(pd):
+        raise UnsupportedMF6Model("UZF packagedata is empty")
+    n = len(pd)
+    ifnos = [int(r['ifno']) for r in pd]
+    pos_by_ifno = {ifno: i for i, ifno in enumerate(ifnos)}
+    if len(pos_by_ifno) != n:
+        raise UnsupportedMF6Model("UZF IFNO values must be unique")
+    shape = model.shape
+    nrow, ncol = shape[1], shape[2]
+    cells, lands, belows, surfs, vkss, thtrs, thtss, thtis, epss = [], [], [], [], [], [], [], [], []
+    tops, bots, areas = [], [], []
+    area_full = np.tile(np.outer(np.broadcast_to(model.dy, model.shape[1]).ravel(), np.broadcast_to(model.dx, model.shape[2]).ravel()).ravel(), shape[0])
+    top_flat, bot_flat = model.interfaces[:-1].ravel(), model.interfaces[1:].ravel()
+    for r in pd:
+        cell3 = _cell(r['cellid'], shape)
+        if not model.active[cell3]:
+            raise UnsupportedMF6Model(f"UZF cell {cell3} is on an IDOMAIN-excluded grid cell")
+        flat = (cell3[0] * nrow + cell3[1]) * ncol + cell3[2]
+        cells.append(flat)
+        lands.append(int(r['landflag']))
+        iv = int(r['ivertcon'])
+        if iv >= 0 and iv not in pos_by_ifno:
+            raise UnsupportedMF6Model(f"UZF IVERTCON target {iv} is not a UZF IFNO")
+        belows.append(pos_by_ifno[iv] if iv >= 0 else -1)
+        surfs.append(float(r['surfdep']))
+        vkss.append(float(r['vks']))
+        thtrs.append(float(r['thtr']))
+        thtss.append(float(r['thts']))
+        thtis.append(float(r['thti']))
+        epss.append(float(r['eps']))
+        tops.append(float(top_flat[flat]))
+        bots.append(float(bot_flat[flat]))
+        areas.append(float(area_full[flat]))
+    ntrail = int(_data(package, 'ntrailwaves', 7))
+    nwavesets = int(_data(package, 'nwavesets', 40))
+    try:
+        static = Uzf6Static.create(
+            cell=cells, landflag=lands, below=belows, surfdep=surfs, vks=vkss,
+            thtr=thtrs, thts=thtss, thti=thtis, eps=epss, area=areas,
+            top=tops, bot=bots, ntrailwaves=ntrail, nwavesets=nwavesets)
+    except ValueError as error:
+        raise UnsupportedMF6Model(str(error)) from error
+    ietflag, igwetflag, iseepflag = _uzf_option_flags(package)
+    controls = dict(static=static, ietflag=ietflag, igwetflag=igwetflag,
+                    iseepflag=iseepflag, time_units=model.time_units)
+
+    explicit = _period_block_map(package)
+    values = [[0.0] * n for _ in _UZF_PERIOD_FIELDS]
+    dtype = [('ifno', 'i8')] + [(name, 'O') for name in _UZF_PERIOD_FIELDS]
+    rows = []
+    for kper in range(nper):
+        block = explicit.get(kper)
+        if block is not None:
+            for r in block:
+                ifno = int(r['ifno'])
+                if ifno not in pos_by_ifno:
+                    raise UnsupportedMF6Model(f"UZF perioddata IFNO {ifno} is not a UZF object")
+                pos = pos_by_ifno[ifno]
+                for j, name in enumerate(_UZF_PERIOD_FIELDS):
+                    values[j][pos] = r[name]
+        rec = np.empty(n, dtype=dtype)
+        rec['ifno'] = np.arange(n, dtype=np.int64)
+        for j, name in enumerate(_UZF_PERIOD_FIELDS):
+            rec[name] = values[j]
+        rows.append(rec)
+    return rows, controls
+
+
+def _lak_conn_sort_key(r):
+    return int(r['ifno']), int(r['iconn'])
+
+
+def _lak_outlet_sort_key(r):
+    return int(r['outletno'])
+
+
+def _lak_schedule(package, model, nper):
+    from DARCY_WARP_PACKAGE.physics.lak6 import Lak6Static, status_code
+    pd = package.packagedata.get_data()
+    if pd is None or not len(pd):
+        raise UnsupportedMF6Model("LAK packagedata is empty")
+    nl = len(pd)
+    pos_by_ifno = {int(r['ifno']): i for i, r in enumerate(pd)}
+    if len(pos_by_ifno) != nl:
+        raise UnsupportedMF6Model("LAK IFNO values must be unique")
+    strt = np.zeros(nl)
+    for pos, r in enumerate(pd):
+        strt[pos] = float(r['strt'])
+    shape = model.shape
+    nrow, ncol = shape[1], shape[2]
+    ncells = int(np.prod(shape))
+    cd = package.connectiondata.get_data()
+    if cd is None:
+        cd = ()
+    cd_sorted = sorted(cd, key=_lak_conn_sort_key)
+    conn_lake, conn_cell, ictype, bedleak, belev, telev, connlen, connwidth = ([] for _ in range(8))
+    for r in cd_sorted:
+        lk_ifno = int(r['ifno'])
+        if lk_ifno not in pos_by_ifno:
+            raise UnsupportedMF6Model(f"LAK connection references unknown IFNO {lk_ifno}")
+        cell3 = _cell(r['cellid'], shape)
+        if not model.active[cell3]:
+            raise UnsupportedMF6Model(f"LAK connection cell {cell3} is on an IDOMAIN-excluded cell")
+        conn_lake.append(pos_by_ifno[lk_ifno])
+        conn_cell.append((cell3[0] * nrow + cell3[1]) * ncol + cell3[2])
+        ictype.append(str(r['claktype']))
+        bedleak.append(r['bedleak'])
+        belev.append(float(r['belev']))
+        telev.append(float(r['telev']))
+        connlen.append(float(r['connlen']))
+        connwidth.append(float(r['connwidth']))
+
+    outs_raw = package.outlets.get_data() if package.outlets is not None else None
+    outs_s = sorted(outs_raw if outs_raw is not None else (), key=_lak_outlet_sort_key)
+    nout = len(outs_s)
+    out_pos_by_num = {int(o['outletno']): pos for pos, o in enumerate(outs_s)}
+    outlets = None
+    if nout:
+        lakein, lakeout = [], []
+        for o in outs_s:
+            lin = int(o['lakein'])
+            lout = int(o['lakeout'])
+            if lin not in pos_by_ifno or (lout >= 0 and lout not in pos_by_ifno):
+                raise UnsupportedMF6Model("LAK outlet references an unknown lake IFNO")
+            lakein.append(pos_by_ifno[lin])
+            lakeout.append(pos_by_ifno[lout] if lout >= 0 else -1)
+        outlets = {
+            'lakein': lakein, 'lakeout': lakeout,
+            'iouttype': [str(o['couttype']) for o in outs_s],
+            'invert': [float(o['invert']) for o in outs_s],
+            'width': [float(o['width']) for o in outs_s],
+            'rough': [float(o['rough']) for o in outs_s],
+            'slope': [float(o['slope']) for o in outs_s],
+        }
+
+    tables = None
+    tdata = package.tables.get_data() if package.tables is not None else None
+    if tdata is not None and len(tdata):
+        tables = [None] * nl
+        base_dir = Path(package.get_file_path()).parent
+        for tr in tdata:
+            lk_ifno = int(tr['ifno'])
+            if lk_ifno not in pos_by_ifno:
+                raise UnsupportedMF6Model(f"LAK table references unknown IFNO {lk_ifno}")
+            fname = tr['tab6_filename']
+            if isinstance(fname, (list, tuple)):
+                fname = fname[0]
+            tables[pos_by_ifno[lk_ifno]] = _read_lak_tab6(base_dir / str(fname))
+
+    gwf_model = package.parent
+    newton_flag = _present(_data(gwf_model.name_file, 'newtonoptions', default=())) if gwf_model is not None and gwf_model.name_file is not None else False
+    top_flat = model.interfaces[:-1].ravel()
+    bot_flat = model.interfaces[1:].ravel()
+    area_full = np.tile(np.outer(np.broadcast_to(model.dy, model.shape[1]).ravel(), np.broadcast_to(model.dx, model.shape[2]).ravel()).ravel(), shape[0])
+    try:
+        static = Lak6Static.create(
+            nlakes=nl, conn_lake=conn_lake, conn_cell=conn_cell, ictype=ictype,
+            bedleak=bedleak, belev=belev, telev=telev, connlen=connlen, connwidth=connwidth,
+            top=top_flat, bot=bot_flat, area=area_full,
+            icelltype=model.cell_type.astype(np.int64).ravel(),
+            k_h=model.kx.ravel(), k_v=model.kz.ravel(), strt=strt,
+            outlets=outlets, tables=tables,
+            surfdep=float(_data(package, 'surfdep', 0.0)),
+            convlength=float(_data(package, 'length_conversion', 1.0)),
+            convtime=float(_data(package, 'time_conversion', 1.0)),
+            maxlakit=int(_data(package, 'maximum_iterations', 100)),
+            dmaxchg=float(_data(package, 'maximum_stage_change', 1.0e-5)),
+            inewton=1 if newton_flag else 0,
+            layer_stride=nrow * ncol, ncells=ncells)
+    except ValueError as error:
+        raise UnsupportedMF6Model(str(error)) from error
+    controls = dict(static=static)
+
+    # Running per-lake and per-outlet settings with MF6 inheritance; loaded number is 0-based.
+    ib = [1] * nl
+    ss = list(strt)
+    rain, ev, ro, qin, wr = ([0.0] * nl for _ in range(5))
+    orate = [0.0] * nout
+    oinv = list(static.outinvert0)
+    owid = list(static.outwidth0)
+    orgh = list(static.outrough0)
+    oslp = list(static.outslope0)
+    explicit = _period_block_map(package)
+    dtype = [('number', 'i8'), ('laksetting', 'O'), ('laksetting_data', 'O')]
+    rows = []
+    for kper in range(nper):
+        block = explicit.get(kper)
+        if block is not None:
+            for r in block:
+                kw = str(r['laksetting']).strip().lower()
+                val = r['laksetting_data']
+                num = int(r['number'])
+                if kw in _LAK_OUTLET_SETTINGS:
+                    if num not in out_pos_by_num:
+                        raise UnsupportedMF6Model(f"LAK perioddata outlet number {num} is out of range")
+                    pos = out_pos_by_num[num]
+                    if kw == 'rate': orate[pos] = val
+                    elif kw == 'invert': oinv[pos] = val
+                    elif kw == 'width': owid[pos] = val
+                    elif kw == 'rough': orgh[pos] = val
+                    elif kw == 'slope': oslp[pos] = val
+                elif kw in _LAK_LAKE_SETTINGS:
+                    if num not in pos_by_ifno:
+                        raise UnsupportedMF6Model(f"LAK perioddata lake number {num} is out of range")
+                    pos = pos_by_ifno[num]
+                    if kw == 'status': ib[pos] = status_code(val)
+                    elif kw == 'stage': ss[pos] = val
+                    elif kw == 'rainfall': rain[pos] = val
+                    elif kw == 'evaporation': ev[pos] = val
+                    elif kw == 'runoff': ro[pos] = val
+                    elif kw == 'inflow': qin[pos] = val
+                    elif kw == 'withdrawal': wr[pos] = val
+                else:
+                    raise UnsupportedMF6Model(f"Unsupported LAK perioddata setting {kw!r}")
+        entries = []
+        for i in range(nl):
+            for kw, arr in (('status', ib), ('stage', ss), ('rainfall', rain), ('evaporation', ev),
+                            ('runoff', ro), ('inflow', qin), ('withdrawal', wr)):
+                entries.append((i, kw, arr[i]))
+        for k in range(nout):
+            for kw, arr in (('rate', orate), ('invert', oinv), ('width', owid), ('rough', orgh), ('slope', oslp)):
+                entries.append((k, kw, arr[k]))
+        rows.append(np.array(entries, dtype=dtype))
+    return rows, controls
+
+
 def _schedules(model):
     """Extract numeric stress period schedules from all supported packages.
 
@@ -1375,6 +1852,12 @@ def _schedules(model):
     for package in model.packages:
         if package.package_type == 'sfr':
             rows, controls = _sfr_schedule(package=package, shape=model.shape, nper=nper)
+            result.append((package, rows, controls))
+        elif package.package_type == 'uzf':
+            rows, controls = _uzf_schedule(package, model, nper)
+            result.append((package, rows, controls))
+        elif package.package_type == 'lak':
+            rows, controls = _lak_schedule(package, model, nper)
             result.append((package, rows, controls))
         elif package.package_type == "rcha":
             recharge = _array_schedule(package.recharge, nper, 0.0)
@@ -1427,6 +1910,10 @@ def _update_forcing(*, solver, forcing, previous, previous_ghb, packed_wells=Non
     if 'hfb_entries' in forcing and forcing['hfb_entries'] != previous.get('hfb_entries'):
         solver.update_hfb_entries(entries=forcing['hfb_entries'])
     solver.update_sfr_packages(packages=forcing['sfr_packages'])
+    if forcing.get('uzf_packages') or previous.get('uzf_packages'):
+        solver.update_uzf_packages(packages=forcing.get('uzf_packages', ()))
+    if forcing.get('lak_packages') or previous.get('lak_packages'):
+        solver.update_lak_packages(packages=forcing.get('lak_packages', ()))
     return has_ghb
 
 
@@ -2161,6 +2648,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
     :param backend: Select "rust" to require the native packed V-cycle, or
         "warp" for the original solver. By default, supported FP64 CPU runs
         use Rust and Warp handles controls or stream physics outside its scope.
+        UZF6 and LAK6 packages require native Rust on device="cpu" (explicit
+        "rust" or compatible default resolution) and never fall back to Warp.
     :param threads: Optional Rust worker count.
     :param precision: CPU defaults to 'float64' with packed multigrid.
         CUDA defaults to 'mixed_fast' (FP32 multigrid, FP64 physical state).
@@ -2267,7 +2756,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
         raise ValueError('Resident history requires CUDA groundwater')
     reserved = {"unconfined", "npf_cell_type", "transient", "dt", "head_prev",
                 "ss", "sy", "return_info", "top_elevation", "progress_callback",
-                "acceptance_mode", "acceptance_interval", "acceptance_step", "_vulkan_series", "_resident_head", "_initial_head_device"}
+                "acceptance_mode", "acceptance_interval", "acceptance_step", "_vulkan_series", "_resident_head", "_initial_head_device",
+                "surface_dt", "surface_first_step"}
     if reserved.intersection(options):
         raise ValueError("Physical solver controls belong to the imported MF6 model")
     prepared = None
@@ -2289,6 +2779,16 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
         backtracking = _mf6_backtracking(simulation=simulation)
         outer_dvclose = _mf6_outer_dvclose(simulation=simulation) if closure == "mf6" else None
         ignore_inactive_boundaries = bool(ignore_inactive_boundaries)
+    has_uzf_lak = any(p.package_type in ('uzf', 'lak') for p in model.packages)
+    if has_uzf_lak:
+        if backend != "rust" or direct or str(device).startswith('cuda') or str(device).startswith('vulkan'):
+            raise ValueError("UZF and LAK packages require the native Rust CPU backend; run with backend='rust' and device='cpu'.")
+        if use_setup or prepared is not None:
+            raise ValueError("UZF and LAK packages require running the MF6 workspace directly with backend='rust'")
+        if options.get('npf_compensated_head'):
+            raise ValueError("UZF and LAK packages do not support compensated heads")
+        if resume or existing_heads is not None or checkpoint_interval is not None:
+            raise ValueError("UZF and LAK packages do not yet support checkpoint resume or head-prefix recovery")
     total_steps = sum(len(lengths) for transient, lengths in model.periods)
     has_transient = any(transient for transient, lengths in model.periods)
     automatic_streams = False
@@ -2339,13 +2839,13 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
         reason = mf6_rust.incompatibility(precision=precision, closure=closure, options=options,
                                           schedules=schedules, prepared=prepared)
         if reason:
-            if requested == "rust" or threads is not None:
+            if requested == "rust" or threads is not None or has_uzf_lak:
                 raise ValueError(f"Native Rust does not support {reason}. Select backend='warp'.")
             backend = "warp"
             progress("Using Warp", reason=reason)
     native = backend == "rust"
     fresh_steady = (native or direct) and not has_transient and total_steps == 1 and not resume and existing_heads is None
-    allow_compensated_retry = (fresh_steady and model.shape[0] == 1 and model.cell_type.any()
+    allow_compensated_retry = (not has_uzf_lak and fresh_steady and model.shape[0] == 1 and model.cell_type.any()
                                and any(p.package_type == "drn" for p in model.packages))
     if options.get("npf_compensated_head"):
         if not fresh_steady:
@@ -2548,8 +3048,11 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                     rebuild |= forcing.get("hfb_entries") != previous_forcing.get("hfb_entries")
                 progress("Building layered operator" if rebuild else "Updating boundary/source fields")
                 if rebuild:
+                    restored_uzf_lak = None
                     if native and previous_forcing is not None:
                         restored_states = solver.sfr_state()
+                        if has_uzf_lak:
+                            restored_uzf_lak = solver.uzf_lak_state()
                     solver_forcing = {key: value for key, value in forcing.items()
                                       if key not in ("gross_ghb_entries", "gross_recharge")}
                     solver.build_from_layers(z_interfaces=model.interfaces,
@@ -2562,6 +3065,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                     if restored_states is not None:
                         solver.restore_sfr_state(states=restored_states)
                         restored_states = None
+                    if restored_uzf_lak is not None:
+                        solver.restore_uzf_lak_state(uzf_states=restored_uzf_lak[0], lak_states=restored_uzf_lak[1])
                     current_mask = forcing["bc_mask"]
                 elif forcing is not previous_forcing:
                     _update_forcing(solver=solver, forcing=forcing, previous=previous_forcing,
@@ -2620,6 +3125,9 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                         if kper < leading_steady:
                             controls["npf_newton_controls"] = steady_newton
                         controls.pop("npf_device_native", None)
+                    if has_uzf_lak:
+                        controls['surface_dt'] = float(dt)
+                        controls['surface_first_step'] = (kstp == first_step)
                     if automatic_streams:
                         _cuda_stream_controls(model, forcing, controls)
                     if stopping and not (native or direct):
