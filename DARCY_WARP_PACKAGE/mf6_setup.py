@@ -192,7 +192,7 @@ def _write_forcing(*, values, forcing):
     :return: Compact references to stored inputs.
     """
     groundwater = {key: values.write(value=value) if value is not None else None
-                   for key, value in forcing.items() if key != 'sfr_packages'}
+                   for key, value in forcing.items() if key not in ('sfr_packages', 'uzf_packages', 'lak_packages')}
     channels = [{field.name: values.write(value=getattr(package, field.name))
                  for field in fields(package)
                  if field.name not in {'network', 'previous', 'timestep', 'routing_backend'}
@@ -343,6 +343,7 @@ def prepare_mf6_setup(*, model_directory, setup_file, overwrite=False, ignore_in
     """
     from DARCY_WARP_PACKAGE.mf6_import import _mf6_backtracking, _mf6_outer_dvclose, _schedules, import_simulation, load_mf6_workspace
 
+
     started = perf_counter()
     path = resolved_path(path=setup_file)
     if not overwrite and path.exists():
@@ -352,6 +353,8 @@ def prepare_mf6_setup(*, model_directory, setup_file, overwrite=False, ignore_in
     path.parent.mkdir(parents=True, exist_ok=True)
     simulation = load_mf6_workspace(directory=resolved_path(path=model_directory))
     model = import_simulation(simulation=simulation)
+    if any(p.package_type in ('uzf', 'lak') for p in model.packages):
+        raise ValueError("Compiled .dw setups do not yet support UZF or LAK; run the MF6 workspace directly with backend='rust'")
     schedules = _schedules(model=model)
     from .ims import read
     try:

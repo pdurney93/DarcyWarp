@@ -32,7 +32,7 @@ class NPF662TransientState:
             if name not in ('source', 'source_gross', 'values', 'initial', 'kx', 'ky', 'kz', 'cell_type',
                 'ghb_conductance', 'ghb_head', 'drn_conductance', 'drn_elevation', 'drn_mask',
                 'riv_conductance', 'riv_stage', 'riv_bottom', 'riv_mask',
-                'drn_entries', 'riv_entries', 'reducing_wel_entries', 'evt_entries', 'hfb_entries', 'sfr_packages'))
+                'drn_entries', 'riv_entries', 'reducing_wel_entries', 'evt_entries', 'hfb_entries', 'sfr_packages', 'uzf_packages', 'lak_packages'))
         self.structure = self.material = ()
         if self.resident_session is None:
             self.structure = tuple(np.asarray(getattr(case, name)).copy() for name in self.structure_names)

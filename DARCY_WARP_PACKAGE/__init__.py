@@ -17,6 +17,8 @@ __all__ = [
     "Model3DInputs",
     "NPF662KCycleControls",
     "NPF662NewtonControls",
+    "Uzf6Static", "Uzf6Forcing", "Uzf6State", "Uzf6Package", "evaluate_uzf", "initial_uzf6_state",
+    "Lak6Static", "Lak6Forcing", "Lak6State", "Lak6Package", "evaluate_lak", "initial_lak6_state",
     "ParticleTracker",
     "RandomWalkTransportSolver",
     "RectilinearGrid",
@@ -37,6 +39,12 @@ __all__ = [
 
 
 def __getattr__(name: str):
+    if name in ("Uzf6Static", "Uzf6Forcing", "Uzf6State", "Uzf6Package", "evaluate_uzf", "initial_uzf6_state"):
+        from .physics import uzf6
+        return getattr(uzf6, name)
+    if name in ("Lak6Static", "Lak6Forcing", "Lak6State", "Lak6Package", "evaluate_lak", "initial_lak6_state"):
+        from .physics import lak6
+        return getattr(lak6, name)
     if name == "RustDarcySolver3D":
         from .solvers.rust_cpu import RustDarcySolver3D
         return RustDarcySolver3D
