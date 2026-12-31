@@ -594,6 +594,10 @@ class NPF662Reference:
         return (self.incidence @ sparse.diags(self.c0) @ self.incidence.T
                 + sparse.diags(self.ghb_conductance.ravel())).tocsr()
 
+    def _selector(self, cells):
+        m = cells.size
+        return sparse.csr_matrix((np.ones(m), (np.arange(m), cells)), shape=(m, self.free.size))
+
     @cached_property
     def select_left(self):
         return self._selector(self.left)
@@ -1289,7 +1293,7 @@ class NPF662Reference:
         boundary=self.free.ravel()[self.left]&c.fixed.ravel()[self.right].astype(bool)
         reverse=self.free.ravel()[self.right]&c.fixed.ravel()[self.left].astype(bool)
         drain_rates = (drain.discharge[self.free] if drn_entries_discharge is None else drn_entries_discharge)
-        river_rates = (river.discharge[self.free] if riv_entries_discharge is None else river_rates)
+        river_rates = (river.discharge[self.free] if riv_entries_discharge is None else riv_entries_discharge)
         exchange_parts = [flux[boundary], -flux[reverse], ghb_exchange[self.free], drain_rates, river_rates]
         surface_parts = sf_rates
         if surface_parts:
