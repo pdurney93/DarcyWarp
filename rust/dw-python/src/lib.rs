@@ -387,7 +387,7 @@ impl Engine {
     }
     fn boundary<'py>(
         &self,
-        py: Python<'py>,
+        py: Python<'_>,
         name: &str,
         raw: Vec<Array<'py>>,
         uniform: bool,
@@ -441,7 +441,7 @@ impl Engine {
     }
     fn log_update<'py>(
         &mut self,
-        py: Python<'_>,
+        py: Python<'py>,
         z: Array<'py>,
         w: Array<'py>,
     ) -> PyResult<(Vec<Output<'py>>, Regularization)> {
@@ -464,7 +464,7 @@ impl Engine {
     }
     fn forcing_direction<'py>(
         &self,
-        py: Python<'_>,
+        py: Python<'py>,
         rhs: Array<'py>,
         r: Array<'py>,
         wells: Option<Wells<'py>>,
@@ -481,7 +481,7 @@ impl Engine {
     }
     fn forcing_transpose<'py>(
         &self,
-        py: Python<'_>,
+        py: Python<'py>,
         source: Array<'py>,
         coords: Option<Indices<'py>>,
     ) -> PyResult<(Output<'py>, Output<'py>)> {
@@ -750,7 +750,7 @@ impl Engine {
     }
     fn coupled_budget<'py>(
         &self,
-        py: Python<'_>,
+        py: Python<'py>,
         recharge: Array<'py>,
         wells: Option<Wells<'py>>,
     ) -> PyResult<Bound<'py, PyDict>> {
@@ -779,7 +779,7 @@ impl Engine {
     }
     fn stress_rates<'py>(
         &self,
-        py: Python<'_>,
+        py: Python<'py>,
         kind: usize,
         per_cell: bool,
     ) -> PyResult<Output<'py>> {
@@ -800,7 +800,7 @@ impl Engine {
         }
         Ok(sum.into_pyarray(py))
     }
-    fn budget<'py>(&self, py: Python<'_>) -> PyResult<Bound<'py, PyDict>> {
+    fn budget<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let a = self.model.state().map_err(runtime)?;
         let dict = PyDict::new(py);
         let e = py.detach(|| self.model.exchanges()).map_err(runtime)?;
@@ -820,7 +820,7 @@ impl Engine {
     }
     fn action<'py>(
         &mut self,
-        py: Python<'_>,
+        py: Python<'py>,
         seeds: HashMap<String, Array<'py>>,
         keys: Vec<String>,
         reverse: bool,
@@ -837,7 +837,7 @@ impl Engine {
     }
     fn objective_gradient<'py>(
         &mut self,
-        py: Python<'_>,
+        py: Python<'py>,
         residual: Array<'py>,
         weights: Array<'py>,
         keys: Vec<String>,
@@ -850,7 +850,7 @@ impl Engine {
     }
     fn history_gradient<'py>(
         &self,
-        py: Python<'_>,
+        py: Python<'py>,
         periods: Vec<(f64, f64)>,
         observations: Vec<(usize, usize, f64, f64)>,
         block: usize,
@@ -874,7 +874,7 @@ impl Engine {
     #[pyo3(signature=(observations,prior=None))]
     fn log_k_gradient<'py>(
         &mut self,
-        py: Python<'_>,
+        py: Python<'py>,
         observations: Vec<(usize, f64, f64)>,
         prior: Option<&Regularization>,
     ) -> PyResult<(f64, Output<'py>)> {
@@ -970,7 +970,7 @@ impl Catchment {
     }
     fn delay_change<'py>(
         &mut self,
-        py: Python<'_>,
+        py: Python<'py>,
     ) -> PyResult<(Bound<'py, PyArray1<f64>>, usize)> {
         let (x, count) = self
             .trace
@@ -982,7 +982,7 @@ impl Catchment {
     }
     fn step<'py>(
         &mut self,
-        py: Python<'_>,
+        py: Python<'py>,
         depth: Array<'py>,
         inputs: Vec<Array<'py>>,
         seconds: f64,
@@ -1033,7 +1033,7 @@ impl Catchment {
 type Pair<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>);
 #[pyfunction(signature = (inputs, priority, controls, season, engine=None))]
 fn demand<'py>(
-    py: Python<'_>,
+    py: Python<'py>,
     inputs: Vec<Array<'py>>,
     priority: Vec<usize>,
     controls: [f64; 6],
