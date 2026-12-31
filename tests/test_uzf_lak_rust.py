@@ -1,0 +1,868 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""MF6 UZF6 and LAK6 physics, native Rust parity and run_mf6_model integration tests."""
+
+import shutil
+import subprocess
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from DARCY_WARP_PACKAGE.physics.lak6 import evaluate_lak, initial_lak6_state
+from DARCY_WARP_PACKAGE.physics.mf6_smoothing import (
+    quadratic_saturation,
+    scubic,
+    scubic_linear,
+    slinear,
+    sscurve,
+)
+from DARCY_WARP_PACKAGE.physics.uzf6 import Uzf6Package, evaluate_uzf, initial_uzf6_state
+
+
+@pytest.fixture
+def native_module():
+    return pytest.importorskip("darcywarp_rust")
+
+
+@pytest.fixture
+def mf6_binary():
+    exe = shutil.which("mf6")
+    if exe is None and Path("/bin/modflow/mf6").is_file():
+        exe = "/bin/modflow/mf6"
+    if exe is None:
+        pytest.skip("MODFLOW 6 executable unavailable")
+    from DARCY_WARP_PACKAGE.validation.npf662_mf6 import pinned_native_executable
+
+    try:
+        binary, _, _, _ = pinned_native_executable(executable=exe)
+    except (ValueError, FileNotFoundError, subprocess.SubprocessError) as exc:
+        pytest.skip(f"Pinned MODFLOW 6.6.2 executable unavailable: {exc}")
+    return Path(binary)
+
+
+def _build_uzf_lak_ts6_ws(path, use_ts=True):
+    """Build UZF chains plus two multi-connection LAKs with optional TS6 forcing."""
+    import flopy.mf6 as mf6
+
+    path = Path(path)
+    if path.exists():
+        shutil.rmtree(path)
+    path.mkdir(parents=True)
+    nlay, nrow, ncol = 2, 2, 4
+    top = np.full((nrow, ncol), 12.0)
+    top[0, 2] = 9.6
+    top[0, 3] = 9.5
+    top[1, 3] = 9.4
+    botm = [6.0, 0.0]
+    sim = mf6.MFSimulation(sim_name="mfsim", sim_ws=path, version="mf6")
+    mf6.ModflowTdis(
+        sim, nper=2, time_units="DAYS",
+        perioddata=[(6.0, 3, 1.2), (8.0, 4, 1.3)], filename="mfsim.tdis",
+    )
+    mf6.ModflowIms(sim, pname="ims", filename="ims.ims", complexity="MODERATE")
+    gwf = mf6.ModflowGwf(sim, modelname="g", newtonoptions=True)
+    mf6.ModflowGwfdis(
+        gwf, nlay=nlay, nrow=nrow, ncol=ncol, delr=15.0, delc=15.0,
+        top=top, botm=botm, filename="g.dis",
+    )
+    strt = np.array([11.0, 5.0])[:, None, None] * np.ones((nlay, nrow, ncol))
+    mf6.ModflowGwfic(gwf, strt=strt, filename="g.ic")
+    mf6.ModflowGwfnpf(gwf, icelltype=0, k=1.0, k33=0.5, filename="g.npf")
+    mf6.ModflowGwfsto(
+        gwf, iconvert=0, ss=1e-4, sy=0.15,
+        steady_state={0: True, 1: False}, transient={0: False, 1: True}, filename="g.sto",
+    )
+    mf6.ModflowGwfghb(
+        gwf,
+        stress_period_data={
+            0: [((1, r, 0), 5.5, 3.0) for r in range(nrow)],
+            1: [((1, r, 0), 5.8, 3.0) for r in range(nrow)],
+        },
+        filename="g.ghb",
+    )
+
+    pd_u = [
+        (0, (0, 0, 0), 1, 1, 0.4, 0.8, 0.08, 0.35, 0.25, 5.0),
+        (1, (1, 0, 0), 0, -1, 0.4, 0.5, 0.07, 0.33, 0.22, 6.0),
+        (2, (0, 0, 1), 1, -1, 0.4, 0.8, 0.08, 0.35, 0.25, 5.0),
+    ]
+    if use_ts:
+        uzf_per = {
+            kp: [(i, "finf_ts", "pet_ts", 3.0, 0.1, -0.5, -2.0, 0.9) for i in range(3)]
+            for kp in (0, 1)
+        }
+    else:
+        uzf_per = {
+            kp: [(i, 0.01, 0.003, 3.0, 0.1, -0.5, -2.0, 0.9) for i in range(3)]
+            for kp in (0, 1)
+        }
+    uzf = mf6.ModflowGwfuzf(
+        gwf, nuzfcells=3, packagedata=pd_u, perioddata=uzf_per,
+        ntrailwaves=6, nwavesets=30, simulate_et=True, unsat_etwc=True,
+        linear_gwet=True, save_flows=True, budget_filerecord="u.cbc",
+        pname="uzf", filename="g.uzf",
+    )
+    if use_ts:
+        uzf.ts.initialize(
+            time_series_namerecord="finf_ts", interpolation_methodrecord="LINEAR",
+            timeseries=[(0.0, 0.004), (4.0, 0.018), (12.0, 0.008), (20.0, 0.012), (30.0, 0.005)],
+        )
+        uzf.ts.append_package(
+            time_series_namerecord="pet_ts", interpolation_methodrecord="STEPWISE",
+            timeseries=[(0.0, 0.002), (5.0, 0.005), (14.0, 0.003), (30.0, 0.004)],
+        )
+
+    pd_l = [(0, 11.2, 2), (1, 10.8, 1)]
+    cd_l = [
+        (0, 0, (0, 0, 2), "VERTICAL", 0.2, 0.0, 0.0, 0.0, 0.0),
+        (0, 1, (0, 0, 3), "VERTICAL", 0.15, 0.0, 0.0, 0.0, 0.0),
+        (1, 0, (0, 1, 3), "VERTICAL", 0.18, 0.0, 0.0, 0.0, 0.0),
+    ]
+    od_l = [(0, 0, -1, "MANNING", 10.8, 1.5, 0.03, 0.02)]
+    if use_ts:
+        lak_per = {
+            0: [(0, "RAINFALL", "rain_ts"), (1, "INFLOW", 0.15)],
+            1: [(0, "INFLOW", "qin_ts"), (0, "RATE", 0.25), (1, "RAINFALL", 0.002)],
+        }
+    else:
+        lak_per = {
+            0: [(0, "RAINFALL", 0.003), (1, "INFLOW", 0.15)],
+            1: [(0, "INFLOW", 0.15), (0, "RATE", 0.25), (1, "RAINFALL", 0.002)],
+        }
+    lak = mf6.ModflowGwflak(
+        gwf, nlakes=2, noutlets=1, ntables=0,
+        packagedata=pd_l, connectiondata=cd_l, outlets=od_l,
+        perioddata=lak_per, surfdep=0.2, save_flows=True,
+        budget_filerecord="l.cbc", stage_filerecord="l.stage",
+        filename="g.lak", pname="lak",
+    )
+    if use_ts:
+        lak.ts.initialize(
+            time_series_namerecord="rain_ts", interpolation_methodrecord="LINEAR",
+            timeseries=[(0.0, 0.001), (5.0, 0.006), (14.0, 0.002), (25.0, 0.004)],
+        )
+        lak.ts.append_package(
+            time_series_namerecord="qin_ts", interpolation_methodrecord="LINEAR",
+            timeseries=[(0.0, 0.05), (7.0, 0.35), (15.0, 0.03), (25.0, 0.12)],
+        )
+    mf6.ModflowGwfoc(
+        gwf, head_filerecord="g.hds", budget_filerecord="g.cbc",
+        saverecord=[("HEAD", "ALL"), ("BUDGET", "ALL")], filename="g.oc",
+    )
+    sim.write_simulation(silent=True)
+    return path
+
+
+def _build_uzf_lak_sfr_ws(path):
+    """Build combined UZF chain, LAK with MANNING outlet and stored SFR chain."""
+    import flopy.mf6 as mf6
+
+    ws = Path(path)
+    if ws.exists():
+        shutil.rmtree(ws)
+    ws.mkdir(parents=True)
+    nlay, nrow, ncol = 2, 3, 5
+    top = np.full((nrow, ncol), 14.0)
+    top[2, 4] = 12.0
+    botm = [8.0, 2.0]
+    sim = mf6.MFSimulation(sim_name="mfsim", sim_ws=ws, version="mf6")
+    mf6.ModflowTdis(
+        sim, nper=2, time_units="DAYS",
+        perioddata=[(10.0, 4, 1.2), (12.0, 4, 1.2)], filename="mfsim.tdis",
+    )
+    mf6.ModflowIms(sim, pname="ims", filename="ims.ims", complexity="MODERATE")
+    gwf = mf6.ModflowGwf(sim, modelname="g", newtonoptions=True)
+    mf6.ModflowGwfdis(
+        gwf, nlay=nlay, nrow=nrow, ncol=ncol, delr=20.0, delc=20.0,
+        top=top, botm=botm, filename="g.dis",
+    )
+    strt = np.array([13.0, 7.0])[:, None, None] * np.ones((nlay, nrow, ncol))
+    mf6.ModflowGwfic(gwf, strt=strt, filename="g.ic")
+    mf6.ModflowGwfnpf(gwf, icelltype=1, k=1.0, filename="g.npf")
+    mf6.ModflowGwfsto(gwf, iconvert=1, ss=1e-4, sy=0.15, filename="g.sto")
+    mf6.ModflowGwfghb(
+        gwf, stress_period_data={0: [((l, 2, 4), 13.0 - 3.0 * l, 5.0) for l in range(nlay)]},
+        filename="g.ghb",
+    )
+
+    pd_u = [
+        (0, (0, 0, 0), 1, 2, 0.4, 0.8, 0.08, 0.35, 0.25, 5.0),
+        (1, (0, 0, 1), 1, -1, 0.4, 0.8, 0.08, 0.35, 0.25, 5.0),
+        (2, (1, 0, 0), 0, -1, 0.4, 0.5, 0.07, 0.33, 0.22, 6.0),
+    ]
+    per_u = {
+        0: [(i, 0.02, 0.006, 4.0, 0.12, -0.5, -2.0, 0.8) for i in range(3)],
+        1: [(i, 0.005, 0.008, 4.0, 0.12, -0.5, -2.0, 0.8) for i in range(3)],
+    }
+    mf6.ModflowGwfuzf(
+        gwf, nuzfcells=3, packagedata=pd_u, perioddata=per_u,
+        ntrailwaves=7, nwavesets=40, simulate_et=True, unsat_etwc=True,
+        linear_gwet=True, save_flows=True, budget_filerecord="u.cbc",
+        pname="uzf", filename="g.uzf",
+    )
+    pd_l = [(0, 13.5, 1)]
+    cd_l = [(0, 0, (0, 2, 4), "VERTICAL", 0.15, 0.0, 0.0, 0.0, 0.0)]
+    od_l = [(0, 0, -1, "MANNING", 13.0, 1.2, 0.03, 0.02)]
+    mf6.ModflowGwflak(
+        gwf, nlakes=1, noutlets=1, ntables=0,
+        packagedata=pd_l, connectiondata=cd_l, outlets=od_l,
+        surfdep=0.2, save_flows=True, budget_filerecord="l.cbc",
+        stage_filerecord="l.stage", filename="g.lak", pname="lak",
+    )
+    width, manning, time_conv = 3.0, 0.03, 86400.0
+    slope = 1e-3
+    bed_top = [12.5, 12.48]
+    upstream = 1000.0
+    data = [
+        (0, (0, 1, 0), 20.0, width, slope, bed_top[0], 0.5, 0.0005, manning, 1, 1.0, 0),
+        (1, (0, 1, 1), 20.0, width, slope, bed_top[1], 0.5, 0.0005, manning, 1, 1.0, 0),
+    ]
+    forcing = {0: [(0, "INFLOW", upstream)], 1: [(0, "INFLOW", upstream * 1.1)]}
+    stages = [(0, bed_top[0] + 0.5), (1, bed_top[1] + 0.5)]
+    mf6.ModflowGwfsfr(
+        gwf, pname="sfr", nreaches=2, packagedata=data,
+        connectiondata=[(0, -1), (1, 0)], perioddata=forcing,
+        time_conversion=time_conv, storage=True, initialstages=stages,
+        maximum_depth_change=1e-9, maximum_iterations=150,
+        stage_filerecord="s.stg", budget_filerecord="s.cbc", save_flows=True,
+    )
+    mf6.ModflowGwfoc(
+        gwf, head_filerecord="g.hds", budget_filerecord="g.cbc",
+        saverecord=[("HEAD", "ALL"), ("BUDGET", "ALL")], filename="g.oc",
+    )
+    sim.write_simulation(silent=True)
+    return ws
+
+
+def _build_lak_table_ws(path):
+    """Build LAK TAB6 table with WEIR and SPECIFIED outlets and two connections."""
+    import flopy.mf6 as mf6
+
+    ws = Path(path)
+    if ws.exists():
+        shutil.rmtree(ws)
+    ws.mkdir(parents=True)
+    trows = [(7.0, 0.0, 90.0), (8.5, 60.0, 110.0), (10.0, 190.0, 130.0), (11.5, 360.0, 150.0)]
+    lines = ["BEGIN dimensions", "  NCOL 3", f"  NROW {len(trows)}", "END dimensions", "", "BEGIN table"]
+    lines.extend("  " + " ".join(f"{v:.8f}" for v in row) for row in trows)
+    lines.extend(["END table", ""])
+    (ws / "lake.t6").write_text("\n".join(lines))
+
+    nlay, nrow, ncol = 2, 2, 4
+    top = np.full((nrow, ncol), 12.0)
+    top[0, 1] = 7.5
+    top[0, 2] = 7.5
+    botm = [4.0, -2.0]
+    sim = mf6.MFSimulation(sim_name="mfsim", sim_ws=ws, version="mf6")
+    mf6.ModflowTdis(
+        sim, nper=2, time_units="DAYS",
+        perioddata=[(8.0, 3, 1.2), (10.0, 3, 1.2)], filename="mfsim.tdis",
+    )
+    mf6.ModflowIms(sim, pname="ims", filename="ims.ims", complexity="MODERATE")
+    gwf = mf6.ModflowGwf(sim, modelname="g", newtonoptions=True)
+    mf6.ModflowGwfdis(
+        gwf, nlay=nlay, nrow=nrow, ncol=ncol, delr=12.0, delc=12.0,
+        top=top, botm=botm, filename="g.dis",
+    )
+    strt = np.array([9.0, 3.0])[:, None, None] * np.ones((nlay, nrow, ncol))
+    mf6.ModflowGwfic(gwf, strt=strt, filename="g.ic")
+    mf6.ModflowGwfnpf(gwf, icelltype=0, k=0.6, k33=0.4, filename="g.npf")
+    mf6.ModflowGwfsto(gwf, iconvert=0, ss=1e-4, filename="g.sto")
+    mf6.ModflowGwfghb(
+        gwf, stress_period_data={0: [((1, 0, 3), 2.0, 2.0)], 1: [((1, 1, 3), 2.4, 2.0)]},
+        filename="g.ghb",
+    )
+    pd = [(0, 9.8, 2)]
+    cd = [
+        (0, 0, (0, 0, 1), "VERTICAL", 0.2, 0.0, 0.0, 0.0, 0.0),
+        (0, 1, (0, 0, 2), "VERTICAL", 0.12, 0.0, 0.0, 0.0, 0.0),
+    ]
+    od = [(0, 0, -1, "WEIR", 10.4, 1.5, 0.0, 0.0), (1, 0, -1, "SPECIFIED", 0.0, 0.0, 0.0, 0.0)]
+    per = {
+        0: [(0, "RAINFALL", 0.004), (1, "RATE", 0.15)],
+        1: [(0, "INFLOW", 0.6), (0, "EVAPORATION", 0.002), (1, "RATE", 0.25)],
+    }
+    mf6.ModflowGwflak(
+        gwf, nlakes=1, noutlets=2, ntables=1,
+        packagedata=pd, connectiondata=cd, tables=[(0, "lake.t6")],
+        outlets=od, perioddata=per, surfdep=0.2, save_flows=True,
+        budget_filerecord="l.cbc", stage_filerecord="l.stage",
+        filename="g.lak", pname="lak",
+    )
+    mf6.ModflowGwfoc(
+        gwf, head_filerecord="g.hds", budget_filerecord="g.cbc",
+        saverecord=[("HEAD", "ALL"), ("BUDGET", "ALL")], filename="g.oc",
+    )
+    sim.write_simulation(silent=True)
+    return ws
+
+
+@pytest.fixture(scope="session")
+def uzf_lak_ts6_ws(tmp_path_factory):
+    pytest.importorskip("flopy")
+    return _build_uzf_lak_ts6_ws(tmp_path_factory.mktemp("uzf_lak_ts6"))
+
+
+@pytest.fixture(scope="session")
+def uzf_lak_sfr_ws(tmp_path_factory):
+    pytest.importorskip("flopy")
+    return _build_uzf_lak_sfr_ws(tmp_path_factory.mktemp("uzf_lak_sfr"))
+
+
+def _build_uzf_only_ws(path):
+    """Build standalone UZF6 chains with seepage and square-root GWET, without LAK."""
+    import flopy.mf6 as mf6
+
+    ws = Path(path)
+    if ws.exists():
+        shutil.rmtree(ws)
+    ws.mkdir(parents=True)
+    nlay, nrow, ncol = 2, 2, 4
+    top = np.full((nrow, ncol), 12.0)
+    botm = [6.0, 0.0]
+    sim = mf6.MFSimulation(sim_name="mfsim", sim_ws=ws, version="mf6")
+    mf6.ModflowTdis(
+        sim, nper=2, time_units="DAYS",
+        perioddata=[(6.0, 3, 1.2), (8.0, 4, 1.3)], filename="mfsim.tdis",
+    )
+    mf6.ModflowIms(sim, pname="ims", filename="ims.ims", complexity="MODERATE")
+    gwf = mf6.ModflowGwf(sim, modelname="g", newtonoptions=True)
+    mf6.ModflowGwfdis(
+        gwf, nlay=nlay, nrow=nrow, ncol=ncol, delr=15.0, delc=15.0,
+        top=top, botm=botm, filename="g.dis",
+    )
+    strt = np.array([10.5, 4.5])[:, None, None] * np.ones((nlay, nrow, ncol))
+    mf6.ModflowGwfic(gwf, strt=strt, filename="g.ic")
+    mf6.ModflowGwfnpf(gwf, icelltype=0, k=1.0, k33=0.5, filename="g.npf")
+    mf6.ModflowGwfsto(gwf, iconvert=0, ss=1e-4, sy=0.15, filename="g.sto")
+    mf6.ModflowGwfghb(
+        gwf,
+        stress_period_data={
+            0: [((1, r, 3), 5.0, 2.5) for r in range(nrow)],
+            1: [((1, r, 3), 4.6, 2.5) for r in range(nrow)],
+        },
+        filename="g.ghb",
+    )
+    pd_u = [
+        (0, (0, 0, 0), 1, 1, 0.4, 0.8, 0.08, 0.35, 0.25, 5.0),
+        (1, (1, 0, 0), 0, -1, 0.4, 0.5, 0.07, 0.33, 0.22, 6.0),
+        (2, (0, 1, 1), 1, -1, 0.4, 0.7, 0.08, 0.34, 0.24, 5.0),
+        (3, (0, 0, 2), 1, -1, 0.3, 0.6, 0.07, 0.32, 0.23, 4.0),
+    ]
+    per_u = {
+        0: [(0, 0.012, 0.004, 3.5, 0.1, -0.5, -2.0, 0.9),
+            (1, 0.0, 0.004, 3.5, 0.1, -0.5, -2.0, 0.9),
+            (2, 0.008, 0.003, 3.5, 0.1, -0.5, -2.0, 0.9),
+            (3, 0.015, 0.005, 3.5, 0.1, -0.5, -2.0, 0.9)],
+        1: [(0, 0.006, 0.003, 3.5, 0.1, -0.5, -2.0, 0.9),
+            (1, 0.0, 0.003, 3.5, 0.1, -0.5, -2.0, 0.9),
+            (2, 0.004, 0.004, 3.5, 0.1, -0.5, -2.0, 0.9),
+            (3, 0.01, 0.003, 3.5, 0.1, -0.5, -2.0, 0.9)],
+    }
+    mf6.ModflowGwfuzf(
+        gwf, nuzfcells=4, packagedata=pd_u, perioddata=per_u,
+        ntrailwaves=6, nwavesets=30, simulate_et=True, unsat_etwc=True,
+        simulate_gwseep=True, square_gwet=True, save_flows=True, budget_filerecord="u.cbc",
+        pname="uzf", filename="g.uzf",
+    )
+    mf6.ModflowGwfoc(
+        gwf, head_filerecord="g.hds", budget_filerecord="g.cbc",
+        saverecord=[("HEAD", "ALL"), ("BUDGET", "ALL")], filename="g.oc",
+    )
+    sim.write_simulation(silent=True)
+    return ws
+
+
+@pytest.fixture(scope="session")
+def lak_table_ws(tmp_path_factory):
+    pytest.importorskip("flopy")
+    return _build_lak_table_ws(tmp_path_factory.mktemp("lak_table"))
+
+
+@pytest.fixture(scope="session")
+def uzf_only_ws(tmp_path_factory):
+    pytest.importorskip("flopy")
+    return _build_uzf_only_ws(tmp_path_factory.mktemp("uzf_only"))
+
+
+@pytest.fixture(scope="session")
+def surface_workspaces(uzf_lak_ts6_ws, uzf_lak_sfr_ws, lak_table_ws, uzf_only_ws):
+    return {"ts6": uzf_lak_ts6_ws, "sfr": uzf_lak_sfr_ws, "tab": lak_table_ws, "uzf_only": uzf_only_ws}
+
+
+def _step_time_window(model, kper, kstp):
+    lengths = model.periods[kper][1]
+    start = sum(float(np.sum(pl)) for _, pl in model.periods[:kper]) + float(np.sum(lengths[:kstp]))
+    return start, start + float(lengths[kstp])
+
+
+def _load_step_forcing(ws, kper=1, kstp=0):
+    from DARCY_WARP_PACKAGE.mf6_import import (
+        _schedules, _stress_period, import_simulation, load_mf6_workspace,
+    )
+
+    imp = import_simulation(load_mf6_workspace(directory=Path(ws)))
+    sched = _schedules(model=imp)
+    window = _step_time_window(imp, kper, kstp)
+    forcing = _stress_period(model=imp, schedules=sched, kper=kper, time_window=window)
+    return imp, forcing, window[1] - window[0]
+
+
+def _build_native_solver(imp, forcing, threads=2):
+    from DARCY_WARP_PACKAGE.solvers.rust_cpu import RustDarcySolver3D
+
+    solver = RustDarcySolver3D(
+        nx=imp.shape[2], ny=imp.shape[1], nz=imp.shape[0],
+        dx=imp.dx, dy=imp.dy, threads=threads,
+    )
+    extra = {
+        k: v for k, v in forcing.items()
+        if k in ("wel_entries", "ghb_conductance", "ghb_head", "drn_entries", "riv_entries", "hfb_entries")
+    }
+    solver.build_from_layers(
+        z_interfaces=imp.interfaces, kx_field=imp.kx, ky_field=imp.ky, kz_field=imp.kz,
+        active=imp.active, bc_mask=forcing["bc_mask"], bc_values=forcing["bc_values"],
+        initial_head=imp.initial, uzf_packages=forcing.get("uzf_packages", ()),
+        lak_packages=forcing.get("lak_packages", ()), **extra,
+    )
+    return solver
+
+
+def _states_identical(a, b):
+    if len(a) != len(b):
+        return False
+    for x, y in zip(a, b):
+        for name in ("dp", "th", "fl", "sp", "nwav", "watabold", "wcold", "landtop", "petmax", "stage"):
+            if hasattr(x, name) and not np.array_equal(getattr(x, name), getattr(y, name)):
+                return False
+    return True
+
+
+def test_smoothing_values_and_derivatives():
+    assert sscurve(0.5, 1.0) == pytest.approx((0.5, 1.5), abs=1e-14)
+    assert sscurve(-0.1, 1.0) == (0.0, 0.0)
+    assert sscurve(1.2, 1.0) == (1.0, 0.0)
+    assert scubic_linear(0.5, 1.0) == pytest.approx((0.375, 1.25), abs=1e-14)
+    assert scubic_linear(1.5, 1.0) == (1.0, 0.0)
+    for x in (0.2, 0.6, 1.4, 1.8):
+        value, deriv = scubic(x, 2.0)
+        eps = 1e-6
+        fd = (scubic(x + eps, 2.0)[0] - scubic(x - eps, 2.0)[0]) / (2.0 * eps)
+        assert 0.0 <= value <= 1.0
+        assert deriv == pytest.approx(fd, rel=1e-6, abs=1e-8)
+    assert slinear(0.3, 1.0) == pytest.approx((0.3, 1.0), abs=1e-12)
+    assert slinear(1.5, 1.0) == (1.0, 0.0)
+
+    xs = np.linspace(3.0, 13.0, 401)
+    s = np.array([quadratic_saturation(11.0, 5.0, x) for x in xs])
+    assert np.all(np.diff(s) >= -1e-14)
+    assert s.min() >= 0.0 and s.max() <= 1.0
+    assert quadratic_saturation(11.0, 5.0, 5.0) == pytest.approx(0.0, abs=1e-14)
+    assert quadratic_saturation(11.0, 5.0, 11.0) == pytest.approx(1.0, abs=1e-14)
+    assert quadratic_saturation(11.0, 5.0, 8.0) == pytest.approx(0.5, abs=1e-14)
+
+
+def test_uzf_physics_and_local_tangent(uzf_lak_ts6_ws):
+    imp, forcing, _ = _load_step_forcing(uzf_lak_ts6_ws, kper=1, kstp=0)
+    pkg = forcing["uzf_packages"][0]
+    st = pkg.static
+    state = initial_uzf6_state(st, imp.initial.ravel())
+    free_flat = (imp.active.ravel() != 0) & (forcing["bc_mask"].ravel() == 0)
+    act = free_flat[st.cell].astype(np.float64)
+    assert int(st.below[0]) == 1 and int(st.below[2]) == -1
+
+    h = imp.initial.ravel().copy() + 0.05
+    res = evaluate_uzf(st, pkg.forcing, state, h, active=act, tangent_eps=1.0e-6)
+    assert np.all(np.isfinite(res.outflow_gw))
+    assert np.allclose(res.outflow_gw, (res.rhs - res.hcof * h[st.cell]) * act, rtol=0.0, atol=1.0e-12)
+    for field in ("th", "dp", "fl", "sp"):
+        assert getattr(res.next_state, field).shape == getattr(state, field).shape
+
+    idx = 2
+    c = int(st.cell[idx])
+    eps = 1.0e-5
+    hp = h.copy()
+    hp[c] += eps
+    hm = h.copy()
+    hm[c] -= eps
+    op = evaluate_uzf(st, pkg.forcing, state, hp, active=act, tangent_eps=0.0).outflow_gw[idx]
+    om = evaluate_uzf(st, pkg.forcing, state, hm, active=act, tangent_eps=0.0).outflow_gw[idx]
+    fd = (op - om) / (2.0 * eps)
+    assert abs(fd) > 1.0e-8
+    assert res.local_slope[idx] == pytest.approx(fd, rel=1.0e-3, abs=1.0e-8)
+
+
+def test_lak_cross_tangent_matches_fd(uzf_lak_ts6_ws):
+    imp, forcing, _ = _load_step_forcing(uzf_lak_ts6_ws, kper=1, kstp=0)
+    pkg = forcing["lak_packages"][0]
+    st = pkg.static
+    state = initial_lak6_state(st)
+    free_flat = (imp.active.ravel() != 0) & (forcing["bc_mask"].ravel() == 0)
+    ibound = free_flat.astype(np.int64)
+    h = imp.initial.ravel() + 0.03
+
+    res = evaluate_lak(st, pkg.forcing, state, h, ibound=ibound, tangent_eps=1.0e-5, include_cross=True)
+    free_cells = res.tangent_cells
+    assert len(free_cells) == 3
+    cell_lake = {int(st.conn_cell[j]): int(st.conn_lake[j]) for j in range(st.nconn)}
+    off_diag = [t for t in res.cross_tangent if t[0] != t[1]]
+    assert len(off_diag) >= 2
+    for ra, cb, val in off_diag:
+        assert cell_lake[int(ra)] == cell_lake[int(cb)]
+        assert val != 0.0
+
+    pos = {int(c): i for i, c in enumerate(free_cells)}
+    mat = np.zeros((len(free_cells), len(free_cells)), dtype=np.float64)
+    for i, _ in enumerate(free_cells):
+        mat[i, i] = res.tangent_diag[i]
+    for ra, cb, val in res.cross_tangent:
+        mat[pos[int(ra)], pos[int(cb)]] += val
+
+    def cell_out(hv):
+        r = evaluate_lak(st, pkg.forcing, state, hv, ibound=ibound, tangent_eps=0.0)
+        out = np.bincount(r.conn_cell, weights=r.outflow_gw, minlength=st.ncells)
+        return out[free_cells]
+
+    eps = 1.0e-4
+    fd = np.zeros_like(mat)
+    for k, c in enumerate(free_cells):
+        hp = h.copy()
+        hm = h.copy()
+        hp[c] += eps
+        hm[c] -= eps
+        fd[:, k] = (cell_out(hp) - cell_out(hm)) / (2.0 * eps)
+    rel_err = float(np.max(np.abs(mat - fd))) / float(np.max(np.abs(fd)))
+    assert rel_err < 1.0e-4
+
+
+@pytest.mark.parametrize("none_uzf_state", [False, True])
+def test_reference_jacobian_matches_fd(native_module, uzf_lak_ts6_ws, none_uzf_state):
+    from DARCY_WARP_PACKAGE.validation.npf662_reference import NPF662Reference
+
+    imp, forcing, _ = _load_step_forcing(uzf_lak_ts6_ws, kper=1, kstp=0)
+    solver = _build_native_solver(imp, forcing)
+    case = solver._case
+    if none_uzf_state:
+        case = replace(
+            case,
+            uzf_packages=tuple(Uzf6Package(p.static, p.forcing, None) for p in case.uzf_packages),
+        )
+    else:
+        uz_st, lk_st = solver.uzf_lak_state()
+        case = replace(
+            case,
+            uzf_packages=tuple(replace(p, state=uz_st[i]) for i, p in enumerate(case.uzf_packages)),
+            lak_packages=tuple(replace(p, state=lk_st[i]) for i, p in enumerate(case.lak_packages)),
+        )
+    ref = NPF662Reference(case=case)
+    rng = np.random.default_rng(17)
+    h = imp.initial + 0.02 * rng.standard_normal(imp.initial.shape)
+    h = np.where(case.fixed != 0, case.values, h)
+
+    jmat = ref.jacobian(head=h).toarray()
+    eps = 1.0e-5
+    shape = case.active.shape
+    jfd = np.zeros_like(jmat)
+    for c in range(h.size):
+        hp = h.ravel().copy()
+        hm = h.ravel().copy()
+        hp[c] += eps
+        hm[c] -= eps
+        _, fp = ref.evaluate(
+            head=hp.reshape(shape), physical_tolerance=1e-10, relative_tolerance=1e-10,
+            head_tolerance_m=1e-6,
+        )
+        _, fm = ref.evaluate(
+            head=hm.reshape(shape), physical_tolerance=1e-10, relative_tolerance=1e-10,
+            head_tolerance_m=1e-6,
+        )
+        jfd[:, c] = -(fp["residual"].ravel() - fm["residual"].ravel()) / (2.0 * eps)
+
+    free_idx = np.flatnonzero((case.active.ravel() != 0) & (case.fixed.ravel() == 0))
+    jff = jmat[np.ix_(free_idx, free_idx)]
+    dff = jfd[np.ix_(free_idx, free_idx)]
+    rel_err = float(np.max(np.abs(jff - dff))) / float(np.max(np.abs(dff)))
+    assert rel_err < 1.0e-4
+    off_cross = [jmat[int(ca), int(cb)] for ca in free_idx for cb in free_idx if ca != cb]
+    assert max(abs(v) for v in off_cross) > 0.0
+
+    m1, _ = ref.evaluate(head=h, physical_tolerance=1e-10, relative_tolerance=1e-10, head_tolerance_m=1e-6)
+    bare = replace(case, uzf_packages=(), lak_packages=())
+    m0, _ = NPF662Reference(case=bare).evaluate(
+        head=h, physical_tolerance=1e-10, relative_tolerance=1e-10, head_tolerance_m=1e-6,
+    )
+    assert m1["uzf_lak_inflow"] > 0.0
+    assert m1["boundary_inflow"] - m0["boundary_inflow"] == pytest.approx(m1["uzf_lak_inflow"], rel=1e-9, abs=1e-9)
+    assert m1["boundary_outflow"] - m0["boundary_outflow"] == pytest.approx(m1["uzf_lak_outflow"], rel=1e-9, abs=1e-9)
+
+
+def test_native_engine_matches_python_physics(native_module, uzf_lak_ts6_ws):
+    imp, forcing, dt0 = _load_step_forcing(uzf_lak_ts6_ws, kper=1, kstp=0)
+    solver = _build_native_solver(imp, forcing, threads=2)
+    uz_before, lk_before = solver.uzf_lak_state()
+    h, info = solver.solve(
+        transient=True, dt=dt0, head_prev=imp.initial, ss=imp.ss, sy=imp.sy,
+        unconfined=False, npf_cell_type=imp.cell_type, acceptance_mode="independent",
+        return_info=True, surface_dt=dt0, surface_first_step=True,
+    )
+    assert info["independent_acceptance"]["independent_accepted"]
+
+    free_flat = (imp.active.ravel() != 0) & (forcing["bc_mask"].ravel() == 0)
+    h_flat = h.ravel()
+    base = solver._case
+    uz_py = [
+        evaluate_uzf(p.static, replace(p.forcing, dt=dt0), uz_before[i], h_flat,
+                     active=free_flat[p.static.cell].astype(np.float64), tangent_eps=0.0)
+        for i, p in enumerate(base.uzf_packages)
+    ]
+    lak_py = [
+        evaluate_lak(p.static, replace(p.forcing, dt=dt0), lk_before[i], h_flat,
+                     ibound=free_flat.astype(np.int64), tangent_eps=0.0)
+        for i, p in enumerate(base.lak_packages)
+    ]
+    assert np.max(np.abs(info["uzf_recharge"] - np.concatenate([r.recharge for r in uz_py]))) < 1e-11
+    assert np.max(np.abs(info["uzf_outflow_gw"] - np.concatenate([r.outflow_gw for r in uz_py]))) < 1e-11
+    assert np.max(np.abs(info["uzf_next_th"] - np.concatenate([r.next_state.th.ravel() for r in uz_py]))) < 1e-11
+    assert np.max(np.abs(info["lak_outflow_gw"] - np.concatenate([r.outflow_gw for r in lak_py]))) < 1e-11
+    assert np.max(np.abs(info["lak_next_stage"] - np.concatenate([r.next_state.stage for r in lak_py]))) < 1e-11
+
+    uz_after, lk_after = solver.uzf_lak_state()
+    for i in range(len(uz_after)):
+        assert np.array_equal(uz_after[i].th, uz_py[i].next_state.th)
+    for i in range(len(lk_after)):
+        assert np.allclose(lk_after[i].stage, lak_py[i].next_state.stage, rtol=0.0, atol=1e-12)
+
+
+def test_native_rollback_and_solver_guards(native_module, uzf_lak_ts6_ws):
+    imp, forcing, dt0 = _load_step_forcing(uzf_lak_ts6_ws, kper=1, kstp=0)
+    solver = _build_native_solver(imp, forcing, threads=2)
+    solver_ref = _build_native_solver(imp, forcing, threads=2)
+    common = dict(
+        transient=True, dt=dt0, head_prev=imp.initial, ss=imp.ss, sy=imp.sy,
+        unconfined=False, npf_cell_type=imp.cell_type, acceptance_mode="independent",
+        return_info=True,
+    )
+    h1, _ = solver.solve(**common)
+    h1_ref, _ = solver_ref.solve(**common)
+    assert np.array_equal(h1, h1_ref)
+
+    st_u, st_l = solver.uzf_lak_state()
+    bad = dict(common, head_prev=h1, npf_final_relative_tolerance=1e-30,
+               npf_final_physical_tolerance=1e-30, npf_final_head_tolerance_m=1e-25, max_outer=3)
+    with pytest.raises(RuntimeError):
+        solver.solve(**bad)
+    st_u2, st_l2 = solver.uzf_lak_state()
+    assert _states_identical(st_u, st_u2)
+    assert _states_identical(st_l, st_l2)
+
+    dt1 = dt0 * 1.2
+    h2, _ = solver.solve(**dict(common, head_prev=h1), surface_dt=dt1, surface_first_step=False)
+    h2_ref, _ = solver_ref.solve(**dict(common, head_prev=h1_ref), surface_dt=dt1, surface_first_step=False)
+    assert np.array_equal(h2, h2_ref)
+    ua, la = solver.uzf_lak_state()
+    ub, lb = solver_ref.uzf_lak_state()
+    assert _states_identical(ua, ub) and _states_identical(la, lb)
+
+    with pytest.raises(ValueError, match="compensated|schedules"):
+        solver.solve(**dict(common, npf_compensated_head=True))
+    with pytest.raises(ValueError, match="schedules"):
+        solver.solve(**dict(common, _schedule=(np.array([dt0]), dt0, None)))
+    with pytest.raises(ValueError):
+        solver.update_uzf_packages(packages=())
+    with pytest.raises(ValueError):
+        solver.update_lak_packages(packages=())
+
+
+def test_warp_solver_rejects_uzf_lak(uzf_lak_ts6_ws):
+    pytest.importorskip("warp")
+    from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
+
+    imp, forcing, _ = _load_step_forcing(uzf_lak_ts6_ws, kper=1, kstp=0)
+    solver = WarpDarcySolver3D(nx=imp.shape[2], ny=imp.shape[1], nz=imp.shape[0],
+                              dx=float(imp.dx), dy=float(imp.dy), device="cpu",
+                              formulation="mf6_6_6_2_npf")
+    with pytest.raises(ValueError, match="UZF6 and LAK6"):
+        solver.build_from_layers(
+            z_interfaces=imp.interfaces, kx_field=imp.kx, ky_field=imp.ky, kz_field=imp.kz,
+            active=imp.active, bc_mask=forcing["bc_mask"], bc_values=forcing["bc_values"],
+            uzf_packages=forcing["uzf_packages"],
+        )
+
+
+def _head_map(path):
+    from flopy.utils.binaryfile import HeadFile
+
+    hf = HeadFile(str(path))
+    return {k: hf.get_data(kstpkper=k) for k in hf.get_kstpkper()}
+
+
+@pytest.mark.parametrize("kind", ["uzf_only", "ts6", "sfr", "tab"])
+def test_run_mf6_model_acceptance_modes_and_budget(native_module, surface_workspaces, tmp_path, kind):
+    from DARCY_WARP_PACKAGE.mf6_import import run_mf6_model
+
+    ws = surface_workspaces[kind]
+    runs = {
+        "independent": dict(backend="rust", acceptance_mode="independent"),
+        "device": dict(backend="rust", acceptance_mode="device"),
+        "periodic": dict(backend="rust", acceptance_mode="periodic", acceptance_interval=3),
+        "default": dict(acceptance_mode="independent"),
+    }
+    results = {}
+    for name, kwargs in runs.items():
+        out = tmp_path / name
+        report = run_mf6_model(ws, out, device="cpu", threads=4, verbose=False, overwrite=True, **kwargs)
+        assert report["accepted_steps"] == len(report["steps"])
+        assert len(report["steps"]) > 0
+        results[name] = (report, _head_map(out / "darcywarp.hds"))
+
+    ref_heads = results["independent"][1]
+    for name, (_, heads) in results.items():
+        assert set(heads.keys()) == set(ref_heads.keys())
+        for k in ref_heads:
+            assert np.array_equal(heads[k], ref_heads[k], equal_nan=True), (name, k)
+
+    ind_report = results["independent"][0]
+    for s in ind_report["steps"]:
+        assert s["converged"] and s["independent_audit_performed"]
+        assert s["physical_acceptance"]["independent_accepted"]
+        assert s["physical_acceptance"]["relative_cell_imbalance"] < 1e-9
+        budget = s["budget"]
+        assert ("lak" in budget) == (kind != "uzf_only")
+        assert ("uzf" in budget) == (kind != "tab")
+        if kind == "sfr":
+            assert "sfr" in budget
+        nets = sum(v["net"] for v in budget.values())
+        gross = sum(v["inflow"] + v["outflow"] for v in budget.values())
+        assert abs(nets) <= 1e-8 * max(1.0, gross)
+
+
+def _ssum(arr):
+    items = arr if isinstance(arr, list) else [arr]
+    total = 0.0
+    for a in items:
+        total += float(np.sum(a["q"] if a.dtype.names and "q" in a.dtype.names else a))
+    return total
+
+
+@pytest.mark.parametrize("kind", ["uzf_only", "ts6", "sfr", "tab"])
+def test_mf6_662_tight_head_and_budget_parity(native_module, mf6_binary, surface_workspaces, tmp_path, kind):
+    from flopy.utils.binaryfile import CellBudgetFile
+
+    from DARCY_WARP_PACKAGE.mf6_import import run_mf6_model
+
+    ws = surface_workspaces[kind]
+    ref_dir = tmp_path / f"{kind}_mf6_tight"
+    shutil.copytree(ws, ref_dir)
+    ims = ref_dir / "ims.ims"
+    text = ims.read_text()
+    assert text.count("END options") == 1
+    ims.write_text(
+        text.replace(
+            "END options",
+            "END options\n\nBEGIN nonlinear\n  OUTER_DVCLOSE  1.0e-8\n"
+            "  OUTER_MAXIMUM  300\nEND nonlinear",
+            1,
+        )
+    )
+    proc = subprocess.run([str(mf6_binary)], cwd=ref_dir, capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0 and "Normal termination" in proc.stdout
+
+    out = tmp_path / f"{kind}_dw"
+    report = run_mf6_model(
+        ws, out, device="cpu", backend="rust", threads=4, acceptance_mode="independent",
+        verbose=False, overwrite=True,
+    )
+    mf_heads = _head_map(ref_dir / "g.hds")
+    dw_heads = _head_map(out / "darcywarp.hds")
+    assert set(mf_heads.keys()) == set(dw_heads.keys())
+    for k in mf_heads:
+        diff = float(np.max(np.abs(mf_heads[k] - dw_heads[k])))
+        assert diff < 1e-5, (k, diff)
+
+    cb = CellBudgetFile(str(ref_dir / "g.cbc"), precision="double")
+    raw_names = cb.get_unique_record_names()
+    names = [(r.decode() if isinstance(r, bytes) else r).strip() for r in raw_names]
+    for k in cb.get_kstpkper():
+        sums = {
+            nm: _ssum(cb.get_data(kstpkper=k, text=raw.decode() if isinstance(raw, bytes) else raw))
+            for raw, nm in zip(raw_names, names)
+        }
+        matches = [
+            s for s in report["steps"]
+            if (s["kper"], s["kstp"]) == (int(k[1]) + 1, int(k[0]) + 1)
+        ]
+        assert len(matches) == 1
+        budget = matches[0]["budget"]
+        assert ("LAK" in sums) == (kind != "uzf_only")
+        assert ("UZF-GWRCH" in sums) == (kind != "tab")
+        assert ("SFR" in sums) == (kind == "sfr")
+        if "LAK" in sums:
+            assert abs(budget["lak"]["net"] - sums["LAK"]) <= 1e-4 * max(1.0, abs(sums["LAK"]))
+        if "UZF-GWRCH" in sums:
+            mf_uzf = (
+                sums.get("UZF-GWRCH", 0.0)
+                + sums.get("UZF-GWET", 0.0)
+                + sums.get("UZF-GWD", 0.0)
+            )
+            assert abs(budget["uzf"]["net"] - mf_uzf) <= 1e-4 * max(1.0, abs(mf_uzf))
+        if "SFR" in sums:
+            assert abs(budget["sfr"]["net"] - sums["SFR"]) <= 1e-4 * max(1.0, abs(sums["SFR"]))
+
+
+def test_ts6_series_change_forcing_and_heads(native_module, uzf_lak_ts6_ws, tmp_path):
+    from DARCY_WARP_PACKAGE.mf6_import import run_mf6_model
+
+    imp, f_first, _ = _load_step_forcing(uzf_lak_ts6_ws, kper=1, kstp=0)
+    _, f_last, _ = _load_step_forcing(uzf_lak_ts6_ws, kper=1, kstp=3)
+    uz_first = f_first["uzf_packages"][0].forcing
+    uz_last = f_last["uzf_packages"][0].forcing
+    assert not np.allclose(uz_first.finf, uz_last.finf)
+    lk_first = f_first["lak_packages"][0].forcing
+    lk_last = f_last["lak_packages"][0].forcing
+    assert not np.allclose(lk_first.rainfall, lk_last.rainfall) or not np.allclose(lk_first.inflow, lk_last.inflow)
+
+    const_ws = _build_uzf_lak_ts6_ws(tmp_path / "constant_inputs", use_ts=False)
+    ts_out = tmp_path / "ts_out"
+    const_out = tmp_path / "const_out"
+    run_mf6_model(uzf_lak_ts6_ws, ts_out, device="cpu", backend="rust", acceptance_mode="independent",
+                  verbose=False, overwrite=True)
+    run_mf6_model(const_ws, const_out, device="cpu", backend="rust", acceptance_mode="independent",
+                  verbose=False, overwrite=True)
+    ts_h = _head_map(ts_out / "darcywarp.hds")
+    const_h = _head_map(const_out / "darcywarp.hds")
+    max_diff = max(float(np.max(np.abs(ts_h[k] - const_h[k]))) for k in ts_h if k in const_h)
+    assert max_diff > 1e-3
+
+
+def test_run_mf6_model_and_setup_guards(native_module, uzf_lak_ts6_ws, tmp_path):
+    from DARCY_WARP_PACKAGE.mf6_import import run_mf6_model
+    from DARCY_WARP_PACKAGE.mf6_setup import prepare_mf6_setup
+
+    for i, kw in enumerate([
+        dict(backend="warp"),
+        dict(backend="rust", device="cuda"),
+        dict(backend="rust", device="vulkan"),
+        dict(backend="rust", solver_options={"npf_compensated_head": True}),
+        dict(backend="rust", resume=True),
+        dict(backend="rust", existing_heads=tmp_path / "missing_heads.npz"),
+        dict(backend="rust", checkpoint_interval=2),
+        dict(backend="rust", closure="mf6"),
+    ]):
+        device = kw.pop("device", "cpu")
+        with pytest.raises(ValueError):
+            run_mf6_model(uzf_lak_ts6_ws, tmp_path / f"bad_{i}", device=device, verbose=False, **kw)
+
+    with pytest.raises(ValueError, match="UZF or LAK"):
+        prepare_mf6_setup(model_directory=uzf_lak_ts6_ws, setup_file=tmp_path / "bad.dw")
+
+
+def test_import_simulation_uzf_lak_present(uzf_lak_ts6_ws):
+    from DARCY_WARP_PACKAGE.mf6_import import import_simulation, load_mf6_workspace
+
+    imp = import_simulation(load_mf6_workspace(directory=uzf_lak_ts6_ws))
+    kinds = sorted(p.package_type for p in imp.packages)
+    assert "uzf" in kinds and "lak" in kinds
+    ts = {k: sorted(v.keys()) for k, v in imp.time_series.items()}
+    assert ts["uzf"] == ["finf_ts", "pet_ts"]
+    assert ts["lak"] == ["qin_ts", "rain_ts"]

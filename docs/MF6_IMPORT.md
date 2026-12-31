@@ -144,6 +144,25 @@ head is written to the accepted output.
   and steady/transient transitions. Supported scalar TS6 inputs are evaluated
   over the original timestep interval.
   Inherited periods and explicitly empty list stress periods are distinguished.
+- MF6 UZF6 (`UZF6`) and LAK6 (`LAK6`, including `TAB6` tables) run on the native
+  Rust CPU solver and are implemented in `physics/uzf6.py` and `physics/lak6.py`
+  with bitwise-equivalent Rust ports in `dw-core` (`uzf.rs`, `lake.rs`,
+  `smoothing.rs`). UZF6 supports `IVERTCON` chains, `LANDFLAG`, `SIMULATE_ET`
+  (`UNSAT_ETWC` and `UNSAT_ETAE`), `LINEAR_GWET`/`SQUARE_GWET`, `SIMULATE_GWSEEP`,
+  native surface-wave states carried between steps, and TS6 forcing on
+  `FINF`, `PET`, `EXTDP`, `EXTWC`, `HA`, `HROOT` and `ROOTACT` (`LINEAR` and
+  `STEPWISE`). UZF exchange is applied on free variable GWF cells (`ibound > 0`,
+  excluding CHD), matching MF6 `uzf_solve` and `uzf_cq`. LAK6 supports
+  `VERTICAL`, `HORIZONTAL` and `EMBEDDEDV` connections, `BEDLEAK` conductance
+  including `'NONE'`, `TAB6` stage-volume-area tables, `MANNING`, `WEIR`,
+  `SPECIFIED` and internal lake-to-lake outlets, `ACTIVE`/`INACTIVE`/`CONSTANT`
+  lake statuses, per-period `RAINFALL`, `EVAPORATION`, `RUNOFF`, `INFLOW`,
+  `WITHDRAWAL`, `STAGE` and outlet settings, and TS6 on numeric LAK settings.
+  UZF6 and LAK6 can run alone, together, or alongside SFR (and other native
+  packages such as GHB, WEL, DRN, RIV, EVT and CHD). Committed UZF moisture and
+  LAK stage states advance only after an accepted step. LAK off-diagonal
+  stage-exchange couplings between connections of the same lake enter the
+  native Krylov operator and the independent reference Jacobian.
 - MF6 row/layer ordering and original model length/time units are retained.
   DarcyWarp uses its own solver and acceptance controls rather than IMS.
 - All accepted timesteps are written to darcywarp.hds (double-precision MF6
@@ -152,10 +171,32 @@ head is written to the accepted output.
   selection, MF6 binary CBC, observations and listing-file output are not
   reproduced.
 
+UZF6 and LAK6 require native Rust on CPU (`device='cpu'` with `backend='rust'`
+or compatible default `backend=None` resolution, `closure='qualified'` and
+float64). Other backends (`backend='warp'`, `device='cuda'`, `device='vulkan'`)
+and incompatible controls never silently substitute a solver: they raise
+`ValueError`. In particular, UZF/LAK reject `npf_compensated_head=True`,
+checkpoint resume/`existing_heads`/`checkpoint_interval`, `.dw` compiled
+setups (`prepare_mf6_setup`), `MOVER` (and `MVR` packages) and `AUXILIARY`
+settings (`AUXMULTNAME` on UZF). SFR options outside native Rust stream scope
+raise `ValueError` rather than switching to Warp when UZF/LAK are present.
+Fixed native schedules, adjoint gradients and `log_k_gradient` are not
+supported with UZF/LAK. Timesteps must have positive duration (`dt > 0`).
+`independent` and `periodic` acceptance verify local and global discrete mass
+balance at the accepted root. UZF6's smooth recharge switch (`DEM5 = 1e-5` m)
+and unsaturated nonlinearity can admit multiple exact roots for identical
+discrete inputs; `independent` acceptance certifies closure at the root
+DarcyWarp converges to, not agreement with a particular MF6 branch on
+multistable cases. Against tightly converged MODFLOW 6.6.2 (`OUTER_DVCLOSE 1e-8`,
+`OUTER_MAXIMUM 300`, giving `DVCLOSE = 1e-7` m), single-root cases verified here
+agree to `< 2e-7` m in head and to `< 1e-4` relative in UZF (`GWRCH + GWET + GWD`)
+and LAK GWF budget terms; `darcywarp_report.json` and `darcywarp_steps.jsonl`
+record `uzf` and `lak` package budgets and `uzf_lak_inflow`/`uzf_lak_outflow`.
+
 Unsupported packages or physical options raise UnsupportedMF6Model rather
 than being silently substituted. Current exclusions include DISV/DISU,
 vertical pass-through cells, active-cell pinch-outs, rotated anisotropy, XT3D, alternative
-conductance/storage options, time-array series, ATS, UZF, MVR and coupled
+conductance/storage options, time-array series, ATS, MVR and coupled
 multi-model simulations. SFR settings outside the supported contract are
 reported by package and keyword. GHB, WEL, DRN, RIV and RCH list entries on
 CHD cells are suppressed, matching native MF6 zero exchange on prescribed
@@ -194,6 +235,7 @@ spatial fields, but raise an error and cannot enter the benchmark table.
 ## Regression tests
 
     pytest -q tests/test_mf6_import.py
+    pytest -q tests/test_uzf_lak_rust.py
 
 Tests cover translation from native input files, stress-period reuse and
 clear, geometric timesteps, unsupported input, binary head round-trip and
