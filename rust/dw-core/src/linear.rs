@@ -881,7 +881,18 @@ impl Hierarchy {
         }
         sum.sqrt() <= threshold
     }
+    #[cfg(test)]
     pub fn pcg(&mut self, b: &[f64], tol: f64, max: usize) -> Result<Solution> {
+        self.pcg_controlled(b, tol, max, None)
+    }
+
+    pub fn pcg_controlled(
+        &mut self,
+        b: &[f64],
+        tol: f64,
+        max: usize,
+        ims: Option<[f64; 4]>,
+    ) -> Result<Solution> {
         let n = b.len();
         let mut x = vec![0.; n];
         let mut r = b.to_vec();
@@ -891,6 +902,7 @@ impl Hierarchy {
         ensure!(initial.is_finite(), "invalid initial residual");
         if initial == 0. {
             return Ok(Solution {
+                closing: None,
                 x,
                 it: 0,
                 relative: 0.,
@@ -933,6 +945,25 @@ impl Hierarchy {
             } else {
                 step(&mut x, &p, &mut r, &a);
             }
+            if let Some(settings) = ims {
+                let change = alpha.abs() * max_abs(&p);
+                let closing = inner_check(settings, it, change, &r);
+                if closing.2
+                    || it == max
+                    || (settings[3] == 1. && change <= settings[1] && closing.1 <= settings[2])
+                {
+                    self.multiply(&x, &mut a);
+                    update(&mut a, |i, value| b[i] - value);
+                    let relative = self.scaled(&a) / initial;
+                    return Ok(Solution {
+                        x,
+                        it,
+                        relative,
+                        closing: Some(inner_check(settings, it, change, &a)),
+                    });
+                }
+                continue;
+            }
             if it == max || self.small_residual(&r, initial * tol) {
                 self.multiply(&x, &mut a);
                 for i in 0..n {
@@ -940,7 +971,12 @@ impl Hierarchy {
                 }
                 let relative = self.scaled(&r) / initial;
                 if relative <= tol {
-                    return Ok(Solution { x, it, relative });
+                    return Ok(Solution {
+                        x,
+                        it,
+                        relative,
+                        closing: None,
+                    });
                 }
                 rho = 0.;
             }
@@ -950,9 +986,31 @@ impl Hierarchy {
 }
 
 pub struct Solution {
+    pub closing: Option<(f64, f64, bool)>,
     pub x: Vec<f64>,
     pub it: usize,
     pub relative: f64,
+}
+
+fn max_abs(x: &[f64]) -> f64 {
+    x.iter().map(|v| v.abs()).fold(0., f64::max)
+}
+
+// IMS tests the last inner solution increment, not the full Newton direction.
+// A false third entry can end an inner solve but cannot close the outer step.
+fn inner_check(settings: [f64; 4], it: usize, change: f64, r: &[f64]) -> (f64, f64, bool) {
+    let [_, dv, rc, option] = settings;
+    let kind = option as usize;
+    let residual = if kind >= 2 { norm(r) } else { max_abs(r) };
+    let pass = match kind {
+        0 => change <= dv && residual <= rc,
+        1 => change <= dv && residual <= rc && it == 1,
+        2 => change <= dv || residual <= rc,
+        3 => change <= dv,
+        4 => change <= dv && residual <= rc,
+        _ => false,
+    };
+    (change, residual, residual == 0. || pass)
 }
 
 /// Flexible restarted GMRES with explicit right preconditioning, two-pass
@@ -963,6 +1021,7 @@ pub(crate) fn fgmres(
     tol: f64,
     max: usize,
     restart: usize,
+    ims: Option<[f64; 4]>,
     action: impl Fn(&[f64], &mut [f64]),
 ) -> Result<Solution> {
     let n = b.len();
@@ -977,6 +1036,7 @@ pub(crate) fn fgmres(
     ensure!(initial.is_finite(), "invalid scaled right hand side");
     if initial == 0. {
         return Ok(Solution {
+            closing: None,
             x,
             it,
             relative: 0.,
@@ -993,6 +1053,12 @@ pub(crate) fn fgmres(
     let mut g = vec![0.; m + 1];
     let mut restart_norm = if scaled { initial } else { norm(b) };
     let mut target = tol * restart_norm;
+    let mut test = if ims.is_some() {
+        vec![0.; n]
+    } else {
+        Vec::new()
+    };
+    let mut candidate = test.clone();
     while it < max {
         g.fill(0.);
         g[0] = restart_norm;
@@ -1057,7 +1123,62 @@ pub(crate) fn fgmres(
             g[j] *= c;
             k = j + 1;
             it += 1;
-            if g[j + 1].abs() <= target || beta == 0. || it == max {
+            if let Some(settings) = ims {
+                // Test the FGMRES iterate without replacing its basis or
+                // modifying rotations. Check b-Ax in physical flow units.
+                // The prefix of the rotated RHS is unchanged. Solve
+                // R dy = e_k g_k and stream Z once for the increment.
+                let mut y = vec![0.; k];
+                y[j] = g[j];
+                for i in (0..k).rev() {
+                    let rest = (i + 1..k).map(|col| h[i][col] * y[col]).sum::<f64>();
+                    y[i] = (y[i] - rest) / h[i][i];
+                }
+                test.fill(0.);
+                for col in (0..k).rev() {
+                    for (v, &z_i) in test.iter_mut().zip(&z[col]) {
+                        *v += y[col] * z_i;
+                    }
+                }
+                let change = max_abs(&test);
+                if change <= settings[1]
+                    || settings[3] >= 2.
+                    || beta == 0.
+                    || it == max
+                    || g[k] == 0.
+                {
+                    y.copy_from_slice(&g[..k]);
+                    for i in (0..k).rev() {
+                        let rest = (i + 1..k).map(|col| h[i][col] * y[col]).sum::<f64>();
+                        y[i] = (y[i] - rest) / h[i][i];
+                    }
+                    candidate.copy_from_slice(&x);
+                    for col in (0..k).rev() {
+                        for (v, &z_i) in candidate.iter_mut().zip(&z[col]) {
+                            *v += y[col] * z_i;
+                        }
+                    }
+                    action(&candidate, &mut test);
+                    update(&mut test, |i, v| b[i] - v);
+                    ensure!(test.iter().all(|v| v.is_finite()), "invalid inner residual");
+                    let check = inner_check(settings, it, change, &test);
+                    if check.2
+                        || beta == 0.
+                        || it == max
+                        || g[k] == 0.
+                        || (settings[3] == 1. && change <= settings[1] && check.1 <= settings[2])
+                        || (settings[3] == 3. && check.1 <= settings[2] * norm(b))
+                    {
+                        let relative = mg.scaled(&test) / initial;
+                        return Ok(Solution {
+                            x: candidate,
+                            it,
+                            relative,
+                            closing: Some(check),
+                        });
+                    }
+                }
+            } else if g[j + 1].abs() <= target || beta == 0. || it == max {
                 break;
             }
             if j + 1 < m {
@@ -1089,8 +1210,13 @@ pub(crate) fn fgmres(
         action(&x, &mut r);
         update(&mut r, |i, v| b[i] - v);
         let relative = mg.scaled(&r) / initial;
-        if relative <= tol {
-            return Ok(Solution { x, it, relative });
+        if ims.is_none() && relative <= tol {
+            return Ok(Solution {
+                x,
+                it,
+                relative,
+                closing: None,
+            });
         }
         // The estimate can drift from the true residual. Once it passes but the
         // true scaled check has failed, continuing to use the same estimate
@@ -1107,6 +1233,20 @@ pub(crate) fn fgmres(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ims_inner_closure_uses_last_increment_and_physical_norm() {
+        let controls = [0.001, 0.0001, 0.5, 0.];
+        let r = [0.4, -0.4];
+        assert!(!super::inner_check(controls, 1, 0.00011, &r).2);
+        assert!(super::inner_check(controls, 2, 0.0001, &r).2);
+        assert!(!super::inner_check(controls, 1, 0., &[0.51]).2);
+        let mut strict = controls;
+        strict[3] = 1.;
+        assert!(!super::inner_check(strict, 2, 0.0001, &r).2);
+        strict[3] = 4.;
+        assert!(!super::inner_check(strict, 1, 0.0001, &r).2);
+    }
+
     use super::*;
     fn matrix(lev: &Level, x: &[f64]) -> Vec<f64> {
         fn product<const D: usize>(rows: &[Stencil<D>], red: usize, x: &[f64]) -> Vec<f64> {

@@ -175,6 +175,75 @@ def back_substitute(state: RestartState):
         state.weights[row] = value / diagonal
 
 
+@wp.kernel(enable_backward=False)
+def ims_weights(state: RestartState):
+    # R and the prefix of the rotated RHS are unchanged by the final
+    # column. R * (y_k - y_{k-1}) has only one nonzero entry.
+    # Keep Givens rotations intact until the restart has actually ended.
+    k = state.columns[0]
+    for offset in range(k):
+        j = k - 1 - offset
+        entry = wp.float64(0.)
+        if j == k - 1:
+            entry = state.residual[j]
+        for col in range(j + 1, k):
+            entry -= state.hessenberg[j, col] * state.weights[col]
+        state.weights[j] = entry / state.hessenberg[j, j]
+    state.report[state.report.shape[0] - 3] = wp.float64(0.)
+    state.report[state.report.shape[0] - 2] = wp.float64(0.)
+
+
+@wp.kernel(enable_backward=False)
+def ims_increment(state: RestartState, basis: wp.array(ndim=2), mask: wp.array(dtype=wp.int32)):
+    i = wp.tid()
+    if mask.shape[0] == 0 or mask[i] != 0:
+        inc = wp.float64(0.)
+        for col in range(state.columns[0]):
+            inc += state.weights[col] * wp.float64(basis[col, i])
+        if not wp.isfinite(inc):
+            inc = wp.float64(wp.inf)
+        wp.atomic_max(state.report, state.report.shape[0] - 3, wp.abs(inc))
+
+
+@wp.kernel(enable_backward=False)
+def ims_verify_column(state: RestartState, dv: wp.float64):
+    # End this block to test the true residual as soon as the increment
+    # qualifies. Any residual miss goes through the ordinary restart.
+    if state.report[state.report.shape[0] - 3] <= dv:
+        state.column_pending[0] = 0
+
+
+@wp.kernel(enable_backward=False)
+def ims_finish(state: RestartState, dv: wp.float64, rc: wp.float64, kind: int):
+    length = state.report.shape[0]
+    change = state.report[length - 3]
+    residual = state.report[length - 2]
+    if kind >= 2:
+        residual = wp.sqrt(residual)
+    if ((change <= dv and residual <= rc) or (kind == 2 and residual <= rc)
+            or ((kind == 2 or kind == 3) and change <= dv)):
+        state.restart_pending[0] = 0
+
+
+@wp.kernel(enable_backward=False)
+def ims_reduce(state: RestartState, residual: wp.array(dtype=wp.float64),
+               scale: wp.array(dtype=wp.float64), index: wp.array(dtype=wp.int32),
+               compact: bool, l2: bool):
+    i = wp.tid()
+    if compact or index.shape[0] == 0 or index[i] != 0:
+        row = i
+        if compact:
+            row = index[i]
+        value = residual[i] * scale[row]
+        last = state.report.shape[0] - 1
+        if not wp.isfinite(value):
+            value = wp.float64(wp.inf)
+        if l2:
+            wp.atomic_add(state.report, last - 1, value * value)
+        else:
+            wp.atomic_max(state.report, last - 1, wp.abs(value))
+
+
 @wp.kernel
 def accumulate_correction(delta: wp.array(dtype=wp.float64), basis: wp.array(ndim=2),
                           free: wp.array(dtype=wp.int32), weights: wp.array(dtype=wp.float64),
@@ -671,6 +740,7 @@ class RestartedFGMRES3D:
         self.cpu = wp.get_device(ident=self.device).is_cpu
         self.restart = restart
         self.iteration_capacity = iteration_capacity
+        self.ims = None
         # Forward and adjoint workspaces can share a V-cycle, never the
         # cached forward face action. The binding is fixed for graph replay.
         self.packed_forward = packed_forward
@@ -803,7 +873,7 @@ class RestartedFGMRES3D:
 
     def _prepare_state(self, *, max_iterations):
         max_iterations = max(max_iterations, self.iteration_capacity)
-        if self.state is not None and self.state.report.size >= 6 + 2 * max_iterations:
+        if self.state is not None and self.state.report.size >= 8 + 2 * max_iterations:
             return
         self.restart_graphs.clear()
         self.failed_restart_graphs.clear()
@@ -819,7 +889,7 @@ class RestartedFGMRES3D:
         state.length = wp.empty(shape=1, dtype=wp.float64, device=self.device)
         # Each completed block consumes at least one iteration, even when its
         # residual estimate stops Arnoldi early.
-        state.report = wp.empty(shape=6 + 2 * max_iterations, dtype=wp.float64, device=self.device)
+        state.report = wp.empty(shape=8 + 2 * max_iterations, dtype=wp.float64, device=self.device)
         if self.cpu:
             self.host_report = state.report
             self.host_settings = state.settings
@@ -896,6 +966,11 @@ class RestartedFGMRES3D:
                                     product_ready=tiled, striped=striped)
         _launch_kernel(kernel=rotate_column, dim=1,
                   inputs=[self.state, self.column_state, self.scalar, column], device=self.device)
+        if self.ims:
+            _launch_kernel(kernel=ims_weights, dim=1, inputs=[self.state], device=self.device)
+            _launch_kernel(kernel=ims_increment, dim=self.vector_size, device=self.device,
+                           inputs=[self.state, self.correction_basis, self.mask])
+            _launch_kernel(kernel=ims_verify_column, dim=1, inputs=[self.state, self.ims[1]], device=self.device)
 
     def _normalize(self, column):
         norm, index = (self.state.length, 0) if column else (self.state.report, 3)
@@ -918,7 +993,13 @@ class RestartedFGMRES3D:
         self._accumulate(self.state.weights, self.state.columns)
         self._matvec(x=self.delta, out=self.Ax)
         self._enqueue_residual(initial=False)
+        if self.ims:
+            _launch_kernel(kernel=ims_reduce, dim=self.vector_size, device=self.device,
+                           inputs=[self.state, self.r, self.owner.scale,
+                                   self.rows if self.compact else self.mask, self.compact, self.ims[3] >= 2])
         _launch_kernel(kernel=finish_restart, dim=1, inputs=[self.scalar, self.state], device=self.device)
+        if self.ims:
+            _launch_kernel(kernel=ims_finish, dim=1, device=self.device, inputs=[self.state, *self.ims[1:]])
 
     def _enqueue_restart(self, *, preconditioner):
         state = self.state
@@ -934,7 +1015,7 @@ class RestartedFGMRES3D:
         # A packed derivative alternates J and J^T on the same workspace.
         # The direction selects a kernel at capture time. Both graphs share
         # the basis and state, and are replayed serially on the same stream.
-        key = (preconditioner, getattr(self.owner, 'reverse', False))
+        key = (preconditioner, getattr(self.owner, 'reverse', False), self.ims)
         if key not in self.restart_graphs and preconditioner not in self.failed_restart_graphs:
             if self.compact and not preconditioner.compact_input and self.grid_rhs is None:
                 self.grid_rhs = wp.zeros_like(src=self.owner.rhs)
@@ -988,6 +1069,8 @@ class RestartedFGMRES3D:
                      blocks=blocks, reason=_REASONS[reason], history=history,
                      initial_residual=initial_residual, mg_device_seconds=None,
                      device_restart=True)
+        if self.ims and blocks:
+            self.ims_result = (float(report[-3]), float(np.sqrt(report[-2]) if self.ims[3] >= 2 else report[-2]))
         self.last_info['reorthogonalizations_skipped'] = int(report[-1])
         return used, beta, absolute_tolerance
 
@@ -1177,6 +1260,7 @@ class RestartedFGMRES3D:
         self.readbacks = 0
         self.synchronization_seconds = self.preconditioner_seconds = 0.
         packed = getattr(preconditioner, 'packed', False)
+        self.ims_result = None
         if packed and preconditioner.use_cg:
             from .npf662_packed import PackedCG
             if preconditioner.cg is None:
@@ -1285,6 +1369,16 @@ class RestartedFGMRES3D:
                 g[column + 1] = -sn[column] * g[column]
                 g[column] *= cs[column]
                 columns = column + 1
+                if self.ims:
+                    dy = np.zeros(columns)
+                    dy[-1] = g[column]
+                    diff = np.linalg.solve(H[:columns, :columns], dy)
+                    change = diff @ self.correction_basis.numpy()[:columns]
+                    if not self.compact:
+                        change = change[self.owner.free.numpy().ravel() != 0]
+                    if abs(change).max() <= self.ims[1]:
+                        reason = 'ims_increment'
+                        break
                 if abs(g[column + 1]) <= estimate_target or happy:
                     reason = 'happy_breakdown' if happy else 'estimated_target'
                     break
@@ -1303,6 +1397,20 @@ class RestartedFGMRES3D:
                 self._accumulate(self.column_state, self.eager_columns)
             self._matvec(x=self.delta, out=self.Ax)
             beta = self._residual_norm(initial=False)
+            if self.ims and columns and not breakdown:
+                dy = np.zeros(columns)
+                dy[-1] = g[columns - 1]
+                diff = np.linalg.solve(H[:columns, :columns], dy)
+                change = diff @ self.correction_basis.numpy()[:columns]
+                scale = self.owner.scale.numpy().ravel()
+                if self.compact:
+                    scale = scale[self.rows.numpy()]
+                residual = self.r.numpy() * scale
+                if not self.compact:
+                    free = self.owner.free.numpy().ravel() != 0
+                    change, residual = change[free], residual[free]
+                self.ims_result = (float(abs(change).max()), float(np.linalg.norm(
+                    residual, ord=2 if self.ims[3] >= 2 else np.inf)))
             blocks += 1
             history.append(dict(iterations=used, true_residual=beta))
             if progress_callback is not None:
@@ -1314,6 +1422,11 @@ class RestartedFGMRES3D:
                     last_progress = now
             if breakdown or not columns:
                 break
+            if self.ims and self.ims_result:
+                from ..ims import inner_passed
+                if inner_passed(self.ims, used, *self.ims_result):
+                    reason = "ims_inner"
+                    break
             # An optimistic estimate can repeatedly stop a restart after
             # one vector. Tighten only the estimate, never the true test.
             if (packed and beta > absolute_tolerance

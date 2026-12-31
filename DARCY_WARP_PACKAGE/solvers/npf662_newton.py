@@ -2331,6 +2331,10 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         observer.begin(workspace=workspace, reference=reference, controls=controls, metrics=current)
     reuse_current_inverse = False
     inverse_residual = np.inf
+    from ..ims import inner_passed, vector
+    settings = getattr(model, "_ims_stopping", None)
+    ims_limits = vector(settings) if settings else None
+    ims_inner = None
     ims_head_change = None
     ims_stream_changes = None
     ims_stream_check = controls.ims_outer_dvclose is not None and workspace.has_sfr and not roundoff_acceptance
@@ -2338,7 +2342,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     for outer in range(len(history),max_outer):
         polishing = device_accepted(metrics=current, physical_tolerance=physical_tolerance,
                                     relative_tolerance=relative_tolerance)
-        if ims_stream_check:
+        if ims_stream_check or ims_limits:
             # A small groundwater residual alone cannot certify the package changes.
             polishing = False
         if polishing:
@@ -2582,6 +2586,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                 workspace.krylov._atol=max(forcing*current['scaled_l2'],np.finfo(float).tiny)
                 used,error,target=workspace.krylov()
             else:
+                workspace.flexible.ims = ims_limits
                 used,error,target=workspace.flexible.solve(preconditioner=linear_pc,max_iterations=allowance,
                     absolute_tolerance=max(forcing*current['scaled_l2'],np.finfo(float).tiny),
                     progress_callback=progress_callback,
@@ -2850,7 +2855,11 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             search = last['search']
             if (last['direction'] == 'newton' and search['alpha'] == 1.
                     and search['mode'] in ('physical_descent', 'dual_descent', 'transient_physical_descent')):
-                if shift == 0. and search['raw_max'] <= controls.ims_outer_dvclose:
+                inner_ok = True
+                if ims_limits:
+                    ims_inner = workspace.flexible.ims_result if method == "fgmres" else None
+                    inner_ok = ims_inner is not None and inner_passed(ims_limits, used, *ims_inner)
+                if inner_ok and shift == 0. and search['raw_max'] <= controls.ims_outer_dvclose:
                     if ims_stream_check:
                         for router in workspace.sfr_routers:
                             router.ordered_outer_state()
@@ -3017,7 +3026,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     strict_device_passed = device_passed
     ims_passed = bool(ims_head_change is not None and current['finite']
                       and sfr_restraint_verified and not nullspace_datum)
-    device_passed = ims_passed if ims_stream_check else device_passed or ims_passed
+    device_passed = ims_passed if (ims_stream_check or ims_limits) else device_passed or ims_passed
     safeguard = None
     if certificate['ungrounded_free_rows']:
         safeguard = 'balanced or dry ungrounded components'
@@ -3095,6 +3104,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         checks.update(ims_outer_dvclose=controls.ims_outer_dvclose,
                       ims_outer_head_change=ims_head_change, ims_closed=ims_passed,
                       strict_device_accepted=strict_device_passed)
+    if ims_inner is not None:
+        checks.update(ims_outer_change=ims_head_change, ims_inner_change=ims_inner[0], ims_inner_residual=ims_inner[1])
     if ims_stream_changes is not None:
         checks.update(ims_sfr_stage_change=float(ims_stream_changes[0]),
                       ims_sfr_inflow_change_length=float(ims_stream_changes[1]))

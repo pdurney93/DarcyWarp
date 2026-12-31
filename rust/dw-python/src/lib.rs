@@ -96,6 +96,14 @@ fn diagnostics(
     rows: usize,
 ) -> PyResult<()> {
     let result = d.report;
+    if let Some((outer, increment, residual, local, strict)) = result.ims_check {
+        dict.set_item("ims_outer_change", outer)?;
+        dict.set_item("ims_inner_change", increment)?;
+        dict.set_item("ims_inner_residual", residual)?;
+        dict.set_item("local_balance_valid", local)?;
+        dict.set_item("strict_device_accepted", strict)?;
+        dict.set_item("ims_closed", true)?;
+    }
     dict.set_item("outer_iterations", result.outer)?;
     dict.set_item("krylov_iterations", result.iterations)?;
     dict.set_item("trials", result.trials)?;
@@ -373,7 +381,7 @@ impl Engine {
             .map_err(runtime)
     }
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature=(raw,types,dt,forcing,channels,limits,tolerances,gmres,audit,schedule,compensated=false,forward_tol=None))]
+    #[pyo3(signature=(raw,types,dt,forcing,channels,limits,tolerances,gmres,audit,schedule,compensated=false,forward_tol=None,ims=None))]
     fn solve<'py>(
         &mut self,
         py: Python<'py>,
@@ -389,6 +397,7 @@ impl Engine {
         schedule: Option<ScheduleData<'py>>,
         compensated: bool,
         forward_tol: Option<f64>,
+        ims: Option<[f64; 4]>,
     ) -> PyResult<Bound<'py, PyDict>> {
         if compensated && schedule.is_some() {
             return Err(value("compensated heads do not support schedules".into()));
@@ -416,6 +425,7 @@ impl Engine {
         let [max_outer, max_linear, restart] = limits;
         let [relative, absolute, head_tol, linear_tol, polish_fraction] = tolerances;
         let opts = Controls {
+            ims,
             max_outer,
             max_linear,
             restart,

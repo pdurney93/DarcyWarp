@@ -120,6 +120,8 @@ impl Stress {
 }
 #[derive(Clone, Copy)]
 pub struct Controls {
+    /// Imported outer change, inner change, residual and IMS norm code.
+    pub ims: Option<[f64; 4]>,
     pub max_outer: usize,
     pub max_linear: usize,
     pub restart: usize,
@@ -138,6 +140,7 @@ pub struct Controls {
 impl Default for Controls {
     fn default() -> Self {
         Self {
+            ims: None,
             max_outer: 80,
             max_linear: 400,
             restart: 24,
@@ -281,6 +284,7 @@ impl State {
 }
 #[derive(Debug)]
 pub struct Report {
+    pub ims_check: Option<(f64, f64, f64, bool, bool)>,
     pub outer: usize,
     pub iterations: usize,
     pub relative: f64,
@@ -556,7 +560,11 @@ impl Model {
             "invalid step"
         );
         ensure!(
-            o.max_outer > 0
+            o.ims
+                .is_none_or(|v| v[..3].iter().all(|x| x.is_finite() && *x > 0.)
+                    && (0.0..=4.0).contains(&v[3])
+                    && v[3].fract() == 0.)
+                && o.max_outer > 0
                 && o.max_linear > 0
                 && o.restart > 0
                 && o.restart <= 256
@@ -977,6 +985,17 @@ impl Model {
         transpose: bool,
         tol: f64,
     ) -> Result<Solution> {
+        self.linear_controlled(a, b, transpose, tol, None)
+    }
+
+    fn linear_controlled(
+        &mut self,
+        a: &State,
+        b: &[f64],
+        transpose: bool,
+        tol: f64,
+        ims: Option<[f64; 4]>,
+    ) -> Result<Solution> {
         let opts = self.opts;
         // Avoid retaining two sets of derivatives after a regime switch.
         // A replay using the old regime can still hold its own reference.
@@ -984,7 +1003,9 @@ impl Model {
             self.confined = Arc::default();
         }
         if self.symmetric {
-            return self.pool.install(|| self.mg.pcg(b, tol, opts.max_linear));
+            return self
+                .pool
+                .install(|| self.mg.pcg_controlled(b, tol, opts.max_linear, ims));
         }
         // Allocate a row index only when it can be used by a threaded
         // nonsymmetric solve. The immutable topology is shared by replays.
@@ -1031,7 +1052,7 @@ impl Model {
         let (ids, slots) = (&self.ids, &self.slots);
         debug_assert_eq!(faces.len(), self.faces.len());
         self.pool.install(|| {
-            fgmres(mg, b, tol, opts.max_linear, opts.restart, |x, y| {
+            fgmres(mg, b, tol, opts.max_linear, opts.restart, ims, |x, y| {
                 if let Some(rows) = incidence {
                     y.par_iter_mut()
                         .enumerate()
@@ -1191,7 +1212,14 @@ impl Model {
             && state.head_rms <= self.opts.head_tol
     }
     fn trial_improves(&self, s: &Step, a: &State, candidate: &State, polishing: bool) -> bool {
-        if !polishing {
+        if self.opts.ims.is_some()
+            && polishing
+            && self.accepted_step(candidate)
+            && self.local_balance_valid(s, candidate, self.opts)
+        {
+            return true;
+        }
+        if !polishing || self.opts.ims.is_some() {
             return candidate.physical < a.physical;
         }
         // A stiff boundary can round in either direction. During polishing
@@ -1336,6 +1364,7 @@ impl Model {
     fn trial(&mut self, s: &Step, paired: bool) -> Result<(State, Report)> {
         let opts = self.opts;
         let mut report = Report {
+            ims_check: None,
             outer: 0,
             iterations: 0,
             relative: 0.,
@@ -1392,7 +1421,12 @@ impl Model {
             // A global RMS can hide a locally unbalanced row. Polish before
             // the independent audit, unless floating point has stalled.
             let locally_balanced = !done || self.local_balance_valid(s, &a, opts);
-            if done
+            if opts.ims.is_some() && a.worst == 0. {
+                report.ims_check = Some((0., 0., 0., true, true));
+                return Ok((a, report));
+            }
+            if opts.ims.is_none()
+                && done
                 && locally_balanced
                 && (!shifted || a.worst <= opts.absolute || outer == opts.max_outer)
                 && (a.relative <= opts.relative * opts.polish_fraction
@@ -1404,7 +1438,7 @@ impl Model {
             if outer == opts.max_outer {
                 break;
             }
-            if !locally_balanced && s.streams.reaches.is_empty() {
+            if opts.ims.is_none() && !locally_balanced && s.streams.reaches.is_empty() {
                 if let Some(direction) = self.datum_correction(&a) {
                     if let Some(candidate) =
                         self.line_search(s, &a, &direction, &mut report, continuation.as_ref())
@@ -1420,7 +1454,7 @@ impl Model {
             if done {
                 shifted = false;
             }
-            let mut dx = self.linear(&a, &b, false, report.forward_tol)?;
+            let mut dx = self.linear_controlled(&a, &b, false, report.forward_tol, opts.ims)?;
             for &i in &a.dry_rows {
                 // A coarse correction may choose an arbitrary component of
                 // the nullspace. This projection cannot change J dx.
@@ -1429,13 +1463,29 @@ impl Model {
             report.relative = dx.relative;
             report.iterations += dx.it;
             report.outer += 1;
+            let before = report.trials;
             if let Some(candidate) =
                 self.line_search(s, &a, &dx.x, &mut report, continuation.as_ref())
             {
+                if let (Some(config), Some((inc, res, passed))) = (opts.ims, dx.closing) {
+                    let change = dx.x.iter().map(|x| x.abs()).fold(0., f64::max);
+                    if passed && change <= config[0] && report.trials == before + 1 && !shifted {
+                        let local = self.local_balance_valid(s, &candidate, opts);
+                        report.ims_check = Some((
+                            change,
+                            inc,
+                            res,
+                            local,
+                            self.accepted_step(&candidate) && local,
+                        ));
+                        self.prepare(&candidate, true, continuation.is_some())?;
+                        return Ok((candidate, report));
+                    }
+                }
                 a = candidate;
                 continue;
             }
-            if done && locally_balanced {
+            if done && locally_balanced && opts.ims.is_none() {
                 return Ok((a, report));
             }
             // At most one recovery, charged to the original Newton budget.
@@ -1501,6 +1551,7 @@ impl Model {
 }
 
 pub struct Snapshot {
+    accepted_worst: f64,
     // K allocations are unique to a model revision, except for its replay
     // workspaces. A weak reference identifies it without retaining stale K.
     operator: Weak<Field>,
@@ -1521,6 +1572,7 @@ impl Snapshot {
 impl Model {
     pub fn checkpoint(&self) -> Result<Snapshot> {
         Ok(Snapshot {
+            accepted_worst: self.state()?.worst,
             operator: Arc::downgrade(&self.k),
             head: self.state()?.head.clone(),
             head_low: self.state()?.head_low.clone(),
@@ -1543,9 +1595,16 @@ impl Model {
             self.dry_datum(&s.step, &mut a)?;
         }
         ensure!(
-            (a.physical <= s.opts.absolute || a.relative <= s.opts.relative)
-                && a.head_rms <= s.opts.head_tol
-                && self.local_balance_valid(&s.step, &a, s.opts),
+            // Private snapshots originate from accepted solves of this
+            // operator. IMS closure needs the previous Newton increment,
+            // so verify the recomputed residual against the saved state.
+            if s.opts.ims.is_some() {
+                a.worst.is_finite() && a.worst == s.accepted_worst
+            } else {
+                (a.physical <= s.opts.absolute || a.relative <= s.opts.relative)
+                    && a.head_rms <= s.opts.head_tol
+                    && self.local_balance_valid(&s.step, &a, s.opts)
+            },
             "invalid checkpoint residual"
         );
         self.prepare(&a, true, current_plane)?;

@@ -2152,7 +2152,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                   resume=False, existing_heads=None, resident_history=None,
                   head_output_interval=1, output_buffer_steps=4,
                   checkpoint_interval=None, detailed_diagnostics=None, closure="qualified",
-                  outer_head_change_limit=None, use_cuda_graphs=True):
+                  outer_head_change_limit=None, use_cuda_graphs=True, convergence_mode="strict"):
     """Run an existing MF6 workspace without invoking or modifying MF6.
 
     :param model_directory: Directory containing mfsim.nam, or a prepared .dw file.
@@ -2187,6 +2187,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
         False requests individual Vulkan plans.
     :param head_output_interval: Write every Nth accepted head and the final head.
     :param output_buffer_steps: Selected heads per resident staging buffer.
+    :param convergence_mode: Strict production closure by default. Use "mf6" for
+        imported outer change and inner change and residual criteria.
     :param outer_head_change_limit: Optional override of the outer stopping threshold
         in the model's length units when closure is mf6.
     :param closure: 'qualified' uses the tight physical criteria. 'mf6' also
@@ -2228,6 +2230,11 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
         raise FileNotFoundError(source)
     if not use_setup and not (source / "mfsim.nam").is_file():
         raise FileNotFoundError(source / "mfsim.nam")
+    from . import ims
+    if convergence_mode not in ("strict", "mf6"):
+        raise ValueError("convergence_mode must be strict or mf6")
+    if convergence_mode == "mf6" and (closure != "qualified" or outer_head_change_limit is not None):
+        raise ValueError("Do not combine imported IMS settings and legacy closure overrides")
     if closure not in ("qualified", "mf6"):
         raise ValueError("closure must be qualified or mf6")
     if outer_head_change_limit is not None:
@@ -2285,6 +2292,11 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
     total_steps = sum(len(lengths) for transient, lengths in model.periods)
     has_transient = any(transient for transient, lengths in model.periods)
     automatic_streams = False
+    stopping = None
+    if convergence_mode == "mf6":
+        stopping = prepared.ims_stopping if prepared is not None else ims.read(simulation)
+        if stopping is None:
+            raise ValueError("Missing IMS settings. Recompile the prepared model from its original IMS input.")
     if (automatic_precision and str(device).startswith("cuda") and closure == "qualified"
             and options.get("npf_layout") in (None, "auto", "packed")
             and not options.keys() & {"npf_kcycle_controls", "npf_cycle_kind", "npf_krylov_method"}
@@ -2394,6 +2406,9 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
     if automatic_streams:
         resolved["stream_profile"] = "automatic_per_step"
     resolved["closure"] = closure
+    resolved["convergence_mode"] = convergence_mode
+    if stopping:
+        resolved["ims_stopping"] = stopping
     if closure == "mf6":
         resolved["authored_outer_dvclose"] = authored_outer_dvclose
     resolved["authored_newton_under_relaxation"] = model.newton_under_relaxation
@@ -2454,6 +2469,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
     input_steps = nullcontext() if prepared is None else prepared.for_run(routing_backend=sfr_routing_backend)
     if closure == "mf6":
         checkpoint.identity.update(closure=closure, outer_dvclose=outer_dvclose)
+    if stopping:
+        checkpoint.identity.update(ims_stopping=stopping)
     with input_steps as prepared_steps, partial_path.open(mode) as stream, checkpoint.journal.open(mode) as journal:
         restored_states = None
         start_period = start_step = 0
@@ -2480,6 +2497,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
         with create_solver(dim=3, backend=backend, threads=threads, nx=nx, ny=ny, nz=nz,
                            dx=model.dx, dy=model.dy, dz=1., device=device,
                            formulation="mf6_6_6_2_npf", implementation="fast") as solver:
+            if stopping:
+                solver._ims_stopping = stopping
             if not native:
                 solver._use_cuda_graphs = use_cuda_graphs
                 solver._mf6_newton_under_relaxation = model.newton_under_relaxation
@@ -2603,6 +2622,11 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                         controls.pop("npf_device_native", None)
                     if automatic_streams:
                         _cuda_stream_controls(model, forcing, controls)
+                    if stopping and not (native or direct):
+                        controls["npf_newton_controls"] = replace(
+                            controls["npf_newton_controls"], ims_outer_dvclose=stopping["outer_dvclose"])
+                        controls["max_outer"] = stopping["outer_maximum"]
+                        controls["max_cycles"] = stopping["inner_maximum"]
                     if direct:
                         if resident_history and vulkan_series is None and total_steps-len(steps) > 1:
                             vulkan_series = _vulkan_periods(solver=solver, model=model, schedules=schedules,
@@ -2625,6 +2649,9 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                             allow_compensated_retry=allow_compensated_retry)
                     else:
                         head, info = solver.solve(**controls)
+                    if (stopping and info["converged"]
+                            and info.get("physical_acceptance", {}).get("ims_closed") is not True):
+                        raise RuntimeError("Solver returned no proof of imported IMS closure")
                     metrics = info.get("device_final_metrics", {})
                     recovery = {name: info[name] for name in (
                         "compensated_retry", "head_refinements", "sparse_recovery_attempts", "sparse_recovery_updates",
@@ -2868,6 +2895,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
         if stream_history is not None:
             stream_history.publish(steps=steps)
     report = dict(model=model.name, shape=list(model.shape), device=device, use_cuda_graphs=use_cuda_graphs,
+                  convergence_mode=convergence_mode, ims_stopping=stopping,
                   backend=profile if direct else backend, backend_reason=reason, threads=solver.threads if native else None,
                   sfr_topology=_sfr_output_topology(schedules=schedules),
                   active_cells=int(model.active.sum()), import_seconds=import_seconds,

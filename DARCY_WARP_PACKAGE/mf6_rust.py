@@ -199,7 +199,7 @@ def solve_step(solver, controls, *, rebuilt, progress, allow_compensated_retry=F
         info["seconds"] += retry["seconds"]
     info["physical_acceptance"].update(production_accepted=True, accepted=True)
     if info["independent_audit_performed"]:
-        info["physical_acceptance"]["independent_accepted"] = True
+        info["physical_acceptance"]["independent_accepted"] = info["independent_acceptance"]["independent_accepted"]
     _stream_report(solver._case, head, info, previous, options["transient"])
     _budget(solver, info)
     end = perf_counter()

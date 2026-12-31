@@ -321,7 +321,12 @@ def _prepare(model, inputs, restart, lines, pair, gradient_only=False, linearize
     binary = executable()
     if binary is None:
         raise RuntimeError("Install the GPU Execution direct release wheel or set FINITE_VOLUME_BIN")
-    key = (binary, restart, lines, pair, gradient_only, linearize, prescribed, "calibration" in inputs)
+    settings = getattr(model, "_ims_stopping", None)
+    kwargs = {}
+    if settings is not None:
+        from ..ims import vector
+        kwargs["ims"] = (*vector(settings), settings["outer_maximum"], settings["inner_maximum"])
+    key = (binary, restart, lines, pair, gradient_only, linearize, prescribed, "calibration" in inputs, kwargs.get("ims"))
     holder = model._session._npf662_workspace_holder
     cached = holder.get("diffusion")
     if cached is not None and cached[0] == key:
@@ -337,7 +342,7 @@ def _prepare(model, inputs, restart, lines, pair, gradient_only=False, linearize
     release_plan(model._session, replacing=True)
     plan = Session(binary, inputs, restart, lines=lines, head_pair=pair, gradient_only=gradient_only,
                    tight_derivatives=True if linearize or "calibration" in inputs else None, linearize=linearize, prescribed_stage=prescribed,
-                   plane_limit=2000 if pair else None)
+                   plane_limit=2000 if pair else None, **kwargs)
     holder["diffusion"] = (key, plan)
     return plan, False
 
@@ -350,14 +355,15 @@ def _device_budgets(reference, head, report, limits):
     free = reference.free
     metrics = np.array([report[key] for key in ("physical_rms", "head_rms", "relative", "signed")])
     rms, equivalent, relative, signed = metrics
-    if not (report.get("physical_accepted") is True and report.get("failed_local_rows") == 0
-            and np.isfinite(metrics).all() and np.all(metrics[:3] >= 0.)
+    strict = (report.get("physical_accepted") is True and report.get("failed_local_rows") == 0
             and equivalent <= limits["head_tolerance_m"]
-            and (rms <= limits["physical_tolerance"] or relative <= limits["relative_tolerance"])
+            and (rms <= limits["physical_tolerance"] or relative <= limits["relative_tolerance"]))
+    if not ((strict or report.get("ims_closed") is True)
+            and np.isfinite(metrics).all() and np.all(metrics[:3] >= 0.)
             and np.isfinite(head[free]).all() and np.all(np.abs(head[free]) < 1.e20)):
         raise RuntimeError("Direct Vulkan failed device physical acceptance")
     checks = dict(head_residual_rms=equivalent, physical_rms=rms, relative_cell_imbalance=relative,
-                  signed_imbalance=signed, local_balance_valid=True, physical_metrics_valid=True,
+                  signed_imbalance=signed, local_balance_valid=report["failed_local_rows"] == 0, physical_metrics_valid=True,
                   free_cells=int(free.sum()), final_acceptance_thresholds=final_tolerances(**limits))
     fields = {}
 
@@ -480,10 +486,16 @@ def _endpoint(plan, i, report, reference, order, tolerances, verify, bulk=None):
             reference.refresh_storage(previous=reference.previous, dt=reference.dt,
                                       ss=reference.ss, sy=reference.sy)
         checks, fields = reference.evaluate(head=head, **tolerances)
-        if not checks["independent_accepted"] or not checks["local_balance_valid"]:
+        from ..ims import structurally_valid
+        if not (checks["independent_accepted"] and checks["local_balance_valid"]
+                or report.get("ims_closed") and structurally_valid(checks)):
             raise RuntimeError(f"Direct Vulkan failed independent physical acceptance: {checks}")
     else:
         checks, fields = _device_budgets(reference, head, report, tolerances)
+    if report.get("ims_closed"):
+        checks.update(ims_closed=True, strict_device_accepted=report["physical_accepted"],
+                      ims_inner_change=report["ims_inner_change"], ims_outer_change=report["ims_outer_change"],
+                      ims_inner_residual=report["ims_inner_residual"])
     data.update(physical_acceptance=dict(checks, production_accepted=True, accepted=True),
                 independent_acceptance=checks if independent else None, independent_audit_performed=independent,
                 acceptance_safeguard=safeguard)
@@ -519,8 +531,26 @@ def _endpoint(plan, i, report, reference, order, tolerances, verify, bulk=None):
     elif "storage_rate" in fields:
         from ..mf6_rust import signed_rate_budget
         data["storage_budget"] = signed_rate_budget(rates=-fields["storage_rate"][reference.free])
+    rule = getattr(plan, "ims", None)
+    if bool(rule) != bool(report.get("ims_closed")):
+        raise RuntimeError("Vulkan convergence mode mismatch")
     for block in report["linear"]:
-        if not 0 <= block["residuals"][-1] <= block["target"] < np.inf:
+        residual = block["residuals"][-1]
+        if rule:
+            from ..ims import inner_passed
+            increment = block["ims_inner_change"]
+            flow = block["ims_inner_residual"]
+            steps = block["iterations"]
+            if not (0 <= residual < np.inf and 0 <= increment < np.inf and 0 <= flow < np.inf
+                    and 0 < steps <= rule[5]):
+                raise RuntimeError("Invalid IMS linear evidence")
+            passed = inner_passed(rule[:4], steps, increment, flow)
+            if block is report["linear"][-1]:
+                if not (passed and block["max_change"] <= rule[0] and block["alpha"] == 1.):
+                    raise RuntimeError("Unqualified IMS endpoint")
+            if passed or (rule[3] == 1 and increment <= rule[1] and flow <= rule[2]):
+                continue
+        if not 0 <= residual <= block["target"] < np.inf:
             raise RuntimeError("Direct Vulkan failed a true linear residual check")
     elapsed = perf_counter()-audit
     data.update(solution_retrieval_seconds=audit-start, independent_acceptance_seconds=elapsed if independent else 0.,

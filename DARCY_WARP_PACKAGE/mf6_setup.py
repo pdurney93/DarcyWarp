@@ -261,7 +261,7 @@ def _physical_digest(*, metadata, records):
     :return: Versioned SHA-256 identity shared by equivalent imports.
     """
     header = dict(metadata)
-    for key in ("id", "backtracking", "outer_dvclose", "gross_budget_version"):
+    for key in ("id", "backtracking", "outer_dvclose", "ims_stopping", "gross_budget_version"):
         header.pop(key, None)
     digest = sha256(b"DarcyWarp physical inputs v1\0")
     digest.update(json.dumps(header, sort_keys=True, separators=(",", ":")).encode())
@@ -286,7 +286,7 @@ def workspace_physical_id(*, model, schedules, ignore_inactive_boundaries):
                             records=((period, step, encoded) for period, step, encoded, _ in _forcing_records(**args)))
 
 
-def _write_setup(*, database, model, schedules, backtracking, ignore_inactive_boundaries, outer_dvclose=None):
+def _write_setup(*, database, model, schedules, backtracking, ignore_inactive_boundaries, outer_dvclose=None, ims_stopping=None):
     """Compile model geometry and forcing over the original MF6 timeline.
 
     :param database: New setup database.
@@ -311,7 +311,7 @@ def _write_setup(*, database, model, schedules, backtracking, ignore_inactive_bo
     values = _SetupValues(database=database)
     metadata = _physical_header(model=model, schedules=schedules, values=values,
                                 ignore_inactive_boundaries=ignore_inactive_boundaries)
-    metadata.update(id=uuid4().hex, backtracking=backtracking, outer_dvclose=outer_dvclose, gross_budget_version=1)
+    metadata.update(id=uuid4().hex, backtracking=backtracking, outer_dvclose=outer_dvclose, ims_stopping=ims_stopping, gross_budget_version=1)
     database.execute('INSERT INTO setup VALUES (?)', (_json_bytes(value=metadata),))
     count = 0
     previous_encoded = None
@@ -353,12 +353,19 @@ def prepare_mf6_setup(*, model_directory, setup_file, overwrite=False, ignore_in
     simulation = load_mf6_workspace(directory=resolved_path(path=model_directory))
     model = import_simulation(simulation=simulation)
     schedules = _schedules(model=model)
+    from .ims import read
+    try:
+        ims_stopping = read(simulation)
+    except ValueError:
+        # Unsupported IMS metadata must not prevent strict runs.
+        ims_stopping = None
     backtracking = _mf6_backtracking(simulation=simulation)
     with TemporaryDirectory(prefix='.darcywarp-setup-', dir=path.parent) as staging:
         staged = Path(staging) / path.name
         with closing(sqlite3.connect(staged)) as database:
             count = _write_setup(database=database, model=model, schedules=schedules,
                                  backtracking=backtracking, outer_dvclose=_mf6_outer_dvclose(simulation=simulation),
+                                 ims_stopping=ims_stopping,
                                  ignore_inactive_boundaries=ignore_inactive_boundaries)
         if overwrite:
             staged.replace(path)
@@ -385,6 +392,7 @@ class PreparedSetup:
         self.gross_budget_version = metadata.get('gross_budget_version')
         self.backtracking = _tuples(value=metadata['backtracking'])
         self.outer_dvclose = metadata.get('outer_dvclose')
+        self.ims_stopping = metadata.get('ims_stopping')
         self.ignore_inactive_boundaries = metadata['ignore_inactive_boundaries']
         self.model = ImportedModel(name=metadata['name'], shape=tuple(metadata['shape']),
             xorigin=metadata.get('xorigin', 0.), yorigin=metadata.get('yorigin', 0.), angrot=metadata.get('angrot', 0.),

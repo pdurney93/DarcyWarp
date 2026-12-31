@@ -47,3 +47,57 @@ Unsupported options raise an error. Review any exclusions if enabling
 For long runs, set ``checkpoint_interval`` in timesteps and use ``resume=True``
 with the same inputs and output directory. CUDA runs with resident output
 use bounded buffers. Periodic checkpoints for resident runs are opt-in.
+
+Choose the convergence mode
+---------------------------
+
+``run_mf6_model`` defaults to ``convergence_mode="strict"``. This retains
+the DarcyWarp local conservation, component displacement and global
+physical criteria. To use imported IMS closure on a supported GWF model,
+prepare a new setup with this version or pass the original MF6 workspace.
+
+.. code-block:: python
+
+   from DARCY_WARP_PACKAGE.mf6_import import run_mf6_model
+
+   run = run_mf6_model("basin.dw", "runs/ims", backend="rust", threads=4,
+                       device="cpu", convergence_mode="mf6")
+   print(run["ims_stopping"])
+   for step in run["steps"]:
+       check = step["physical_acceptance"]
+       print(check["ims_outer_change"], check["ims_inner_change"],
+             check["ims_inner_residual"], check["strict_device_accepted"])
+
+Use ``backend="warp"`` with ``device="cuda:0"`` or ``device="vulkan:0"``
+for GPU execution with a matching worker. A setup without IMS metadata
+requires recompilation for this mode. Resume with the same controls.
+The legacy ``closure="mf6"`` outer-only option and explicit outer override
+cannot be combined with the new mode.
+
+IMS mode reads outer and inner DVCLOSE, INNER_RCLOSE, its norm option
+and both iteration budgets in the model's own units. Each omitted value
+inherits the MF6 6.8.2 complexity preset independently of other overrides.
+
+==========  ============  ============  ============  ===========  ===========
+Complexity  Outer change  Inner change  Flow closure  Outer limit  Inner limit
+==========  ============  ============  ============  ===========  ===========
+SIMPLE      0.001         0.001         0.1           25           50
+MODERATE    0.01          0.01          0.1           50           100
+COMPLEX     0.1           0.1           0.1           100          500
+==========  ============  ============  ============  ===========  ===========
+
+By default both the maximum absolute increment of the inner iterate and
+the maximum absolute unscaled linear residual must pass. STRICT requires
+first-iteration closure. L2NORM_RCLOSE uses either change or residual,
+RELATIVE_RCLOSE uses change for a positive exit, and L2NORM_RELATIVE_RCLOSE
+uses both. An exact zero linear residual qualifies. Only a full unshifted
+Newton update may meet the outer change test. Residual tests run at fresh
+residual evaluations. Their cadence, early negative linear exits and
+iteration counts can differ from IMS. The mode imports stopping tests and
+keeps the production preconditioner, line search, storage, flux laws and
+GPU execution paths.
+
+An IMS endpoint can violate strict DarcyWarp conservation. Review the
+separate strict flag, local residuals and package budgets before relying
+on a looser solve. The acceptance flag refers to the selected mode.
+Retain strict mode for physical qualification.

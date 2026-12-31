@@ -581,6 +581,12 @@ class RustDarcySolver3D:
         extra = {"compensated": True} if npf_compensated_head else {}
         if linear_tolerance is not None:
             extra["forward_tol"] = linear_tolerance
+        stopping = getattr(self, "_ims_stopping", None)
+        if stopping:
+            from ..ims import vector
+            extra["ims"] = vector(stopping)
+            max_outer = stopping["outer_maximum"]
+            settings["max_cycles"] = stopping["inner_maximum"]
         result = self._native.solve(
             [(empty if x is None else x).ravel() for x in args],
             types.ravel(),
@@ -673,7 +679,8 @@ class RustDarcySolver3D:
                         result["hds_audit"] = projected
                     thresholds["head_low"] = low
                 checks, _fields = ref.evaluate(head=head, **thresholds)
-                if not checks["independent_accepted"]:
+                from ..ims import structurally_valid
+                if not checks["independent_accepted"] and not (stopping and structurally_valid(checks)):
                     raise RuntimeError(
                         f"Independent residual failed, RMS {checks['physical_rms']:.5g}, relative {checks['relative_cell_imbalance']:.5g}"
                     )
@@ -741,6 +748,13 @@ class RustDarcySolver3D:
                     )
                 },
             )
+            if stopping:
+                if not period.get("ims_closed"):
+                    raise RuntimeError("Missing native IMS closure diagnostics")
+                for key in ("ims_closed", "ims_outer_change", "ims_inner_change", "ims_inner_residual",
+                            "strict_device_accepted", "local_balance_valid"):
+                    period["physical_acceptance"][key] = period[key]
+                period["stop_reason"] = "ims_closed"
         self._accepted_info = result
         if _schedule is not None:
             return head, {
