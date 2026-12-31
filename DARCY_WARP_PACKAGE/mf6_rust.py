@@ -73,6 +73,9 @@ def incompatibility(*, precision, closure, options, schedules, prepared):
         return "the requested cycle"
     if options.get("npf_krylov_method") not in (None, "auto", "fgmres"):
         return "the requested Krylov method"
+    has_uzf_lak = any(package.package_type in ("uzf", "lak") for package, _, _ in schedules)
+    if has_uzf_lak and options.get("npf_compensated_head"):
+        return "compensated heads with UZF or LAK"
     return _stream_limit(schedules, prepared)
 
 
@@ -147,6 +150,10 @@ def _budget(solver, info):
     budgets["source"] = signed_rate_budget(rates=ledger["source"])
     if "sfr_budget" in info:
         budgets["sfr"] = info["sfr_budget"]
+    if "uzf_rates_into_gwf" in info:
+        budgets["uzf"] = signed_rate_budget(rates=info["uzf_rates_into_gwf"])
+    if "lak_rates_into_gwf" in info:
+        budgets["lak"] = signed_rate_budget(rates=info["lak_rates_into_gwf"])
     info["budget"] = budgets
     for pkg in ("evt", "reducing_wel", "drn", "riv"):
         info[pkg + "_budget"] = budgets[pkg]

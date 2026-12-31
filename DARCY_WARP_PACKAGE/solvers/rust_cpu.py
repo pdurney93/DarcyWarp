@@ -16,7 +16,9 @@ from .._rust.executor import width
 from ..physics.drn_riv_3d import _entry_records, drain_preserving_heads
 from ..physics.evt_3d import validate_evt_entries
 from ..physics.hfb_3d import validate_hfb_entries
+from ..physics.lak6 import Lak6Package, Lak6State, initial_lak6_state
 from ..physics.sfr import ChannelState
+from ..physics.uzf6 import Uzf6Package, Uzf6State, initial_uzf6_state
 from ..physics.wel import signed_rate_budget, validate_well_entries
 from ..validation.npf662_matrix_free import NPF662MatrixFreeReference
 from ..validation.npf662_reference import NPF662LayeredCase
@@ -121,6 +123,105 @@ def _prepare_stresses(native, case):
         name: slice(start, stop)
         for name, start, stop in zip(names, [0, *ends[:-1]], ends, strict=True)
     }
+
+
+
+def _farr(x):
+    return np.ascontiguousarray(x, dtype=np.float64).ravel()
+
+
+def _iarr(x):
+    return np.ascontiguousarray(x, dtype=np.int64).ravel()
+
+
+def _uzf_native_dicts(packages, states):
+    records = []
+    for pkg, st in zip(packages, states, strict=True):
+        c = pkg.static
+        f = pkg.forcing
+        records.append({
+            "cell": _iarr(c.cell), "landflag": _iarr(c.landflag), "below": _iarr(c.below),
+            "surfdep": _farr(c.surfdep), "vks": _farr(c.vks), "thtr": _farr(c.thtr),
+            "thts": _farr(c.thts), "thti": _farr(c.thti), "eps": _farr(c.eps),
+            "area": _farr(c.area), "celtop": _farr(c.celtop), "celbot": _farr(c.celbot),
+            "ntrail": int(c.ntrail), "capacity": int(c.capacity),
+            "stride": int(c.capacity) + 8,
+            "finf": _farr(f.finf), "pet": _farr(f.pet), "extdp": _farr(f.extdp),
+            "extwc": _farr(f.extwc), "ha": _farr(f.ha), "hroot": _farr(f.hroot),
+            "rootact": _farr(f.rootact), "ietflag": int(f.ietflag),
+            "igwetflag": int(f.igwetflag), "iseepflag": int(f.iseepflag),
+            "steady": bool(f.steady), "reset_waves": bool(f.reset_waves),
+            "dt": float(f.dt), "feps1": float(f.feps1), "feps2": float(f.feps2),
+            "dp": _farr(st.dp), "th": _farr(st.th), "fl": _farr(st.fl),
+            "sp": _farr(st.sp), "nwav": _iarr(st.nwav), "watabold": _farr(st.watabold),
+            "wcold": _farr(st.wcold), "landtop": _farr(st.landtop), "petmax": _farr(st.petmax),
+        })
+    return records
+
+
+def _uzf_states_from_native(result, packages):
+    offset_vec = offset_wave = 0
+    states = []
+    for pkg in packages:
+        n = pkg.static.n
+        size = n * (pkg.static.capacity + 8)
+        states.append(Uzf6State(
+            dp=result["uzf_next_dp"][offset_wave:offset_wave + size].reshape(n, -1).copy(),
+            th=result["uzf_next_th"][offset_wave:offset_wave + size].reshape(n, -1).copy(),
+            fl=result["uzf_next_fl"][offset_wave:offset_wave + size].reshape(n, -1).copy(),
+            sp=result["uzf_next_sp"][offset_wave:offset_wave + size].reshape(n, -1).copy(),
+            nwav=result["uzf_next_nwav"][offset_vec:offset_vec + n].astype(np.int64).copy(),
+            watabold=result["uzf_next_watabold"][offset_vec:offset_vec + n].copy(),
+            wcold=result["uzf_next_wcold"][offset_vec:offset_vec + n].copy(),
+            landtop=result["uzf_next_landtop"][offset_vec:offset_vec + n].copy(),
+            petmax=result["uzf_next_petmax"][offset_vec:offset_vec + n].copy(),
+        ))
+        offset_vec += n
+        offset_wave += size
+    return tuple(states)
+
+
+def _lak_native_dicts(packages, states):
+    records = []
+    for pkg, st in zip(packages, states, strict=True):
+        c = pkg.static
+        f = pkg.forcing
+        records.append({
+            "nlakes": int(c.nlakes), "noutlets": int(c.noutlets),
+            "conn_lake": _iarr(c.conn_lake), "conn_cell": _iarr(c.conn_cell),
+            "conn_offsets": _iarr(c.conn_offsets), "ictype": _iarr(c.ictype),
+            "telev": _farr(c.telev), "belev": _farr(c.belev),
+            "warea0": _farr(c.warea0), "sarea0": _farr(c.sarea0), "satcond": _farr(c.satcond),
+            "icelltype": _iarr(c.icelltype), "lakebot": _farr(c.lakebot),
+            "laketop": _farr(c.laketop), "sareamax": _farr(c.sareamax),
+            "tab_offsets": _iarr(c.tab_offsets), "tabstage": _farr(c.tabstage),
+            "tabvolume": _farr(c.tabvolume), "tabsarea": _farr(c.tabsarea),
+            "tabwarea": _farr(c.tabwarea), "lakein": _iarr(c.lakein),
+            "lakeout": _iarr(c.lakeout), "iouttype": _iarr(c.iouttype),
+            "convlength": float(c.convlength), "convtime": float(c.convtime),
+            "outdmax": float(c.outdmax), "igwhcopt": int(c.igwhcopt),
+            "inewton": int(c.inewton), "maxlakit": int(c.maxlakit),
+            "dmaxchg": float(c.dmaxchg), "delh": float(c.delh),
+            "layer_stride": int(c.layer_stride), "ncells": int(c.ncells),
+            "iboundpak": _iarr(f.iboundpak), "stage_spec": _farr(f.stage_spec),
+            "rainfall": _farr(f.rainfall), "evaporation": _farr(f.evaporation),
+            "runoff": _farr(f.runoff), "inflow": _farr(f.inflow),
+            "withdrawal": _farr(f.withdrawal), "outrate": _farr(f.outrate),
+            "outinvert": _farr(f.outinvert), "outwidth": _farr(f.outwidth),
+            "outrough": _farr(f.outrough), "outslope": _farr(f.outslope),
+            "gwfiss": int(f.gwfiss), "dt": float(f.dt), "stage": _farr(st.stage),
+        })
+    return records
+
+
+def _lak_states_from_native(result, packages):
+    offset = 0
+    states = []
+    for pkg in packages:
+        nl = pkg.static.nlakes
+        states.append(Lak6State(stage=result["lak_next_stage"][offset:offset + nl].copy()))
+        offset += nl
+    return tuple(states)
 
 
 def _channels(packages, history, dt, independent):
@@ -243,6 +344,8 @@ class RustDarcySolver3D:
         self._epoch = 0
         self._valid = False
         self._history = ()
+        self._uzf_states = ()
+        self._lak_states = ()
 
     def __enter__(self):
         return self
@@ -305,6 +408,8 @@ class RustDarcySolver3D:
         evt_entries=None,
         hfb_entries=None,
         sfr_packages=(),
+        uzf_packages=(),
+        lak_packages=(),
     ):
         shape = self.shape
         nz, ny, nx = shape
@@ -358,6 +463,8 @@ class RustDarcySolver3D:
             evt_entries=evt_entries,
             hfb_entries=barriers,
             sfr_packages=tuple(sfr_packages),
+            uzf_packages=tuple(uzf_packages),
+            lak_packages=tuple(lak_packages),
         )
         for name in ("initial", "values", "source"):
             native.check_field(name, getattr(case, name).ravel())
@@ -369,6 +476,14 @@ class RustDarcySolver3D:
         self._native, self._case = native, case
         self._wells, self._recharge = wells, recharge
         self._history = ()
+        self._uzf_states = tuple(
+            p.state if p.state is not None else initial_uzf6_state(p.static, case.initial.ravel())
+            for p in case.uzf_packages
+        )
+        self._lak_states = tuple(
+            p.state if p.state is not None else initial_lak6_state(p.static)
+            for p in case.lak_packages
+        )
         self._invalidate()
         return self
 
@@ -423,6 +538,29 @@ class RustDarcySolver3D:
 
     def update_sfr_packages(self, *, packages):
         self._change(sfr_packages=tuple(packages))
+
+    def update_uzf_packages(self, *, packages):
+        packages = tuple(packages)
+        if self._case.uzf_packages and len(packages) != len(self._case.uzf_packages):
+            raise ValueError("UZF package count cannot change without rebuilding")
+        self._change(uzf_packages=packages)
+
+    def update_lak_packages(self, *, packages):
+        packages = tuple(packages)
+        if self._case.lak_packages and len(packages) != len(self._case.lak_packages):
+            raise ValueError("LAK package count cannot change without rebuilding")
+        self._change(lak_packages=packages)
+
+    def uzf_lak_state(self):
+        return self._uzf_states, self._lak_states
+
+    def restore_uzf_lak_state(self, *, uzf_states, lak_states):
+        uzf_states, lak_states = tuple(uzf_states), tuple(lak_states)
+        if len(uzf_states) != len(self._case.uzf_packages) or len(lak_states) != len(self._case.lak_packages):
+            raise ValueError("UZF/LAK state package counts")
+        self._uzf_states = uzf_states
+        self._lak_states = lak_states
+        self._invalidate()
 
     def _update_rhs_and_wel(self, *, rhs, entries):
         wells = validate_well_entries(
@@ -492,6 +630,8 @@ class RustDarcySolver3D:
         _forcing=None,
         _factor=1.0,
         _schedule=None,
+        surface_dt=None,
+        surface_first_step=True,
     ):
         """Solve with model-dependent defaults or select npf_profile='strict'.
 
@@ -519,8 +659,32 @@ class RustDarcySolver3D:
             raise ValueError("Transient flow requires previous heads and positive dt")
         if not transient and (dt is not None or head_prev is not None):
             raise ValueError("Set transient=True for storage")
-        start = perf_counter()
         base = self._case
+        has_uzf = bool(base.uzf_packages)
+        has_lak = bool(base.lak_packages)
+        if has_uzf or has_lak:
+            if npf_compensated_head or _schedule is not None:
+                raise ValueError("UZF and LAK require ordinary Rust solves without schedules")
+            if surface_dt is not None and not float(surface_dt) > 0.0:
+                raise ValueError("surface_dt must be positive")
+        uzf_eff, uzf_states_in, lak_eff, lak_states_in = [], [], [], []
+        for p, st in zip(base.uzf_packages, self._uzf_states, strict=True):
+            f = p.forcing
+            if surface_dt is not None:
+                f = replace(f, dt=float(surface_dt))
+            if not surface_first_step and f.reset_waves:
+                f = replace(f, reset_waves=False)
+            uzf_eff.append(Uzf6Package(p.static, f, st))
+            uzf_states_in.append(st)
+        for p, st in zip(base.lak_packages, self._lak_states, strict=True):
+            f = p.forcing
+            if surface_dt is not None:
+                f = replace(f, dt=float(surface_dt))
+            lak_eff.append(Lak6Package(p.static, f, st))
+            lak_states_in.append(st)
+        uzf_dicts = _uzf_native_dicts(uzf_eff, uzf_states_in) if has_uzf else None
+        lak_dicts = _lak_native_dicts(lak_eff, lak_states_in) if has_lak else None
+        start = perf_counter()
         if _forcing is None:
             _forcing = (
                 base.source,
@@ -579,6 +743,10 @@ class RustDarcySolver3D:
         old = self._native.checkpoint() if self._valid and independent else None
         clock = perf_counter()
         extra = {"compensated": True} if npf_compensated_head else {}
+        if has_uzf:
+            extra["uzf"] = uzf_dicts
+        if has_lak:
+            extra["lak"] = lak_dicts
         if linear_tolerance is not None:
             extra["forward_tol"] = linear_tolerance
         stopping = getattr(self, "_ims_stopping", None)
@@ -646,6 +814,8 @@ class RustDarcySolver3D:
                     source=source,
                     source_gross=gross,
                     sfr_packages=packages,
+                    uzf_packages=tuple(uzf_eff),
+                    lak_packages=tuple(lak_eff),
                 )
                 ref = (
                     NPF662TransientReference(
@@ -706,6 +876,27 @@ class RustDarcySolver3D:
             raise
         self._valid = True
         self._history = tuple(history)
+        if has_uzf:
+            self._uzf_states = _uzf_states_from_native(result, uzf_eff)
+            uzf_in_grid = np.zeros(base.active.size, dtype=np.float64)
+            offset = 0
+            for p in base.uzf_packages:
+                n = p.static.n
+                vals = result["uzf_outflow_gw"][offset:offset + n]
+                np.add.at(uzf_in_grid, p.static.cell, -vals)
+                offset += n
+            result["uzf_rates_into_gwf"] = uzf_in_grid.reshape(base.active.shape)
+        if has_lak:
+            self._lak_states = _lak_states_from_native(result, lak_eff)
+            lak_in_grid = np.zeros(base.active.size, dtype=np.float64)
+            offset = 0
+            for p in base.lak_packages:
+                nc = p.static.nconn
+                vals = result["lak_outflow_gw"][offset:offset + nc]
+                cells = result["lak_conn_cell"][offset:offset + nc]
+                np.add.at(lak_in_grid, cells, -vals)
+                offset += nc
+            result["lak_rates_into_gwf"] = lak_in_grid.reshape(base.active.shape)
         self._order, self._groups = order, groups
         self._last = (streams, wells, r, duration)
         for j, period in enumerate(periods):
