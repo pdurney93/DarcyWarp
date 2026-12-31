@@ -90,7 +90,7 @@ fn channel(raw: Channel<'_>) -> PyResult<Channels> {
         depth_tolerance,
     })
 }
-type ScheduleData<'py> = (Vec<Array<'py>>, Option<Vec<Option<Wells<'py>>>>>);
+type ScheduleData<'py> = (Vec<Array<'py>>, Option<Vec<Option<Wells<'py>>>>);
 fn diagnostics(
     py: Python<'_>,
     dict: &Bound<'_, PyDict>,
@@ -387,7 +387,7 @@ impl Engine {
     }
     fn boundary<'py>(
         &self,
-        py: Python<'_>,
+        py: Python<'py>,
         name: &str,
         raw: Vec<Array<'py>>,
         uniform: bool,
