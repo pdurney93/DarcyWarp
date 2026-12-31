@@ -936,6 +936,97 @@ a snapshot per observed interval through the final observation. Use paired
 ensembles for these feedback paths, discrete irrigation triggers, quotas,
 wetting transitions and other unqualified land controls.
 
+## MF6 UZF6 and LAK6 packages
+
+MF6 UZF6 and LAK6 run natively on the Rust CPU solver in general DarcyWarp, not
+only inside `run_sfr2`. They work alone, together, and alongside SFR (and other
+packages inside native Rust stream scope). The legacy MODFLOW-2005 UZF1/LAK3
+path in `run_sfr2` is separate and unchanged.
+
+From an MF6 workspace:
+
+```python
+from DARCY_WARP_PACKAGE.mf6_import import run_mf6_model
+
+run_mf6_model(
+    model_directory, output_directory,
+    device="cpu", backend="rust", acceptance_mode="independent",
+)
+```
+
+`backend=None` on a compatible float64 CPU run also resolves to Rust. Any
+non-Rust backend, CUDA/Vulkan device or unsupported native option raises
+`ValueError` for models carrying UZF/LAK; DarcyWarp never substitutes Warp
+silently. `backend=None` with `closure="mf6"` resolves outside native Rust and
+is likewise rejected for UZF/LAK.
+
+On `RustDarcySolver3D` pass `uzf_packages` and `lak_packages` (from
+`physics/uzf6.py` and `physics/lak6.py`, or built by the MF6 importer) to
+`build_from_layers`. Update forcing between periods with
+`update_uzf_packages`/`update_lak_packages` (package counts must stay fixed),
+and checkpoint/restore committed package states with `uzf_lak_state()` and
+`restore_uzf_lak_state()`. `surface_dt` sets the surface step duration and
+`surface_first_step=False` suppresses the first-step-of-period `reset_waves`
+flag on subsequent sub-steps of a stress period.
+
+The NumPy ports (`Uzf6Static`, `Uzf6Forcing`, `Uzf6State`, `Uzf6Package`,
+`evaluate_uzf`, `initial_uzf6_state`, and the matching `Lak6*`/`evaluate_lak`/
+`initial_lak6_state` names, also lazily exported from `DARCY_WARP_PACKAGE`)
+mirror MF6 6.6.2 `UzfCellGroup.f90`, `UzfEtUtil.f90` and `gwf-lak.f90` and are
+the reference for the Rust ports in `dw-core/src/uzf.rs`, `lake.rs` and
+`smoothing.rs`. Numerical conventions:
+
+- UZF exchange and tangents are applied only on free variable GWF cells
+  (`status == 1`, i.e. `ibound > 0`, excluding CHD), matching MF6 `uzf_solve`
+  and `uzf_cq`. `outflow_gw` is the outward GWF residual `(rhs - hcof*h)*active`;
+  `local_slope` is its local partial derivative with respect to that object's
+  GWF head. Cross-cell UZF chain coupling through percolation is not placed in
+  the linear operator; Newton still converges to the exact discrete residual.
+- LAK solves lake stage internally per evaluation (`solve(update=True)` then
+  `solve(update=False)` as in `lak_fc`/`lak_cq`), scatters per-connection
+  `outflow_gw` and diagonal `tangent_diag` to free GWF cells, and applies
+  `cross_tangent` triplets `(ca, cb, d(outflow_gw[ca])/d(h[cb]))` in the
+  FGMRES operator and in `NPF662Reference.jacobian` (all lakes' connections
+  within a package are differentiated together via finite perturbation).
+- UZF and LAK disable PCG (`symmetric` is forced false so FGMRES is used).
+  Committed moisture/wave and stage states advance only after the step passes
+  acceptance (including the independent NumPy audit when requested). A failed
+  solve rolls back both GWF and UZF/LAK state; subsequent valid solves are
+  bitwise reproducible. On Newton stalls with UZF/LAK the native solver retries
+  a bounded set of initial-guess blends toward UZF `celtop` and LAK stage.
+
+Scope and exclusions: `device="cpu"`, `backend="rust"`, float64 and
+`closure="qualified"` only. Excluded options (`UnsupportedMF6Model` at import or
+`ValueError` at run/solver guards): `MOVER`/`MVR`, `AUXILIARY` (`AUXMULTNAME` on
+UZF), `npf_compensated_head`, fixed native `_schedule` solves, adjoint gradients
+and `log_k_gradient`, `.dw` compiled setups (`prepare_mf6_setup`), `resume`,
+`existing_heads`, `checkpoint_interval`, and non-positive step durations.
+Supported SFR alongside UZF/LAK is limited to native Rust SFR scope (no
+diversions, SFR evaporation or inactive reaches; mixed/stored `SIMPLE` reach
+combinations follow the native stream contract); incompatible SFR settings
+raise `ValueError` instead of falling back to Warp. LAK connection cells must
+have GWF cell top at the lakebed bottom (stage above cell top for vertical
+connections) as in native MF6.
+
+UZF6's `addrech` S-curve switch (`DEM5 = 1e-5` m) and unsaturated wave
+nonlinearity can produce multiple exact discrete roots. The independent
+acceptance audit (`independent` mode, or `periodic`) checks global relative and
+physical residuals, per-cell local closure and component grounding at the root
+found; on proven multistable inputs that root can differ from MF6's branch.
+Against tightly converged MODFLOW 6.6.2 (`OUTER_DVCLOSE 1e-8`,
+`OUTER_MAXIMUM 300`, giving `DVCLOSE = 1e-7` m), single-root verification cases
+(UZF ETW/square GWET/seep/chains, LAK tables/outlets/embedded and horizontal
+connections, TS6 UZF+LAK, steady-to-transient, LAK `NONE` bedleak with no outlets,
+UZF+LAK+SFR, and UZF on CHD) agree in head to `2.3e-9`–`3.3e-8` m (up to
+`1.6e-7` m on the LAK `TAB6` test) and match MF6's GWF `g.cbc` LAK, UZF and SFR
+terms to `< 1e-7` L³/T absolute (relative `< 2e-8`). Thread counts 2 and 4 give
+bitwise identical heads, and native UZF/LAK fluxes and next states match the
+NumPy physics to `< 1e-11` (typically `0.0`).
+
+See `tests/test_uzf_lak_rust.py` for self-contained FloPy fixtures and parity,
+budget-closure, Jacobian-FD, rollback and guard tests (MF6 binary comparisons
+use the pinned MODFLOW 6.6.2 executable and skip cleanly when absent).
+
 ## Standalone library coverage limits
 
 The dedicated layered entry point supports the fast layered `mf6_6_6_2_npf` formulation.

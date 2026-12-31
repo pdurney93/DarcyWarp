@@ -95,6 +95,8 @@ fn main() -> Result<()> {
             dt,
             stresses: vec![],
             streams: Default::default(),
+            uzf: Vec::new(),
+            lak: Vec::new(),
         };
         let start = Instant::now();
         let report = model.solve(
