@@ -2328,21 +2328,28 @@ def _steady_continuation_scale(*, model):
     return 0.08 * typical_conductance, float(np.median(thickness))
 
 
-def _cuda_stream_controls(model, forcing, controls):
-    """Apply the shared prescribed-stage profile to a qualifying physical step."""
+def _stream_profile(model, forcing):
+    """Identify a qualifying prescribed-stage step."""
     from types import SimpleNamespace
-    from .solvers.flow_profiles import _PROFILES, _default_flow_profile
-    from .solvers.npf662_newton import NPF662NewtonControls
+    from .solvers.flow_profiles import _default_flow_profile
 
     case = SimpleNamespace(active=model.active, fixed=forcing["bc_mask"],
                            ghb_conductance=forcing["ghb_conductance"], ghb_head=forcing["ghb_head"])
-    profile = _default_flow_profile(case, model.cell_type, forcing["sfr_packages"])
+    return _default_flow_profile(case, model.cell_type, forcing["sfr_packages"])
+
+
+def _cuda_stream_controls(model, forcing, controls):
+    from .solvers.flow_profiles import _PROFILES
+    from .solvers.npf662_newton import NPF662NewtonControls
+
+    profile = _stream_profile(model, forcing)
     if profile == "prescribed_stage":
         settings = _PROFILES[profile]
         controls.update(krylov_restart=settings["krylov_restart"],
             npf_final_relative_tolerance=settings["npf_final_relative_tolerance"],
             npf_newton_controls=NPF662NewtonControls(inner_forcing=settings["linear_tolerance"],
                 reuse_trial_state=True, timestep_predictor=True, tiled_reductions=True))
+    return profile
 
 
 def _import_solver_options(*, model, device, precision, solver_options):
@@ -2639,7 +2646,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                   resume=False, existing_heads=None, resident_history=None,
                   head_output_interval=1, output_buffer_steps=4,
                   checkpoint_interval=None, detailed_diagnostics=None, closure="qualified",
-                  outer_head_change_limit=None, use_cuda_graphs=True, convergence_mode="strict"):
+                  outer_head_change_limit=None, use_cuda_graphs=True, convergence_mode="strict", stage_experiment=None):
     """Run an existing MF6 workspace without invoking or modifying MF6.
 
     :param model_directory: Directory containing mfsim.nam, or a prepared .dw file.
@@ -2656,6 +2663,9 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
         Either precision may be selected explicitly. Explicit solver options
         override the corresponding profile controls.
     :param use_cuda_graphs: Allow graph replay for multigrid, Krylov, Newton and stream routing.
+    :param stage_experiment: Optional StageExperiment for fresh, device-accepted
+        prescribed-stage forward benchmarks. Experimental acceptance applies
+        only to the supplied native controls. Strict settings remain the default.
     :param solver_options: Optional native NPF solver controls. Set
         ``sfr_cudss_first=True`` to try the checked routed SFR sparse direction
         first on CUDA, or ``npf_cycle_kind='v'`` to select V-cycle. These settings
@@ -2720,6 +2730,11 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
     if not use_setup and not (source / "mfsim.nam").is_file():
         raise FileNotFoundError(source / "mfsim.nam")
     from . import ims
+    if stage_experiment is not None:
+        from .solvers.stage_experiment import StageExperiment
+        if (not isinstance(stage_experiment, StageExperiment) or convergence_mode != "strict"
+                or closure != "qualified" or solver_options or resume or acceptance_mode != "device"):
+            raise ValueError("Stage experiments require fresh device solves with automatic profiles")
     if convergence_mode not in ("strict", "mf6"):
         raise ValueError("convergence_mode must be strict or mf6")
     if convergence_mode == "mf6" and (closure != "qualified" or outer_head_change_limit is not None):
@@ -2844,6 +2859,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
             backend = "warp"
             progress("Using Warp", reason=reason)
     native = backend == "rust"
+    if stage_experiment is not None:
+        stage_experiment.validate_backend(native, direct)
     fresh_steady = (native or direct) and not has_transient and total_steps == 1 and not resume and existing_heads is None
     allow_compensated_retry = (not has_uzf_lak and fresh_steady and model.shape[0] == 1 and model.cell_type.any()
                                and any(p.package_type == "drn" for p in model.packages))
@@ -2905,6 +2922,10 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
         resolved["npf_vulkan_calibration"] = dict(steps=total_steps, gradient_only=calibration.get("gradient_only", False))
     if automatic_streams:
         resolved["stream_profile"] = "automatic_per_step"
+    if stage_experiment is not None:
+        if not (native or direct or (automatic_streams and str(device).startswith("cuda"))):
+            raise ValueError("Stage experiments require native flow or packed CUDA streams")
+        resolved["stage_experiment"] = vars(stage_experiment)
     resolved["closure"] = closure
     resolved["convergence_mode"] = convergence_mode
     if stopping:
@@ -2997,6 +3018,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
         with create_solver(dim=3, backend=backend, threads=threads, nx=nx, ny=ny, nz=nz,
                            dx=model.dx, dy=model.dy, dz=1., device=device,
                            formulation="mf6_6_6_2_npf", implementation="fast") as solver:
+            if stage_experiment is not None and not native:
+                solver._stage_experiment = stage_experiment
             if stopping:
                 solver._ims_stopping = stopping
             if not native:
@@ -3129,7 +3152,23 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                         controls['surface_dt'] = float(dt)
                         controls['surface_first_step'] = (kstp == first_step)
                     if automatic_streams:
-                        _cuda_stream_controls(model, forcing, controls)
+                        stream_profile = _cuda_stream_controls(model, forcing, controls)
+                    if stage_experiment is not None:
+                        if not automatic_streams:
+                            stream_profile = _stream_profile(model, forcing)
+                        if stream_profile != "prescribed_stage":
+                            raise ValueError("Stage experiments require prescribed-stage streams")
+                        trial = stage_experiment
+                        linear = trial.linear if transient else trial.steady_linear or trial.linear
+                        if native:
+                            controls.update(trial.rust_options())
+                            controls["linear_tolerance"] = linear
+                        elif not direct:
+                            if not controls["npf_newton_controls"].timestep_predictor:
+                                raise ValueError("Expected prescribed-stage CUDA")
+                            controls.update(npf_final_relative_tolerance=trial.relative,
+                                npf_newton_controls=replace(controls["npf_newton_controls"], inner_forcing=linear,
+                                    adaptive_forcing=trial.adaptive and transient))
                     if stopping and not (native or direct):
                         controls["npf_newton_controls"] = replace(
                             controls["npf_newton_controls"], ims_outer_dvclose=stopping["outer_dvclose"])

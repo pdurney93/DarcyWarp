@@ -255,6 +255,7 @@ class NPF662Workspace:
         self.connectivity_label_rebuilds = 0
         self.anchor_revision = None
         self.roundoff_acceptance = False
+        self.experiment = getattr(model, "_stage_experiment", None)
         self.physical_tolerance = 1.0e-12
         self.relative_tolerance = 1.0e-8
         self.roundoff_partials = self.roundoff_zero = None
@@ -1111,6 +1112,8 @@ class NPF662Workspace:
             equation_throughput=float(m[3]),
             residual_l1=float(m[1]),signed_imbalance=float(m[8]),boundary_inflow=float(m[4]),boundary_outflow=float(m[5]),
             scaled_l2=float(np.sqrt(m[7])),finite=bool(m[6]==0 and np.all(np.isfinite(m[[0,1,3,4,5,7,8]]))))
+        if self.experiment is not None:
+            result["experimental_head_tolerance"] = self.experiment.head
         parallel_trial = not ordered and any(not router.last_route_ordered for router in self.sfr_routers)
         if parallel_trial:
             result['parallel_stream_trial'] = True
@@ -1146,7 +1149,7 @@ class NPF662Workspace:
                         self.trial_boundary_throughput if trial else self.boundary_throughput,
                         self.trial_boundary_tangent if trial else self.boundary_tangent,
                         anchor,
-                        self.physical_tolerance, self.relative_tolerance,
+                        (self.experiment.local if self.experiment else self.physical_tolerance), self.relative_tolerance,
                         self.anchored_head_tolerance_m, self.maximum, self.active_rows], device=self.device)
             else:
                 _launch_kernel(kernel=kernels.check_local_balance, dim=self.n,
@@ -1154,7 +1157,7 @@ class NPF662Workspace:
                         self.source, self.left, self.right, q, c,
                             storage, tangent, r, int(self.ghb_conductance is not None),
                             self.ghb_conductance, self.ghb_head, anchor, 1,
-                            self.physical_tolerance, self.relative_tolerance,
+                            (self.experiment.local if self.experiment else self.physical_tolerance), self.relative_tolerance,
                             self.anchored_head_tolerance_m, self.maximum], device=self.device)
             result['local_balance_valid'] = bool(self.maximum.numpy()[0] == 0.0)
         if self.roundoff_acceptance:
@@ -1497,7 +1500,7 @@ def device_accepted(*,metrics,physical_tolerance=1e-12,relative_tolerance=1e-8):
     if metrics.get('roundoff_mode',False):
         return bool(metrics['finite'] and valid and metrics['acceptance_head_residual_rms']<=1e-12 and
             (metrics['physical_rms']<=1e-12 or metrics['relative_cell_imbalance']<=1e-8) and metrics['roundoff_accepted'])
-    return metrics['finite'] and valid and metrics['acceptance_head_residual_rms']<=1e-6 and (
+    return metrics['finite'] and valid and metrics['acceptance_head_residual_rms']<=metrics.get('experimental_head_tolerance', 1e-6) and (
         metrics['physical_rms']<=physical_tolerance or metrics['relative_cell_imbalance']<=relative_tolerance)
 
 
@@ -2144,6 +2147,9 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     workspace.device_native=device_native
     workspace.reuse_trial_state=controls.reuse_trial_state
     workspace.roundoff_acceptance=roundoff_acceptance
+    if getattr(model, "_stage_experiment", None) is not None:
+        workspace.experiment = model._stage_experiment
+        workspace.anchored_head_tolerance_m = workspace.experiment.head
     workspace.physical_tolerance = physical_tolerance
     workspace.relative_tolerance = relative_tolerance
     workspace.relaxation = None

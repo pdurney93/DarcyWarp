@@ -326,7 +326,13 @@ def _prepare(model, inputs, restart, lines, pair, gradient_only=False, linearize
     if settings is not None:
         from ..ims import vector
         kwargs["ims"] = (*vector(settings), settings["outer_maximum"], settings["inner_maximum"])
-    key = (binary, restart, lines, pair, gradient_only, linearize, prescribed, "calibration" in inputs, kwargs.get("ims"))
+    trial = getattr(model, "_stage_experiment", None)
+    if trial is not None:
+        if not prescribed or linearize or settings is not None:
+            raise ValueError("Stage experiment requires prescribed-stage forward solve")
+        kwargs.update(stage_linear_tolerance=trial.linear,
+                      stage_closure=(trial.head, trial.relative, trial.absolute, trial.local, trial.steady_linear or trial.linear))
+    key = (binary, restart, lines, pair, gradient_only, linearize, prescribed, "calibration" in inputs, kwargs.get("ims"), trial)
     holder = model._session._npf662_workspace_holder
     cached = holder.get("diffusion")
     if cached is not None and cached[0] == key:
@@ -573,6 +579,9 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
         calibration = None
     limits = dict(physical_tolerance=1.e-12, relative_tolerance=relative if prescribed else min(relative, 1.e-10 if directed else 1.e-11),
                   head_tolerance_m=1.e-8 if directed else 1.e-6)
+    trial = getattr(model, "_stage_experiment", None)
+    if trial is not None:
+        limits.update(physical_tolerance=trial.absolute, relative_tolerance=trial.relative, head_tolerance_m=trial.head)
     retry = None
     index = 0 if series is None else series["index"]
     if index:

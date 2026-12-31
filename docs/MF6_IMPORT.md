@@ -246,3 +246,21 @@ connected drying and the native/accepted-head audits. CUDA
 and CPU use the existing test device selection. This development adapter
 must be qualified against independent regional workspaces before being
 advertised as a general MODFLOW replacement.
+
+### Experimental prescribed-stage closure
+
+For controlled, fresh forward runs only, pass a
+`DARCY_WARP_PACKAGE.solvers.stage_experiment.StageExperiment` instance as
+`stage_experiment` to `run_mf6_model` with device acceptance and automatic
+controls. Use prescribed-stage models and independently audit the outputs.
+The arguments in order are the relative inner forcing, head-equivalent
+RMS tolerance (m), relative volumetric tolerance, absolute RMS tolerance
+and local absolute allowance (both in model volume per time). Rust shares
+the two absolute tolerances and exposes a polishing fraction. Warp CUDA
+can opt into adaptive forcing. Vulkan needs a worker that confirms the
+experimental parameters. These are experiments, with acceptance against
+the requested thresholds. Do not interpret success as passing the defaults.
+Omit the argument for normal production operation.
+
+The optional keyword `steady_linear` overrides inner forcing on steady
+steps only. Adaptive forcing, if requested, applies to transient steps.

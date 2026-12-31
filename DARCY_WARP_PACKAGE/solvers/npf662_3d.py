@@ -490,6 +490,12 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
                 controls = NPF662NewtonControls()
         if not isinstance(controls,NPF662NewtonControls):raise ValueError('npf_newton_controls must be NPF662NewtonControls')
         preparation_seconds = perf_counter() - started
+        experiment = getattr(model, "_stage_experiment", None)
+        if experiment is not None:
+            abs_tol_min = experiment.absolute
+            thresholds = final_tolerances(physical_tolerance=abs_tol_min, relative_tolerance=relative_tolerance,
+                                          head_tolerance_m=experiment.head)
+            thresholds["local_absolute_m3_day"] = experiment.local
         head,info=solve_newton_device(model=model,case=case,reference=reference,max_outer=max_outer,
             krylov_budget=max_cycles,restart=krylov_restart,controls=controls,
             physical_tolerance=abs_tol_min,relative_tolerance=relative_tolerance,
