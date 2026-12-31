@@ -115,6 +115,7 @@ impl Model {
         })
     }
     pub fn action(&mut self, d: &Fields, fields: &[String], reverse: bool) -> Result<Action> {
+        ensure!(!self.uzf_lak_active, "UZF/LAK do not support adjoints");
         let s = self.step.as_ref().ok_or("no accepted state")?;
         for (k, v) in d {
             ensure!(
@@ -354,6 +355,7 @@ impl Model {
         weights: &[f64],
         fields: &[String],
     ) -> Result<(f64, Action)> {
+        ensure!(!self.uzf_lak_active, "UZF/LAK do not support adjoints");
         ensure!(
             residual.len() == self.size() && weights.len() == self.size(),
             "invalid loss shape"

@@ -786,6 +786,8 @@ impl Model {
             dt: p.dt,
             stresses: table.rows.clone(),
             streams,
+            uzf: Vec::new(),
+            lak: Vec::new(),
         };
         Ok(Prepared {
             step,

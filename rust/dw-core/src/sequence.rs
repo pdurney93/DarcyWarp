@@ -60,6 +60,10 @@ impl Model {
         opts: Controls,
         schedule: Schedule,
     ) -> Result<Trajectory> {
+        ensure!(
+            !self.uzf_lak_active,
+            "UZF/LAK do not support fixed schedules"
+        );
         let saved = if self.accepted.is_some() {
             Some(self.checkpoint()?)
         } else {

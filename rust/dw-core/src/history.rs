@@ -57,6 +57,7 @@ impl Model {
         observations: &[(usize, usize, f64, f64)],
         block: usize,
     ) -> Result<HistoryResult> {
+        ensure!(!self.uzf_lak_active, "UZF/LAK do not support adjoints");
         let start = self.step.as_ref().ok_or("missing transient template")?;
         ensure!(
             start.dt > 0. && !periods.is_empty() && block > 0,
