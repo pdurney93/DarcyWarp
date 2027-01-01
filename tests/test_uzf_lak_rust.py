@@ -1350,3 +1350,39 @@ def test_vulkan_boundary_mover_without_stream(native_module, tmp_path, monkeypat
                       budget_filerecord="mvr.bud")
     sim.write_simulation(silent=True)
     test_warp_lake_prepared_resume("vulkan:0", native_module, {"mvr": source}, tmp_path, monkeypatch, "mvr")
+
+
+@pytest.mark.parametrize("name", ["uzf_only", "tab", "ts6"])
+def test_surface_source_action(native_module, surface_workspaces, name):
+    """The two perturbed solves start from exactly the same incoming state."""
+    imp, forcing, dt = _load_step_forcing(surface_workspaces[name], kper=1, kstp=0)
+    rng = np.random.default_rng(3107)
+    direction = rng.normal(size=imp.shape)
+    weights = rng.normal(size=imp.shape)
+
+    def solve(rate):
+        engine = _build_native_solver(imp, forcing)
+        engine.update_rhs(rate * direction)
+        head, _ = engine.solve(
+            transient=True, dt=dt, head_prev=imp.initial, ss=imp.ss, sy=imp.sy,
+            unconfined=False, npf_cell_type=imp.cell_type, acceptance_mode="independent",
+            return_info=True, surface_dt=dt, surface_first_step=True,
+        )
+        return engine, head
+
+    solver, _ = solve(0.)
+    linear = solver.linearize()
+    tangent = linear.jvp({"source": direction})
+    gradient = linear.vjp(weights, fields=("source",))["source"]
+    step = 1.e-4
+    finite = (solve(step)[1] - solve(-step)[1]) / (2. * step)
+    np.testing.assert_allclose(tangent, finite, atol=1.e-7, rtol=3.e-6)
+    np.testing.assert_allclose(np.vdot(gradient, direction), np.vdot(weights, finite),
+                               atol=1.e-7, rtol=3.e-6)
+    np.testing.assert_allclose(np.vdot(gradient, direction), np.vdot(weights, tangent),
+                               atol=1.e-9, rtol=1.e-9)
+    loss, result = linear.objective_gradient(weights, np.ones_like(weights), fields=("source",))
+    np.testing.assert_allclose(loss, 0.5 * np.vdot(weights, weights))
+    np.testing.assert_allclose(result["source"], gradient, rtol=1.e-9, atol=1.e-9)
+    with pytest.raises(RuntimeError, match="single-step"):
+        linear.vjp(weights, fields=("conductivity",))

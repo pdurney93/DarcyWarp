@@ -115,8 +115,26 @@ impl Model {
         })
     }
     pub fn action(&mut self, d: &Fields, fields: &[String], reverse: bool) -> Result<Action> {
-        ensure!(!self.uzf_lak_active, "UZF/LAK do not support adjoints");
         let s = self.step.as_ref().ok_or("no accepted state")?;
+        if self.uzf_lak_active {
+            // Fixed incoming history only. Source perturbations enter the
+            // groundwater RHS directly, so the existing physical action and
+            // its transpose include all soil and lake feedback at this step.
+            let (seed, target) = if reverse {
+                ("head", "source")
+            } else {
+                ("source", "head")
+            };
+            ensure!(
+                s.mvr.is_empty()
+                    && s.streams.reaches.is_empty()
+                    && d.len() == 1
+                    && d.contains_key(seed)
+                    && fields.len() == 1
+                    && fields[0] == target,
+                "UZF/LAK supports only single-step source to head actions without SFR or MVR"
+            );
+        }
         for (k, v) in d {
             ensure!(
                 v.len() == self.field_size(s, k, !reverse)? && v.iter().all(|x| x.is_finite()),
@@ -355,7 +373,7 @@ impl Model {
         weights: &[f64],
         fields: &[String],
     ) -> Result<(f64, Action)> {
-        ensure!(!self.uzf_lak_active, "UZF/LAK do not support adjoints");
+        // action() enforces the accepted step and supported physical controls.
         ensure!(
             residual.len() == self.size() && weights.len() == self.size(),
             "invalid loss shape"

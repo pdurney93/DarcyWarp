@@ -182,6 +182,19 @@ The wave fronts, moisture history and lake stages are required for restart.
 Head-only continuation, resident checkpoint intervals, compensated heads
 and auxiliary inputs to these packages remain unsupported on Rust.
 
+For native Rust with UZF or LAK and no SFR or MVR, a single accepted
+step supports the groundwater source to head derivative at fixed initial
+wave, stage and storage history. For a signed cell rate direction use
+`solver.linearize().jvp({"source": direction})`. For the transpose use
+`solver.linearize().vjp(head_weights, fields=("source",))`. The weighted
+head objective also accepts `fields=("source",)`. These actions include
+the groundwater feedback through vertical routing and shared lake stages.
+They apply on smooth branches. Switching between physical roots or across
+wetting thresholds can invalidate a local derivative. Direct changes to
+infiltration, lake forcing, conductivity and preceding state, as well as
+multi-step inversion, are outside this interface. A prescribed source
+perturbation does not change UZF infiltration.
+
 Native Vulkan runs LAK with horizontal or vertical contacts
 and optional stage-volume-area tables. Select device="vulkan:0" and
 FP64 with a locked release hydrology worker supporting DWVK000J.
