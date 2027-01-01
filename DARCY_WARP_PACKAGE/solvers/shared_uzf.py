@@ -78,6 +78,8 @@ def append(case, rows, step):
         )
     )[order]
     if not resident:
+        if isinstance(state, PackedWaves):
+            state = state.snapshot()
         waves = table[wave_start:matrix].reshape(st.n, stride, 10)
         for j, array in enumerate((state.dp, state.th, state.fl, state.sp)):
             waves[:, :, j] = array[order, :stride]
@@ -85,17 +87,77 @@ def append(case, rows, step):
     return first + 1 + 4 * np.argsort(order)
 
 
+class PackedWaves:
+    """Private accepted Vulkan endpoint in the worker's compact row order.
+
+    Each trajectory owns a new reply. Keeping just the live prefix avoids
+    holding the other trajectory fields and repacking padding on the next
+    rebind. Public snapshots still return the full rectangular state.
+    """
+
+    def __init__(self, st, order, waves, counts, watabold, wcold, landtop, petmax):
+        if waves.shape != (int(counts.sum()) + 2 * st.n, 4) or not np.isfinite(waves).all():
+            raise RuntimeError("Invalid packed UZF waves")
+        self.wave_capacity = st.capacity
+        self.residual = st.thtr
+        self.order = order
+        self.packed = waves.copy()
+        self.nwav = counts
+        self.watabold = watabold
+        self.wcold = wcold
+        self.landtop = landtop
+        self.petmax = petmax
+
+    def snapshot(self):
+
+        n = len(self.nwav)
+        uniform = np.all(self.nwav == self.nwav[0])
+        if uniform:
+            width = int(self.nwav[0]) + 2
+            matrix = self.packed.reshape(n, width, 4)
+        else:
+            from gpu_execution.finite_volume import live_wave_indices
+
+            rows, local = live_wave_indices(self.nwav[self.order])
+            soil = self.order[rows]
+        identity = uniform and np.array_equal(self.order, np.arange(n))
+        arrays = []
+        for j in range(4):
+            a = np.zeros((n, self.wave_capacity + 8))
+            if j == 1:
+                a[:] = self.residual[:, None]
+            if identity:
+                a[:, :width] = matrix[:, :, j]
+            elif uniform:
+                a[self.order, :width] = matrix[:, :, j]
+            else:
+                a[soil, local] = self.packed[:, j]
+            arrays.append(a)
+        return Uzf6State(*arrays, self.nwav.copy(), self.watabold.copy(),
+                         self.wcold.copy(), self.landtop.copy(), self.petmax.copy())
+
+
+def _capacity(state):
+    if hasattr(state, "wave_capacity"):
+        return state.wave_capacity
+    return state.dp.shape[1] - 8
+
+
 def seed(pkg, *, compact=False):
     """One committed wave plane per schedule in routing order."""
     order, _, _, _, stride = layout(pkg)
     state = pkg.state
+    if isinstance(state, PackedWaves):
+        if compact and np.array_equal(order, state.order):
+            return state.packed
+        state = state.snapshot()
     arrays = (state.dp, state.th, state.fl, state.sp)
     if compact:
-        from gpu_execution.finite_volume import live_wave_indices
-
         if not np.any(pkg.static.below >= 0) and np.all(state.nwav == state.nwav[0]):
             width = int(state.nwav[0]) + 2
             return np.stack([a[:, :width] for a in arrays], axis=-1).reshape(-1, 4)
+        from gpu_execution.finite_volume import live_wave_indices
+
         rows, local = live_wave_indices(state.nwav[order])
         soil = order[rows]
         return np.column_stack([field[soil, local] for field in arrays])
@@ -134,37 +196,6 @@ def endpoint(case, records, datum, *, resident=False, terminal=None):
     # endpoint. The importer always splits it before a checkpoint.
     state = None
     if waves is not None:
-        arrays = []
-        uniform = waves.ndim == 2 and independent and np.all(count == count[0])
-        if uniform:
-            width = int(count[0]) + 2
-            if waves.shape != (st.n * width, 4) or not np.isfinite(waves).all():
-                raise RuntimeError("Invalid packed UZF waves")
-            plane = waves.reshape(st.n, width, 4)
-        elif waves.ndim == 2:
-            from gpu_execution.finite_volume import live_wave_indices
-
-            rows, local = live_wave_indices(count)
-            soil = order[rows]
-            if waves.shape != (len(rows), 4) or not np.isfinite(waves).all():
-                raise RuntimeError("Invalid packed UZF waves")
-        else:
-            valid = np.arange(st.capacity + 3)[None, :] <= count[:, None] + 1
-        for j in range(4):
-            a = np.zeros((st.n, st.capacity + 8))
-            if j == 1:
-                a[:] = st.thtr[:, None]
-            if uniform:
-                a[:, :width] = plane[:, :, j]
-            elif waves.ndim == 2:
-                a[soil, local] = waves[:, j]
-            else:
-                a[order, : st.capacity + 3] = np.where(
-                    valid, waves[:, : st.capacity + 3, j], a[order, : st.capacity + 3]
-                )
-                if not np.isfinite(a).all():
-                    raise RuntimeError("Invalid UZF waves")
-            arrays.append(a)
         roots = order[starts]
         pet = np.where(
             st.landflag[roots] != 0, pkg.forcing.pet[roots], pkg.state.petmax[roots]
@@ -172,14 +203,31 @@ def endpoint(case, records, datum, *, resident=False, terminal=None):
         land = np.where(
             st.landflag[roots] != 0, st.celtop[roots], pkg.state.landtop[roots]
         )
-        state = Uzf6State(
-            *arrays,
+        history = (
             count[idx],
             values[idx, 16] + datum,
             values[idx, 5].copy() if independent else values[idx, 5],
             np.repeat(land, end - starts)[idx],
             np.repeat(pet, end - starts)[idx],
         )
+        if waves.ndim == 2:
+            state = PackedWaves(st, order, waves, *history)
+            if not getattr(case, "_retain_live_waves", False):
+                state = state.snapshot()
+        else:
+            valid = np.arange(st.capacity + 3)[None, :] <= count[:, None] + 1
+            arrays = []
+            for j in range(4):
+                a = np.zeros((st.n, st.capacity + 8))
+                if j == 1:
+                    a[:] = st.thtr[:, None]
+                a[order, : st.capacity + 3] = np.where(
+                    valid, waves[:, : st.capacity + 3, j], a[order, : st.capacity + 3]
+                )
+                if not np.isfinite(a).all():
+                    raise RuntimeError("Invalid UZF waves")
+                arrays.append(a)
+            state = Uzf6State(*arrays, *history)
     names = (
         "next_wcold",
         "applied",
@@ -210,7 +258,7 @@ def endpoint(case, records, datum, *, resident=False, terminal=None):
 def resident_capacity(static, state, steps):
     """Reserve the falling table, trailing fan and ET split for each trial."""
     used = int(state.nwav.max())
-    available = state.dp.shape[1] - 8
+    available = _capacity(state)
     needed = min(static.capacity, used + steps * (static.ntrail + 2) + 2)
     if needed <= available:
         return available
@@ -227,7 +275,7 @@ def initial_trial_capacity(static, state, budget):
     """
     from ..physics.uzf6 import _wave_capacity
 
-    available = state.dp.shape[1] - 8
+    available = _capacity(state)
     if available != _wave_capacity(static, 1) or available >= static.capacity:
         return None
     capacity = resident_capacity(static, state, 2)
@@ -247,7 +295,7 @@ def steps_available(session, budget, resident_limit=None):
     # or growing a duplicate wave state just to measure its size.
     state = session.uzf_states[0]
     st = pkg.static
-    available = state.dp.shape[1] - 8
+    available = _capacity(state)
     if resident_limit is None and 2 * 120 * st.n * (available + 7) > budget:
         return 1
     if resident_limit is not None:

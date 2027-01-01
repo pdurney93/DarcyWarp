@@ -344,6 +344,7 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     case.sfr_packages = prepare_sfr_step(model=model, packages=case.sfr_packages, timestep=dt if transient else None)
     if getattr(model._session, 'lak_packages', ()) or getattr(model._session, 'uzf_packages', ()):
         from ..physics.uzf6 import _trial_waves
+        case._retain_live_waves = importer_owned and acceptance_mode == "device"
         columns = []
         for pkg, state in zip(model._session.uzf_packages, model._session.uzf_states, strict=True):
             duration = surface_dt if surface_dt is not None else dt if transient else pkg.forcing.dt

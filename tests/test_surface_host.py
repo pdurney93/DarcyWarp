@@ -179,3 +179,27 @@ def test_packed_checkpoint_recovers_full_capacity_and_discards_partial_trial(tmp
             np.testing.assert_array_equal(
                 getattr(restored, name).view(np.uint64), expected.view(np.uint64)
             )
+
+
+def test_vulkan_live_history_rebind_and_reordered_snapshot():
+    from DARCY_WARP_PACKAGE.solvers.shared_uzf import PackedWaves, seed
+
+    st = SimpleNamespace(n=3, capacity=9, thtr=np.array([.05, .07, .08]),
+                         below=np.array([-1, 0, -1]), landflag=np.array([0, 1, 1]),
+                         area=np.ones(3))
+    order = np.array([1, 0, 2])
+    live = np.arange(48, dtype=float).reshape(12, 4)
+    history = PackedWaves(st, order, live, np.full(3, 2), *np.ones((4, 3)))
+    package = SimpleNamespace(static=st, state=history)
+    assert seed(package, compact=True) is history.packed
+    full = history.snapshot()
+    np.testing.assert_array_equal(full.dp[:, :4], live[:, 0].reshape(3, 4)[order])
+    np.testing.assert_array_equal(full.th[:, 4:], np.broadcast_to(st.thtr[:, None], (3, 13)))
+    full.dp[:] = -7.
+    full.nwav[:] = 1
+    np.testing.assert_array_equal(seed(package, compact=True), live)
+    # Preserve the object IDs if the next binding has a different routing order.
+    st.below = np.full(3, -1)
+    st.landflag.fill(1)
+    reordered = live.reshape(3, 4, 4)[order].reshape(12, 4)
+    np.testing.assert_array_equal(seed(package, compact=True), reordered)

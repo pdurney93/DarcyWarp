@@ -966,3 +966,14 @@ receipt has 2.291 s in the loop, 4.500 s numerical and 21.127 s prepared
 with every active head within 7e-8 m of Vulkan and four-core Rust.
 The saved reference gave 5.0634e-6 m RMS and 0.001373 m peak error.
 These timings are diagnostic because the host recorded thermal events.
+
+### Live prefix reuse
+
+With a compact native worker the prepared Vulkan device path keeps
+accepted wave data in routing order between requests. The next request
+can consume that array directly. Reordering the package reconstructs the
+fields by object ID before packing the new seed. Public queries and saved
+checkpoints continue to include the entire history. The device still sends
+the accepted prefixes across the worker boundary at the end of a batch.
+The 100k regression matched all 33 fields across all five steps, including
+the final wave counts, values and both groundwater and lake states.

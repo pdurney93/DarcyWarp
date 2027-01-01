@@ -897,6 +897,8 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
             backend="shared_rust_vulkan", npf_profile="prescribed_stage" if prescribed else "strict",
             shared_ghb_restraint=settings.get("shared_ghb_restraint"),
             shared_restraint=settings.get("shared_restraint"),
+            device_wave_export=settings.get("device_wave_export"),
+            compact_waves=settings.get("compact_waves"), soil_stride=settings.get("soil_stride"),
             restart=restart, lines=lines, reduction=settings["reduction"],
             z_bits=settings["z_bits"], max_outer=80 if directed else 2000, convergence=thresholds,
             krylov_budget_per_outer=400 if directed and not settings["head_pair"] else 2000))
