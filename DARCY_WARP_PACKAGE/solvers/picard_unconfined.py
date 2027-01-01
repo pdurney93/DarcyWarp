@@ -445,7 +445,8 @@ def solve_unconfined_picard(*, model: Any, state: dict[str, Any]):
             # Use the same physical Picard update and convergence gates on
             # all devices. Even thin grids must stay on the requested GPU.
             result, report = solve_plane(self, options["initial_head"], options["head_prev"],
-                                         options["storage_coeff"], options["dt"], options["transient"], {})
+                                         options["storage_coeff"], options["dt"], options["transient"],
+                                         {"npf_profile": "strict"})
             for key in direct_totals:
                 direct_totals[key] += report[key]
             reuses += int(report["workspace_reused"])

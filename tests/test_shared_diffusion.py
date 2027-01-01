@@ -74,7 +74,7 @@ def test_real_shared_replay():
     model, expected = model_for_test()
     with model:
         for run in range(2):
-            head, info = model.solve(acceptance_mode="periodic", acceptance_interval=2, acceptance_step=run+1)
+            head, info = model.solve(npf_profile="strict", acceptance_mode="periodic", acceptance_interval=2, acceptance_step=run+1)
             np.testing.assert_allclose(head, expected, atol=1.e-8, rtol=0.)
             assert info["implementation"] == "shared_rust_vulkan"
             assert info["physical_acceptance"]["local_balance_valid"]
@@ -83,11 +83,11 @@ def test_real_shared_replay():
             assert (info["independent_acceptance_seconds"] > 0.) is bool(run)
             assert info["workspace_reused"] == bool(run)
         model.update_initial_head(head)
-        transient, info = model.solve(transient=True, dt=1., head_prev=head, ss=.1, sy=0.)
+        transient, info = model.solve(npf_profile="strict", transient=True, dt=1., head_prev=head, ss=.1, sy=0.)
         np.testing.assert_allclose(transient, expected, atol=1.e-8, rtol=0.)
         assert not info["workspace_reused"]
         model.update_rhs(np.full_like(head, .1))
-        updated, info = model.solve(transient=True, dt=1., head_prev=head, ss=.1, sy=0.)
+        updated, info = model.solve(npf_profile="strict", transient=True, dt=1., head_prev=head, ss=.1, sy=0.)
         assert info["workspace_reused"]
         assert np.all(updated[:, :, 1:-1] > head[:, :, 1:-1])
 
@@ -129,7 +129,7 @@ def test_trajectory_reseed_and_gradient():
             model.update_K_fields(kx_field=field, ky_field=field, kz_field=field)
             with pytest.raises(ValueError, match="current physical"):
                 model.differentiate_vulkan(log_direction=direction, observations=observations)
-            values.append(model.solve_transient_npf(**options)[0])
+            values.append(model.solve_transient_npf(npf_profile="strict", **options)[0])
         fd = (values[0] - values[1]) / 2.e-4
         np.testing.assert_allclose(result["tangent"], fd, atol=1.e-7)
         derivative = np.sum((heads - np.array([9., 10.])[:, None, None, None])*fd)
@@ -257,7 +257,7 @@ def test_vulkan_npf_linearization():
         for step in (1.e-5, -1.e-5):
             model.update_K_fields(kx_field=ones+step*dk[..., 0], ky_field=2.*ones+step*dk[..., 1],
                                   kz_field=.5*ones+step*dk[..., 2])
-            endpoints.append(model.solve(**options)[0])
+            endpoints.append(model.solve(npf_profile="strict", **options)[0])
         np.testing.assert_allclose(tangent, (endpoints[0]-endpoints[1])/2.e-5, atol=1.e-6)
         with pytest.raises(RuntimeError):
             op.vjp(seed)
@@ -606,7 +606,7 @@ def test_native_trajectory_gradient_and_flux_transpose():
         for eps in (1.e-5, -1.e-5):
             model.update_K_fields(kx_field=1.+eps*dk[..., 0], ky_field=1.+eps*dk[..., 1],
                                   kz_field=1.+eps*dk[..., 2])
-            samples.append(model.solve_transient_npf(**options)[0])
+            samples.append(model.solve_transient_npf(npf_profile="strict", **options)[0])
         np.testing.assert_allclose(tangent, (samples[0]-samples[1])/2.e-5, atol=2.e-7)
         with pytest.raises(RuntimeError):
             op.vjp(seed)
@@ -642,7 +642,7 @@ def test_convertible_history_storage_direction():
         assert dot == pytest.approx(np.vdot(seed, dh)+np.vdot(flow, rates["ghb"]), abs=1.e-9)
         samples = []
         for eps in (1.e-4, -1.e-4):
-            h, _ = model.solve_transient_npf(**controls, ss=.001+eps*direction["ss"],
+            h, _ = model.solve_transient_npf(npf_profile="strict", **controls, ss=.001+eps*direction["ss"],
                 sy=.15+eps*direction["sy"], head_prev=initial+eps*direction["previous"])
             samples.append(h)
         np.testing.assert_allclose(dh, (samples[0]-samples[1])/2.e-4, atol=2.e-7)

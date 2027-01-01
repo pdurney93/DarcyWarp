@@ -85,7 +85,11 @@ def _response(device, shift=0.0, history=False, split=False, storage=False, dive
             initial_head=values,
             sfr_packages=[package],
         )
-        options = dict(npf_vulkan_calibration=True) if shift == 0.0 and device.startswith("vulkan") else {}
+        # Small finite-difference perturbations need the same precision
+        # as the endpoint used to construct the linearization.
+        options = dict(npf_profile="strict")
+        if shift == 0.0 and device.startswith("vulkan"):
+            options["npf_vulkan_calibration"] = True
         durations = [0.25, 0.5]
         if storage:
             durations.append(5.0)
