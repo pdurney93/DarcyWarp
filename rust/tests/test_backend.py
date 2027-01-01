@@ -1034,10 +1034,14 @@ def test_fixed_stage_stream_supply_and_line_cycle():
         np.testing.assert_allclose(recovered, h, rtol=0, atol=1e-7)
         np.testing.assert_allclose(dry["streams"], info["streams"], rtol=0, atol=1e-7)
         s.update_initial_head(initial_head=8.5)
-        for stages in ([11.0, 8.0], [7.5, 8.2]):
-            updated = replace(pkg, constant_stage=stages)
+        for updated in (
+            pkg,
+            replace(pkg, reach_status=[1, -1]),
+            replace(pkg, constant_stage=[7.5, 8.2]),
+        ):
             s.update_sfr_packages(packages=(updated,))
             h, info = s.solve(**controls)
+            assert info["independent_acceptance"]["independent_accepted"]
             ref = updated.evaluate(head=h, active=data["active"], fixed=data["bc_mask"])
             np.testing.assert_allclose(
                 info["streams"][:, :4],
@@ -1045,9 +1049,6 @@ def test_fixed_stage_stream_supply_and_line_cycle():
                 atol=1e-10,
             )
         assert info["streams"][0, 0] == info["streams"][0, 2] == 0.0
-        s.update_sfr_packages(packages=(replace(pkg, reach_status=[1, -1]),))
-        with pytest.raises(NotImplementedError):
-            s.solve(**controls)
 
 
 def test_fixed_stage_stream_tangent_and_adjoint():
