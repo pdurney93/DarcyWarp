@@ -46,3 +46,22 @@ def test_production_profiles_and_overrides():
     assert strict.worker_values() == (1.e-8, 1.e-10, 1.e-12, 1.e-12, 1.e-6, 1.e-6, 80, 400)
     with pytest.raises(ValueError):
         forward_controls("absent")
+
+
+def test_only_named_forward_profiles():
+    from DARCY_WARP_PACKAGE.solvers.flow_profiles import (
+        FLOW_PROFILES,
+        archived_profile,
+        resolve_profile,
+    )
+
+    assert set(FLOW_PROFILES) == {"strict", "jrel"}
+    assert resolve_profile() == "jrel"
+    for old in ("auto", "prescribed_stage"):
+        with pytest.warns(DeprecationWarning):
+            assert resolve_profile(old) == "jrel"
+    with pytest.raises(ValueError, match="Retired"):
+        archived_profile(StageExperiment(.005, 3.e-4, .01, .002, .002))
+    with pytest.warns(DeprecationWarning):
+        assert archived_profile(StageExperiment(.01, 6.e-5, 2.e-5, .004, .004,
+                                                 steady_linear=.0003)) == "jrel"

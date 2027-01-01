@@ -2,11 +2,11 @@
 """Check an installation, prepare an MF6 workspace or run a groundwater model."""
 
 import argparse
-from importlib.util import find_spec
 import os
-from pathlib import Path
 import subprocess
 import sys
+from importlib.util import find_spec
+from pathlib import Path
 
 from . import __version__
 
@@ -77,12 +77,14 @@ def _run(args):
     report = run_mf6_model(
         args.model, output, device=args.device, backend=args.backend, threads=args.threads,
         precision=args.precision, solver_options=options, verbose=not args.quiet,
+        convergence_mode=args.profile,
         reference_head_file=args.reference_head_file, existing_heads=args.existing_heads,
         overwrite=args.overwrite, resume=args.resume, acceptance_mode=args.acceptance_mode,
         checkpoint_interval=args.checkpoint_interval, head_output_interval=args.head_output_interval,
         resident_history=args.resident_history, use_cuda_graphs=args.cuda_graphs,
         ignore_inactive_boundaries=args.ignore_inactive_boundaries,
     )
+    print(f"Forward profile {report['convergence_mode']}")
     steps = report["steps"][report["recovered_step_count"]:]
     print(f"{report['backend']} on {report['device']} accepted {report['accepted_steps']} steps "
           f"({len(steps)} new) in {report['run_seconds']:.3f} s")
@@ -123,6 +125,9 @@ def main(argv=None):
     run.add_argument("model", type=Path)
     run.add_argument("output", nargs="?", type=Path, help="Separate output directory")
     run.add_argument("--output-dir", "-o", type=Path)
+    from DARCY_WARP_PACKAGE.solver_profiles import DEFAULT_FLOW_PROFILE, FLOW_PROFILES
+    run.add_argument("--profile", choices=FLOW_PROFILES, default=DEFAULT_FLOW_PROFILE,
+                     help="Shared MF6 forward settings (default %(default)s)")
     run.add_argument("--backend", choices=("rust", "warp"))
     run.add_argument("--threads", type=int, help="Rust CPU worker count")
     run.add_argument("--precision", choices=("float64", "mixed_fast"))

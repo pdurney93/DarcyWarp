@@ -5,20 +5,29 @@
   "restart": 24,
   "profiles": {
     "jrel": {
-      "head": 0.00006,
-      "relative": 0.00002,
+      "head": 6e-05,
+      "relative": 2e-05,
       "absolute": 0.004,
       "local": 0.004,
       "steady_linear": 0.0003,
       "linear": 0.01
     },
     "strict": {
-      "head": 1e-8,
+      "head": 1e-08,
       "relative": 1e-10,
       "absolute": 1e-12,
       "local": 1e-12,
-      "steady_linear": 1e-6,
-      "linear": 1e-6
+      "steady_linear": 1e-06,
+      "linear": 1e-06
     }
+  },
+  "sensitivity_linear_tolerance": 1e-10,
+  "archived_prescribed_stage": {
+    "npf_krylov_method": "fgmres",
+    "linear_tolerance": 1e-05,
+    "krylov_restart": 40,
+    "max_cycles": 1500,
+    "npf_final_relative_tolerance": 2e-06,
+    "npf_final_head_tolerance_m": 1e-06
   }
 }

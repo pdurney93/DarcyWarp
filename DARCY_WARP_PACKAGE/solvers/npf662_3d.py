@@ -174,7 +174,7 @@ def accept_sfr_step(*, model, packages, info):
 def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,max_cycles=None,rel_tol=None,
     abs_tol_min=1e-12,final_budget_relative_tol=None,max_levels=None,min_coarse_n=None,
     return_info=True,max_outer=None,krylov_restart=None,npf_newton_controls=None,
-    npf_preconditioner=None,npf_kcycle_controls=None,npf_krylov_method=None,npf_layout=None,
+    npf_preconditioner=None,npf_kcycle_controls=None,npf_krylov_method=None,npf_layout=None,npf_profile=None,
     transient=False,dt=None,head_prev=None,ss=None,sy=None,npf_final_relative_tolerance=None,
     npf_device_native=None,npf_roundoff_acceptance=False,progress_callback=None,
     acceptance_mode='device',acceptance_interval=None,acceptance_step=1,
@@ -186,6 +186,7 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     :param unconfined: Enable convertible-cell Newton saturation.
     :param top_elevation: Flat aquifer top for uniform Cartesian geometry.
     :param npf_cell_type: Scalar or cellwise confined and convertible mask.
+    :param npf_profile: Shared forward controls, jrel or strict.
     :param max_cycles: Linear iteration budget per nonlinear iteration.
     :param rel_tol: Relative residual tolerance for the direct confined backend.
     :param abs_tol_min: Absolute physical flow residual tolerance.
@@ -236,9 +237,11 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     iteration_overrides = max_outer is not None or krylov_restart is not None
     default_restart = krylov_restart is None
     forward = getattr(model, "_forward_controls", None)
-    if (forward is None and (getattr(model._session, "uzf_packages", ()) or getattr(model._session, "lak_packages", ()))
-            and getattr(model, "_ims_stopping", None) is None):
-        forward = forward_controls(experiment=getattr(model, "_stage_experiment", None))
+    if (forward is None and getattr(model, "_ims_stopping", None) is None
+            and getattr(model, "_stage_experiment", None) is None
+            and not npf_compensated_head and npf_vulkan_calibration is None
+            and not getattr(model, "_mf6_unshifted_trial_limit", None)):
+        forward = forward_controls(npf_profile)
     if forward:
         if max_cycles is None:
             max_cycles = forward.max_cycles
@@ -386,19 +389,18 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
                 or abs_tol_min != 1.e-12):
             raise ValueError("Shared Vulkan requires packed FP64 FGMRES with the direct solver controls")
         prescribed = False
-        if case.sfr_packages and not forward:
-            from .flow_profiles import _default_flow_profile, _PROFILES
-            prescribed = (default_relative and _default_flow_profile(case, case.cell_types, case.sfr_packages)
-                          == "prescribed_stage")
+        if case.sfr_packages and getattr(model, "_archived_stage", False):
+            from .flow_profiles import _archived_fixed_stage, _ARCHIVED_STAGE
+            prescribed = default_relative and _archived_fixed_stage(case, case.cell_types, case.sfr_packages)
             if _vulkan_series is not None:
                 if _vulkan_series["index"] == 0:
                     _vulkan_series["prescribed"] = prescribed and all(
                         not np.any(step["channels"][:, -1]) for step in _vulkan_series["steps"])
                 prescribed = _vulkan_series["prescribed"]
             if prescribed:
-                relative_tolerance = _PROFILES["prescribed_stage"]["npf_final_relative_tolerance"]
+                relative_tolerance = _ARCHIVED_STAGE["npf_final_relative_tolerance"]
             if default_restart:
-                krylov_restart = _PROFILES["prescribed_stage"]["krylov_restart"] if prescribed else 8
+                krylov_restart = _ARCHIVED_STAGE["krylov_restart"] if prescribed else 8
         if forward:
             forward = replace(forward, relative=relative_tolerance, max_outer=max_outer,
                               max_cycles=max_cycles, restart=krylov_restart)
@@ -593,6 +595,8 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
             restart=krylov_restart, krylov_budget_per_outer=max_cycles, max_outer=max_outer,
             nonlinear=asdict(controls), hierarchy=info.get('multigrid'),
             preconditioner=info['npf_preconditioner'], layout=info['npf_layout'], convergence=thresholds)
+        if forward:
+            info["effective_solver_settings"]["npf_profile"] = forward.name
         info['enabled_packages'] = info['effective_options']['packages']
         if npf_final_relative_tolerance is not None:
             info['acceptance_override'] = dict(relative_cell_imbalance=relative_tolerance,

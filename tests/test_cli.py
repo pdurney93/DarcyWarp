@@ -10,7 +10,7 @@ MODEL = Path(__file__).parent / "fixtures" / "prepared" / "confined-four-steps.d
 
 
 @pytest.mark.parametrize("options", [
-    [], ["first", "-o", "second"], ["out", "--overwrite", "--resume"],
+    [], ["out", "--profile", "prescribed_stage"], ["first", "-o", "second"], ["out", "--overwrite", "--resume"],
     ["out", "--device", "vulkan:1"],
 ])
 def test_invalid_run_arguments(options):
@@ -26,6 +26,8 @@ def test_run_prepared_protects_completed_output(tmp_path, capsys):
     output = capsys.readouterr().out
     report = json.loads((tmp_path / "darcywarp_report.json").read_text())
     assert report["accepted_steps"] == 4
+    assert report["convergence_mode"] == "jrel"
+    assert "Forward profile jrel" in output
     seconds = sum(step["solve_seconds"] for step in report["steps"])
     assert f"solve {seconds:.3f} s" in output
     assert f"Model preparation {report['model_construction_seconds']:.3f} s" in output

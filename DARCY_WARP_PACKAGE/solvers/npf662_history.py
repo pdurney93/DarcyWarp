@@ -36,24 +36,8 @@ def _cuda_history_defaults(device, case, options):
             or case.evt_entries is not None or case.reducing_wel_entries is not None
             or not np.any(case.cell_types[0]) or np.any(case.cell_types[1:])):
         return
-    if case.active.size < 500_000:
-        options["npf_layout"] = "packed"
-        return
-    # Mixed precision applies to the inverse only. Keep FP64 on highly
-    # heterogeneous grids and when conductivities approach FP32 range limits.
-    active = case.active != 0
-    for field in (case.kx, case.ky, case.kz):
-        values = field[active]
-        if not values.size:
-            return
-        low, high = float(values.min()), float(values.max())
-        if low < np.finfo(np.float32).tiny or high > np.finfo(np.float32).max or high > 100.*low:
-            options["npf_layout"] = "packed"
-            return
-    options["npf_layout"] = "dense"
-    options["npf_kcycle_controls"] = NPF662KCycleControls(
-        cached_line_factors=True, device_hierarchy_build=True, coarse_sweeps=2,
-        preconditioner_precision="float32", use_cuda_graph=True)
+    # A change in grid size must not change the cycle or precision.
+    options["npf_layout"] = "packed"
 
 
 def _history_inputs(*, dt, source_factors, recharge_rates, wel_rates, surface_shape, model):
@@ -666,6 +650,7 @@ def solve_transient_history(*, model, dt, head_prev, ss, sy,
                 restart=first_info['krylov_restart'], controls=nonlinear,
                 physical_tolerance=thresholds['physical_rms_m3_day'],
                 relative_tolerance=thresholds['relative_cell_imbalance'],
+                head_tolerance=thresholds['head_equivalent_rms_m'],
                 roundoff_acceptance=thresholds.get('roundoff_acceptance',False),
                 npf_preconditioner='kcycle', npf_kcycle_controls=multigrid,
                 npf_krylov_method=options.get('npf_krylov_method'), npf_layout=first_info['requested_layout'],

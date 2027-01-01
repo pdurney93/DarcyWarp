@@ -1074,7 +1074,7 @@ def test_cuda_native_history_profiles_and_explicit_overrides():
     from DARCY_WARP_PACKAGE.solvers.npf662_history import _cuda_history_defaults
     from DARCY_WARP_PACKAGE.validation.npf662_reference import NPF662Case
 
-    for rows, columns, layout in ((161, 257, "packed"), (385, 513, "dense")):
+    for rows, columns in ((161, 257), (385, 513)):
         shape = (3, rows, columns)
         grid = np.ones(shape)
         case = NPF662Case(kx=grid, ky=grid, kz=grid, active=grid, fixed=grid, values=grid,
@@ -1082,10 +1082,7 @@ def test_cuda_native_history_profiles_and_explicit_overrides():
                           cell_type=np.array([1, 0, 0])[:, None, None])
         options = {}
         _cuda_history_defaults("cuda:0", case, options)
-        assert options["npf_layout"] == layout
-        if layout == "dense":
-            controls = options["npf_kcycle_controls"]
-            assert controls.preconditioner_precision == "float32" and controls.use_cuda_graph
+        assert options == {"npf_layout": "packed"}
         for override in (dict(npf_layout="dense"), dict(npf_layout="packed"),
                          dict(npf_kcycle_controls=NPF662KCycleControls(use_cuda_graph=False))):
             actual = override.copy()

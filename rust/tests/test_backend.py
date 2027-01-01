@@ -447,19 +447,19 @@ def test_packed_vertical_lines_without_streams_and_confined_reuse():
     base["kz_field"] *= 100.0
     with model(shape) as s:
         s.build_from_layers(**base)
-        confined, pcg = s.solve(acceptance_mode="independent")
+        confined, pcg = s.solve(acceptance_mode="independent", npf_krylov_method="auto")
         assert pcg["krylov_method"] == "PCG"
         assert pcg["preconditioner"] == "packed vertical-line V-cycle"
         _, newton = s.solve(unconfined=True, acceptance_mode="independent")
         assert newton["krylov_method"] == "FGMRES"
         assert newton["preconditioner"] == pcg["preconditioner"]
-        assert newton["effective_solver_settings"]["npf_profile"] == "strict"
-        restored, info = s.solve(acceptance_mode="independent")
+        assert newton["effective_solver_settings"]["npf_profile"] == "jrel"
+        restored, info = s.solve(acceptance_mode="independent", npf_krylov_method="auto")
         np.testing.assert_array_equal(confined, restored)
         for step in (pcg, newton, info):
             assert step["independent_acceptance"]["independent_accepted"]
         _, trace = s.solve_transient_npf(
-            dt=[0.5, 1.0], head_prev=confined, ss=1e-4, source_factors=[0.5, 1.5]
+            dt=[0.5, 1.0], head_prev=confined, ss=1e-4, source_factors=[0.5, 1.5], npf_krylov_method="auto"
         )
         for step in trace["periods"]:
             assert step["krylov_method"] == "PCG"
@@ -932,22 +932,17 @@ def test_prescribed_stage_defaults_and_overrides():
     with model(shape, threads=None) as s:
         s.build_from_layers(**data, sfr_packages=(pkg,))
         _, normal = s.solve(unconfined=True)
-        strict = normal["effective_solver_settings"]
-        assert strict["npf_profile"] == "strict"
-        assert strict["npf_final_relative_tolerance"] == 1e-10
-        assert strict["npf_final_head_tolerance_m"] == 1e-8
-        assert strict["linear_tolerance"] == 1e-6
-        assert strict["sensitivity_linear_tolerance"] == 1e-10
-
+        fast = normal["effective_solver_settings"]
+        assert fast["npf_profile"] == "jrel"
+        assert fast["npf_final_relative_tolerance"] == 2e-5
+        assert fast["npf_final_head_tolerance_m"] == 6e-5
+        assert fast["linear_tolerance"] == 3e-4
+        assert fast["sensitivity_linear_tolerance"] == 1e-10
+        assert fast["npf_krylov_method"] == "fgmres"
+        assert (fast["krylov_restart"], fast["max_cycles"]) == (24, 400)
         s.update_ghb(ghb_conductance=data["ghb_conductance"] * 1e10, ghb_head=8.5)
         head, info = s.solve(unconfined=True)
-        fast = info["effective_solver_settings"]
-        assert fast["npf_profile"] == "prescribed_stage"
-        assert fast["npf_final_relative_tolerance"] == 2e-6
-        assert fast["npf_final_head_tolerance_m"] == 1e-6
-        assert fast["linear_tolerance"] == 1e-5
-        assert fast["npf_krylov_method"] == "fgmres"
-        assert (fast["krylov_restart"], fast["max_cycles"]) == (40, 1500)
+        assert info["effective_solver_settings"] == fast
         assert info["acceptance_mode"] == "native"
         _, history = s.solve_transient_npf(
             unconfined=True, head_prev=head, dt=[1.0, 2.0], ss=1e-4, sy=0.2
@@ -955,7 +950,7 @@ def test_prescribed_stage_defaults_and_overrides():
         assert history["accepted_steps"] == 2
         for period in history["periods"]:
             assert period["threads"] == info["threads"]
-            assert period["effective_solver_settings"] == fast
+            assert period["effective_solver_settings"] == {**fast, "linear_tolerance": 0.01}
 
         _, manual = s.solve(
             unconfined=True,
@@ -968,20 +963,21 @@ def test_prescribed_stage_defaults_and_overrides():
         assert manual["effective_solver_settings"] == {
             **fast,
             "linear_tolerance": 1e-9,
-            "sensitivity_linear_tolerance": 1e-9,
+            "sensitivity_linear_tolerance": 1e-10,
             "npf_final_relative_tolerance": 1e-11,
             "krylov_restart": 30,
         }
-        _, explicit = s.solve(unconfined=True, npf_profile="strict")
-        assert explicit["effective_solver_settings"] == strict
+        with pytest.warns(DeprecationWarning):
+            _, legacy = s.solve(unconfined=True, npf_profile="prescribed_stage")
+        assert legacy["effective_solver_settings"] == fast
         with pytest.raises(ValueError, match="npf_profile"):
             s.solve(unconfined=True, npf_profile="unknown")
         _, confined = s.solve()
-        assert confined["effective_solver_settings"] == strict
+        assert confined["effective_solver_settings"] == fast
         data["ghb_conductance"] *= 1e10
         s.build_from_layers(**data)
         _, no_stream = s.solve(unconfined=True)
-        assert no_stream["effective_solver_settings"] == strict
+        assert no_stream["effective_solver_settings"] == fast
 
 
 def test_fixed_stage_stream_supply_and_line_cycle():
@@ -1149,7 +1145,7 @@ def test_native_checks_by_default_for_layered_rust(monkeypatch):
             assert np.isfinite(a).all()
 
 
-@pytest.mark.parametrize("method, default", [("auto", 1e-8), ("fgmres", 1e-6)])
+@pytest.mark.parametrize("method, default", [("auto", 3e-4), ("fgmres", 3e-4)])
 def test_actual_forward_tolerance_and_override(method, default):
     shape = (2, 8, 12)
     with model(shape) as solver:

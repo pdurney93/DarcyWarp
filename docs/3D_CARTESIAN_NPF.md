@@ -2,6 +2,26 @@
 
 ## Shared MF6 forward profiles
 
+```sh
+dw run model.dw results --profile jrel
+dw run model.dw verification --profile strict
+```
+
+The same choices apply to `npf_profile` on the layered NPF solver.
+The CLI offers only these two names. Changing stress periods, grid size,
+stream status or GHB conductance leaves the profile unchanged.
+The Python API still accepts imported IMS stopping for reproducing MF6
+input decks. Sensitivity calculations and compensated head checks retain
+their dedicated numerical controls.
+
+Deprecated options include `npf_profile="auto"` and
+`npf_profile="prescribed_stage"` (both resolve to the default),
+`closure="mf6"` (legacy head change only), dense and K-cycle overrides,
+and the archived `stage_experiment` interface. Only saved settings matching
+a named profile can be replayed through that interface. The explicit
+Hāwea replay retains its original prescribed-stage plan to verify the
+archived head checksum and work counts.
+
 `run_mf6_model` selects `jrel` by default for ordinary forward runs on
 Rust CPU, Warp CPU, Warp CUDA and direct Vulkan. Raw workspaces, prepared
 models and restarts use the same [packaged settings](../DARCY_WARP_PACKAGE/solver_profiles/npf_forward.json).
@@ -102,19 +122,18 @@ Head-dependent boundaries including SFR use current coefficients. Layered
 CPU solves with these packages use vertical line relaxation and horizontal
 coarsening. The full Jacobian carries the routed stream derivatives.
 Inspect `npf_layout`, `layout_reason` and `krylov_method` in the returned
-diagnostics for each period. Use `npf_layout="dense"` for the established
-dense solver or `npf_layout="packed"` to request the packed hierarchy.
+diagnostics for each period. Dense and K-cycle settings remain available
+for reproducing older baselines and are deprecated for production MF6 runs.
 The 2D V-FCG solver has its own [steady](../benchmark_results/rust_cpu/warp_comparison/README.md)
 and [transient](../benchmark_results/rust_cpu/storage/README.md) benchmarks.
 Diagonal GMRES remains an explicit reference selected with
 `npf_preconditioner="diagonal"`; pair it with `npf_krylov_method="fgmres"`
 only when diagonal FGMRES is specifically intended.
 `NPF662NewtonControls` and `NPF662KCycleControls` are package exports.
-Select V-cycle with `NPF662KCycleControls(cycle_kind="v")`. For an MF6 workspace,
-pass `solver_options={"npf_cycle_kind": "v"}` to retain the selected profile's
-other settings.
-See the [GPU implementation guide](3D_IMPLEMENTATIONS.rst) for the measured
-K-cycle configuration, Cartesian fast-path selection and timing conventions.
+The packed solver uses a V-cycle by default. The historical
+`npf_preconditioner="kcycle"` name selects the multigrid implementation.
+Check `multigrid_cycle` for the actual cycle. See the
+[GPU implementation guide](3D_IMPLEMENTATIONS.rst) for timing conventions.
 Physical acceptance thresholds are unchanged.
 Uniform confined steady NPF retains the direct Cartesian solver when Krylov
 controls are omitted.

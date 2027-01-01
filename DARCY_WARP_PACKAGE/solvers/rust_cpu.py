@@ -24,7 +24,7 @@ from ..validation.npf662_matrix_free import NPF662MatrixFreeReference
 from ..validation.npf662_reference import NPF662LayeredCase
 from ..validation.npf662_transient_reference import NPF662TransientReference
 
-from .flow_profiles import _default_flow_profile, _PROFILES, _STRICT_RMS, forward_controls
+from .flow_profiles import _ARCHIVED_STAGE, _DERIVATIVE_DEFAULTS, _STRICT_RMS, forward_controls
 
 
 def _array(x, shape, dtype=float):
@@ -635,7 +635,7 @@ class RustDarcySolver3D:
         sy=0.0,
         unconfined=False,
         npf_cell_type=None,
-        npf_profile="auto",
+        npf_profile=None,
         npf_compensated_head=False,
         npf_final_relative_tolerance=None,
         npf_final_physical_tolerance=None,
@@ -656,7 +656,7 @@ class RustDarcySolver3D:
         surface_dt=None,
         surface_first_step=True,
     ):
-        """Solve with model-dependent defaults or select npf_profile='strict'.
+        """Solve with jrel or select npf_profile='strict'.
 
         Explicit numerical keywords override the selected profile. Independent
         acceptance rechecks the same thresholds. A failure never changes them.
@@ -732,14 +732,10 @@ class RustDarcySolver3D:
         if types.any() and not unconfined:
             raise ValueError("Convertible cells require unconfined=True")
         forward = getattr(self, "_forward_controls", None)
-        if forward is None and not getattr(self, "_ims_stopping", None):
-            if npf_profile == "jrel" or ((has_uzf or has_lak) and npf_profile == "auto"):
-                forward = forward_controls()
-            elif npf_profile == "strict" and (has_uzf or has_lak):
-                forward = forward_controls("strict")
+        if (forward is None and not getattr(self, "_ims_stopping", None)
+                and not npf_compensated_head and not getattr(self, "_archived_stage", False)):
+            forward = forward_controls(npf_profile)
         if forward:
-            # The native sensitivity operator retains its own tolerance.
-            npf_profile = "strict"
             if npf_final_physical_tolerance is None:
                 npf_final_physical_tolerance = forward.absolute
             if npf_final_relative_tolerance is None:
@@ -750,12 +746,11 @@ class RustDarcySolver3D:
                 npf_krylov_method = "fgmres"
         if npf_final_physical_tolerance is None:
             npf_final_physical_tolerance = _STRICT_RMS
-        if npf_profile == "auto":
-            npf_profile = _default_flow_profile(base, types, packages)
-        if npf_profile not in _PROFILES:
-            raise ValueError("npf_profile must be auto, strict or prescribed_stage")
+        # The derivative solve and archived verification controls are
+        # independent of forward forcing and of stream boundary status.
+        base_profile = "prescribed_stage" if getattr(self, "_archived_stage", False) else "strict"
         settings = {
-            "npf_profile": forward.name if forward else npf_profile,
+            "npf_profile": forward.name if forward else base_profile,
             "npf_krylov_method": npf_krylov_method,
             "linear_tolerance": None if forward else linear_tolerance,
             "krylov_restart": krylov_restart,
@@ -766,7 +761,8 @@ class RustDarcySolver3D:
             "npf_final_physical_tolerance": npf_final_physical_tolerance,
             "npf_final_head_tolerance_m": npf_final_head_tolerance_m,
         }
-        for key, default in _PROFILES[npf_profile].items():
+        defaults = _ARCHIVED_STAGE if base_profile == "prescribed_stage" else _DERIVATIVE_DEFAULTS
+        for key, default in defaults.items():
             if settings[key] is None:
                 settings[key] = default
         groups = self._prepared_groups

@@ -20,3 +20,8 @@ def load_controls(*, name):
     if name not in available:
         raise ValueError(f"Unknown DarcyWarp solver profile: {name}")
     return json.loads(files(__package__).joinpath(name).read_text(encoding="utf-8"))
+
+
+FORWARD_CONTROLS = load_controls(name="npf_forward.json")
+DEFAULT_FLOW_PROFILE = FORWARD_CONTROLS["default"]
+FLOW_PROFILES = tuple(FORWARD_CONTROLS["profiles"])

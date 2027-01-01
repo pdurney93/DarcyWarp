@@ -155,7 +155,8 @@ def main(
                 bc_values=boundary_heads[None], initial_head=boundary_heads[None],
                 rhs=recharge[None] * dx_m**2,
             )
-            layers, info = model.solve()
+            # The analytical installation check certifies a 10 micrometre bound.
+            layers, info = model.solve(npf_profile="strict")
             head = layers[0].copy()
         backend = "rust"
         iterations = info["krylov_iterations"]

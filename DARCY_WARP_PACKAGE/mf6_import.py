@@ -2416,20 +2416,22 @@ def _steady_continuation_scale(*, model):
 def _stream_profile(model, forcing):
     """Identify a qualifying prescribed-stage step."""
     from types import SimpleNamespace
-    from .solvers.flow_profiles import _default_flow_profile
+    from .solvers.flow_profiles import _archived_fixed_stage
 
     case = SimpleNamespace(active=model.active, fixed=forcing["bc_mask"],
                            ghb_conductance=forcing["ghb_conductance"], ghb_head=forcing["ghb_head"])
-    return _default_flow_profile(case, model.cell_type, forcing["sfr_packages"])
+    if _archived_fixed_stage(case, model.cell_type, forcing["sfr_packages"]):
+        return "prescribed_stage"
+    return "strict"
 
 
 def _cuda_stream_controls(model, forcing, controls):
-    from .solvers.flow_profiles import _PROFILES
+    from .solvers.flow_profiles import _ARCHIVED_STAGE
     from .solvers.npf662_newton import NPF662NewtonControls
 
     profile = _stream_profile(model, forcing)
     if profile == "prescribed_stage":
-        settings = _PROFILES[profile]
+        settings = _ARCHIVED_STAGE
         controls.update(krylov_restart=settings["krylov_restart"],
             npf_final_relative_tolerance=settings["npf_final_relative_tolerance"],
             npf_newton_controls=NPF662NewtonControls(inner_forcing=settings["linear_tolerance"],
@@ -2751,8 +2753,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
     :param use_cuda_graphs: Allow graph replay for multigrid, Krylov, Newton and stream routing.
     :param initial_steady_only: Run just the first steady step of a fresh
         single-step initial period. Keep the original schedule and identity.
-    :param stage_experiment: Optional numerical settings for fresh prescribed-stage
-        benchmarks or coupled UZF and lake schedules.
+    :param stage_experiment: Deprecated selector for archived prescribed-stage
+        controls matching one of the two named profiles.
         Stream status and physical forcing remain as supplied in the model.
     :param solver_options: Optional native NPF solver controls. Set
         ``sfr_cudss_first=True`` to try the checked routed SFR sparse direction
@@ -2818,16 +2820,31 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
     if not use_setup and not (source / "mfsim.nam").is_file():
         raise FileNotFoundError(source / "mfsim.nam")
     from . import ims
-    from .solvers.flow_profiles import DEFAULT_FLOW_PROFILE, forward_controls
-    if convergence_mode is None:
-        convergence_mode = DEFAULT_FLOW_PROFILE
+    from .solvers.flow_profiles import archived_profile, forward_controls, resolve_profile
+
+    options = dict(solver_options or {})
+    legacy_profile = options.pop("npf_profile", None)
+    if legacy_profile is not None:
+        selected = resolve_profile(legacy_profile)
+        if convergence_mode is not None and convergence_mode != selected:
+            raise ValueError("Conflicting convergence_mode and npf_profile")
+        convergence_mode = selected
+    if convergence_mode != "mf6":
+        convergence_mode = resolve_profile(convergence_mode)
+    if closure == "mf6":
+        warnings.warn("The legacy head-only closure is deprecated. Use convergence_mode='mf6' "
+                      "to reproduce imported IMS stopping.", DeprecationWarning, stacklevel=2)
+    if options.get("npf_cycle_kind") == "k" or options.get("npf_layout") == "dense":
+        warnings.warn("Dense and K-cycle MF6 options are deprecated. The forward profiles use "
+                      "packed V-cycles.", DeprecationWarning, stacklevel=2)
+    if options.get("npf_cycle_kind") == "v" and "npf_kcycle_controls" not in options:
+        options.pop("npf_cycle_kind")
     if stage_experiment is not None:
         from .solvers.stage_experiment import StageExperiment
         if (not isinstance(stage_experiment, StageExperiment) or convergence_mode == "mf6"
                 or closure != "qualified" or solver_options or resume or acceptance_mode != "device"):
             raise ValueError("Stage experiments require fresh device solves with automatic profiles")
-    if convergence_mode not in ("jrel", "strict", "mf6"):
-        raise ValueError("convergence_mode must be jrel, strict or mf6")
+        convergence_mode = archived_profile(stage_experiment)
     if convergence_mode == "mf6" and (closure != "qualified" or outer_head_change_limit is not None):
         raise ValueError("Do not combine imported IMS settings and legacy closure overrides")
     if closure not in ("qualified", "mf6"):
@@ -2838,7 +2855,6 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
             raise ValueError("An outer head-change override requires MF6 closure and a positive finite limit")
     if not isinstance(use_cuda_graphs, bool):
         raise ValueError("use_cuda_graphs must be True or False")
-    options = dict(solver_options or {})
     from DARCY_WARP_PACKAGE.solvers.acceptance import verification_due
     from DARCY_WARP_PACKAGE.physics.inputs_3d import positive_integer
 
@@ -2977,12 +2993,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
     # Explicit historical prescribed-stage screens retain their own solver
     # path. Ordinary MF6 runs, including restarts, share one forward profile.
     if (closure == "qualified" and stopping is None and (stage_experiment is None or has_uzf_lak)
-            and not options.get("npf_compensated_head") and options.get("npf_vulkan_calibration") is None
-            and options.get("npf_profile") != "prescribed_stage"):
-        requested_profile = options.pop("npf_profile", "auto")
-        if requested_profile != "auto":
-            convergence_mode = requested_profile
-        forward = forward_controls(convergence_mode, experiment=stage_experiment, overrides=options)
+            and not options.get("npf_compensated_head") and options.get("npf_vulkan_calibration") is None):
+        forward = forward_controls(convergence_mode, overrides=options)
         if automatic_precision:
             precision = "float64"
         if native:
@@ -3157,7 +3169,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                            formulation="mf6_6_6_2_npf", implementation="fast") as solver:
             if forward:
                 solver._forward_controls = forward
-            elif stage_experiment is not None and not native:
+            elif stage_experiment is not None:
+                solver._archived_stage = True
                 solver._stage_experiment = stage_experiment
             if stopping:
                 solver._ims_stopping = stopping
@@ -3293,7 +3306,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                     if has_uzf_lak:
                         controls['surface_dt'] = float(dt)
                         controls['surface_first_step'] = (kstp == 0)
-                    if automatic_streams and not forward:
+                    if automatic_streams and stage_experiment is not None and not forward:
                         stream_profile = _cuda_stream_controls(model, forcing, controls)
                     if stage_experiment is not None and not forward:
                         if not automatic_streams:

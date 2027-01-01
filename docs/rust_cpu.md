@@ -768,45 +768,20 @@ selected separately. Read `info["preconditioner"]` and
 `history["periods"]`. Rust callers can inspect `Report.vertical_lines`
 and `Report.pcg`. Rebuild the Python extension after updating the checkout.
 
-Imported MF6 forward runs use the [shared forward profiles](3D_CARTESIAN_NPF.md#shared-mf6-forward-profiles).
-Standalone UZF and LAK runs also default to `jrel`. Select
-`npf_profile="strict"` when checking tightly converged sensitivities.
+MF6 workspaces, prepared models and standalone layered groundwater solves
+use the [shared forward profiles](3D_CARTESIAN_NPF.md#shared-mf6-forward-profiles).
+The default is `jrel`. Use `npf_profile="strict"` when checking tightly
+converged sensitivities. Both profiles use packed FGMRES and a V-cycle.
+Explicit Krylov method options can select PCG on symmetric systems.
+`linear_tolerance` overrides the forward forcing. The derivative tolerance
+is reported separately. Changing GHB conductance or stream status leaves
+the selected profile unchanged.
 
-For other standalone cases the Rust solver resolves `npf_profile="auto"` before Newton
-starts. It selects `prescribed_stage` for multilayer models with a free
-convertible cell, exclusively prescribed-stage SIMPLE reaches and a
-general-head boundary where FP64 rounding can dominate the absolute
-flow criterion. Otherwise it selects `strict`. It evaluates these conditions
-on each call, including after forcing updates. No failed solve switches
-profiles. Both profiles use packed storage, native physical checks, an
-absolute flow RMS limit of `1e-12` and at most 80 outer iterations.
-
-| Solve keyword | `strict` | `prescribed_stage` |
-|---|---:|---:|
-| `npf_krylov_method` | `auto` | `fgmres` |
-| Forward linear tolerance | PCG `1e-8`, FGMRES `1e-6` | `1e-5` |
-| Sensitivity linear tolerance | `1e-10` | `1e-5` |
-| `krylov_restart` | 24 | 40 |
-| `max_cycles` | 400 | 1,500 |
-| `npf_final_relative_tolerance` | `1e-10` | `2e-6` |
-| `npf_final_head_tolerance_m` | `1e-8` | `1e-6` |
-
-An explicit `linear_tolerance` sets both targets. The step reports them separately.
-
-The rounding test multiplies half the spacing between representable head
-values at each free GHB stage by its conductance. If any product exceeds
-`1e-12 * sqrt(number of free cells)`, a single rounded head could use up
-the grid's absolute RMS allowance. This estimates sensitivity to roundoff.
-It does not establish the accuracy of a new model. The
-[Hāwea audit](../benchmark_results/rust_cpu/hawea/audit/README.md) quantifies
-the effect for that model. Its original strict run failed at steady state.
-
-Use `solver.solve(npf_profile="strict", ...)` to retain the original tolerances
-or pass `npf_profile="prescribed_stage"` to select the measured controls
-explicitly. Individual numerical keywords take priority. The same options
-apply to `solve_transient_npf`. Read `info["threads"]` and
-`info["effective_solver_settings"]` on an accepted step to see the values
-used. Independent checks apply those same limits.
+The old `auto` and `prescribed_stage` profile names are deprecated.
+Both resolve to the default with a warning. Previous prescribed-stage
+measurements remain in the [Hāwea audit](../benchmark_results/rust_cpu/hawea/audit/README.md).
+For `solve_transient_npf`, inspect each accepted step in
+`history["periods"]` for the actual `effective_solver_settings`.
 
 ### Automatic MF6 selection
 
