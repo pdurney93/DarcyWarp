@@ -495,7 +495,14 @@ def test_directed_drain_remainder_survives_automatic_retry_and_adjoint():
                                 bc_mask=0.*ones, bc_values=1024.*ones, initial_head=1024.*ones,
                                 rhs=source*ones, drn_entries=[((0, 0, 0), conductance, 1024.)])
         head, info = model.solve(npf_vulkan_calibration=True, unconfined=True, npf_cell_type=1)
-        assert info["compensated_retry"]["elapsed_seconds"] > 0.
+        retry = info["compensated_retry"]
+        assert retry["inclusive"] is True
+        assert retry["elapsed_seconds"] > 0.
+        assert info["setup_seconds"] >= retry["elapsed_seconds"]
+        assert info["numerical_setup_seconds"] >= info["setup_seconds"]
+        assert info["numerical_solution_seconds"] == pytest.approx(
+            info["numerical_setup_seconds"] + info["solve_seconds"] + info["solution_retrieval_seconds"])
+        assert info["numerical_solution_seconds"] <= info["public_total_seconds"]
         assert head.item() == 1024.
         assert info["head_low"].item() == pytest.approx(source / conductance, abs=1.e-19)
         assert info["drn_budget"]["outflow"] == pytest.approx(source, abs=1.e-14)

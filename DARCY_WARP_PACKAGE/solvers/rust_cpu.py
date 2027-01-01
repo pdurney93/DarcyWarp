@@ -13,7 +13,9 @@ from time import perf_counter
 import numpy as np
 
 from .._rust.executor import width
-from ..physics.drn_riv_3d import _entry_records, drain_preserving_heads
+from ..physics.drn_riv_3d import (
+    BoundaryEntryList, _entry_records, drain_preserving_heads, validate_boundary_entries,
+)
 from ..physics.evt_3d import validate_evt_entries
 from ..physics.hfb_3d import validate_hfb_entries
 from ..physics.lak6 import Lak6Package, Lak6State, initial_lak6_state
@@ -86,6 +88,8 @@ def _prepare_stresses(native, case):
             entries = validate_evt_entries(entries=raw, **args)
         elif raw is None:
             entries = None
+        elif name == "drn" and isinstance(raw, BoundaryEntryList):
+            entries = validate_boundary_entries(entries=raw, package=package, **args)
         else:
             # Own the Python input records for the independent audit.
             # Native compilation validates and sorts its own copy.
@@ -113,6 +117,8 @@ def _prepare_stresses(native, case):
                     _indices(entries.knot_offsets),
                 )
             )
+        elif isinstance(entries, BoundaryEntryList):
+            columns.append((_indices(entries.cells), [entries.conductance, entries.first_level], None))
         else:
             cells, *values = zip(*entries, strict=True)
             columns.append(

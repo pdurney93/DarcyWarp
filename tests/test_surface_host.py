@@ -32,6 +32,32 @@ def test_reservation_obeys_checkpoint_and_wave_budget():
     assert resident_capacity(static, state, 4) == 40
 
 
+def test_compact_wave_reservation_keeps_frame_and_memory_bounds(monkeypatch):
+    import pytest
+    from DARCY_WARP_PACKAGE.solvers.shared_diffusion import schedule_budget
+    from DARCY_WARP_PACKAGE.solvers.shared_uzf import initial_trial_capacity
+
+    holder = {}
+    model = SimpleNamespace(_session=SimpleNamespace(_npf662_workspace_holder=holder))
+    static = SimpleNamespace(n=500000, capacity=180, ntrail=4)
+    state = SimpleNamespace(dp=np.empty((1, 17)), nwav=np.array([1]))
+    monkeypatch.delenv("DW_VK_UZF_RESERVE_MIB", raising=False)
+    assert schedule_budget(model, wave_reserve=True) == 128 << 20
+    monkeypatch.setenv("DW_VK_UZF_RESERVE_MIB", "640")
+    assert schedule_budget(model) == 128 << 20
+    budget = schedule_budget(model, wave_reserve=True)
+    assert initial_trial_capacity(static, state, budget) == 18
+    settings = dict(budget_ext=True, initial_local_bytes=1024 << 20,
+                    allocated_bytes=600 << 20, max_storage_range=2048 << 20)
+    holder["diffusion"] = (None, SimpleNamespace(settings=settings))
+    assert schedule_budget(model, wave_reserve=True) == 212 << 20
+    monkeypatch.setenv("DW_VK_UZF_RESERVE_MIB", "0")
+    assert schedule_budget(model, wave_reserve=True) == 0
+    monkeypatch.setenv("DW_VK_UZF_RESERVE_MIB", "-1")
+    with pytest.raises(ValueError, match="DW_VK_UZF_RESERVE_MIB"):
+        schedule_budget(model, wave_reserve=True)
+
+
 def test_first_transient_reservation_does_not_repeatedly_double():
     from DARCY_WARP_PACKAGE.solvers.shared_uzf import initial_trial_capacity
 

@@ -25,12 +25,8 @@ from DARCY_WARP_PACKAGE.physics.wel import (
     validate_well_entries,
     well_cell_volume_rates,
 )
-from DARCY_WARP_PACKAGE.solvers_3d import (
-    solve_chebyshev_7point_3d,
-    solve_multigrid_kcycle_7point_3d,
-)
 from DARCY_WARP_PACKAGE.solvers.session_3d import ThreeDOperatorSession
-from DARCY_WARP_PACKAGE.solvers_3d import build_7point_face_conductance_from_k
+from DARCY_WARP_PACKAGE.physics.faces_3d import build_7point_face_conductance_from_k
 
 
 class WarpDarcySolver3D(NativeTransportMethods):
@@ -1050,6 +1046,10 @@ class WarpDarcySolver3D(NativeTransportMethods):
             if "kz_field" not in solve_kwargs and self._kz_field is not None:
                 solve_kwargs["kz_field"] = self._kz_field
         common.update(solve_kwargs)
+
+        # The native NPF path has already returned. Only legacy solves need
+        # the Warp stencils and their kernel registration at module import.
+        from .solvers_3d import solve_chebyshev_7point_3d, solve_multigrid_kcycle_7point_3d
 
         if self.solver == "kcycle":
             return solve_multigrid_kcycle_7point_3d(**common)

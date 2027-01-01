@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Translate validated DarcyWarp equations to GPU Execution's direct Vulkan plans."""
+import os
 from time import perf_counter
 
 import numpy as np
@@ -8,11 +9,18 @@ from ..grid import cell_area
 from ..validation.npf662_metrics import final_tolerances
 
 
-def schedule_budget(solver):
-    """Limit expanded input to the shared frame and available device headroom."""
-    # The worker supports shared frames up to 128 MiB. On the first call
-    # there is no device context yet. Do not open another just to query it.
+def schedule_budget(solver, *, wave_reserve=False):
+    """Bound shared frames and optional scratch space independently."""
+    # A compact seed never transfers unused trial slots. Large models can
+    # reserve these on a known device without enlarging the input frame.
+    # On first use there is no context, so the worker checks the heap.
     ceiling = 128 << 20
+    if wave_reserve:
+        requested = os.getenv("DW_VK_UZF_RESERVE_MIB")
+        if requested is not None:
+            if not requested.isascii() or not requested.isdecimal():
+                raise ValueError("DW_VK_UZF_RESERVE_MIB must be a nonnegative integer")
+            ceiling = int(requested) << 20
     holder = solver._session._npf662_workspace_holder
     if not holder or "diffusion" not in holder:
         return ceiling
@@ -346,7 +354,7 @@ def grid(model, case, free, initial, directed):
     return inputs
 
 
-def _prepare(model, inputs, restart, lines, pair, gradient_only=False, linearize=False, prescribed=False, routed_flow=None):
+def _prepare(model, inputs, restart, lines, pair, gradient_only=False, linearize=False, prescribed=False, routed_flow=None, allow_head_retry=False):
     from gpu_execution.finite_volume import Session, executable
 
     if str(model.device) != "vulkan:0":
@@ -367,7 +375,10 @@ def _prepare(model, inputs, restart, lines, pair, gradient_only=False, linearize
             raise ValueError("Stage experiment requires prescribed-stage forward solve")
         kwargs.update(stage_linear_tolerance=trial.linear,
                       stage_closure=(trial.head, trial.relative, trial.absolute, trial.local, trial.steady_linear or trial.linear))
-    key = (binary, restart, lines, pair, gradient_only, linearize, prescribed, "calibration" in inputs, kwargs.get("ims"), trial, routed_flow)
+    if allow_head_retry and getattr(Session, "supports_head_retry", False):
+        kwargs["allow_head_retry"] = True
+    key = (binary, restart, lines, pair, gradient_only, linearize, prescribed, "calibration" in inputs,
+           kwargs.get("ims"), trial, routed_flow, allow_head_retry)
     # Never encode and transfer a resident soil frame for offsets that
     # cannot match. Rust still validates all data for candidate rebinds.
     periods = inputs.get("periods")
@@ -779,7 +790,12 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
                 raise ValueError("Use npf_vulkan_calibration=True and NPFLinearization for directed drain planes")
             inputs["calibration"] = _calibration(case, reference.free, calibration)
             rolling = calibration.get("gradient_only", False)
-        plan, reused = _prepare(model, inputs, restart, lines, bool(pair), rolling, linearize, prescribed, routed_flow)
+        # Only the automatic steady drain path owns a compensated recovery.
+        # An explicit one-part solve always retains its full Newton budget.
+        auto_retry = (directed and pair is None and series is None and routed_flow is not None
+                      and not linearize and calibration is None and getattr(model, "_ims_stopping", None) is None)
+        plan, reused = _prepare(model, inputs, restart, lines, bool(pair), rolling, linearize,
+                                prescribed, routed_flow, allow_head_retry=auto_retry)
         if getattr(model, "_paired_ghb", False) and model._previous_low is not None:
             if steps[0].get("transient"):
                 plan.initial_low(model._previous_low[reference.free])
@@ -854,7 +870,7 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
     except RuntimeError as error:
         if not directed or pair is not None or series is not None:
             raise
-        retry = dict(reason=str(error), elapsed_seconds=perf_counter()-start)
+        retry = dict(inclusive=True, reason=str(error), elapsed_seconds=perf_counter()-start)
         start = perf_counter()
         plan, reused = _prepare(model, inputs, restart, lines, True, linearize=linearize, routed_flow=routed_flow)
         setup = perf_counter() - start
@@ -895,6 +911,9 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
     seconds = report["solve_s"]
     thresholds = final_tolerances(**limits)
     if retry:
+        # No phase split is available for a rejected worker solve. Keep
+        # the successful loop intact and charge recovery to setup.
+        setup += retry["elapsed_seconds"]
         info["compensated_retry"] = retry
     info.update(
         converged=True, stop_reason="converged", implementation="shared_rust_vulkan",

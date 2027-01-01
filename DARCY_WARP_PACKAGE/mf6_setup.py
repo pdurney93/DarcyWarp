@@ -67,6 +67,37 @@ def _tuples(value):
     return value
 
 
+def _drain_columns(records, shape):
+    """Decode ordered DRN records once, keeping duplicates in package order.
+
+    The usual entry validator still owns the active, fixed, level and
+    conductance checks. Unordered lists keep the ordinary stable sorting path.
+    """
+    from .physics.drn_riv_3d import BoundaryEntryList
+
+    if not records:
+        return None
+    coords = []
+    for cell, _, _ in records:
+        k, j, i = cell
+        if type(k) is not int or type(j) is not int or type(i) is not int:
+            raise ValueError("Drain indices must be integers")
+        coords.append(cell)
+    cells = np.asarray(coords, dtype=np.int64)
+    flat = np.ravel_multi_index(tuple(cells.T), shape)
+    if np.any(flat[1:] < flat[:-1]):
+        return None
+    conductance = np.fromiter((r[1] for r in records), dtype=float, count=len(records))
+    elevation = np.fromiter((r[2] for r in records), dtype=float, count=len(records))
+    counts = np.bincount(flat, minlength=int(np.prod(shape)))
+    offsets = np.empty(len(counts) + 1, dtype=np.int32)
+    offsets[0] = 0
+    np.cumsum(counts, out=offsets[1:])
+    for array in (cells, flat, offsets, conductance, elevation):
+        array.setflags(write=False)
+    return BoundaryEntryList(cells, conductance, elevation, None, None, offsets, flat)
+
+
 def _encoded_value(*, value):
     """Encode one input identically for compilation and workspace identity.
 
@@ -129,10 +160,11 @@ class _SetupValues:
         if len(self.cache) > _CACHED_VALUES:
             self.cache.popitem(last=False)
 
-    def read(self, *, digest):
+    def read(self, *, digest, drain_shape=None):
         """Decode one immutable forcing or static array.
 
         :param digest: Hexadecimal content identifier.
+        :param drain_shape: Optional grid shape for one-step drain columns.
         :return: Read-only NumPy array or an immutable record.
         """
         key = bytes.fromhex(digest)
@@ -151,7 +183,12 @@ class _SetupValues:
             value = np.load(io.BytesIO(raw), allow_pickle=False)
             value.setflags(write=False)
         elif kind == 'json':
-            value = _tuples(value=json.loads(raw))
+            decoded = json.loads(raw)
+            if drain_shape is not None:
+                columns = _drain_columns(decoded, drain_shape)
+                if columns is not None:
+                    return columns
+            value = _tuples(value=decoded)
         else:
             raise ValueError(f'Unknown DarcyWarp setup input encoding {kind!r}')
         self._remember(key=key, value=value)
@@ -493,10 +530,11 @@ class PreparedSetup:
         return True
 
     @contextmanager
-    def for_run(self, *, routing_backend):
+    def for_run(self, *, routing_backend, column_drains=False):
         """Read steps with bounded memory and preserve shared forcing identity.
 
         :param routing_backend: Warp device or CPU SFR override for this run.
+        :param column_drains: Read ordered drains as columns for a single solver binding.
         :return: Step reader that returns native arguments and input diagnostics.
         """
         with closing(self._connect()) as database:
@@ -504,13 +542,15 @@ class PreparedSetup:
             current = self._stored_physical_id(database=database, metadata=metadata)
             if metadata["id"] != self.id or current != self.physical_id:
                 raise ValueError("DarcyWarp setup was replaced during run initialisation")
-            yield _PreparedForcing(database=database, schedules=self.schedules, routing_backend=routing_backend, surface=self.surface)
+            yield _PreparedForcing(database=database, schedules=self.schedules, routing_backend=routing_backend,
+                                   surface=self.surface, drain_shape=self.model.shape if column_drains else None)
 
 
 class _PreparedForcing:
     """Consume one step at a time, sharing only a limited set of recent arrays."""
 
-    def __init__(self, *, database, schedules, routing_backend, surface):
+    def __init__(self, *, database, schedules, routing_backend, surface, drain_shape=None):
+        self.drain_shape = drain_shape
         self.surface = surface
         self.database = database
         self.values = _SetupValues(database=database)
@@ -528,6 +568,7 @@ class _PreparedForcing:
         :return: Native forcing arguments and import diagnostics.
         """
         from DARCY_WARP_PACKAGE.physics.sfr import SFRPackage
+        from DARCY_WARP_PACKAGE.physics.drn_riv_3d import BoundaryEntryList
 
         record = self.database.execute('SELECT forcing_id, diagnostics FROM steps WHERE period = ? AND step = ?',
                                        (kper, kstp)).fetchone()
@@ -536,10 +577,12 @@ class _PreparedForcing:
         identifier, diagnostics = record
         if self.forcing_id != identifier:
             inputs = json.loads(self.database.execute('SELECT inputs FROM forcing WHERE id = ?', (identifier,)).fetchone()[0])
-            forcing = {key: None if digest is None else self.values.read(digest=digest)
-                       for key, digest in inputs['groundwater'].items()}
+            forcing = {}
+            for key, digest in inputs['groundwater'].items():
+                shape = self.drain_shape if key == 'drn_entries' else None
+                forcing[key] = None if digest is None else self.values.read(digest=digest, drain_shape=shape)
             for key in ('wel_entries', 'drn_entries', 'riv_entries', 'reducing_wel_entries', 'evt_entries'):
-                if forcing[key] is not None:
+                if forcing[key] is not None and not isinstance(forcing[key], BoundaryEntryList):
                     forcing[key] = list(forcing[key])
             packages = []
             for index, (network, channel) in enumerate(zip(self.networks, inputs['channels'], strict=True)):

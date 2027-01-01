@@ -3155,7 +3155,9 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
     stream_history = None
     resident_storage_steps = 0
     mode = "r+b" if resume else "x+b"
-    input_steps = nullcontext() if prepared is None else prepared.for_run(routing_backend=sfr_routing_backend)
+    input_steps = nullcontext() if prepared is None else prepared.for_run(
+        routing_backend=sfr_routing_backend,
+        column_drains=total_steps == 1 and not has_mover and not has_uzf_lak)
     if closure == "mf6":
         checkpoint.identity.update(closure=closure, outer_dvclose=outer_dvclose)
     if stopping:
@@ -3464,6 +3466,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                     if 'krylov_scalar_readbacks' in info:
                         timing['krylov_scalar_readbacks'] = info['krylov_scalar_readbacks']
                         timing['fgmres_graph_solves'] = info['fgmres_graph_solves']
+                        timing['fgmres_borrowed_face_bytes'] = info.get('fgmres_borrowed_face_bytes', 0)
                         timing['compact_krylov_solves'] = info['compact_krylov_solves']
                     if 'nonlinear_residual_evaluations' in info:
                         timing['nonlinear_residual_evaluations'] = info['nonlinear_residual_evaluations']

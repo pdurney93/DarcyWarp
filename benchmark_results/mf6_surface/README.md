@@ -1059,3 +1059,94 @@ continue to receive full states. The optional protocol and raw fallback
 use the same solver and physical gates. See the
 [GTX 1050 results](https://github.com/pdurney93/GroundwaterBenchmarks/tree/main/results/gpu27)
 for comparisons, thermal records and the other official inputs.
+
+### Startup, wave allocation and rejected trials
+
+The native Vulkan NPF path builds Cartesian faces with the shared NumPy
+routine. Importing the 3D factory and binding NumPy transient storage
+no longer registers Warp kernels. Passing a Warp head still checks
+its shape, FP64 precision and device. Legacy solvers import their kernel
+entry points when requested.
+
+The initial reservation for single-step compact UZF schedules can use
+`DW_VK_UZF_RESERVE_MIB` on machines with known device headroom.
+It bounds the estimated extra scratch for an advancing front in MiB.
+The default remains 128. Zero disables speculative growth. This leaves
+the 128 MiB shared schedule limit, model wave capacity, physical
+timesteps, checkpoint interval and every reported field unchanged.
+The worker checks allocation on the actual device. A higher ceiling
+can increase memory pressure, especially before the first plan reports
+its heap budget. The client retains all capacity checks for later growth.
+
+On the five-step 1M coupled input the 640 MiB experiment retained one
+Vulkan plan for all five steps and reduced worker input from 882.8 to
+529.8 MB. It took 9.786 s numerical and 21.237 s prepared compared with
+9.329 and 20.253 s at the default. The untraced runs include CPU thermal
+events. All 33 checked fields including the live checkpoint agreed
+exactly. The larger reservation remains an explicit experiment.
+
+With the same reservation and both `DW_VK_FRAME=columns` and
+`DW_VK_WAVE_REPLY=columns`, worker input fell to 240.8 MB and downloads
+fell from 968.4 to 460.4 MB. The
+[matched trial](https://github.com/pdurney93/GroundwaterBenchmarks/blob/main/results/gpu27/wave-reservation.json)
+took 8.416 s numerical and 18.500 s prepared with all 33 fields unchanged.
+The corresponding CUDA times were 4.295 s and 18.908 s. The small
+prepared difference does not establish an unthrottled advantage.
+
+If a steady directed drain solve requires a new attempt with two-part
+heads, `compensated_retry.elapsed_seconds` records the first trial and
+`compensated_retry.inclusive` confirms that numerical setup includes
+this cost. The worker loop and iteration counts describe the successful
+attempt. The original input and all closure requirements are preserved.
+
+### Compiled regional drains
+
+For one-step setups without UZF, LAK or MVR, the reader can expose
+ordered drain rows directly as immutable numeric columns. Duplicate
+entries retain their original order. The ordinary validators still
+check coordinates, coefficients, levels, active cells and prescribed
+heads. Unordered records use the existing stable sort. Multi-step
+readers retain their record comparisons. The on-disk content, checksum,
+physical model identifier and public workspace input remain unchanged.
+
+The shared Vulkan session can now reject a stalled unpaired drain
+trial early when the client owns automatic compensated recovery. It
+requires both flow targets, a failing head target and two consecutive
+unshifted head norm changes within the square root of FP64 epsilon
+relative to the previous norm. The compensated attempt still starts
+from the original field and must pass the full independent check.
+An explicit `npf_compensated_head=False` keeps the complete
+one-part iteration budget. Older workers retain budget exhaustion
+and the same recovery path.
+
+On the GTX 1050, 0104 prepared time changed from 17.27 to 10.56 s on
+Vulkan, 21.13 to 15.92 s on CUDA and 29.08 to 23.16 s on Rust. The
+Vulkan and Rust HEAD files matched their respective controls byte for
+byte. The maximum CUDA change was 3.56e-15 m, with identical wet masks
+and Newton and Krylov counts. For the combined client and native
+worker changes, see the
+[locked release measurements](https://github.com/pdurney93/Gpu-execution/blob/5691895a6278e3d8b1834a63bb537bfe883c43a2/platform/results/darcy-consolidation/drain-grounding-gtx1050.json).
+The previously exhausted 0101 and 0108 attempts now reject at 31 and
+18 Newton corrections respectively. Both recovered Vulkan head files
+were identical to their earlier controls. Cooling affected the timing
+comparisons, particularly on 0101. No stock or tightened controls
+were recomputed in these comparisons.
+
+### CUDA memory on packed drain planes
+
+On an unconfined single-layer steady DRN or RIV solve with trial reuse,
+the forward CUDA FGMRES basis borrows unused trial face buffers. These
+hold no accepted state. The linear correction and committed hydraulic
+fields occupy separate allocations throughout. The next trial refreshes
+all face slots, including sparse mask padding, before graph commit.
+Residual kernels retain the original compact row count. No Krylov vector
+changes precision. The step receipt reports `fgmres_borrowed_face_bytes`.
+
+After this change, 0601 and 1604 completed on the 4 GiB GTX 1050,
+borrowing 310.4 MiB and 313.5 MiB respectively. They previously reached
+the free-memory guard. The runs retained all requested output and
+used 11 and 23 graph solves. The 0104 repeat retained 12 Newton and
+132 Krylov iterations. The largest CUDA head change between allocation
+strategies was 3.56e-15 m. See
+[regional results](https://github.com/pdurney93/GroundwaterBenchmarks/tree/main/results/gpu27)
+for thermal qualifications and reference availability.

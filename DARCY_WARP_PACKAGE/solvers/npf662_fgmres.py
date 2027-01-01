@@ -747,6 +747,7 @@ class RestartedFGMRES3D:
         self.shape = workspace.shape
         self.n = workspace.n
         self.compact = None
+        self.borrowed_face_bytes = 0
         self.rows = self.slots = self.grid_rhs = self.grid_solution = None
         self.scalar = wp.zeros(shape=1, dtype=wp.float64, device=self.device)
         self.eager_columns = wp.empty(shape=1, dtype=wp.int32, device=self.device)
@@ -821,8 +822,13 @@ class RestartedFGMRES3D:
                 self.V8 = [stripes(v) for v in self.V4]
                 self.w8 = stripes(self.w4)
         else:
-            self.V = [wp.empty(shape=self.vector_size, dtype=wp.float64, device=self.device)
-                      for _ in range(self.restart)]
+            self.V = []
+            if (compact and self.packed_forward and not self.cpu and self.vector_size
+                    and hasattr(self.owner, "borrow_trial_faces")):
+                self.V = self.owner.borrow_trial_faces(self.vector_size, self.restart)
+            self.borrowed_face_bytes = len(self.V) * self.vector_size * 8
+            for _ in range(len(self.V), self.restart):
+                self.V.append(wp.empty(shape=self.vector_size, dtype=wp.float64, device=self.device))
             self.r = wp.zeros(shape=self.vector_size, dtype=wp.float64, device=self.device)
             # The initial residual is dead once V[0] is normalized.
             # Only the CPU stripe permutation still needs separate storage.

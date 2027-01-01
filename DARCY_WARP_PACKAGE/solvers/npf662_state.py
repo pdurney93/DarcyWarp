@@ -5,13 +5,26 @@ an independent sparse operator. The CPU reference is constructed lazily only
 when an independent audit or an uncertified grounding case requires it.
 """
 import numpy as np
-import warp as wp
 from dataclasses import replace
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 
 from DARCY_WARP_PACKAGE.validation.npf662_transient_reference import NPF662TransientReference, storage_previous_heads
 from DARCY_WARP_PACKAGE.physics.ghb_3d import validate_ghb_fields
+
+
+def _device_head(previous, size, device):
+    """Recognize a resident Warp head without loading Warp for native arrays."""
+    if previous is None or isinstance(previous, np.ndarray):
+        return None
+    import warp as wp
+
+    if not isinstance(previous, wp.array):
+        return None
+    if (previous.shape != (size,) or previous.dtype != wp.float64
+            or previous.device != wp.get_device(ident=device)):
+        raise ValueError('The accepted device head does not match this NPF grid or device')
+    return previous
 
 
 class NPF662TransientState:
@@ -129,11 +142,8 @@ class NPF662TransientState:
             self._storage_inputs = (ss_owned, sy_owned)
             self.storage_revision += 1
         self._resident_storage = (ss, sy) if resident else None
-        self.previous_device = previous if isinstance(previous, wp.array) else None
+        self.previous_device = _device_head(previous, case.active.size, self.device)
         if self.previous_device is not None:
-            if (previous.shape != (case.active.size,) or previous.dtype != wp.float64
-                    or previous.device != wp.get_device(ident=self.device)):
-                raise ValueError('The accepted device head does not match this NPF grid or device')
             self._previous = None
         elif archived_previous:
             # The importer owns a copy of the last accepted free heads.

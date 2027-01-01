@@ -364,7 +364,7 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
                     and str(model.device).startswith("vulkan")):
                 from .shared_diffusion import schedule_budget
                 from .shared_uzf import initial_trial_capacity
-                capacity = initial_trial_capacity(pkg.static, state, schedule_budget(model))
+                capacity = initial_trial_capacity(pkg.static, state, schedule_budget(model, wave_reserve=True))
             if capacity is not None:
                 static = replace(pkg.static, capacity=capacity)
             else:
