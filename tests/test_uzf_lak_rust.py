@@ -844,7 +844,6 @@ def test_run_mf6_model_and_setup_guards(native_module, uzf_lak_ts6_ws, tmp_path)
         dict(backend="rust", device="cuda"),
         dict(backend="rust", device="vulkan"),
         dict(backend="rust", solver_options={"npf_compensated_head": True}),
-        dict(backend="rust", resume=True),
         dict(backend="rust", existing_heads=tmp_path / "missing_heads.npz"),
         dict(backend="rust", checkpoint_interval=2),
         dict(backend="rust", closure="mf6"),
@@ -853,8 +852,6 @@ def test_run_mf6_model_and_setup_guards(native_module, uzf_lak_ts6_ws, tmp_path)
         with pytest.raises(ValueError):
             run_mf6_model(uzf_lak_ts6_ws, tmp_path / f"bad_{i}", device=device, verbose=False, **kw)
 
-    with pytest.raises(ValueError, match="UZF or LAK"):
-        prepare_mf6_setup(model_directory=uzf_lak_ts6_ws, setup_file=tmp_path / "bad.dw")
 
 
 def test_import_simulation_uzf_lak_present(uzf_lak_ts6_ws):
@@ -957,3 +954,79 @@ def test_package_record_permutation(native_module, uzf_lak_ts6_ws, tmp_path):
         run_mf6_model(workspace, tmp_path / str(i), device="cpu", backend="rust",
                       threads=4, acceptance_mode="independent", verbose=False)
     assert (tmp_path / "0/darcywarp.hds").read_bytes() == (tmp_path / "1/darcywarp.hds").read_bytes()
+
+
+@pytest.mark.parametrize("kind", ["ts6", "sfr", "uzf_only", "tab"])
+def test_surface_prepared_resume(native_module, surface_workspaces, tmp_path, monkeypatch, kind):
+    from DARCY_WARP_PACKAGE.mf6_import import run_mf6_model
+    from DARCY_WARP_PACKAGE.mf6_setup import prepare_mf6_setup
+    from DARCY_WARP_PACKAGE.mf6_checkpoint import RunCheckpoint
+
+    source = surface_workspaces[kind]
+    prepared = tmp_path / "compiled.dw"
+    prepare_mf6_setup(model_directory=source, setup_file=prepared)
+    options = dict(backend="rust", threads=4, device="cpu", verbose=False, acceptance_mode="independent")
+    direct = run_mf6_model(source, tmp_path / "direct", **options)
+    dest = tmp_path / "continued"
+    original = RunCheckpoint.save
+    stop = len(direct["steps"]) - 1
+
+    def interrupt(self, **kwargs):
+        if kwargs["record"]["totim"] == direct["steps"][stop]["totim"]:
+            raise InterruptedError("test interruption")
+        original(self, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(RunCheckpoint, "save", interrupt)
+        with pytest.raises(InterruptedError):
+            run_mf6_model(prepared, dest, **options)
+    resumed = run_mf6_model(prepared, dest, resume=True, **options)
+    assert direct["physical_model_id"] == resumed["physical_model_id"]
+    assert Path(direct["head_file"]).read_bytes() == Path(resumed["head_file"]).read_bytes()
+    with np.load(direct["checkpoint_file"]) as a, np.load(resumed["checkpoint_file"]) as b:
+        assert set(a.files) == set(b.files)
+        for key in a.files:
+            if key != "metadata":
+                np.testing.assert_array_equal(a[key], b[key])
+
+
+def test_lake_conductivity_rebind(native_module, uzf_lak_ts6_ws):
+    imp, forcing, dt = _load_step_forcing(uzf_lak_ts6_ws)
+    solver = _build_native_solver(imp, forcing)
+    pkg, = forcing["lak_packages"]
+    solver.update_K_fields(kx_field=imp.kx, ky_field=imp.ky, kz_field=2 * imp.kz)
+    solver.update_lak_packages(packages=(pkg,))
+    rebound, = solver._case.lak_packages
+    assert np.all(rebound.static.satcond > pkg.static.satcond)
+    expected = 225. / (1. / np.array([.2, .15, .18]) + (np.array([9.6, 9.5, 9.4]) - 6.) / 2.)
+    np.testing.assert_allclose(rebound.static.satcond, expected)
+    solver.solve(transient=True, dt=dt, head_prev=imp.initial, ss=imp.ss, sy=imp.sy,
+                 unconfined=False, npf_cell_type=imp.cell_type, acceptance_mode="independent")
+
+
+def test_surface_physical_identity(uzf_lak_ts6_ws):
+    from DARCY_WARP_PACKAGE.mf6_import import _schedules, import_simulation, load_mf6_workspace
+    from DARCY_WARP_PACKAGE.mf6_setup import workspace_physical_id
+
+    model = import_simulation(load_mf6_workspace(directory=uzf_lak_ts6_ws))
+    schedules = _schedules(model=model)
+
+    def identity():
+        return workspace_physical_id(model=model, schedules=schedules, ignore_inactive_boundaries=False)
+
+    original = identity()
+    for package, records, controls in schedules:
+        if package.package_type not in ("uzf", "lak"):
+            continue
+        st = controls["static"]
+        data = st.vks if package.package_type == "uzf" else st.outwidth0
+        value = data[0]
+        data[0] += .05
+        assert identity() != original
+        data[0] = value
+        assert identity() == original
+        field = "finf" if package.package_type == "uzf" else "laksetting_data"
+        old = records[-1][0][field]
+        records[-1][0][field] = .123 if field == "finf" else "inactive"
+        assert identity() != original
+        records[-1][0][field] = old

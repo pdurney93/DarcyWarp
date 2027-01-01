@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Recover accepted states of a workspace run from its output journal."""
 
-from dataclasses import asdict, is_dataclass
+from dataclasses import asdict, fields, is_dataclass
 from hashlib import sha256
 from DARCY_WARP_PACKAGE.file_identity import update_digest
 import json
@@ -167,6 +167,7 @@ class RunCheckpoint:
         self.model = model
         self.stream_settings = stream_settings
         self.identity = dict(physical_model_id=physical_id, shape=list(model.shape), head_interval=head_interval)
+        self.surface_states = None
         self.prefixes = {}
 
     def _prefix_digest(self, *, name, stream, end):
@@ -243,6 +244,11 @@ class RunCheckpoint:
         metadata["head_sha256"] = self._prefix_digest(name="head", stream=stream, end=metadata["head_end"])
         metadata["journal_sha256"] = self._prefix_digest(name="journal", stream=journal, end=metadata["journal_end"])
         payload = dict(head=head)
+        if self.surface_states is not None:
+            for kind, states in zip(("uzf", "lak"), self.surface_states, strict=True):
+                for index, state in enumerate(states):
+                    for field in fields(state):
+                        payload[f"{kind}_{index}_{field.name}"] = getattr(state, field.name)
         if head_low is not None:
             payload["head_low"] = head_low
         for index, state in enumerate(channel_states):
@@ -286,6 +292,23 @@ class RunCheckpoint:
                 if sha256(np.ascontiguousarray(data[key])).hexdigest() != metadata["state_sha256"].get(key):
                     raise ValueError("Corrupt committed checkpoint state")
             head = data["head"]
+            if any(p.package_type in ("uzf", "lak") for p in self.model.packages):
+                from .physics.uzf6 import Uzf6State
+                from .physics.lak6 import Lak6State
+                restored = []
+                for kind, cls in (("uzf", Uzf6State), ("lak", Lak6State)):
+                    count = sum(p.package_type == kind for p in self.model.packages)
+                    group = []
+                    for index in range(count):
+                        values = {}
+                        for field in fields(cls):
+                            key = f"{kind}_{index}_{field.name}"
+                            if key not in data or not np.all(np.isfinite(data[key])):
+                                raise ValueError(f"Invalid checkpoint state {key}")
+                            values[field.name] = data[key]
+                        group.append(cls(**values))
+                    restored.append(tuple(group))
+                self.surface_states = tuple(restored)
             states = tuple(
                 None if network is None else ChannelState(
                     upstream=data[f"upstream_{index}"], downstream=data[f"downstream_{index}"],

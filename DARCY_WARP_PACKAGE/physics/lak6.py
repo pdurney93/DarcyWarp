@@ -62,6 +62,18 @@ def _lin_interp(x, y, z):
     return 0.0
 
 
+def _conductance(area, length, leakance, conductivity):
+    """Combine lakebed and aquifer resistances in series."""
+    resistance = length / conductivity if conductivity > 0. else 0.
+    if _is_close(leakance, DNODATA):
+        if resistance <= 0.:
+            raise ValueError("LAK DNODATA bedleak requires positive aquifer conductance")
+        return area / resistance
+    if leakance > 0. and resistance > 0.:
+        return area / (1. / leakance + resistance)
+    return 0.
+
+
 @dataclass(frozen=True)
 class Lak6Static:
     """Static LAK lake, connection, table and outlet data."""
@@ -78,6 +90,10 @@ class Lak6Static:
     warea0: np.ndarray
     sarea0: np.ndarray
     satcond: np.ndarray
+    bedleak: np.ndarray
+    connlen: np.ndarray
+    connwidth: np.ndarray
+    resistance_length: np.ndarray
     icelltype: np.ndarray
     lakebot: np.ndarray
     laketop: np.ndarray
@@ -106,6 +122,14 @@ class Lak6Static:
     delh: float
     layer_stride: int
     ncells: int
+
+    def with_conductivity(self, k_h, k_v):
+        kh, kv = np.ravel(k_h), np.ravel(k_v)
+        satcond = np.empty(self.nconn)
+        for j, cell in enumerate(self.conn_cell):
+            k = kv[cell] if self.ictype[j] in (0, 3) else kh[cell]
+            satcond[j] = _conductance(self.warea0[j], self.resistance_length[j], self.bedleak[j], k)
+        return replace(self, satcond=satcond)
 
     @classmethod
     def create(cls, *, nlakes, conn_lake, conn_cell, ictype, bedleak, belev, telev,
@@ -243,10 +267,11 @@ class Lak6Static:
                     if tab_v[r] * tab_sa[r] * tab_wa[r] > 0.0:
                         break
                     lakebot[n] = tab_s[r]
-                    belev_p[n] = tab_s[r]
+                    belev_p[offsets[n]] = tab_s[r]
 
         sarea0 = np.zeros(nc)
         warea0 = np.zeros(nc)
+        resistance_length = np.zeros(nc)
         satcond = np.zeros(nc)
         sareamax = np.zeros(nl)
         for j in range(nc):
@@ -276,17 +301,8 @@ class Lak6Static:
                 warea0[j] = aj
                 k = float(kv_a[cell])
                 length = float(clen[j])
-            clb = DNODATA if _is_close(bed[j], DNODATA) else (1.0 / bed[j] if bed[j] > 0.0 else 0.0)
-            caq = length / k if k > 0.0 else 0.0
-            if _is_close(bed[j], DNODATA):
-                if caq <= 0.0:
-                    raise ValueError("LAK DNODATA bedleak requires positive aquifer conductance")
-                scond = aj / caq
-            elif clb * caq > 0.0:
-                scond = aj / (clb + caq)
-            else:
-                scond = 0.0
-            satcond[j] = scond
+            resistance_length[j] = length
+            satcond[j] = _conductance(aj, length, bed[j], k)
         for n in range(nl):
             if ity[offsets[n]] in (2, 3):
                 i1 = int(tab_offsets[n + 1])
@@ -322,6 +338,7 @@ class Lak6Static:
             nlakes=nl, noutlets=nout, nconn=nc, conn_lake=lc,
             conn_offsets=offsets, conn_cell=cc, ictype=ity, telev=telev_p,
             belev=belev_p, warea0=warea0, sarea0=sarea0, satcond=satcond,
+            bedleak=bed, connlen=clen, connwidth=cwid, resistance_length=resistance_length,
             icelltype=ict_a, lakebot=lakebot, laketop=laketop, sareamax=sareamax,
             tab_offsets=tab_offsets, tabstage=np.asarray(tab_s, dtype=np.float64),
             tabvolume=np.asarray(tab_v, dtype=np.float64), tabsarea=np.asarray(tab_sa, dtype=np.float64),

@@ -184,6 +184,24 @@ def _read_network(*, spec):
     return SFRNetwork(reaches=reaches, connections=spec['connections'], diversions=spec['diversions'])
 
 
+def _write_fields(values, record):
+    return {f.name: values.write(value=getattr(record, f.name)) for f in fields(record)}
+
+
+def _read_fields(values, cls, record):
+    if set(record) != {field.name for field in fields(cls)}:
+        raise ValueError(f"Invalid prepared {cls.__name__} schema")
+    return cls(**{key: values.read(digest=digest) for key, digest in record.items()})
+
+
+def _surface_types(kind):
+    if kind == 'uzf':
+        from .physics.uzf6 import Uzf6Static, Uzf6Forcing, Uzf6Package
+        return Uzf6Static, Uzf6Forcing, Uzf6Package
+    from .physics.lak6 import Lak6Static, Lak6Forcing, Lak6Package
+    return Lak6Static, Lak6Forcing, Lak6Package
+
+
 def _write_forcing(*, values, forcing):
     """Encode a translated forcing record with shared static inputs.
 
@@ -198,7 +216,12 @@ def _write_forcing(*, values, forcing):
                  if field.name not in {'network', 'previous', 'timestep', 'routing_backend'}
                  and getattr(package, field.name) is not None}
                 for package in forcing['sfr_packages']]
-    return dict(groundwater=groundwater, channels=channels)
+    inputs = dict(groundwater=groundwater, channels=channels)
+    for kind in ('uzf', 'lak'):
+        packages = forcing.get(kind + '_packages')
+        if packages:
+            inputs[kind] = [_write_fields(values, pkg.forcing) for pkg in packages]
+    return inputs
 
 
 def _physical_header(*, model, schedules, values, ignore_inactive_boundaries):
@@ -216,7 +239,7 @@ def _physical_header(*, model, schedules, values, ignore_inactive_boundaries):
                 for package in model.packages]
     channels = [dict(network=_network_spec(network=controls['network']), storage_weight=controls['storage_weight'])
                 for package, _, controls in schedules if package.package_type == 'sfr']
-    return dict(name=model.name, shape=model.shape,
+    header = dict(name=model.name, shape=model.shape,
                     dx=np.asarray(model.dx).tolist(), dy=np.asarray(model.dy).tolist(),
                     xorigin=model.xorigin, yorigin=model.yorigin, angrot=model.angrot,
                     length_units=model.length_units, time_units=model.time_units,
@@ -224,6 +247,10 @@ def _physical_header(*, model, schedules, values, ignore_inactive_boundaries):
                     periods=[(transient, lengths.tolist()) for transient, lengths in model.periods],
                     arrays=static, packages=packages, channels=channels,
                     ignore_inactive_boundaries=ignore_inactive_boundaries)
+    for package, _, controls in schedules:
+        if package.package_type in ('uzf', 'lak'):
+            header.setdefault(package.package_type, []).append(_write_fields(values, controls['static']))
+    return header
 
 
 def _forcing_records(*, model, schedules, values, ignore_inactive_boundaries):
@@ -353,8 +380,6 @@ def prepare_mf6_setup(*, model_directory, setup_file, overwrite=False, ignore_in
     path.parent.mkdir(parents=True, exist_ok=True)
     simulation = load_mf6_workspace(directory=resolved_path(path=model_directory))
     model = import_simulation(simulation=simulation)
-    if any(p.package_type in ('uzf', 'lak') for p in model.packages):
-        raise ValueError("Compiled .dw setups do not yet support UZF or LAK; run the MF6 workspace directly with backend='rust'")
     schedules = _schedules(model=model)
     from .ims import read
     try:
@@ -391,6 +416,14 @@ class PreparedSetup:
             self.physical_id = self._stored_physical_id(database=database, metadata=metadata)
             arrays = {name: values.read(digest=metadata['arrays'][name]) if name in metadata['arrays'] else None
                       for name in _STATIC_ARRAYS}
+            self.surface = {}
+            for kind in ('uzf', 'lak'):
+                count = sum(p['package_type'] == kind for p in metadata['packages'])
+                if count != len(metadata.get(kind, ())):
+                    raise ValueError(f"Missing prepared {kind} geometry")
+                if count:
+                    cls, _, _ = _surface_types(kind)
+                    self.surface[kind] = tuple(_read_fields(values, cls, entry) for entry in metadata[kind])
         self.id = metadata['id']
         self.gross_budget_version = metadata.get('gross_budget_version')
         self.backtracking = _tuples(value=metadata['backtracking'])
@@ -470,13 +503,14 @@ class PreparedSetup:
             current = self._stored_physical_id(database=database, metadata=metadata)
             if metadata["id"] != self.id or current != self.physical_id:
                 raise ValueError("DarcyWarp setup was replaced during run initialisation")
-            yield _PreparedForcing(database=database, schedules=self.schedules, routing_backend=routing_backend)
+            yield _PreparedForcing(database=database, schedules=self.schedules, routing_backend=routing_backend, surface=self.surface)
 
 
 class _PreparedForcing:
     """Consume one step at a time, sharing only a limited set of recent arrays."""
 
-    def __init__(self, *, database, schedules, routing_backend):
+    def __init__(self, *, database, schedules, routing_backend, surface):
+        self.surface = surface
         self.database = database
         self.values = _SetupValues(database=database)
         self.networks = tuple(controls['network'] for _, _, controls in schedules)
@@ -515,6 +549,11 @@ class _PreparedForcing:
                         **{key: self.values.read(digest=digest) for key, digest in channel.items()})
                 packages.append(package)
             forcing['sfr_packages'] = tuple(packages)
+            for kind, geometry in self.surface.items():
+                _, forcing_cls, package_cls = _surface_types(kind)
+                forcing[kind + '_packages'] = tuple(
+                    package_cls(static, _read_fields(self.values, forcing_cls, entry))
+                    for static, entry in zip(geometry, inputs[kind], strict=True))
             self.channel_inputs = inputs['channels']
             self.forcing_id, self.forcing = identifier, forcing
         return self.forcing, json.loads(diagnostics)

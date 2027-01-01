@@ -489,8 +489,10 @@ class RustDarcySolver3D:
 
     def update_K_fields(self, *, kx_field, ky_field, kz_field):
         k = [_array(x, self.shape) for x in (kx_field, ky_field, kz_field)]
+        lakes = tuple(replace(pkg, static=pkg.static.with_conductivity(k[0], k[2]))
+                      for pkg in self._case.lak_packages)
         self._native.update_k([v.ravel() for v in k])
-        self._case = replace(self._case, kx=k[0], ky=k[1], kz=k[2])
+        self._case = replace(self._case, kx=k[0], ky=k[1], kz=k[2], lak_packages=lakes)
         self._invalidate()
 
     def _change(self, **fields):
@@ -549,7 +551,9 @@ class RustDarcySolver3D:
         packages = tuple(packages)
         if self._case.lak_packages and len(packages) != len(self._case.lak_packages):
             raise ValueError("LAK package count cannot change without rebuilding")
-        self._change(lak_packages=packages)
+        rebound = tuple(replace(pkg, static=pkg.static.with_conductivity(self._case.kx, self._case.kz))
+                        for pkg in packages)
+        self._change(lak_packages=rebound)
 
     def uzf_lak_state(self):
         return self._uzf_states, self._lak_states
@@ -558,6 +562,15 @@ class RustDarcySolver3D:
         uzf_states, lak_states = tuple(uzf_states), tuple(lak_states)
         if len(uzf_states) != len(self._case.uzf_packages) or len(lak_states) != len(self._case.lak_packages):
             raise ValueError("UZF/LAK state package counts")
+        for old, new in zip(self._uzf_states + self._lak_states, uzf_states + lak_states, strict=True):
+            if type(old) is not type(new):
+                raise ValueError("Incorrect surface state type")
+            for name, expected in vars(old).items():
+                value = getattr(new, name)
+                if value.shape != expected.shape or value.dtype != expected.dtype or not np.isfinite(value).all():
+                    raise ValueError(f"Invalid surface state field {name}")
+            if isinstance(new, Uzf6State) and np.any((new.nwav < 1) | (new.nwav > new.dp.shape[1] - 8)):
+                raise ValueError("Invalid UZF wave count")
         self._uzf_states = uzf_states
         self._lak_states = lak_states
         self._invalidate()

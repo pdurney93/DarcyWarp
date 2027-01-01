@@ -2800,12 +2800,10 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
     if has_uzf_lak:
         if backend != "rust" or direct or str(device).startswith('cuda') or str(device).startswith('vulkan'):
             raise ValueError("UZF and LAK packages require the native Rust CPU backend; run with backend='rust' and device='cpu'.")
-        if use_setup or prepared is not None:
-            raise ValueError("UZF and LAK packages require running the MF6 workspace directly with backend='rust'")
         if options.get('npf_compensated_head'):
             raise ValueError("UZF and LAK packages do not support compensated heads")
-        if resume or existing_heads is not None or checkpoint_interval is not None:
-            raise ValueError("UZF and LAK packages do not yet support checkpoint resume or head-prefix recovery")
+        if existing_heads is not None:
+            raise ValueError("Head records alone cannot restore UZF waves and LAK stages")
     total_steps = sum(len(lengths) for transient, lengths in model.periods)
     has_transient = any(transient for transient, lengths in model.periods)
     automatic_streams = False
@@ -3073,7 +3071,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                     rebuild |= forcing.get("hfb_entries") != previous_forcing.get("hfb_entries")
                 progress("Building layered operator" if rebuild else "Updating boundary/source fields")
                 if rebuild:
-                    restored_uzf_lak = None
+                    restored_uzf_lak = checkpoint.surface_states
                     if native and previous_forcing is not None:
                         restored_states = solver.sfr_state()
                         if has_uzf_lak:
@@ -3152,7 +3150,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                         controls.pop("npf_device_native", None)
                     if has_uzf_lak:
                         controls['surface_dt'] = float(dt)
-                        controls['surface_first_step'] = (kstp == first_step)
+                        controls['surface_first_step'] = (kstp == 0)
                     if automatic_streams:
                         stream_profile = _cuda_stream_controls(model, forcing, controls)
                     if stage_experiment is not None:
@@ -3388,6 +3386,15 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                                       drn=_numeric_summary(info.get("drn_budget")),
                                       riv=_numeric_summary(info.get("riv_budget")), **timing, **recovery))
                     _report_gross_inputs(row=steps[-1], forcing=forcing, head=head)
+                    if has_uzf_lak and detailed_diagnostics:
+                        for key in ("lak_next_stage", "lak_volume", "lak_qsto", "lak_simoutrate",
+                                    "lak_outflow_gw", "lak_chterm", "lak_ext_outlet", "lak_precip",
+                                    "lak_evap", "lak_withr", "uzf_next_wcold", "uzf_applied",
+                                    "uzf_infiltration", "uzf_rejected", "uzf_percolation",
+                                    "uzf_recharge", "uzf_uzet", "uzf_gwet", "uzf_gwd",
+                                    "uzf_storage_volume", "uzf_qsto", "uzf_outflow_gw"):
+                            if key in info:
+                                steps[-1][key] = info[key].tolist()
                     if "sfr_results" in info:
                         if detailed_diagnostics:
                             steps[-1]["sfr_reaches"] = _sfr_step_output(schedules=schedules, results=info["sfr_results"])
@@ -3435,6 +3442,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                                 channel_states=solver.sfr_state(), head_low=info.get("head_low"))
                             checkpointed_steps = step_number
                         continue
+                    if has_uzf_lak:
+                        checkpoint.surface_states = solver.uzf_lak_state()
                     checkpoint.save(stream=stream, journal=journal,
                                     record=steps[-1], head=previous,
                                     channel_states=solver.sfr_state(), head_low=info.get("head_low"))
