@@ -83,6 +83,14 @@ def append(case, rows, step):
     return first + 1 + 4 * (order if independent else np.argsort(order))
 
 
+def _live_offsets(counts):
+    """Map a host checkpoint without requiring an installed GPU client."""
+    widths = np.asarray(counts, dtype=np.int64) + 2
+    owners = np.repeat(np.arange(widths.size), widths)
+    starts = np.cumsum(widths) - widths
+    return owners, np.arange(owners.size) - starts[owners]
+
+
 class PackedWaves:
     """Private accepted Vulkan endpoint in the worker's compact row order.
 
@@ -126,9 +134,7 @@ class PackedWaves:
             width = int(self.nwav[0]) + 2
             matrix = self.packed.reshape(n, width, 4)
         else:
-            from gpu_execution.finite_volume import live_wave_indices
-
-            rows, local = live_wave_indices(self.nwav[self.order])
+            rows, local = _live_offsets(self.nwav[self.order])
             soil = self.order[rows]
         identity = uniform and np.array_equal(self.order, np.arange(n))
         arrays = []
@@ -166,9 +172,7 @@ def seed(pkg, *, compact=False):
         if not np.any(pkg.static.below >= 0) and np.all(state.nwav == state.nwav[0]):
             width = int(state.nwav[0]) + 2
             return np.stack([a[:, :width] for a in arrays], axis=-1).reshape(-1, 4)
-        from gpu_execution.finite_volume import live_wave_indices
-
-        rows, local = live_wave_indices(state.nwav[order])
+        rows, local = _live_offsets(state.nwav[order])
         soil = order[rows]
         return np.column_stack([field[soil, local] for field in arrays])
     if stride > state.dp.shape[1]:

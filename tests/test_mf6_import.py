@@ -1709,9 +1709,10 @@ def _check_recharge_trial_preserves_representable_wet_head(solver_device, under_
     conductance = wp.zeros(shape=(3, 3), dtype=wp.float64, device=solver_device)
     source = wp.ones(shape=3, dtype=wp.float64, device=solver_device)
     trial = wp.empty_like(head)
+    empty = wp.empty(0, dtype=wp.float64, device=solver_device)
     launch(kernel=candidate_head, dim=3, device=solver_device,
            inputs=[head, delta, free, trial, 1., bottoms, free, int(under_relaxation),
-                   neighbors, neighbors, conductance, source])
+                   neighbors, neighbors, conductance, source, empty, empty])
     np.testing.assert_array_equal(trial.numpy(), [wet, wet, wet if under_relaxation else drier])
 
 

@@ -460,7 +460,7 @@ class NPFLinearization:
             self.streams = StreamActions(self, state.streams, restored=True)
         _launch_kernel(hydraulic.physical_faces, dim=w.active_rows.size or w.n, device=w.device,
                   inputs=[state.head, w.bottom, w.types, w.right, w.c0, q, self.c,
-                          self.dl, self.dr, w.thickness, 1, w.active_rows])
+                          self.dl, self.dr, w.thickness, 1, w.active_rows, self.empty])
         self.face_inputs = [w.right, q, w.c0, self.dl, self.dr, w.thickness, self.k,
                             *self.axes, self.barriers, self.characteristic]
         self.balance_inputs = [w.left, w.free, w.fixed, state.head, state.previous, w.bottom,
