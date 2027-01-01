@@ -774,3 +774,35 @@ resumed TS6 forcing and changed rights, use `DW_LAKE_DEVICE=cuda:0` or
 `DW_LAKE_DEVICE=vulkan:0` with
 `pytest tests/test_uzf_lak_rust.py -k 'device_wave_planes or device_resident_restart'`.
 The wave-plane test targets Warp. The two restart cases run on both GPUs.
+
+### Regional jrel with 100,000 cells
+
+The [archived case](matched-100000.json) has 50,000 UZF objects, 1,000
+lake contacts and five endpoints. The new runs used the same physical
+model ID and saved reference files, checked against their original hashes.
+The archived MF6 XMI solve was 24.50 s and the process wall was 31.57 s.
+Translation took 26.63 s once and is excluded. The archived application
+runs used different stopping controls. This comparison measures current
+production costs. It cannot isolate the effect of resident buffers.
+
+| Engine | Loop s | Numerical s | Prepared s | Newton / Krylov | Peak tree KiB | GPU MiB | GPU °C | Head RMS / max m | Peak local / global m³/d |
+|---|---:|---:|---:|---:|---:|---:|---:|---|---|
+| [Vulkan](jrel-100000-vulkan.json) | .471 | 2.888 | 6.657 | 10 / 21 | 741,888 | 212 | 81 | 1.22e-6 / 1.98e-5 | .00219 / 10.60 |
+| [Warp CUDA](jrel-100000-cuda.json) | .564 | .926 | 5.264 | 10 / 23 | 729,824 | 322 | 83 | 9.12e-7 / 1.39e-5 | .00330 / 13.74 |
+| [Rust](jrel-100000-rust.json) | 1.129 | 1.625 | 6.709 | 10 / 20 | 723,912 | – | – | 9.70e-8 / 1.41e-6 | .000199 / .629 |
+| [Warp CPU](jrel-100000-cpu.json) | 1.919 | 3.246 | 8.874 | 10 / 23 | 820,340 | – | – | 9.12e-7 / 1.39e-5 | .00330 / 13.74 |
+
+Each run compared 500,000 heads with stock MF6. Full and jointly wet errors
+coincided. No wet masks differed, no retries were reported and no thermal
+slowdowns were sampled. Peak lake stage and volume errors across all four
+runs were below 7.5e-14 m and 1.71e-7 m³. Peak UZF recharge and storage
+errors were below .00198 m³/day and .00396 m³. The absolute head errors on
+both GPUs exceed 1e-5 m. Keep that distinction when choosing a profile.
+Vulkan setup and retrieval cost 1.529 and .887 s. CUDA spent 4.34 s
+outside its numerical call. Both costs warrant further work.
+
+Run the regional driver above with the saved control and setup in a fresh
+results directory, leaving `DW_SURFACE_RELATIVE` unset. For each backend
+set `id=./regional/100000-vulkan` or the matching output stem, then run
+`python working_tests/mf6_surface_profile.py "$id" --profile jrel --timing
+"$id.log" --memory "$id-mem.json" --stock "$id.json"`.
