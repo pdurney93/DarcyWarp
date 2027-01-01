@@ -9,12 +9,12 @@ from ..grid import cell_area
 from ..validation.npf662_metrics import final_tolerances
 
 
-def schedule_budget(solver, *, wave_reserve=False):
+def schedule_budget(solver, *, wave_reserve=False, compact=False):
     """Bound shared frames and optional scratch space independently."""
     # A compact seed never transfers unused trial slots. Large models can
     # reserve these on a known device without enlarging the input frame.
     # On first use there is no context, so the worker checks the heap.
-    ceiling = 128 << 20
+    ceiling = (640 if wave_reserve and compact else 128) << 20
     if wave_reserve:
         requested = os.getenv("DW_VK_UZF_RESERVE_MIB")
         if requested is not None:
@@ -794,8 +794,26 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
         # An explicit one-part solve always retains its full Newton budget.
         auto_retry = (directed and pair is None and series is None and routed_flow is not None
                       and not linearize and calibration is None and getattr(model, "_ims_stopping", None) is None)
-        plan, reused = _prepare(model, inputs, restart, lines, bool(pair), rolling, linearize,
-                                prescribed, routed_flow, allow_head_retry=auto_retry)
+        try:
+            plan, reused = _prepare(model, inputs, restart, lines, bool(pair), rolling, linearize,
+                                    prescribed, routed_flow, allow_head_retry=auto_retry)
+        except RuntimeError as error:
+            # Speculative wave space must never make a previously fitting
+            # model fail. No trial has run and the original seed is intact.
+            minimal = getattr(case, "_minimal_soil", None)
+            if minimal is None or not any(text in str(error) for text in (
+                    "storage range unsupported", "OUT_OF_DEVICE_MEMORY", "OUT_OF_HOST_MEMORY")):
+                raise
+            release_plan(model._session)
+            case.uzf_packages = (minimal,)
+            del case._minimal_soil
+            failed_setup = perf_counter() - start
+            head, stats = solve(model, case, reference, restart, acceptance_mode, directed,
+                                pair, lines, relative, calibration, series, prescribed, verify, forward)
+            for key in ("setup_seconds", "numerical_setup_seconds", "numerical_solution_seconds"):
+                stats[key] += failed_setup
+            stats["wave_reservation_retry_s"] = failed_setup
+            return head, stats
         if getattr(model, "_paired_ghb", False) and model._previous_low is not None:
             if steps[0].get("transient"):
                 plan.initial_low(model._previous_low[reference.free])
@@ -949,7 +967,8 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
         if counter in report:
             info["worker_" + counter] = report[counter]
     if not index and not reused:
-        for counter in ("topology_s", "pipelines_s", "record_s", "setup_s"):
+        for counter in ("topology_s", "pipelines_s", "record_s", "setup_s",
+                        "pipeline_cache_read_bytes", "pipeline_cache_write_bytes", "parallel_wave"):
             if counter in settings:
                 info["worker_" + counter] = settings[counter]
         rejected = getattr(plan, "rejected_rebind", None)

@@ -364,7 +364,13 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
                     and str(model.device).startswith("vulkan")):
                 from .shared_diffusion import schedule_budget
                 from .shared_uzf import initial_trial_capacity
-                capacity = initial_trial_capacity(pkg.static, state, schedule_budget(model, wave_reserve=True))
+                from gpu_execution import finite_volume
+                budget = schedule_budget(model, wave_reserve=True, compact=hasattr(finite_volume, "WaveColumns"))
+                capacity = initial_trial_capacity(pkg.static, state, budget)
+                if capacity is not None and len(model._session.uzf_packages) == 1:
+                    minimum, seed_state = _trial_waves(pkg.static, state)
+                    if minimum.capacity < capacity:
+                        case._minimal_soil = replace(pkg, static=minimum, state=seed_state, forcing=forcing)
             if capacity is not None:
                 static = replace(pkg.static, capacity=capacity)
             else:

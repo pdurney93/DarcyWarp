@@ -43,6 +43,10 @@ def test_compact_wave_reservation_keeps_frame_and_memory_bounds(monkeypatch):
     state = SimpleNamespace(dp=np.empty((1, 17)), nwav=np.array([1]))
     monkeypatch.delenv("DW_VK_UZF_RESERVE_MIB", raising=False)
     assert schedule_budget(model, wave_reserve=True) == 128 << 20
+    assert schedule_budget(model, compact=True) == 128 << 20
+    compact = schedule_budget(model, wave_reserve=True, compact=True)
+    assert compact == 640 << 20
+    assert initial_trial_capacity(static, state, compact) == 18
     monkeypatch.setenv("DW_VK_UZF_RESERVE_MIB", "640")
     assert schedule_budget(model) == 128 << 20
     budget = schedule_budget(model, wave_reserve=True)

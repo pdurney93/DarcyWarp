@@ -3475,6 +3475,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                         for counter in ("bulk_upload_bytes", "bulk_upload_seconds",
                                         "bulk_download_bytes", "bulk_download_seconds", "solver_report_bytes",
                                         "dispatches", "worker_topology_s", "worker_pipelines_s", "worker_record_s",
+                                        "worker_pipeline_cache_read_bytes", "worker_pipeline_cache_write_bytes",
+                                        "worker_parallel_wave", "wave_reservation_retry_s",
                                         "worker_setup_s", "rebind_reason", "rebind_rejected_s", "worker_submissions",
                                         "worker_gpu_ns", "worker_wait_ns", "worker_submit_ns", "worker_encode_ns",
                                         "worker_downloads", "worker_kernels_ns"):
