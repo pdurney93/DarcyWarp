@@ -42,6 +42,7 @@ def test_compact_wave_reservation_keeps_frame_and_memory_bounds(monkeypatch):
     static = SimpleNamespace(n=500000, capacity=180, ntrail=4)
     state = SimpleNamespace(dp=np.empty((1, 17)), nwav=np.array([1]))
     monkeypatch.delenv("DW_VK_UZF_RESERVE_MIB", raising=False)
+    monkeypatch.delenv("DW_VK_SCHEDULE_MIB", raising=False)
     assert schedule_budget(model, wave_reserve=True) == 128 << 20
     assert schedule_budget(model, compact=True) == 128 << 20
     compact = schedule_budget(model, wave_reserve=True, compact=True)
@@ -53,7 +54,14 @@ def test_compact_wave_reservation_keeps_frame_and_memory_bounds(monkeypatch):
     assert initial_trial_capacity(static, state, budget) == 18
     settings = dict(budget_ext=True, initial_local_bytes=1024 << 20,
                     allocated_bytes=600 << 20, max_storage_range=2048 << 20)
+    monkeypatch.setenv("DW_VK_SCHEDULE_MIB", "-1")
+    with pytest.raises(ValueError, match="DW_VK_SCHEDULE_MIB"):
+        schedule_budget(model)
+    monkeypatch.setenv("DW_VK_SCHEDULE_MIB", "320")
+    assert schedule_budget(model) == 320 << 20
+    assert schedule_budget(model, wave_reserve=True) == 640 << 20
     holder["diffusion"] = (None, SimpleNamespace(settings=settings))
+    assert schedule_budget(model) == 212 << 20
     assert schedule_budget(model, wave_reserve=True) == 212 << 20
     monkeypatch.setenv("DW_VK_UZF_RESERVE_MIB", "0")
     assert schedule_budget(model, wave_reserve=True) == 0

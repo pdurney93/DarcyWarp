@@ -41,7 +41,7 @@ FIELDS = (
     "bulk_upload_bytes",
     "bulk_download_bytes",
     "bulk_upload_seconds",
-    "bulk_download_seconds",
+    "bulk_download_seconds", "worker_mapped_bytes", "worker_trajectory_bytes",
     "solver_report_bytes",
     "krylov_scalar_readbacks",
     "compact_krylov_solves",

@@ -3471,7 +3471,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                                       peak_device_bytes=info["peak_device_bytes"],
                                       krylov_restarts=info["krylov_restarts"])
                         for counter in ("bulk_upload_bytes", "bulk_upload_seconds",
-                                        "bulk_download_bytes", "bulk_download_seconds", "solver_report_bytes",
+                                        "bulk_download_bytes", "bulk_download_seconds", "worker_mapped_bytes", "worker_trajectory_bytes", "solver_report_bytes",
                                         "dispatches", "worker_topology_s", "worker_pipelines_s", "worker_record_s",
                                         "worker_pipeline_cache_read_bytes", "worker_pipeline_cache_write_bytes",
                                         "worker_parallel_wave", "wave_reservation_retry_s",

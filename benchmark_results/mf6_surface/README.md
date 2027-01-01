@@ -1172,3 +1172,21 @@ failure but reached the 94 °C guard. On 0104 the peak fell from 1900 to
 qualify memory use and numerical behaviour only. Targeted CUDA and Warp
 CPU tests each passed 10 tests and 13 subtests including sparse padding,
 repeated starts and disconnected components.
+
+### Measuring Vulkan trajectory traffic and batch size
+
+The finite-volume client can report `worker_trajectory_bytes` for compact
+soil trajectories and the subset delivered through a shared file in
+`worker_mapped_bytes`. These are worker-to-client replies, separate from
+GPU downloads. Check the measured byte counts before attributing a
+speedup to a transport option.
+
+The schedule frame budget defaults to 128 MiB. For a diagnostic comparison
+set `DW_VK_SCHEDULE_MIB` to a nonnegative integer. Known device budget
+and storage limits still apply. This leaves wave reservation, output
+coverage and the caller's checkpoint interval unchanged. In the five-step
+100k trial, 320 MiB allowed batches of four and one instead of five
+single steps. Worker inputs fell from 24.40 to 20.00 MB, but board usage
+rose from 696 to 817 MiB and numerical time rose from 1.053 to 1.414 s.
+Both runs used pipe replies, incurred CPU thermal events and matched
+all 33 fields of the archived gpu27 replay. The default remains 128 MiB.

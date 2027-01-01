@@ -15,12 +15,12 @@ def schedule_budget(solver, *, wave_reserve=False, compact=False):
     # reserve these on a known device without enlarging the input frame.
     # On first use there is no context, so the worker checks the heap.
     ceiling = (640 if wave_reserve and compact else 128) << 20
-    if wave_reserve:
-        requested = os.getenv("DW_VK_UZF_RESERVE_MIB")
-        if requested is not None:
-            if not requested.isascii() or not requested.isdecimal():
-                raise ValueError("DW_VK_UZF_RESERVE_MIB must be a nonnegative integer")
-            ceiling = int(requested) << 20
+    key = "DW_VK_UZF_RESERVE_MIB" if wave_reserve else "DW_VK_SCHEDULE_MIB"
+    requested = os.getenv(key)
+    if requested is not None:
+        if not requested.isascii() or not requested.isdecimal():
+            raise ValueError(f"{key} must be a nonnegative integer")
+        ceiling = int(requested) << 20
     holder = solver._session._npf662_workspace_holder
     if not holder or "diffusion" not in holder:
         return ceiling
