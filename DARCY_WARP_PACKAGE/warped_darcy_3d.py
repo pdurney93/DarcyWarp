@@ -411,7 +411,7 @@ class WarpDarcySolver3D(NativeTransportMethods):
             rhs=rhs, R_field=R_field, wel_entries=wel_entries, active=active, bc_mask=bc_mask,
         )
         initial=np.zeros(self.shape) if initial_head is None else np.asarray(initial_head,dtype=self._np_dtype)
-        if ((uzf_packages or (lak_packages and (sfr_packages or mvr))) and str(self.device).startswith("vulkan")) or (mvr and not (sfr_packages and (lak_packages or uzf_packages))):
+        if (uzf_packages and str(self.device).startswith("vulkan")) or (mvr and not (sfr_packages and (lak_packages or uzf_packages))):
             raise ValueError("Coupled MF6 UZF6 and LAK6 packages require the native Rust CPU solver")
         case=NPF662LayeredCase(kx=np.asarray(kx_field,dtype=self._np_dtype),ky=np.asarray(ky_field,dtype=self._np_dtype),
             kz=np.asarray(kz_field,dtype=self._np_dtype),active=np.asarray(active),fixed=np.asarray(bc_mask),

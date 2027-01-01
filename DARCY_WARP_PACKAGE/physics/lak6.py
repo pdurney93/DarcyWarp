@@ -1135,3 +1135,31 @@ def _solve_lak_once(static, forcing, state, h, ib_arr):
     solver = _LakSolver(static, forcing, state, h, ib_arr)
     solver.solve()
     return solver.exchange_and_budget()
+
+
+def outlet_coefficients(st, f):
+    # Keep factors independent of stage in the prepared forcing.
+    coefficient = f.outrate.copy()
+    exponent = np.zeros(st.noutlets)
+    manning = st.iouttype == 1
+    wet = manning & (f.outrough > 0)
+    coefficient[manning] = 0.0
+    coefficient[wet] = (
+        -(st.convlength ** (1.0 / 3.0))
+        * st.convtime
+        * f.outwidth[wet]
+        * np.sqrt(f.outslope[wet])
+        / f.outrough[wet]
+    )
+    exponent[manning] = 5.0 / 3.0
+    weir = st.iouttype == 2
+
+    coefficient[weir] = (
+        -(2.0 / 3.0)
+        * DCD
+        * f.outwidth[weir]
+        * np.sqrt(2.0 * DGRAVITY * st.convlength)
+        * st.convtime
+    )
+    exponent[weir] = 1.5
+    return coefficient, exponent

@@ -312,3 +312,22 @@ and [sfr-p01b](warp-sfr-p01b.json) setups ran on CPU and GTX 1050 CUDA.
 Use the same command as for lak-p02, changing the example name.
 The largest CUDA head error on sfr-p01b was 1.43e-4 against the
 original control and 2.52e-8 against the tighter reference.
+
+### Native Vulkan lake and stream routing
+
+[ex-gwf-lak-p02](vulkan-lak-p02.json) used 200 device-accepted steps,
+1,127 outer updates and 6,909 Krylov iterations. The locked release
+worker ran on the GTX 1050 in 9.964 s numerical and 12.074 s prepared.
+The independent rerun reproduced all endpoint comparisons. Maximum
+head and stage differences from stock MF6 were 1.34e-10 and 3.53e-12
+or less. Total transferred volume differed by 0.008 over 6.64 billion.
+The largest audited local residual was 1.38e-6 or less.
+
+Every trial routes an acyclic graph of rectangular stream chains and
+reservoirs in dependency order. Each provider owns an ordered list of
+rights. Internal lake outlets couple downstream stage derivatives.
+The preconditioner retains local exchange slopes. MVR receipts and
+upstream stream inflows are held fixed in the linear solve and updated
+in the nonlinear residual. Native inversion remains disabled.
+Use the lak-p01 procedure with lak-p02. Run the generated restart tests
+with FINITE_VOLUME_BIN set and select `-k vulkan_lake` in tests/test_uzf_lak_rust.py.

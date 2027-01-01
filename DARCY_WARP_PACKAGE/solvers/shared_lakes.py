@@ -8,6 +8,7 @@ from ..physics.lak6 import Lak6State
 
 
 def bind(case, session, duration, transient):
+    case.mvr = session.mvr
     case.lak_packages = tuple(
         replace(
             pkg,
@@ -20,12 +21,12 @@ def bind(case, session, duration, transient):
 
 
 def prepare(case, rows):
-    if len(case.lak_packages) != 1 or case.sfr_packages:
-        raise ValueError("Native lake schedule requires one LAK and no channels")
+    if len(case.lak_packages) != 1:
+        raise ValueError("Native lake schedule requires one LAK package")
     (pkg,) = case.lak_packages
     st, f = pkg.static, pkg.forcing
-    if st.noutlets or np.any(st.ictype > 1):
-        raise ValueError("Native lake schedule excludes outlets and embedded contacts")
+    if np.any(st.ictype > 1):
+        raise ValueError("Native lake schedule excludes embedded contacts")
     active = case.active.ravel()
     cells = st.conn_cell.copy()
     if st.layer_stride > 0:
@@ -69,16 +70,118 @@ def prepare(case, rows):
     return dict(lake_count=st.nlakes, lake_records=table)
 
 
+def coupled(case, step, order):
+    """Pack contiguous stream chains and acyclic rights into the lake schedule."""
+    from graphlib import TopologicalSorter
+    from ..physics.lak6 import outlet_coefficients
+
+    (pkg,) = case.lak_packages
+    st = pkg.static
+    transfers = getattr(case, "mvr", ())
+    if any(
+        k in step
+        for k in (
+            "connections",
+            "allocations",
+            "channel_storage",
+            "channel_sections",
+            "channel_evaporation",
+        )
+    ):
+        raise ValueError(
+            "Mixed Vulkan lake routing requires rectangular non-storing SFR chains"
+        )
+    streams = step.pop("channels", np.zeros((0, 10)))
+    n = len(streams)
+    if not (st.noutlets or n or transfers):
+        return order
+    if len(case.sfr_packages) > 1:
+        raise ValueError("Expected one stream package for lake transfers")
+    table = step["lake_records"]
+    header = len(table)
+    first = header + 1
+    channel = first + st.noutlets
+    metadata = channel + n
+    rights = metadata + n
+    records = np.zeros((rights + len(transfers), 10))
+    records[:header] = table
+    records[1, 9] = header
+    records[header, :2] = (n, st.noutlets)
+    records[channel:metadata] = streams
+    step["lake_records"] = records
+    # Each channel invocation owns an entire unbranched chain.
+    chains = np.cumsum(streams[:, 1].astype(int)) - 1 + st.nlakes
+    dep = {i: set() for i in range(st.nlakes + int(streams[:, 1].sum()))}
+    coefficients, _ = outlet_coefficients(st, pkg.forcing)
+    for j in reversed(range(st.noutlets)):
+        a, b = st.lakein[j], st.lakeout[j]
+        k = first + j
+        records[k, :6] = (
+            a,
+            b,
+            st.iouttype[j],
+            pkg.forcing.outinvert[j],
+            coefficients[j],
+            st.outdmax,
+        )
+        i = int(records[2 * a, 0])
+        records[k, 6] = records[i, 6]
+        records[i, 6] = k
+        if b >= 0:
+            dep[b].add(a)
+            i = int(records[2 * b, 0])
+            records[k, 7] = records[i, 7]
+            records[i, 7] = k
+    for idx in reversed(range(len(transfers))):
+        kind, g, i, recv, p, j, rule, value, _, _ = transfers[idx]
+        if not n or g or p or (kind, recv) not in ((0, 2), (2, 0)):
+            raise ValueError("Mixed Vulkan rights require SFR to LAK or LAK to SFR")
+        pos = rights + idx
+        if kind == 0:
+            r = order[i]
+            if r + 1 < n and not streams[r + 1, 1]:
+                raise ValueError("Expected terminal SFR provider")
+            dep[j].add(chains[r])
+            source, target = channel + r, 2 * j
+            send, receive = (metadata + r, 1), (int(records[target, 0]), 8)
+        else:
+            r = order[j]
+            if st.lakeout[i] >= 0 or not case.sfr_packages[0].reach_status[j]:
+                raise ValueError("Expected external outlet and active stream receiver")
+            dep[chains[r]].add(st.lakein[i])
+            source, target = first + i, channel + r
+            send, receive = (source, 8), (metadata + r, 2)
+        records[pos, :6] = (
+            source,
+            target,
+            rule,
+            value,
+            records[send],
+            records[receive],
+        )
+        records[send] = records[receive] = pos
+    levels = {}
+    for node in TopologicalSorter(dep).static_order():
+        levels[node] = max((levels[src] + 1 for src in dep[node]), default=0)
+    for j in range(st.nlakes):
+        records[2 * j + 1, 8] = levels[j]
+    records[metadata:rights, 0] = [levels[node] for node in chains]
+    return None if order is None else order + channel
+
+
 def endpoint(case, records):
     from ..physics.wel import signed_rate_budget
 
     (pkg,) = case.lak_packages
     n = pkg.static.nlakes
     table = np.asarray(records).reshape(-1, 5)
-    if (
-        table.shape != (2 * n + pkg.static.nconn + len(pkg.static.tabstage), 5)
-        or not np.isfinite(table).all()
-    ):
+    st = pkg.static
+    start = 2 * n + st.nconn + len(st.tabstage)
+    reaches = sum(len(stream.inflow) for stream in case.sfr_packages)
+    transfers = getattr(case, "mvr", ())
+    first = start + int(bool(st.noutlets or reaches or transfers))
+    rights = first + st.noutlets + 2 * reaches
+    if len(table) != rights + len(transfers) or not np.isfinite(table).all():
         raise RuntimeError("Invalid lake ledger")
     values = table[: 2 * n].reshape(n, 10)
     if np.any(values[:, 1] < 0.0) or np.any(
@@ -97,12 +200,21 @@ def endpoint(case, records):
         "lak_area",
         "lak_ext_outlet",
     )
-    result = dict(zip(names, values.T, strict=True))
+    result = dict(zip(names, values.T.copy(), strict=True))
     flow = table[2 * n : 2 * n + pkg.static.nconn, 2].copy()
     result.update(
         lak_outflow_gw=flow,
         lak_budget=signed_rate_budget(rates=-flow),
-        lak_simoutrate=np.empty(0),
+        lak_simoutrate=table[first : first + st.noutlets, 0].copy(),
         _accepted_lakes=(Lak6State(stage=values[:, 0].copy()),),
     )
+    if transfers:
+        rates = table[rights:, 0].copy()
+        sent = np.zeros(reaches)
+        for t, q in zip(transfers, rates, strict=True):
+            if t[0] == 0:
+                sent[t[2]] += q
+            else:
+                result["lak_ext_outlet"][st.lakein[t[2]]] += q
+        result.update(mvr_rates=rates, sfr_to_mvr=sent)
     return result

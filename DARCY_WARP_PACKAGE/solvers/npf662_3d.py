@@ -328,8 +328,8 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
         case.mvr = model._session.mvr
         if case.mvr and not case.sfr_packages:
             raise ValueError("Warp MVR requires SFR")
-        if str(model.device).startswith("vulkan") and (columns or case.sfr_packages or npf_vulkan=="importer" or npf_vulkan_calibration is not None):
-            raise ValueError("Native Vulkan supports forward standalone lakes")
+        if str(model.device).startswith("vulkan") and (columns or npf_vulkan=="importer" or npf_vulkan_calibration is not None):
+            raise ValueError("Native Vulkan supports forward lakes")
         lakes = []
         for pkg, state in zip(model._session.lak_packages, model._session.lak_states, strict=True):
             duration = surface_dt if surface_dt is not None else dt if transient else pkg.forcing.dt

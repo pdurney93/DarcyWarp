@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """MF6 UZF6 and LAK6 physics, native Rust parity and run_mf6_model integration tests."""
 
+import os
 import shutil
 import subprocess
 from dataclasses import replace
@@ -1155,7 +1156,7 @@ def test_warp_lake_prepared_resume(lake_device, native_module, surface_workspace
     rust = run_mf6_model(surface_workspaces[kind], tmp_path / "rust", backend="rust", threads=4,
                          acceptance_mode="independent", verbose=False)
     options = dict(backend="warp", device=lake_device, verbose=False, detailed_diagnostics=True,
-                   checkpoint_interval=2 if lake_device.startswith("cuda") else None,
+                   checkpoint_interval=2 if lake_device.startswith(("cuda", "vulkan")) else None,
                    precision="float64", acceptance_mode="independent")
     if kind != "tab":
         options["solver_options"] = {"npf_final_relative_tolerance": 1.e-9}
@@ -1257,6 +1258,9 @@ def test_warp_lake_stream_mover(lake_device, native_module, tmp_path, monkeypatc
     sim = mf6.MFSimulation.load(sim_ws=source, verbosity_level=0)
     gwf = sim.get_model()
     gwf.remove_package("uzf")
+    if lake_device.startswith("vulkan"):
+        gwf.sfr.storage = False
+        gwf.sfr.initialstages.set_data(None)
     gwf.lak.mover = True
     gwf.lak.perioddata.set_data({1: [(0, "INFLOW", 100.)]})
     gwf.sfr.mover = True
@@ -1272,7 +1276,7 @@ def test_warp_lake_stream_mover(lake_device, native_module, tmp_path, monkeypatc
     rust = run_mf6_model(source, tmp_path / "rust", backend="rust", threads=4,
                          acceptance_mode="independent", verbose=False, detailed_diagnostics=True)
     options = dict(backend="warp", device=lake_device, verbose=False, detailed_diagnostics=True,
-                   checkpoint_interval=2 if lake_device.startswith("cuda") else None,
+                   checkpoint_interval=2 if lake_device.startswith(("cuda", "vulkan")) else None,
                    precision="float64", acceptance_mode="independent")
     original = RunCheckpoint.save_batch
 
@@ -1306,3 +1310,12 @@ def test_warp_lake_stream_mover(lake_device, native_module, tmp_path, monkeypatc
 def test_warp_mvr_order_and_restart(lake_device, native_module, tmp_path, monkeypatch):
     source = _mover_workspace(tmp_path / "input")
     test_warp_lake_prepared_resume(lake_device, native_module, {"mvr": source}, tmp_path, monkeypatch, "mvr")
+
+@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a direct Vulkan worker")
+def test_vulkan_lake_resume(native_module, surface_workspaces, tmp_path, monkeypatch):
+    test_warp_lake_prepared_resume("vulkan:0", native_module, surface_workspaces, tmp_path, monkeypatch, "tab")
+
+
+@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a direct Vulkan worker")
+def test_vulkan_lake_stream_resume(native_module, tmp_path, monkeypatch):
+    test_warp_lake_stream_mover("vulkan:0", native_module, tmp_path, monkeypatch)

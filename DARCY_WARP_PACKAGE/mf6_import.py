@@ -2069,6 +2069,10 @@ def _vulkan_periods(*, solver, model, schedules, prepared_steps, forcing, elapse
                         # Inactive receivers can change a compact chain into
                         # an explicit network. Keep the common chain fast.
                         break
+                    if series["steps"] and len(stresses.get("lake_records", ())) != len(
+                            series["steps"][0].get("lake_records", ())):
+                        # A new number of rights changes the endpoint stride.
+                        break
                     if "channel_storage" in stresses:
                         storing = np.concatenate([np.full(len(pkg.inflow), pkg.storage_weight is not None)
                                                   for pkg in case.sfr_packages])[np.argsort(order)]
@@ -2859,8 +2863,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
     if model.amt_hmk and backend != "rust" and (direct or not has_uzf_lak):
         raise UnsupportedMF6Model("AMT-HMK requires native Rust or a coupled Warp surface model")
     if has_uzf_lak:
-        if direct and any(p.package_type in ("uzf","mvr","sfr") for p in model.packages):
-            raise ValueError("Direct Vulkan currently requires standalone LAK")
+        if direct and any(p.package_type == "uzf" for p in model.packages):
+            raise ValueError("Direct Vulkan does not yet support UZF")
         warp_surface = backend == "warp" or direct
         if warp_surface and automatic_precision:
             precision = "float64"
@@ -3515,6 +3519,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                         previous = head.copy()
                     if direct and checkpoint_interval > 1:
                         if step_number % checkpoint_interval == 0 or step_number == total_steps:
+                            if has_uzf_lak:
+                                checkpoint.surface_states = solver.uzf_lak_state()
                             checkpoint.save_batch(stream=stream, journal=journal,
                                 records=steps[checkpointed_steps:], head=previous,
                                 channel_states=solver.sfr_state(), head_low=info.get("head_low"))

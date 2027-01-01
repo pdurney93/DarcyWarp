@@ -182,11 +182,14 @@ The wave fronts, moisture history and lake stages are required for restart.
 Head-only continuation, resident checkpoint intervals, compensated heads
 and auxiliary inputs to these packages remain unsupported on Rust.
 
-Native Vulkan runs standalone LAK with horizontal or vertical contacts
+Native Vulkan runs LAK with horizontal or vertical contacts
 and optional stage-volume-area tables. Select device="vulkan:0" and
 FP64 with a locked release hydrology worker supporting DWVK000J.
-Lake calibration, embedded contacts, outlets and mixed packages are
-excluded from this initial Vulkan qualification.
+Specified, Manning and weir outlets can connect lakes in dependency order.
+All four mover rules can route terminal stream discharges to lakes and
+external lake releases to streams. Mixed routing currently requires
+rectangular SFR chains without stream storage or evaporation. Lake
+calibration and embedded contacts remain excluded.
 
 Warp also supports ordered transfers from pumping wells, drains with
 optional depth, rivers and general head boundaries to active surface

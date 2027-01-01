@@ -262,6 +262,9 @@ def period(case, *, dt=None, ss=None, sy=None, scheduled_splits=False, layouts=N
                 step["channel_evaporation"] = surface
             if links is not None:
                 step["connections"] = links
+    if "lake_records" in step:
+        from .shared_lakes import coupled
+        order = coupled(case, step, order)
     return step, order
 
 
@@ -494,6 +497,16 @@ def _endpoint(plan, i, report, reference, order, tolerances, verify, bulk=None):
         safeguard = "dry component grounding"
     independent = verify or safeguard is not None
     if independent:
+        if "mvr_rates" in data:
+            from ..mf6_mover import audit_case
+            from ..validation.npf662_reference import NPF662Reference
+            from ..validation.npf662_transient_reference import NPF662TransientReference
+            audited = audit_case(case, head, case.mvr, (), data, data["streams"][:, [3, 1]])
+            if hasattr(reference, "previous"):
+                reference = NPF662TransientReference(case=audited, previous=reference.previous,
+                    dt=reference.dt, ss=reference.ss, sy=reference.sy)
+            else:
+                reference = NPF662Reference(case=audited)
         if hasattr(reference, "previous") and getattr(reference, "preconditioner_storage", False) is None:
             # The device history shares a grid. Rebuild the previous
             # storage tangent only if the dry-component proof needs it.
@@ -506,6 +519,8 @@ def _endpoint(plan, i, report, reference, order, tolerances, verify, bulk=None):
             raise RuntimeError(f"Direct Vulkan failed independent physical acceptance: {checks}")
     else:
         checks, fields = _device_budgets(reference, head, report, tolerances)
+    if "mvr_rates" in data:
+        checks["internal_mvr_rate"] = float(np.sum(data["mvr_rates"]))
     if "lak_budget" in data:
         for key, value in data["lak_budget"].items():
             checks["lak_"+key]=value
@@ -574,6 +589,8 @@ def _endpoint(plan, i, report, reference, order, tolerances, verify, bulk=None):
                 production_acceptance_seconds=0. if independent else elapsed, device_final_metrics=dict(
                     head_residual_rms=report["head_rms"], physical_rms=report["physical_rms"],
                     relative_cell_imbalance=report["relative"]))
+    if "internal_mvr_rate" in checks:
+        data["device_final_metrics"]["internal_mvr_rate"] = checks["internal_mvr_rate"]
     return head, data
 
 
