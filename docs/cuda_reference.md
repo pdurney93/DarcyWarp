@@ -160,3 +160,31 @@ The [Rust follow-up](../benchmark_results/rust_cpu/README.md#steady-regional-dra
 resolved all six historical `rustref` failures on dev using correction-only
 continuation and a directed plane hierarchy. The CUDA packed restrictions
 and the rejection of the 11.495 mm candidate on 1809 remain in force.
+
+## Steady regional planes on the GTX 1050
+
+Single-step resident CUDA output can write the complete DIS history and
+checkpoint from one accepted download. Importer-owned steady convertible
+planes with drains and inactive cells can use active-only physical fields
+when the packed hierarchy is selected. They keep prescribed cells and
+the original horizontal coarsening coordinates. Multilayer, coupled
+stream and lake, transient and retained derivative workspaces use the
+established layouts.
+
+A packed plane borrows trial buffers only during the linear correction.
+Connectivity scratch overlaps subsequent restraint sums and anchors.
+Conditional CUDA graphs retain the full FP64 Arnoldi basis. When memory
+is limited the graph reconstructs missing preconditioned directions from
+the same Arnoldi vectors, coefficients and V-cycle before applying the
+Hessenberg weights in order. The true residual and restart dimension
+are unchanged. For diagnostic runs on eligible planes, set
+`DW_CUDA_Z_COLUMNS` from zero to the configured restart length.
+Leave it unset to choose at allocation time.
+
+The [1704 receipt](https://github.com/pdurney93/GroundwaterBenchmarks/blob/703a87c063b7420bb6fa9adbcfcf89cfeff5ad0a/results/gpu28/first-1704.json)
+covers 4,471,511 active cells with six retained directions and restart 24.
+Peak board use was 3,924 MiB. Cooling pauses invalidate a speed comparison.
+The step's `cuda_memory` ledger counts live Warp arrays once across aliases.
+The CUDA allocator high water mark also includes temporary storage.
+Board samples additionally include the driver, graph executables, display
+and other users. Those samples cannot isolate graph memory or fragmentation.

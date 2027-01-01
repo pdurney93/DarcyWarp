@@ -82,8 +82,11 @@ importer's package checks. For MODFLOW-2005 and MODFLOW-NWT, use the separate
   CUDA graphs are enabled by default. Long rectangular networks with up to
   32 reaches per level, no evaporation and bounded upstream path counts can
   solve intermediate Newton routes in parallel. The predictor supports both
-  steady flow and kinematic storage. After up to five corrections, any inlet
-  mismatch triggers an ordered sweep that solves affected reaches again.
+  steady flow and kinematic storage. Graphs allow up to nine corrections
+  on consecutively numbered chains of at least 256 reaches and five
+  elsewhere. Each extra round runs only while the inlet defect is nonzero.
+  Any remaining mismatch triggers an ordered sweep that solves affected
+  reaches again.
   On a consecutively numbered chain the predictor doubles the propagation
   distance with two alternating weight arrays. A 3,000-reach chain needs
   12 propagation launches per correction and 47,984 bytes of path weights.
