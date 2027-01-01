@@ -418,10 +418,13 @@ class NPF662Workspace:
                     self.stream_only = wp.empty_like(self.sfr_cells)
                 if self.mover is not None:
                     self.sfr_routers[0].inflow.assign(case.sfr_packages[0].inflow)
+                    if self.mover.depths and case.drn_entries is not None:
+                        self.drn_entry_c.assign(case.drn_entries.conductance)
                 self.mover = None
                 if case.mvr:
                     from ..physics.mvr_device import StreamLakeMover
-                    self.mover = StreamLakeMover(case, self.sfr_routers, self.lakes, self.device)
+                    self.mover = StreamLakeMover(case, self.sfr_routers, self.lakes, self.columns,
+                                                 self.drn_entry_c, self.device)
         anchor_revision = (resident, session.ghb_revision if resident else session.operator_revision)
         if self.anchor_revision != anchor_revision:
             anchors = npf_ghb_component_anchor(conductance=conductance, active=case.active, fixed=case.fixed)
@@ -879,7 +882,7 @@ class NPF662Workspace:
         """
         cells = self.trial_sfr_cells if trial else self.sfr_cells
         if self.mover is not None:
-            self.mover.reset()
+            self.mover.begin(head,trial)
         passes = 1 if self.mover is None else self.mover.passes
         for sweep in range(passes):
             cells.zero_()
@@ -889,10 +892,12 @@ class NPF662Workspace:
                     wp.copy(self.stream_only, cells)
                 if self.mover is not None:
                     self.mover.move(0)
-                for package in self.surface:
+                for package in self.lakes if self.mover is not None else self.surface:
                     package.evaluate(head, cells, trial)
                 if self.mover is not None:
                     self.mover.move(2)
+                    if sweep == passes - 1:
+                        self.mover.accumulate(cells)
 
     def _route_stream_once(self, head, cells, parallel):
         self.sfr_failed.zero_()

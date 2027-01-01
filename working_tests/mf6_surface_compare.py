@@ -139,8 +139,15 @@ def compare(control, run):
                 "numerical_solution_seconds",
             ):
                 totals[name] += s[name]
-            local.append(s["final_metrics"]["max_cell_residual"])
-            signed.append(s["final_metrics"]["signed_imbalance"])
+            metrics = s["final_metrics"]
+            if "max_cell_residual" in metrics:
+                local.append(metrics["max_cell_residual"])
+                signed.append(metrics["signed_imbalance"])
+            else:
+                acceptance = s["physical_acceptance"]
+                if "physical_max" in acceptance:
+                    local.append(acceptance["physical_max"])
+                signed.append(acceptance["signed_imbalance"])
             for name, series in budgets.items():
                 period, b = next(series)
                 if period != (s["kper"], s["kstp"]):
@@ -195,12 +202,14 @@ def compare(control, run):
                             np.add.at(out, b[term]["node"] - 1, -b[term]["q"])
                     errors.add("stream_outflow", stream["outflow"], out, dt)
     return {
-        "steps": len(local),
+        "steps": len(signed),
         "errors": errors.summary(),
         "totals": dict(totals),
         "max_abs_global_imbalance": max(map(abs, signed)),
-        "max_cell_residual": max(local),
-        "p95_step_max_cell_residual": float(np.percentile(local, 95)),
+        "max_cell_residual": max(local) if len(local) == len(signed) else None,
+        "p95_step_max_cell_residual": float(np.percentile(local, 95))
+        if len(local) == len(signed)
+        else None,
     }
 
 

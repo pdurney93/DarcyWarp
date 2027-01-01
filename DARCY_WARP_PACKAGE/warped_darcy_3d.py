@@ -375,7 +375,7 @@ class WarpDarcySolver3D(NativeTransportMethods):
                           riv_conductance=None, riv_stage=None, riv_bottom=None, riv_mask=None,
                           drn_entries=None, riv_entries=None, reducing_wel_entries=None,
                           evt_entries=None, hfb_entries=None, sfr_packages=(), pass_through=None,
-                          uzf_packages=(), lak_packages=(), mvr=()):
+                          uzf_packages=(), lak_packages=(), mvr=(), drn_depths=(), amt_hmk=False):
         """Build conventional layered DIS/NPF connections (not terrain metrics).
 
         Interfaces (nz+1,ny,nx) are authoritative. Constructor dz is unused;
@@ -411,7 +411,7 @@ class WarpDarcySolver3D(NativeTransportMethods):
             rhs=rhs, R_field=R_field, wel_entries=wel_entries, active=active, bc_mask=bc_mask,
         )
         initial=np.zeros(self.shape) if initial_head is None else np.asarray(initial_head,dtype=self._np_dtype)
-        if ((uzf_packages or lak_packages) and str(self.device).startswith("vulkan")) or (mvr and not (sfr_packages and (lak_packages or uzf_packages))):
+        if ((uzf_packages or (lak_packages and (sfr_packages or mvr))) and str(self.device).startswith("vulkan")) or (mvr and not (sfr_packages and (lak_packages or uzf_packages))):
             raise ValueError("Coupled MF6 UZF6 and LAK6 packages require the native Rust CPU solver")
         case=NPF662LayeredCase(kx=np.asarray(kx_field,dtype=self._np_dtype),ky=np.asarray(ky_field,dtype=self._np_dtype),
             kz=np.asarray(kz_field,dtype=self._np_dtype),active=np.asarray(active),fixed=np.asarray(bc_mask),
@@ -422,12 +422,12 @@ class WarpDarcySolver3D(NativeTransportMethods):
             riv_bottom=riv_bottom,riv_mask=riv_mask,
             drn_entries=drn_entries, riv_entries=riv_entries,
             reducing_wel_entries=reducing_wel_entries, evt_entries=evt_entries,
-            hfb_entries=hfb_entries, pass_through=pass_through)
+            hfb_entries=hfb_entries, pass_through=pass_through, amt_hmk=amt_hmk)
         if case.active.shape!=self.shape:raise ValueError(f'Layered cell shape must be {self.shape}')
         case.validate()
         assembly_started = perf_counter()
         base_faces,geometry=build_layered_dis_faces(z_interfaces=case.z_interfaces,kx=case.kx,ky=case.ky,kz=case.kz,
-            active=case.active,dx=self.dx,dy=self.dy,pass_through=case.pass_through)
+            active=case.active,dx=self.dx,dy=self.dy,pass_through=case.pass_through,amt_hmk=amt_hmk)
         faces = modify_saturated_faces(faces=base_faces, entries=case.hfb_entries,
             thickness=geometry['thickness'], dx=self.dx, dy=self.dy)
         self._layered_operator_assembly_seconds = perf_counter() - assembly_started
@@ -443,6 +443,10 @@ class WarpDarcySolver3D(NativeTransportMethods):
         if case.hfb_entries is not None:
             session.hfb_base_faces = base_faces
         session.sfr_packages = self._validate_sfr_packages(packages=sfr_packages, session=session)
+        if len(drn_depths) and not mvr:
+            raise ValueError("Warp AUXDEPTH requires a mixed mover")
+        session.drn_depths = tuple(drn_depths)
+        session.amt_hmk = bool(amt_hmk)
         session.mvr = tuple(mvr)
         session.uzf_packages = tuple(uzf_packages)
         session.uzf_states = session.lak_states = ()
@@ -472,8 +476,9 @@ class WarpDarcySolver3D(NativeTransportMethods):
         return self
 
     def update_mover(self, transfers, depths):
-        if len(depths) or (transfers and not self._session.lak_packages):
+        if (len(depths) and not transfers) or (transfers and not (self._session.uzf_packages or self._session.lak_packages)):
             raise ValueError("Unsupported Warp MVR providers")
+        self._session.drn_depths = tuple(depths)
         self._session.mvr = tuple(transfers)
 
     def update_uzf_packages(self, *, packages):
@@ -827,7 +832,8 @@ class WarpDarcySolver3D(NativeTransportMethods):
             from DARCY_WARP_PACKAGE.physics.npf662_layers import layered_faces_on_grid
             geometry = self._session.layer_geometry
             faces = layered_faces_on_grid(active=self._active, thickness=geometry["thickness"],
-                                          links=self._session.vertical_links, fields=fields, dx=self.dx, dy=self.dy)
+                                          links=self._session.vertical_links, fields=fields, dx=self.dx, dy=self.dy,
+                                          amt_hmk=self._session.amt_hmk)
             barriers = self._session.hfb_entries
             if barriers is not None:
                 from DARCY_WARP_PACKAGE.physics.hfb_3d import modify_saturated_faces

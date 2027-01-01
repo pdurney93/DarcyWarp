@@ -1,0 +1,220 @@
+{
+  "cpu": {
+    "prepared_seconds": 11.391514285001904,
+    "backend": "warp",
+    "steps": 166,
+    "physical_model_id": "sha256-v1:fb58f6d06ece02648d1544f1d154754e0d519847b3dd0d7d8f4a277cd6c427ec",
+    "numerical_seconds": 7.361100349400658,
+    "checkpoint_bytes": 934142,
+    "peak_rss_kib": 394548,
+    "monitor": {
+      "gpu": "NVIDIA GeForce GTX 1050",
+      "samples": 84,
+      "elapsed_s": 12.125655531010125,
+      "peak_process_mib": null,
+      "peak_board_mib": 417,
+      "max_gpu_c": 75
+    },
+    "comparison": {
+      "steps": 166,
+      "errors": {
+        "heads": {
+          "count": 19256,
+          "rms": 1.0509399209897932e-07,
+          "maximum": 3.3644814720901195e-06
+        },
+        "jointly_wet": {
+          "count": 19256,
+          "rms": 1.0509399209897932e-07,
+          "maximum": 3.3644814720901195e-06
+        },
+        "water_content": {
+          "count": 19256,
+          "rms": 2.9489060816492357e-10,
+          "maximum": 2.452037767275428e-08
+        },
+        "uzf_recharge": {
+          "count": 19256,
+          "rms": 2.581189272107575e-07,
+          "maximum": 1.8323448688128963e-05,
+          "integrated_dw": 81921155.56661662,
+          "integrated_stock": 81921156.75880435
+        },
+        "uzf_storage_rate": {
+          "count": 19256,
+          "rms": 2.4770983656645056e-07,
+          "maximum": 1.827023098721625e-05,
+          "integrated_dw": 147291101.06160986,
+          "integrated_stock": 147291101.10806587
+        },
+        "steady_uzf_volume": {
+          "count": 116,
+          "rms": 0.0,
+          "maximum": 0.0
+        },
+        "stream_stage": {
+          "count": 4213,
+          "rms": 3.55985066294497e-09,
+          "maximum": 9.074506124306936e-08
+        },
+        "stream_exchange": {
+          "count": 5976,
+          "rms": 1.1344206741662558e-07,
+          "maximum": 6.965687492588302e-06,
+          "integrated_dw": -2741317586.654542,
+          "integrated_stock": -2741317583.101922
+        },
+        "stream_outflow": {
+          "count": 5976,
+          "rms": 4.4540400109802984e-07,
+          "maximum": 6.965687492588302e-06,
+          "integrated_dw": 45100888323.98807,
+          "integrated_stock": 45100888319.374214
+        },
+        "mvr": {
+          "count": 19256,
+          "rms": 8.269496596812637e-08,
+          "maximum": 5.681027687054474e-06,
+          "integrated_dw": 1688026434.535029,
+          "integrated_stock": 1688026434.4873934
+        },
+        "uzf_volume": {
+          "count": 19140,
+          "rms": 0.08636584874766301,
+          "maximum": 4.817863073199987
+        }
+      },
+      "totals": {
+        "sentinel_disagreements": 0.0,
+        "wet_disagreements": 0.0,
+        "outer_iterations": 454.0,
+        "krylov_iterations": 1322.0,
+        "numerical_solution_seconds": 7.361100349400658,
+        "dry_stream_disagreements": 0.0,
+        "dw_rewet": 0.0,
+        "dw_dry": 0.0,
+        "stock_rewet": 0.0,
+        "stock_dry": 0.0
+      },
+      "max_abs_global_imbalance": 5.829113871282576e-06,
+      "max_cell_residual": 1.581595750810294e-06,
+      "p95_step_max_cell_residual": 1.1820811738338932e-06
+    },
+    "solution_retrieval_seconds": 0.005058866576291621,
+    "independent_acceptance_seconds": 0,
+    "production_acceptance_seconds": 0.5475537911988795,
+    "numerical_setup_seconds": 5.335263101267628,
+    "bulk_upload_seconds": 0,
+    "bulk_download_seconds": 0,
+    "peak_device_bytes": 0
+  },
+  "cuda": {
+    "prepared_seconds": 9.298194092989434,
+    "backend": "warp",
+    "steps": 166,
+    "physical_model_id": "sha256-v1:fb58f6d06ece02648d1544f1d154754e0d519847b3dd0d7d8f4a277cd6c427ec",
+    "numerical_seconds": 5.927904168318491,
+    "checkpoint_bytes": 934142,
+    "peak_rss_kib": 513676,
+    "monitor": {
+      "gpu": "NVIDIA GeForce GTX 1050",
+      "samples": 73,
+      "elapsed_s": 10.102808533003554,
+      "peak_process_mib": 126,
+      "peak_board_mib": 514,
+      "max_gpu_c": 79
+    },
+    "comparison": {
+      "steps": 166,
+      "errors": {
+        "heads": {
+          "count": 19256,
+          "rms": 8.272912747947708e-08,
+          "maximum": 3.3338169487251434e-06
+        },
+        "jointly_wet": {
+          "count": 19256,
+          "rms": 8.272912747947708e-08,
+          "maximum": 3.3338169487251434e-06
+        },
+        "water_content": {
+          "count": 19256,
+          "rms": 2.7295124515818587e-10,
+          "maximum": 2.3978763308285522e-08
+        },
+        "uzf_recharge": {
+          "count": 19256,
+          "rms": 2.554808989585846e-07,
+          "maximum": 1.8085521827693185e-05,
+          "integrated_dw": 81921155.68811569,
+          "integrated_stock": 81921156.75880435
+        },
+        "uzf_storage_rate": {
+          "count": 19256,
+          "rms": 2.4546351046873496e-07,
+          "maximum": 1.8035543607908266e-05,
+          "integrated_dw": 147291101.0748089,
+          "integrated_stock": 147291101.10806587
+        },
+        "steady_uzf_volume": {
+          "count": 116,
+          "rms": 0.0,
+          "maximum": 0.0
+        },
+        "stream_stage": {
+          "count": 4213,
+          "rms": 2.4142943339796176e-09,
+          "maximum": 8.508982318744529e-08
+        },
+        "stream_exchange": {
+          "count": 5976,
+          "rms": 1.0970129901689263e-07,
+          "maximum": 6.793545497707498e-06,
+          "integrated_dw": -2741317585.812072,
+          "integrated_stock": -2741317583.101922
+        },
+        "stream_outflow": {
+          "count": 5976,
+          "rms": 2.4423349811783975e-07,
+          "maximum": 6.793545497707498e-06,
+          "integrated_dw": 45100888347.12822,
+          "integrated_stock": 45100888319.374214
+        },
+        "mvr": {
+          "count": 19256,
+          "rms": 5.519072355476154e-08,
+          "maximum": 5.558954399131899e-06,
+          "integrated_dw": 1688026442.4795406,
+          "integrated_stock": 1688026434.4873934
+        },
+        "uzf_volume": {
+          "count": 19140,
+          "rms": 0.08432627148417828,
+          "maximum": 4.773952154908329
+        }
+      },
+      "totals": {
+        "sentinel_disagreements": 0.0,
+        "wet_disagreements": 0.0,
+        "outer_iterations": 542.0,
+        "krylov_iterations": 573.0,
+        "numerical_solution_seconds": 5.927904168318491,
+        "dry_stream_disagreements": 0.0,
+        "dw_rewet": 0.0,
+        "dw_dry": 0.0,
+        "stock_rewet": 0.0,
+        "stock_dry": 0.0
+      },
+      "max_abs_global_imbalance": 4.574423374187732e-06,
+      "max_cell_residual": 1.267453204611968e-06,
+      "p95_step_max_cell_residual": 6.294936396589179e-07
+    },
+    "solution_retrieval_seconds": 0.0015951534151099622,
+    "independent_acceptance_seconds": 0,
+    "production_acceptance_seconds": 0.7724469184759073,
+    "numerical_setup_seconds": 2.629427720385138,
+    "bulk_upload_seconds": 0,
+    "bulk_download_seconds": 0,
+    "peak_device_bytes": 0
+  }
+}

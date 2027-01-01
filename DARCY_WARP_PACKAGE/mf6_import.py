@@ -1987,7 +1987,7 @@ def _vulkan_period_cost(active, stresses):
     """Budget FP64 stresses, storage, returned heads and stream histories."""
     # Reserve host reporting space even for single-cell models. Keep
     # twelve planes per site as the ordinary conservative allowance.
-    extra = 0
+    extra = 120 * len(stresses.get("lake_records", ()))
     for key in ("exchanges", "channels", "channel_storage", "channel_evaporation", "connections"):
         if key in stresses:
             extra += stresses[key].nbytes
@@ -2060,6 +2060,9 @@ def _vulkan_periods(*, solver, model, schedules, prepared_steps, forcing, elapse
                     free = (case.active != 0) & (case.fixed == 0)
                     # Prepared steps share immutable forcing objects. Compute
                     # channel order and static planes once per change.
+                    if current.get("lak_packages"):
+                        from .solvers.shared_lakes import bind
+                        bind(case,solver._session,duration,transient)
                     stresses, order = period(case, layouts=layouts)
                     cost = _vulkan_period_cost(active, stresses)
                     if series["steps"] and ("allocations" in stresses) != ("allocations" in series["steps"][0]):
@@ -2073,6 +2076,9 @@ def _vulkan_periods(*, solver, model, schedules, prepared_steps, forcing, elapse
                 if cost > budget or directed_plane(case, transient):
                     break
                 step = stresses.copy()
+                if "lake_records" in step:
+                    step["lake_records"] = step["lake_records"].copy()
+                    step["lake_records"][1:2*step["lake_count"]:2,1:3] = (duration,int(transient))
                 if transient:
                     if duration not in storage_by_duration:
                         storage = {}
@@ -2850,10 +2856,12 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
         ignore_inactive_boundaries = bool(ignore_inactive_boundaries)
     has_uzf_lak = any(p.package_type in ('uzf', 'lak') for p in model.packages)
     has_mover = any(p.package_type == 'mvr' for p in model.packages)
-    if model.amt_hmk and backend != "rust":
-        raise UnsupportedMF6Model("AMT-HMK requires native Rust")
+    if model.amt_hmk and backend != "rust" and (direct or not has_uzf_lak):
+        raise UnsupportedMF6Model("AMT-HMK requires native Rust or a coupled Warp surface model")
     if has_uzf_lak:
-        warp_surface = backend == "warp" and not direct
+        if direct and any(p.package_type in ("uzf","mvr","sfr") for p in model.packages):
+            raise ValueError("Direct Vulkan currently requires standalone LAK")
+        warp_surface = backend == "warp" or direct
         if warp_surface and automatic_precision:
             precision = "float64"
         if not warp_surface and (backend != "rust" or direct or str(device).startswith(("cuda", "vulkan"))):

@@ -241,9 +241,12 @@ def period(case, *, dt=None, ss=None, sy=None, scheduled_splits=False, layouts=N
     order = None
     boundaries = (drain, river, case.reducing_wel_entries, case.evt_entries)
     has_entries = any(entries is not None for entries in boundaries)
-    if has_entries or case.sfr_packages:
+    if has_entries or case.sfr_packages or getattr(case,"lak_packages",()):
         rows = np.full(free.size, -1, dtype=np.int32)
         rows[free.ravel()] = np.arange(free.sum())
+        if getattr(case,"lak_packages",()):
+            from .shared_lakes import prepare
+            step.update(prepare(case,rows))
         if has_entries:
             step["exchanges"] = _exchanges(*boundaries, rows)
         if case.sfr_packages:
@@ -295,7 +298,7 @@ def grid(model, case, free, initial, directed):
     faces = model._session.faces
     inputs = dict(state=state, initial=np.where(fixed, case.values, np.where(free, initial, 0.)),
                   faces=faces[::2])
-    if np.any(case.cell_types) or case.sfr_packages or case.evt_entries is not None:
+    if np.any(case.cell_types) or case.sfr_packages or case.evt_entries is not None or getattr(case,"lak_packages",()):
         thickness = case.thicknesses
         signed = np.where(case.cell_types != 0, thickness, -thickness)
         inputs["mobility"] = tuple(np.concatenate((field[free], field[fixed]))
@@ -446,6 +449,11 @@ def _endpoint(plan, i, report, reference, order, tolerances, verify, bulk=None):
     head = np.where(case.fixed, case.values, case.initial).astype(np.float64)
     head[reference.free] = plan.field(i) if bulk is None else bulk["heads"][i]
     data = {}
+    if getattr(case,"lak_packages",()):
+        from .shared_lakes import endpoint
+        if not plan.settings.get("lakes"):
+            raise RuntimeError("Native Vulkan worker lacks lake balances")
+        data.update(endpoint(case, plan.lake_state(i) if bulk is None else bulk["channels"][i]))
     if plan.settings["head_pair"]:
         low = np.zeros_like(head)
         low[reference.free] = plan.low_field() if bulk is None else bulk["low"]
@@ -498,6 +506,9 @@ def _endpoint(plan, i, report, reference, order, tolerances, verify, bulk=None):
             raise RuntimeError(f"Direct Vulkan failed independent physical acceptance: {checks}")
     else:
         checks, fields = _device_budgets(reference, head, report, tolerances)
+    if "lak_budget" in data:
+        for key, value in data["lak_budget"].items():
+            checks["lak_"+key]=value
     if report.get("ims_closed"):
         checks.update(ims_closed=True, strict_device_accepted=report["physical_accepted"],
                       ims_inner_change=report["ims_inner_change"], ims_outer_change=report["ims_outer_change"],

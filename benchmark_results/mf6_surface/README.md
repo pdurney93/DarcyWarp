@@ -284,3 +284,31 @@ with the same extension and Python environment used by rust/check.sh.
 DW_LAKE_DEVICE=cpu python -m pytest tests/test_uzf_lak_rust.py -k 'warp_lake or warp_uzf'
 DW_LAKE_DEVICE=cuda:0 python -m pytest tests/test_uzf_lak_rust.py -k 'warp_lake or warp_uzf'
 ```
+
+### Native Vulkan lake qualification
+
+[Device and independent runs](vulkan-lak-p01.json) use the same compiled
+ex-gwf-lak-p01 and stock reference as Warp. Build Gpu-execution 4a8ff09
+with the hydrology feature in locked release mode. Set FINITE_VOLUME_BIN
+to that worker and use the prepared driver with `--backend warp --device
+vulkan:0`. The reported backend must be direct_vulkan.
+
+The GTX 1050 solved 100 steps with 245 Newton and 2,252 Krylov updates
+in 2.369 s numerical and 4.630 s prepared, excluding translation.
+An additional run with --audit independently checked all endpoints.
+The largest local residual was 8.27e-7 and the largest absolute signed
+imbalance was 2.50e-6 in model volume per time. The GPU gate counts
+failed rows. Only the independent audit reports a local maximum.
+The worker computes stage, storage, exchange and a shared stage
+response for every Newton candidate on device. The CPU packs geometry
+and forcing, reads accepted histories and writes checkpoints.
+The monitor reports total board memory when process VRAM is unavailable.
+Python peak RSS excludes the worker process.
+
+### Warp ordered receipts
+
+The unchanged [drn-p01a](warp-drn-p01a.json), [drn-p01b](warp-drn-p01b.json)
+and [sfr-p01b](warp-sfr-p01b.json) setups ran on CPU and GTX 1050 CUDA.
+Use the same command as for lak-p02, changing the example name.
+The largest CUDA head error on sfr-p01b was 1.43e-4 against the
+original control and 2.52e-8 against the tighter reference.

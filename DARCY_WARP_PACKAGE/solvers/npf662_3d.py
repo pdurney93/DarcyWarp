@@ -18,6 +18,7 @@ def case_from_model(*,model,top,cell_type=0):
         case = NPF662LayeredCase(kx=model._kx_field,ky=model._ky_field,kz=model._kz_field,active=s.active,fixed=s.bc_mask,
             values=s.bc_values,source=s.rhs,source_gross=model._gross_source_field(),initial=initial,dx=model.dx,dy=model.dy,
             z_interfaces=s.z_interfaces,cell_type=cell_type,pass_through=s.pass_through,
+            amt_hmk=getattr(s,"amt_hmk",False),
             drn_conductance=s.drn_conductance,drn_elevation=s.drn_elevation,
             riv_conductance=s.riv_conductance,riv_stage=s.riv_stage,riv_bottom=s.riv_bottom,
             drn_entries=getattr(s,'drn_entries',None),riv_entries=getattr(s,'riv_entries',None),
@@ -323,11 +324,12 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
             static, state = _trial_waves(pkg.static, state)
             columns.append(replace(pkg, static=static, forcing=forcing, state=state))
         case.uzf_packages = tuple(columns)
+        case.drn_depths = model._session.drn_depths
         case.mvr = model._session.mvr
         if case.mvr and not case.sfr_packages:
             raise ValueError("Warp MVR requires SFR")
-        if str(model.device).startswith("vulkan"):
-            raise ValueError("Warp LAK requires CPU or CUDA")
+        if str(model.device).startswith("vulkan") and (columns or case.sfr_packages or npf_vulkan=="importer" or npf_vulkan_calibration is not None):
+            raise ValueError("Native Vulkan supports forward standalone lakes")
         lakes = []
         for pkg, state in zip(model._session.lak_packages, model._session.lak_states, strict=True):
             duration = surface_dt if surface_dt is not None else dt if transient else pkg.forcing.dt
@@ -436,6 +438,8 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
                     reference_reused=reference_reused, reference_setup_seconds=reference_seconds,
                     public_total_seconds=perf_counter()-started)
         accept_sfr_step(model=model, packages=case.sfr_packages, info=info)
+        if "_accepted_lakes" in info:
+            model._session.lak_states = info.pop("_accepted_lakes")
         return accepted_head_result(head=head, info=info, return_info=return_info)
     if npf_vulkan == "shared" or npf_vulkan_calibration is not None or npf_vulkan_lines is not None or npf_compensated_head is not None:
         raise ValueError("Direct Vulkan controls require a Vulkan device and the shared solver")

@@ -1174,7 +1174,7 @@ def test_warp_lake_prepared_resume(lake_device, native_module, surface_workspace
     assert resumed["physical_model_id"] == rust["physical_model_id"]
     for x, y in zip(resumed["steps"], rust["steps"], strict=True):
         assert x["converged"]
-        for name in ("lak_next_stage", "lak_volume", "lak_outflow_gw", "lak_qsto", "lak_simoutrate",
+        for name in ("mvr_rates", "lak_next_stage", "lak_volume", "lak_outflow_gw", "lak_qsto", "lak_simoutrate",
                      "uzf_next_wcold", "uzf_storage_volume", "uzf_recharge", "uzf_uzet", "uzf_qsto"):
             if name not in y:
                 assert name not in x
@@ -1301,3 +1301,8 @@ def test_warp_lake_stream_mover(lake_device, native_module, tmp_path, monkeypatc
             assert x["lak_ext_outlet"][0] - moved == pytest.approx(x["lak_simoutrate"][0])
     for x, y in zip(_head_map(resumed["head_file"]).values(), _head_map(rust["head_file"]).values(), strict=True):
         np.testing.assert_allclose(x, y, rtol=0., atol=1.e-7)
+
+
+def test_warp_mvr_order_and_restart(lake_device, native_module, tmp_path, monkeypatch):
+    source = _mover_workspace(tmp_path / "input")
+    test_warp_lake_prepared_resume(lake_device, native_module, {"mvr": source}, tmp_path, monkeypatch, "mvr")

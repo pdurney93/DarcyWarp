@@ -182,6 +182,17 @@ The wave fronts, moisture history and lake stages are required for restart.
 Head-only continuation, resident checkpoint intervals, compensated heads
 and auxiliary inputs to these packages remain unsupported on Rust.
 
+Native Vulkan runs standalone LAK with horizontal or vertical contacts
+and optional stage-volume-area tables. Select device="vulkan:0" and
+FP64 with a locked release hydrology worker supporting DWVK000J.
+Lake calibration, embedded contacts, outlets and mixed packages are
+excluded from this initial Vulkan qualification.
+
+Warp also supports ordered transfers from pumping wells, drains with
+optional depth, rivers and general head boundaries to active surface
+receivers. UZF runoff can feed streams and lakes. The independent
+reference reconstructs the received forcing for endpoint checks.
+
 For LAK, Warp CPU and CUDA support
 horizontal and vertical connections, tables and acyclic lake outlets.
 Use FP64, device acceptance and detailed diagnostics for lake exchange

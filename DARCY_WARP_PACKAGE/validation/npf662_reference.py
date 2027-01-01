@@ -560,6 +560,8 @@ class NPF662Reference:
                 kl,kr=np.asarray(k[l][mask],dtype=np.longdouble),np.asarray(k[u][mask],dtype=np.longdouble)
                 tl,tr=np.asarray(case.thicknesses[l][mask],dtype=np.longdouble),np.asarray(case.thicknesses[u][mask],dtype=np.longdouble)
                 resistance=(.5*dl/kl/tl+.5*dr/kr/tr) if axis else (.5*tl/kl+.5*tr/kr)
+                if axis and case.amt_hmk:
+                    resistance = (dl/kl + dr/kr)/(tl + tr)
                 with np.errstate(over='ignore',under='ignore'):C=np.asarray(np.longdouble(width)/resistance,dtype=float)
             else:
                 distance=case.dz if axis==0 else d

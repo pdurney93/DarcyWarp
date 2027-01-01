@@ -67,7 +67,7 @@ def vertical_pass_through_links(*, active, pass_through):
     return np.concatenate(upper), np.concatenate(lower)
 
 
-def build_layered_dis_faces(*, z_interfaces, kx, ky, kz, active, dx, dy, pass_through=None):
+def build_layered_dis_faces(*, z_interfaces, kx, ky, kz, active, dx, dy, pass_through=None, amt_hmk=False):
     """Build six reciprocal arrays from two owning half-cell resistances.
 
     Extended exponent range is used only during host-side construction, so
@@ -81,6 +81,7 @@ def build_layered_dis_faces(*, z_interfaces, kx, ky, kz, active, dx, dy, pass_th
     :param active: Mask of cells with equations.
     :param dx: Column width.
     :param dy: Row width.
+    :param amt_hmk: Use arithmetic mean thickness on horizontal links.
     :param pass_through: Optional mask of excluded cells traversed by vertical connections.
     :return: Six reciprocal face arrays and layer geometry including skipped-cell links.
     :raises ValueError: If material, geometry or derived conductances are invalid.
@@ -92,13 +93,13 @@ def build_layered_dis_faces(*, z_interfaces, kx, ky, kz, active, dx, dy, pass_th
     upper, lower = vertical_pass_through_links(active=active, pass_through=pass_through)
     geometry['vertical_links'] = (upper, lower)
     faces = layered_faces_on_grid(active=active, thickness=geometry["thickness"],
-                                  links=(upper, lower), fields=(kx, ky, kz), dx=dx, dy=dy)
+                                  links=(upper, lower), fields=(kx, ky, kz), dx=dx, dy=dy, amt_hmk=amt_hmk)
     return faces, geometry
 
 
-def layered_faces_on_grid(*, active, thickness, links, fields, dx, dy):
+def layered_faces_on_grid(*, active, thickness, links, fields, dx, dy, amt_hmk=False):
     """Recompute conductance on a validated DIS grid, including pass-through links."""
-    prepared = _prepare.layered(active, thickness, fields, dx, dy, links)
+    prepared = None if amt_hmk else _prepare.layered(active, thickness, fields, dx, dy, links)
     if prepared is not None:
         return prepared
     shape = active.shape
@@ -117,6 +118,8 @@ def layered_faces_on_grid(*, active, thickness, links, fields, dx, dy):
         tl,tr = thickness[l][connected],thickness[u][connected]
         dl, dr, width = face_metrics(dx, dy, axis, shape, l, u, connected)
         if axis:
+            if amt_hmk:
+                tl = tr = (tl + tr) * .5
             resistance = .5*dl/(width*kl*tl) + .5*dr/(width*kr*tr)
         else:
             resistance = np.longdouble(.5)*tl/(np.longdouble(width)*kl)+np.longdouble(.5)*tr/(np.longdouble(width)*kr)
