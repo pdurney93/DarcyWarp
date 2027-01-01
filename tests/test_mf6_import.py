@@ -2135,3 +2135,27 @@ def test_cuda_stream_controls_only_relax_prescribed_stage_with_ghb_roundoff():
     assert controls["krylov_restart"] == 40
     assert controls["npf_final_relative_tolerance"] == 2.e-6
     assert controls["npf_newton_controls"].inner_forcing == 1.e-5
+
+
+def test_single_cuda_history_publishes_one_download(tmp_path, solver_device):
+    import warp as wp
+    from DARCY_WARP_PACKAGE.mf6_import import _CudaHeadHistory
+
+    if not str(solver_device).startswith("cuda"):
+        pytest.skip("CUDA unavailable")
+    active = np.array([[[True, False, True]]])
+    path = tmp_path / "single.hds"
+    with path.open("wb") as stream:
+        history = _CudaHeadHistory(capacity=4, active=active, device=solver_device,
+                                   stream=stream, single=True)
+        head = wp.array(np.array([2., 9.]), device=solver_device, dtype=wp.float64)
+        history.capture(head=head, kstp=1, kper=1, pertim=1., totim=1., output=True)
+        history.flush()
+        head.zero_()
+        np.testing.assert_array_equal(history.checkpoint_head(), [[[2., 0., 9.]]])
+        assert history.allocated_bytes == 0
+        assert history.downloads == history.accepted == history.output_count == 1
+        with pytest.raises(RuntimeError, match="already published"):
+            history.capture(head=head, kstp=2, kper=1, pertim=2., totim=2., output=True)
+    with flopy.utils.HeadFile(path) as saved:
+        np.testing.assert_array_equal(saved.get_data()[active], [2., 9.])

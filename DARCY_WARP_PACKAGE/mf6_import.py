@@ -2187,14 +2187,16 @@ def _write_heads(stream, head, active, kstp, kper, pertim, totim):
 class _CudaHeadHistory:
     """Stage selected accepted heads using two bounded CUDA and pinned host buffers."""
 
-    def __init__(self, *, capacity, active, device, stream):
+    def __init__(self, *, capacity, active, device, stream, single=False):
         import warp as wp
 
         self.active = active
         self.stream = stream
+        self.single = single
+        self.endpoint = None
         self.capacity = capacity
         shape = (capacity, active.size)
-        self.values = [wp.empty(shape=shape, dtype=wp.float64, device=device) for _ in range(2)]
+        self.values = [wp.empty(shape=shape, dtype=wp.float64, device=device) for _ in range(0 if single else 2)]
         self.host = [wp.empty(shape=shape, dtype=wp.float64, device='cpu', pinned=True) for _ in self.values]
         self.records = [[], []]
         self.pending = None
@@ -2202,7 +2204,7 @@ class _CudaHeadHistory:
         self.transfer_stream = wp.Stream(device=device)
         self.ready = wp.Event(device=device)
         self.copied = wp.Event(device=device)
-        self.unsaved = wp.empty(shape=active.size, dtype=wp.float64, device=device)
+        self.unsaved = None
         self.latest = None
         self.accepted = 0
         self.output_count = 0
@@ -2212,7 +2214,14 @@ class _CudaHeadHistory:
 
     @property
     def allocated_bytes(self):
-        return sum(buffer.capacity for buffer in self.values) + self.unsaved.capacity
+        unsaved = self.unsaved.capacity if self.unsaved is not None else 0
+        return sum(buffer.capacity for buffer in self.values) + unsaved
+
+    def checkpoint_head(self):
+        """A singleton has no successor and can share its one output download."""
+        if self.endpoint is not None:
+            return self.endpoint
+        return self.latest.numpy().reshape(self.active.shape)
 
     def capture(self, *, head, kstp, kper, pertim, totim, output):
         """Save one physically accepted endpoint before the workspace is reused.
@@ -2227,8 +2236,32 @@ class _CudaHeadHistory:
         """
         import warp as wp
 
+        if self.single:
+            if self.accepted:
+                raise RuntimeError("Single-step history already published")
+            # No subsequent solve can overwrite the workspace. Download
+            # exactly once, without reserving two dense CUDA staging rings.
+            started = perf_counter()
+            self.latest = head
+            values = head.numpy()
+            self.download_seconds += perf_counter() - started
+            self.downloads += 1
+            if values.size == self.active.size:
+                self.endpoint = values.reshape(self.active.shape)
+            else:
+                self.endpoint = np.zeros(self.active.shape, dtype=np.float64)
+                self.endpoint[self.active != 0] = values
+            if output:
+                _write_heads(stream=self.stream, head=self.endpoint, active=self.active,
+                             kstp=kstp, kper=kper, pertim=pertim, totim=totim)
+                self.output_count += 1
+            self.output_seconds += perf_counter() - started
+            self.accepted += 1
+            return
         self.accepted += 1
         if not output:
+            if self.unsaved is None:
+                self.unsaved = wp.empty_like(head)
             self.latest = self.unsaved
             wp.copy(dest=self.latest, src=head)
             return
@@ -3178,8 +3211,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
             progress("Recovered accepted state", accepted_steps=len(steps), totim=elapsed,
                      next_period=start_period + 1, next_step=start_step + 1)
         if resident_history and not (direct or rust_batches):
-            history = _CudaHeadHistory(capacity=output_buffer_steps, active=model.active,
-                                       device=device, stream=stream)
+            history = _CudaHeadHistory(capacity=min(output_buffer_steps, total_steps), active=model.active,
+                                       device=device, stream=stream, single=total_steps == 1)
             if detailed_diagnostics:
                 stream_history = _CudaStreamHistory(capacity=output_buffer_steps, schedules=schedules)
         checkpointed_steps = len(steps)
@@ -3274,6 +3307,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                     # checkpoints. It never exposes public solver state tokens.
                     if not native:
                         solver._importer_owned_session = solver._session
+                        solver._single_cuda_output = history is not None and history.single
                     if restored_states is not None:
                         solver.restore_sfr_state(states=restored_states)
                         restored_states = None
@@ -3667,7 +3701,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                             checkpoint.save_batch(
                                 stream=stream, journal=journal,
                                 records=steps[checkpointed_steps:],
-                                head=history.latest.numpy().reshape(model.shape),
+                                head=history.checkpoint_head(),
                                 channel_states=solver.sfr_state(),
                                 head_low=(solver._previous_low.numpy().reshape(model.shape)
                                           if solver._paired_ghb else None))
