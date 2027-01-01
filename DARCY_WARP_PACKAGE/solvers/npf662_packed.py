@@ -1335,7 +1335,12 @@ def layout_reason(w, layout, preconditioner, controls):
         if not isinstance(controls, NPF662KCycleControls):
             raise ValueError("npf_kcycle_controls must be NPF662KCycleControls")
         controls.validate()
-        if controls != NPF662KCycleControls(levels=controls.levels, use_cuda_graph=controls.use_cuda_graph):
+        base = NPF662KCycleControls(levels=controls.levels, use_cuda_graph=controls.use_cuda_graph)
+        # The packed hierarchy already supports the current Galerkin
+        # operator with vertical lines. An explicit selection must use it
+        # without switching to the separate dense hierarchy.
+        packed_lines = replace(base, cycle_kind="v", coefficient_state="current")
+        if controls != base and not (layout == "packed" and controls == packed_lines):
             return "explicit line, mixed precision or cycle tuning"
     if layout == "auto":
         if not w.cpu:

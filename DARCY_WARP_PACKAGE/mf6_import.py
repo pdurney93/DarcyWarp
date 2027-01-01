@@ -1966,6 +1966,14 @@ def _update_forcing(*, solver, forcing, previous, previous_ghb, packed_wells=Non
     return has_ghb
 
 
+def _surface_checkpoint(solver, direct):
+    """Keep accepted Vulkan wave prefixes compact until actual restart."""
+    if direct:
+        session = solver._session
+        return session.uzf_states, session.lak_states
+    return solver.uzf_lak_state()
+
+
 def _vulkan_period_cost(active, stresses):
     """Budget FP64 stresses, storage, returned heads and stream histories."""
     # Reserve host reporting space even for single-cell models. Keep
@@ -3169,6 +3177,17 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                 solver._stage_experiment = stage_experiment
             if stopping:
                 solver._ims_stopping = stopping
+            # On strongly anchored stream grids C times a single head ULP can
+            # exceed the entire requested flow tolerance. Preserve discarded
+            # Newton increments and the preceding storage remainder together.
+            kinds = {p.package_type for p in model.packages}
+            solver._paired_ghb = (acceptance_mode == "device"
+                and ((not native and stopping is not None) or forward is not None and forward.name == "strict")
+                and {"sfr", "ghb"} <= kinds
+                and kinds.isdisjoint({"drn", "riv", "chd", "evt", "uzf", "lak", "mvr"})
+                and calibration is None and "npf_compensated_head" not in options)
+            if solver._paired_ghb:
+                solver._previous_low = checkpoint.head_low
             if not native:
                 solver._use_cuda_graphs = use_cuda_graphs
                 solver._mf6_newton_under_relaxation = model.newton_under_relaxation
@@ -3394,6 +3413,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                         timing.update(resident_steps=info["resident_steps"], resident_index=info["resident_index"],
                                       worker_input_bytes=info["worker_input_bytes"],
                                       worker_expanded_bytes=info["worker_expanded_bytes"],
+                                      worker_period_rebinds=info.get("worker_period_rebinds", 0),
+                                      worker_device_seed_bytes=info.get("worker_device_seed_bytes", 0),
                                       worker_send_seconds=info["worker_send_seconds"],
                                       peak_device_bytes=info["peak_device_bytes"],
                                       krylov_restarts=info["krylov_restarts"])
@@ -3428,8 +3449,14 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                         timing['compact_krylov_solves'] = info['compact_krylov_solves']
                     if 'nonlinear_residual_evaluations' in info:
                         timing['nonlinear_residual_evaluations'] = info['nonlinear_residual_evaluations']
+                    if solver._paired_ghb and "head_low" in info:
+                        timing["compensated_head"] = dict(
+                            remainder="darcywarp_checkpoint.npz:head_low",
+                            max_abs_m=float(np.max(np.abs(info["head_low"]))),
+                            audit_representation="two FP64 terms",
+                            acceptance=info.get("acceptance_mode"))
                     if native or direct:
-                        if "head_low" in info:
+                        if not solver._paired_ghb and "head_low" in info:
                             timing["compensated_head"] = dict(
                                 remainder="darcywarp_checkpoint.npz:head_low",
                                 max_abs_m=float(np.max(np.abs(info["head_low"]))),
@@ -3460,6 +3487,18 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                              setup_seconds=info.get("setup_seconds"),
                              solve_seconds=info.get("seconds"),
                              total_seconds=info.get("public_total_seconds"))
+                    if solver._paired_ghb and info["converged"]:
+                        if history is None:
+                            solver._previous_low = info["head_low"]
+                        else:
+                            import warp as wp
+                            low = info["head_low_device"]
+                            if solver._previous_low is None or isinstance(solver._previous_low, np.ndarray):
+                                solver._previous_low = wp.empty_like(low)
+                            wp.copy(dest=solver._previous_low, src=low)
+                            timing["compensated_head"] = dict(
+                                remainder="darcywarp_checkpoint.npz:head_low",
+                                audit_representation="two FP64 terms", acceptance=info.get("acceptance_mode"))
                     if not info["converged"]:
                         workspace = None if native else solver._session._npf662_workspace_holder.get("workspace")
                         if history is not None:
@@ -3601,12 +3640,14 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                             if stream_history is not None:
                                 stream_history.publish(steps=steps)
                             if has_uzf_lak:
-                                checkpoint.surface_states = solver.uzf_lak_state()
+                                checkpoint.surface_states = _surface_checkpoint(solver, direct)
                             checkpoint.save_batch(
                                 stream=stream, journal=journal,
                                 records=steps[checkpointed_steps:],
                                 head=history.latest.numpy().reshape(model.shape),
-                                channel_states=solver.sfr_state())
+                                channel_states=solver.sfr_state(),
+                                head_low=(solver._previous_low.numpy().reshape(model.shape)
+                                          if solver._paired_ghb else None))
                             checkpointed_steps = step_number
                         continue
                     if direct:
@@ -3624,14 +3665,14 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                     if (direct or rust_batches) and checkpoint_interval > 1:
                         if step_number % checkpoint_interval == 0 or step_number == total_steps:
                             if has_uzf_lak:
-                                checkpoint.surface_states = solver.uzf_lak_state()
+                                checkpoint.surface_states = _surface_checkpoint(solver, direct)
                             checkpoint.save_batch(stream=stream, journal=journal,
                                 records=steps[checkpointed_steps:], head=previous,
                                 channel_states=solver.sfr_state(), head_low=info.get("head_low"))
                             checkpointed_steps = step_number
                         continue
                     if has_uzf_lak:
-                        checkpoint.surface_states = solver.uzf_lak_state()
+                        checkpoint.surface_states = _surface_checkpoint(solver, direct)
                     checkpoint.save(stream=stream, journal=journal,
                                     record=steps[-1], head=previous,
                                     channel_states=solver.sfr_state(), head_low=info.get("head_low"))

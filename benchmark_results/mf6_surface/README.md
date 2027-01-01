@@ -977,3 +977,38 @@ checkpoints continue to include the entire history. The device still sends
 the accepted prefixes across the worker boundary at the end of a batch.
 The 100k regression matched all 33 fields across all five steps, including
 the final wave counts, values and both groundwater and lake states.
+
+### Routed GHB and transient precision
+
+At stage 340.9093 m, conductance 1e10 converts one FP64 spacing to
+about 5.68e-4 cubic metres per day. The original strict Hāwea steady
+solve reached a head-equivalent RMS of 2.26e-14 m while relative
+cell imbalance remained 1.295e-7. Simply rounding each new head
+can prevent physical closure in the next storage calculation too.
+
+For strict device acceptance on routed GHB models, the three solvers
+retain the low head increment through accepted steps, storage, GHB
+flow, trial rollback and restart. GPU runs using imported IMS settings
+also retain this increment. Ordinary jrel runs keep their existing path.
+This automatic choice excludes calibration, additional DRN, RIV, CHD,
+EVT, UZF, LAK or MVR packages and explicit compensated-head controls.
+An ordinary FP64 HDS cannot reproduce the full precision of these
+boundary budgets. The checkpoint carries both terms.
+
+Run `tests/test_routed_roundoff.py` to interrupt a two-layer transient
+case after a steady solution and verify the recovered flow analytically.
+With equal boundary and storage weights the sequence is 1, 1.5 and 1.75
+cubic metres per day per cell. The CUDA Hāwea baseline using imported IMS
+settings previously exhausted 400 outer iterations at period 96. A replay
+from step 656 with the correction took four outer updates and 28 Krylov
+iterations at 96.1. Both full CUDA schedules completed all 1,807 steps.
+
+### Compact checkpoints and retrieval
+
+Accepted Vulkan live prefixes can now be serialized directly. The reader
+still restores the full wave history and publishes independent arrays to
+callers. Regional replays on a GTX 1050 at 100k and 1M cells gave zero
+difference over all 33 compared fields at five steps. Use
+`working_tests/mf6_surface_replay.py` with both solution directories.
+The profile includes the number of same-grid period rebinds and bytes
+of compact wave seed reused on the device when supported by the worker.

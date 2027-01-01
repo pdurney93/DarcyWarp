@@ -50,33 +50,29 @@ def append(case, rows, step):
         f.igwetflag,
     ]
     data = table[first + 1 : wave_start].reshape(st.n, 40)
-    data[:, 0] = rows[st.cell[order]]
-    data[starts, 1] = end
-    data[:, 2] = matrix + np.cumsum(cross) - cross
-    data[:, 3:9] = np.column_stack(
-        (st.landflag, st.area, st.celtop, st.celbot, st.surfdep, st.thti)
-    )[order]
-    data[:, 9] = f.ietflag
-    data[:, 10:26] = np.column_stack(
-        (
-            st.thtr,
-            st.thts,
-            st.eps,
-            st.vks,
-            f.finf,
-            f.pet,
-            f.extdp,
-            f.extwc,
-            f.ha,
-            f.hroot,
-            f.rootact,
-            state.nwav,
-            state.watabold,
-            state.wcold,
-            state.landtop,
-            state.petmax,
-        )
-    )[order]
+    independent = len(starts) == st.n
+    columns = (
+        rows[st.cell], None, None, st.landflag, st.area, st.celtop, st.celbot,
+        st.surfdep, st.thti, None, st.thtr, st.thts, st.eps, st.vks, f.finf,
+        f.pet, f.extdp, f.extwc, f.ha, f.hroot, f.rootact, state.nwav,
+        state.watabold, state.wcold, state.landtop, state.petmax,
+    )
+    # Write each block into its final interleaved allocation. Column stacking
+    # followed by a gather allocated two complete temporary soil matrices.
+    for start in range(0, st.n, 1024):
+        section = slice(start, start + 1024)
+        selected = section if independent else order[section]
+        block = data[section]
+        for col, field in enumerate(columns):
+            if field is not None:
+                block[:, col] = field[selected]
+        block[:, 9] = f.ietflag
+        if independent:
+            block[:, 1] = end[section]
+            block[:, 2] = matrix
+    if not independent:
+        data[starts, 1] = end
+        data[:, 2] = matrix + np.cumsum(cross) - cross
     if not resident:
         if isinstance(state, PackedWaves):
             state = state.snapshot()
@@ -84,7 +80,7 @@ def append(case, rows, step):
         for j, array in enumerate((state.dp, state.th, state.fl, state.sp)):
             waves[:, :, j] = array[order, :stride]
     step.update(soil_start=first, soil_count=st.n, lake_records=table)
-    return first + 1 + 4 * np.argsort(order)
+    return first + 1 + 4 * (order if independent else np.argsort(order))
 
 
 class PackedWaves:
@@ -101,7 +97,15 @@ class PackedWaves:
         self.wave_capacity = st.capacity
         self.residual = st.thtr
         self.order = order
-        self.packed = waves.copy()
+        # Only a dedicated immutable reply can outlive the worker request
+        # without pinning all the heads and diagnostics in the same buffer.
+        owner = waves
+        while isinstance(owner, np.ndarray):
+            owner = owner.base
+        if isinstance(owner, bytes) and len(owner) == waves.nbytes and waves.flags.c_contiguous:
+            self.packed = waves
+        else:
+            self.packed = waves.copy()
         self.nwav = counts
         self.watabold = watabold
         self.wcold = wcold
@@ -109,7 +113,13 @@ class PackedWaves:
         self.petmax = petmax
 
     def snapshot(self):
+        return self._planes(self.wave_capacity + 8)
 
+    def checkpoint_snapshot(self):
+        """Construct the v3 payload without allocating any full padding planes."""
+        return self._planes(int(self.nwav.max()) + 3), self.wave_capacity + 8
+
+    def _planes(self, columns):
         n = len(self.nwav)
         uniform = np.all(self.nwav == self.nwav[0])
         if uniform:
@@ -123,7 +133,7 @@ class PackedWaves:
         identity = uniform and np.array_equal(self.order, np.arange(n))
         arrays = []
         for j in range(4):
-            a = np.zeros((n, self.wave_capacity + 8))
+            a = np.zeros((n, columns))
             if j == 1:
                 a[:] = self.residual[:, None]
             if identity:
@@ -196,19 +206,16 @@ def endpoint(case, records, datum, *, resident=False, terminal=None):
     # endpoint. The importer always splits it before a checkpoint.
     state = None
     if waves is not None:
-        roots = order[starts]
-        pet = np.where(
-            st.landflag[roots] != 0, pkg.forcing.pet[roots], pkg.state.petmax[roots]
-        )
-        land = np.where(
-            st.landflag[roots] != 0, st.celtop[roots], pkg.state.landtop[roots]
-        )
+        roots = idx if independent else order[starts]
+        land_cell = st.landflag[roots] != 0
+        pet = np.where(land_cell, pkg.forcing.pet[roots], pkg.state.petmax[roots])
+        land = np.where(land_cell, st.celtop[roots], pkg.state.landtop[roots])
         history = (
             count[idx],
             values[idx, 16] + datum,
             values[idx, 5].copy() if independent else values[idx, 5],
-            np.repeat(land, end - starts)[idx],
-            np.repeat(pet, end - starts)[idx],
+            land if independent else np.repeat(land, end - starts)[idx],
+            pet if independent else np.repeat(pet, end - starts)[idx],
         )
         if waves.ndim == 2:
             state = PackedWaves(st, order, waves, *history)
@@ -243,14 +250,20 @@ def endpoint(case, records, datum, *, resident=False, terminal=None):
         "watab",
     )
     if independent:
-        values = np.asfortranarray(values)
-    info = {"uzf_" + name: values[idx, j] for j, name in enumerate(names, 5)}
-    info["uzf_watab"] = values[idx, 16] + datum
+        # Retain just the public planes and groundwater exchange. The other
+        # terminal fields already have independent storage in PackedWaves.
+        data = np.asfortranarray(values[:, 5:17])
+        outflow = values[:, 2].copy()
+    else:
+        data = values[idx, 5:17]
+        outflow = values[idx, 2]
+    info = {"uzf_" + name: data[:, j] for j, name in enumerate(names)}
+    info["uzf_watab"] = data[:, 11] + datum
     if state is not None:
         info["_accepted_uzf"] = (state,)
     info.update(
         uzf_budget=signed_rate_budget(rates=-values[:, 2]),
-        uzf_outflow_gw=values[idx, 2],
+        uzf_outflow_gw=outflow,
     )
     return info, table[:first]
 

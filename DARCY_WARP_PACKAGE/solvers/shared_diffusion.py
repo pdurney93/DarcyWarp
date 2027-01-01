@@ -391,13 +391,13 @@ def _prepare(model, inputs, restart, lines, pair, gradient_only=False, linearize
     release_plan(model._session, replacing=True)
     plan = Session(binary, inputs, restart, lines=lines, head_pair=pair, gradient_only=gradient_only,
                    tight_derivatives=True if linearize or "calibration" in inputs else None, linearize=linearize, prescribed_stage=prescribed,
-                   plane_limit=2000 if pair else None, **kwargs)
+                   plane_limit=2000 if pair and "drain" in inputs else None, **kwargs)
     plan.rejected_rebind = rejected
     holder["diffusion"] = (key, plan)
     return plan, False
 
 
-def _device_budgets(reference, head, report, limits):
+def _device_budgets(reference, head, report, limits, head_low=None):
     """Consume the worker's final physical reduction and report package fluxes."""
     from ..physics.wel import signed_rate_budget
 
@@ -438,7 +438,10 @@ def _device_budgets(reference, head, report, limits):
         ghb = None
         if case.ghb_conductance is not None:
             selected = free & (case.ghb_conductance > 0.)
-            ghb = case.ghb_conductance[selected]*(case.ghb_head[selected]-head[selected])
+            change = case.ghb_head[selected]-head[selected]
+            if head_low is not None:
+                change -= head_low[selected]
+            ghb = case.ghb_conductance[selected]*change
         record("ghb", ghb)
     fixed = case.fixed.astype(bool)
     rates = None
@@ -523,7 +526,8 @@ def _endpoint(plan, i, report, reference, order, tolerances, verify, bulk=None):
         data.update(endpoint(case, ledger))
     if plan.settings["head_pair"]:
         low = np.zeros_like(head)
-        low[reference.free] = plan.low_field() if bulk is None else bulk["low"]
+        remainder = plan.low_field() if bulk is None else bulk["low"]
+        low[reference.free] = remainder if np.ndim(remainder) == 1 else remainder[i]
         if not np.all(np.isfinite(low)) or np.any(np.abs(low) > .5 * np.abs(np.spacing(head))):
             raise RuntimeError("Invalid compensated head remainder")
         data["head_low"] = low
@@ -546,7 +550,7 @@ def _endpoint(plan, i, report, reference, order, tolerances, verify, bulk=None):
             streams[:, 4:] = saved[:, 1:]
         data["streams"] = streams
     audit = perf_counter()
-    if "head_low" in data:
+    if "head_low" in data and plan.settings.get("directed"):
         data["rounded_head_audit"] = reference.evaluate(head=head, **tolerances)[0]
         exported, count = drain_preserving_heads(head=head, low=low, entries=reference.drn)
         data["hds_open_drain_cells"] = count
@@ -559,7 +563,7 @@ def _endpoint(plan, i, report, reference, order, tolerances, verify, bulk=None):
     # planes have a live component pass and do not require this safeguard.
     # Stream plans prove restraint with all convertible horizontal faces closed.
     safeguard = None
-    if "head_low" in data:
+    if "head_low" in data and plan.settings.get("directed"):
         safeguard = "compensated heads"
     elif hasattr(reference, "drn") and not hasattr(reference, "face_terms") and np.any(case.fixed):
         safeguard = "directed fixed reservoir budget"
@@ -590,7 +594,7 @@ def _endpoint(plan, i, report, reference, order, tolerances, verify, bulk=None):
                 or report.get("ims_closed") and structurally_valid(checks)):
             raise RuntimeError(f"Direct Vulkan failed independent physical acceptance: {checks}")
     else:
-        checks, fields = _device_budgets(reference, head, report, tolerances)
+        checks, fields = _device_budgets(reference, head, report, tolerances, data.get("head_low"))
     if "mvr_rates" in data:
         checks["internal_mvr_rate"] = float(np.sum(data["mvr_rates"]))
     if "uzf_budget" in data:
@@ -678,6 +682,8 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
     if pair and not directed:
         raise ValueError("Compensated heads require a steady directed drain plane")
     holder = model._session._npf662_workspace_holder
+    if getattr(model, "_paired_ghb", False):
+        pair = True
     holder.pop("vulkan_calibration", None)
     holder.pop("vulkan_linearization", None)
     linearize = calibration is True
@@ -769,6 +775,9 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
             inputs["calibration"] = _calibration(case, reference.free, calibration)
             rolling = calibration.get("gradient_only", False)
         plan, reused = _prepare(model, inputs, restart, lines, bool(pair), rolling, linearize, prescribed, routed_flow)
+        if getattr(model, "_paired_ghb", False) and model._previous_low is not None:
+            if steps[0].get("transient"):
+                plan.initial_low(model._previous_low[reference.free])
         if "mixed_storage" in steps[0] and not plan.settings.get("mixed_storage"):
             raise RuntimeError("Vulkan worker lacks mixed channel storage")
         setup = perf_counter() - start
@@ -886,6 +895,8 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
         multigrid=dict(cycle_kind="v", precision="float64", unknowns=settings["levels"],
                        hierarchy_reused=reused, smoother="vertical_lines" if lines else "red_black"),
         resident_steps=settings["steps"], resident_index=index,
+        worker_period_rebinds=int(not index and getattr(plan, "last_period_rebind", False)),
+        worker_device_seed_bytes=0 if index else getattr(plan, "last_device_seed_bytes", 0),
         worker_input_bytes=0 if index else getattr(plan, "last_input_bytes", None),
         worker_expanded_bytes=0 if index else getattr(plan, "last_expanded_bytes", None),
         worker_send_seconds=0. if index else getattr(plan, "last_send_seconds", None),

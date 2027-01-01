@@ -85,6 +85,7 @@ fn main() -> Result<()> {
         let step = Step {
             initial: prev.clone(),
             previous: prev,
+            previous_low: Vec::new(),
             fixed: fixed.clone(),
             source,
             ghb: vec![0.; n],

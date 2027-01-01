@@ -52,7 +52,7 @@ def _active_row(slot: int, rows: wp.array(dtype=wp.int32)):
 @wp.kernel(enable_backward=False)
 def confined_fluxes(head: wp.array(dtype=wp.float64), right: wp.array2d(dtype=wp.int32),
                     c0: wp.array2d(dtype=wp.float64), flux: wp.array2d(dtype=wp.float64),
-                    active_rows: wp.array(dtype=wp.int32)):
+                    active_rows: wp.array(dtype=wp.int32), low: wp.array(dtype=wp.float64)):
     """Update the three owned fluxes while retaining the saturated Jacobian."""
     i = _active_row(wp.tid(), active_rows)
     centre = head[i]
@@ -60,7 +60,10 @@ def confined_fluxes(head: wp.array(dtype=wp.float64), right: wp.array2d(dtype=wp
         j = right[i, axis]
         rate = wp.float64(0.)
         if j >= 0 and c0[i, axis] > wp.float64(0.):
-            rate = c0[i, axis] * (centre - head[j])
+            difference = centre - head[j]
+            if low.shape[0] > 0:
+                difference += low[i] - low[j]
+            rate = c0[i, axis] * difference
         flux[i, axis] = rate
 
 
@@ -69,22 +72,25 @@ def physical_faces(head:wp.array(dtype=wp.float64),bottom:wp.array(dtype=wp.floa
     types:wp.array(dtype=wp.int32),right:wp.array2d(dtype=wp.int32),c0:wp.array2d(dtype=wp.float64),
     flux:wp.array2d(dtype=wp.float64),conductance:wp.array2d(dtype=wp.float64),
     dl:wp.array2d(dtype=wp.float64),dr:wp.array2d(dtype=wp.float64),thickness:wp.array(dtype=wp.float64),linearize:int,
-    active_rows: wp.array(dtype=wp.int32)):
+    active_rows: wp.array(dtype=wp.int32), low: wp.array(dtype=wp.float64)):
     i = _active_row(wp.tid(), active_rows)
     for axis in range(3):
         j=right[i,axis]
         C=c0[i,axis]
         left_derivative=wp.float64(0.);right_derivative=wp.float64(0.);q=wp.float64(0.)
         if j>=0 and C>wp.float64(0.):
+            difference = head[i] - head[j]
+            if low.shape[0] > 0:
+                difference += low[i] - low[j]
             donor=j
-            if head[i]>head[j] or (head[i]==head[j] and axis==1):donor=i
+            if difference>wp.float64(0.) or (difference==wp.float64(0.) and axis==1):donor=i
             variable=axis!=2 and (types[i]!=0 or types[j]!=0)
             extra=wp.float64(0.)
             if variable:
                 pair=saturation_pair(head[donor],bottom[donor],thickness[donor],types[donor])
-                extra=C*pair[1]*(head[i]-head[j])
+                extra=C*pair[1]*difference
                 C=C*pair[0]
-            q=C*(head[i]-head[j])
+            q=C*difference
             left_derivative=C;right_derivative=-C
             if donor==i:left_derivative+=extra
             else:right_derivative+=extra
@@ -99,16 +105,21 @@ def storage_terms(head:wp.array(dtype=wp.float64),previous:wp.array(dtype=wp.flo
     bottom:wp.array(dtype=wp.float64),thickness:wp.array(dtype=wp.float64),types:wp.array(dtype=wp.int32),
     ss:wp.array(dtype=wp.float64),sy:wp.array(dtype=wp.float64),free:wp.array(dtype=wp.int32),
     rate:wp.array(dtype=wp.float64),tangent:wp.array(dtype=wp.float64),factor:wp.float64,
-    rows:wp.array(dtype=wp.int32)):
+    rows:wp.array(dtype=wp.int32), low:wp.array(dtype=wp.float64),
+    previous_low:wp.array(dtype=wp.float64)):
     i = _active_row(wp.tid(), rows)
     rate[i]=wp.float64(0.);tangent[i]=wp.float64(0.)
     if free[i]==0:return
     pair=saturation_pair(head[i],bottom[i],thickness[i],types[i])
     old=saturation_pair(previous[i],bottom[i],thickness[i],types[i])
     change=pair[0]-old[0]
+    difference = head[i] - previous[i]
+    if low.shape[0] > 0:
+        difference += low[i] - previous_low[i]
+        change += pair[1]*low[i] - old[1]*previous_low[i]
     yield_coefficient=wp.float64(0.)
     if types[i]!=0:yield_coefficient=sy[i]
-    elastic=ss[i]*thickness[i]*(pair[0]*(head[i]-previous[i])+
+    elastic=ss[i]*thickness[i]*(pair[0]*difference+
         change*(previous[i]-bottom[i]-wp.float64(.5)*thickness[i]*(pair[0]+old[0])))
     rate[i]=factor*(elastic+yield_coefficient*thickness[i]*change)
     tangent[i]=factor*(ss[i]*thickness[i]*(pair[0]+pair[1]*(head[i]-bottom[i]-thickness[i]*pair[0]))+
@@ -470,6 +481,14 @@ def ghb_flow_at(i:int,head:wp.array(dtype=wp.float64),conductance:wp.array(dtype
     value=wp.float64(0.)
     if conductance[i]>wp.float64(0.):value=conductance[i]*(head[i]-boundary_head[i])
     return value
+
+
+@wp.func
+def routed_ghb_flow(i: int, head: wp.array(dtype=wp.float64), conductance: wp.array(dtype=wp.float64),
+                    stage: wp.array(dtype=wp.float64), low: wp.array(dtype=wp.float64)):
+    if low.shape[0] > 0 and conductance[i] > wp.float64(0.):
+        return conductance[i] * ((head[i] - stage[i]) + low[i])
+    return ghb_flow_at(i, head, conductance, stage)
 
 
 @wp.func
@@ -901,6 +920,7 @@ def physical_rows_drn_riv(head:wp.array(dtype=wp.float64), source:wp.array(dtype
     metrics:wp.array2d(dtype=wp.float64), storage:wp.array(dtype=wp.float64),
     storage_tangent:wp.array(dtype=wp.float64), block_size:int, source_gross:wp.array(dtype=wp.float64), physical_tolerance:wp.float64,
     ghb_c:wp.array(dtype=wp.float64), ghb_head:wp.array(dtype=wp.float64),
+    low:wp.array(dtype=wp.float64),
     drn_offsets:wp.array(dtype=wp.int32), drn_c:wp.array(dtype=wp.float64),
     drn_elevation:wp.array(dtype=wp.float64),
     riv_offsets:wp.array(dtype=wp.int32), riv_c:wp.array(dtype=wp.float64),
@@ -973,7 +993,7 @@ def physical_rows_drn_riv(head:wp.array(dtype=wp.float64), source:wp.array(dtype
             drn_elevation, 0, i, drn_entry_rate)
         river = cell_boundary_flow(head[i], riv_offsets, riv_c, riv_stage, riv_stage,
             riv_bottom, 1, i, riv_entry_rate)
-        ghb_flow = ghb_flow_at(i, head, ghb_c, ghb_head)
+        ghb_flow = routed_ghb_flow(i, head, ghb_c, ghb_head, low)
         well = reducing_wel_cell(head[i], i, well_offsets, well_entries)
         et = evt_cell_flow(head[i], i, evt)
         if sfr.shape[0] > 0:
@@ -1009,6 +1029,7 @@ def physical_rows_drn_riv_tiled(head:wp.array(dtype=wp.float64), source:wp.array
     metrics:wp.array(dtype=wp.float64), storage:wp.array(dtype=wp.float64),
     storage_tangent:wp.array(dtype=wp.float64), block_size:int, source_gross:wp.array(dtype=wp.float64), physical_tolerance:wp.float64,
     ghb_c:wp.array(dtype=wp.float64), ghb_head:wp.array(dtype=wp.float64),
+    low:wp.array(dtype=wp.float64),
     drn_offsets:wp.array(dtype=wp.int32), drn_c:wp.array(dtype=wp.float64),
     drn_elevation:wp.array(dtype=wp.float64),
     riv_offsets:wp.array(dtype=wp.int32), riv_c:wp.array(dtype=wp.float64),
@@ -1064,7 +1085,7 @@ def physical_rows_drn_riv_tiled(head:wp.array(dtype=wp.float64), source:wp.array
         drn_elevation, 0, i, drn_entry_rate)
     river = cell_boundary_flow(head[i], riv_offsets, riv_c, riv_stage, riv_stage,
         riv_bottom, 1, i, riv_entry_rate)
-    ghb_flow = ghb_flow_at(i, head, ghb_c, ghb_head)
+    ghb_flow = routed_ghb_flow(i, head, ghb_c, ghb_head, low)
     well = reducing_wel_cell(head[i], i, well_offsets, well_entries)
     et = evt_cell_flow(head[i], i, evt)
     if sfr.shape[0] > 0:
@@ -1360,10 +1381,11 @@ def chd_budget(fixed: wp.array(dtype=wp.int32), source: wp.array(dtype=wp.float6
 
 @wp.kernel
 def ghb_budget(head:wp.array(dtype=wp.float64),conductance:wp.array(dtype=wp.float64),
-    boundary_head:wp.array(dtype=wp.float64),result:wp.array(dtype=wp.float64)):
+    boundary_head:wp.array(dtype=wp.float64),result:wp.array(dtype=wp.float64),
+    low:wp.array(dtype=wp.float64)):
     i=wp.tid()
     if conductance[i]>wp.float64(0.):
-        q=ghb_flow_at(i,head,conductance,boundary_head)
+        q=routed_ghb_flow(i,head,conductance,boundary_head,low)
         wp.atomic_add(result,0,wp.max(-q,wp.float64(0.)))
         wp.atomic_add(result,1,wp.max(q,wp.float64(0.)))
 
@@ -1610,10 +1632,21 @@ def candidate_value(i: int, head:wp.array(dtype=wp.float64),delta:wp.array(dtype
     free:wp.array(dtype=wp.int32),alpha:wp.float64,
     bottom:wp.array(dtype=wp.float64),types:wp.array(dtype=wp.int32),damp_drying:int,
     right:wp.array2d(dtype=wp.int32),left:wp.array2d(dtype=wp.int32),
-    c0:wp.array2d(dtype=wp.float64),source:wp.array(dtype=wp.float64)) -> wp.float64:
+    c0:wp.array2d(dtype=wp.float64),source:wp.array(dtype=wp.float64),
+    low:wp.array(dtype=wp.float64), trial_low:wp.array(dtype=wp.float64)) -> wp.float64:
     candidate = head[i]
+    if low.shape[0] > 0:
+        trial_low[i] = low[i]
     if free[i]!=0:
-        candidate=head[i]+alpha*delta[i]
+        step = alpha * delta[i]
+        if low.shape[0] > 0:
+            step += low[i]
+        candidate = head[i] + step
+        if low.shape[0] > 0:
+            # TwoSum retains the increment even when C * ulp(head) exceeds closure.
+            added = candidate - head[i]
+            trial_low[i] = (head[i] - (candidate - added)) + (step - added)
+        unbounded = candidate
         if types[i] > 0 and candidate <= bottom[i]:
             if damp_drying != 0:
                 # MF6 follows the column down to its lowest connected bottom.
@@ -1631,6 +1664,8 @@ def candidate_value(i: int, head:wp.array(dtype=wp.float64),delta:wp.array(dtype
                 candidate = bottom[i] + wp.float64(0.1) * (head[i] - bottom[i])
                 if candidate == bottom[i]:
                     candidate = head[i]
+        if low.shape[0] > 0 and candidate != unbounded:
+            trial_low[i] = wp.float64(0.)
     return candidate
 
 
@@ -1639,9 +1674,10 @@ def candidate_head(head:wp.array(dtype=wp.float64),delta:wp.array(dtype=wp.float
     free:wp.array(dtype=wp.int32),trial:wp.array(dtype=wp.float64),alpha:wp.float64,
     bottom:wp.array(dtype=wp.float64),types:wp.array(dtype=wp.int32),damp_drying:int,
     right:wp.array2d(dtype=wp.int32),left:wp.array2d(dtype=wp.int32),
-    c0:wp.array2d(dtype=wp.float64),source:wp.array(dtype=wp.float64)):
+    c0:wp.array2d(dtype=wp.float64),source:wp.array(dtype=wp.float64),
+    low:wp.array(dtype=wp.float64),trial_low:wp.array(dtype=wp.float64)):
     i = wp.tid()
-    trial[i] = candidate_value(i,head,delta,free,alpha,bottom,types,damp_drying,right,left,c0,source)
+    trial[i] = candidate_value(i,head,delta,free,alpha,bottom,types,damp_drying,right,left,c0,source,low,trial_low)
 
 
 @wp.kernel
@@ -1649,13 +1685,16 @@ def capped_candidate_head(head:wp.array(dtype=wp.float64),delta:wp.array(dtype=w
     free:wp.array(dtype=wp.int32),trial:wp.array(dtype=wp.float64),search:wp.array(dtype=wp.float64),
     bottom:wp.array(dtype=wp.float64),types:wp.array(dtype=wp.int32),damp_drying:int,
     right:wp.array2d(dtype=wp.int32),left:wp.array2d(dtype=wp.int32),
-    c0:wp.array2d(dtype=wp.float64),source:wp.array(dtype=wp.float64)):
+    c0:wp.array2d(dtype=wp.float64),source:wp.array(dtype=wp.float64),
+    low:wp.array(dtype=wp.float64),trial_low:wp.array(dtype=wp.float64)):
     i = wp.tid()
     alpha = search[PHYSICAL_METRIC_COUNT + 1]
     if alpha == wp.float64(0.):
         trial[i] = head[i]
+        if low.shape[0] > 0:
+            trial_low[i] = low[i]
     else:
-        trial[i] = candidate_value(i,head,delta,free,alpha,bottom,types,damp_drying,right,left,c0,source)
+        trial[i] = candidate_value(i,head,delta,free,alpha,bottom,types,damp_drying,right,left,c0,source,low,trial_low)
 
 
 @wp.kernel
@@ -1717,11 +1756,23 @@ def project_dry_trial(head: wp.array(dtype=wp.float64), bottom: wp.array(dtype=w
 
 @wp.kernel
 def backtrack_head(head: wp.array(dtype=wp.float64), trial: wp.array(dtype=wp.float64),
-                   factor: wp.float64, maximum: wp.array(dtype=wp.float64)):
+                   factor: wp.float64, maximum: wp.array(dtype=wp.float64),
+                   low: wp.array(dtype=wp.float64), trial_low: wp.array(dtype=wp.float64)):
     i = wp.tid()
+    change = trial[i] - head[i]
+    if low.shape[0] > 0:
+        change += trial_low[i] - low[i]
     if factor != wp.float64(1.):
-        trial[i] = head[i] + factor * (trial[i] - head[i])
-    wp.atomic_max(maximum, 0, wp.abs(trial[i] - head[i]))
+        increment = factor * change
+        if low.shape[0] > 0:
+            increment += low[i]
+        trial[i] = head[i] + increment
+        added = trial[i] - head[i]
+        change = added
+        if low.shape[0] > 0:
+            trial_low[i] = (head[i] - (trial[i] - added)) + (increment - added)
+            change += trial_low[i] - low[i]
+    wp.atomic_max(maximum, 0, wp.abs(change))
 
 
 @wp.func

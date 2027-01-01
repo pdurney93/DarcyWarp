@@ -531,7 +531,7 @@ impl Engine {
             .map_err(runtime)
     }
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature=(raw,types,dt,forcing,channels,limits,tolerances,gmres,audit,schedule,compensated=false,forward_tol=None,ims=None,uzf=None,lak=None,mvr=None,drn_depths=None))]
+    #[pyo3(signature=(raw,types,dt,forcing,channels,limits,tolerances,gmres,audit,schedule,compensated=false,forward_tol=None,ims=None,uzf=None,lak=None,mvr=None,drn_depths=None,previous_low=None))]
     fn solve<'py>(
         &mut self,
         py: Python<'py>,
@@ -552,6 +552,7 @@ impl Engine {
         lak: Option<Vec<Bound<'py, PyDict>>>,
         mvr: Option<Vec<dw_core::mover::Record>>,
         drn_depths: Option<Vec<f64>>,
+        previous_low: Option<Array<'py>>,
     ) -> PyResult<Bound<'py, PyDict>> {
         if (mvr.is_some()
             || drn_depths.is_some()
@@ -635,6 +636,9 @@ impl Engine {
             .detach(|| self.model.prepare_period(p, &self.stresses))
             .map_err(value)?;
         let mut s = prepared.step;
+        if let Some(low) = previous_low {
+            s.previous_low = data(low)?;
+        }
         if let Some(u) = uzf {
             s.uzf = u.iter().map(uzf_input).collect::<PyResult<_>>()?;
         }

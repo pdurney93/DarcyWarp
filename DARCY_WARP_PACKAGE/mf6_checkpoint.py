@@ -214,6 +214,7 @@ class RunCheckpoint:
         self.stream_settings = stream_settings
         self.identity = dict(physical_model_id=physical_id, shape=list(model.shape), head_interval=head_interval)
         self.surface_states = None
+        self.head_low = None
         self.prefixes = {}
 
     def _prefix_digest(self, *, name, stream, end):
@@ -260,7 +261,7 @@ class RunCheckpoint:
         :param journal: Open JSON-lines step-report stream.
         :param record: JSON-compatible accepted timestep diagnostics.
         :param head: Complete accepted groundwater head and storage input.
-        :param head_low: Optional remainder of a compensated single steady solve.
+        :param head_low: Optional remainder of the current accepted head.
         :param channel_states: Accepted channel states in package order.
         :return: None.
         """
@@ -274,7 +275,7 @@ class RunCheckpoint:
         :param journal: Open JSON-lines step-report stream.
         :param records: JSON-compatible step records since the last checkpoint.
         :param head: Complete accepted groundwater head of the last step.
-        :param head_low: Optional remainder of a compensated single steady solve.
+        :param head_low: Optional remainder of the current accepted head.
         :param channel_states: Corresponding accepted channel states.
         :return: None.
         """
@@ -293,12 +294,19 @@ class RunCheckpoint:
         if self.surface_states is not None:
             for kind, states in zip(("uzf", "lak"), self.surface_states, strict=True):
                 for index, state in enumerate(states):
+                    width = None
+                    if kind == "uzf" and hasattr(state, "checkpoint_snapshot"):
+                        state, width = state.checkpoint_snapshot()
                     live = int(state.nwav.max()) if kind == "uzf" else None
                     for field in fields(state):
                         key = f"{kind}_{index}_{field.name}"
                         value = getattr(state, field.name)
                         if live is not None and field.name in ("dp", "th", "fl", "sp"):
-                            if _store_wave_plane(payload, key, value, live):
+                            if width is not None:
+                                payload[key] = value
+                                payload["width_" + key] = np.array([width], dtype=np.int64)
+                                metadata["version"] = 3
+                            elif _store_wave_plane(payload, key, value, live):
                                 metadata["version"] = 3
                         else:
                             payload[key] = value
@@ -353,6 +361,12 @@ class RunCheckpoint:
             if bool(widths) != (metadata["version"] == 3):
                 raise ValueError("Missing or unexpected wave checkpoint widths")
             head = payload["head"]
+            low = payload.get("head_low")
+            if low is not None and (low.shape != head.shape or low.dtype != np.float64
+                                    or not np.isfinite(low).all()
+                                    or np.any(np.abs(low) > 0.5 * np.abs(np.spacing(head)))):
+                raise ValueError("Invalid checkpoint head remainder")
+            self.head_low = low
             if any(p.package_type in ("uzf", "lak") for p in self.model.packages):
                 from .physics.uzf6 import Uzf6State
                 from .physics.lak6 import Lak6State

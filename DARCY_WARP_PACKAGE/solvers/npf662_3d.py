@@ -275,6 +275,13 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
         npf_layout = 'auto' if automatic else 'dense'
     if npf_layout not in ('dense', 'packed', 'auto'):
         raise ValueError("npf_layout must be dense, packed or auto")
+    if (forward and npf_profile is not None and npf_layout == "dense" and not legacy_overrides
+            and npf_kcycle_controls is None and npf_preconditioner in (None, "kcycle")):
+        # A requested profile must reach the Newton controller even for
+        # an explicit dense confined comparison.
+        from .npf662_kcycle import NPF662KCycleControls
+
+        npf_kcycle_controls = NPF662KCycleControls(cycle_kind="v")
     preconditioner_selected = (npf_preconditioner is not None or npf_kcycle_controls is not None
                                or (npf_layout == 'packed' and not legacy_overrides)
                                or (npf_layout == 'auto' and str(model.device) == 'cpu'

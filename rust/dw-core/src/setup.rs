@@ -784,6 +784,7 @@ impl Model {
         let step = crate::Step {
             initial,
             fixed,
+            previous_low: Vec::new(),
             previous,
             source: f.source,
             ghb: expand(p.ghb, n)?,

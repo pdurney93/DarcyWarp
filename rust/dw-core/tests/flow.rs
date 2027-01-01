@@ -21,6 +21,7 @@ fn system(status: Vec<i32>, threads: usize) -> (Model, Step) {
         ghb_head: vec![0.; n],
         convertible: vec![0; n],
         previous: vec![0.; n],
+        previous_low: Vec::new(),
         ss: vec![0.; n],
         sy: vec![0.; n],
         dt: 0.,
@@ -445,6 +446,7 @@ fn parallel_jacobian_and_transpose_match_serial_scatter() {
         let step = Step {
             initial: head.clone(),
             previous: head.clone(),
+            previous_low: Vec::new(),
             fixed: head,
             source,
             ghb: vec![0.; n],

@@ -781,7 +781,10 @@ class RustDarcySolver3D:
         ]
         old = self._native.checkpoint() if self._valid and independent else None
         clock = perf_counter()
-        extra = {"compensated": True} if npf_compensated_head else {}
+        paired_ghb = getattr(self, "_paired_ghb", False)
+        extra = {"compensated": True} if npf_compensated_head or paired_ghb else {}
+        if paired_ghb and transient and self._previous_low is not None:
+            extra["previous_low"] = self._previous_low.ravel()
         from ..mf6_mover import bind_wells, diversions
         rights = diversions(base.sfr_packages)
         transfers = bind_wells(self._mvr, wells)
@@ -830,6 +833,12 @@ class RustDarcySolver3D:
         head = result.pop("head").reshape(
             self.shape if _schedule is None else (-1, *self.shape)
         )
+        if paired_ghb:
+            low = result["head_low"].reshape(self.shape)
+            if not np.all(np.isfinite(low)) or np.any(np.abs(low) > .5*np.abs(np.spacing(head))):
+                raise RuntimeError("Invalid routed head remainder")
+            result["head_low"] = low
+            settings["npf_compensated_head"] = True
         r = result.pop("recharge").reshape(self.shape)
         order = result.pop("order")
         if _schedule is None:

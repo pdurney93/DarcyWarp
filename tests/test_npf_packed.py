@@ -1179,3 +1179,35 @@ def test_packed_dry_null_inverse_requires_exact_null_row(solver_device):
         assert mg.invalid_count
     finally:
         mg.close()
+
+
+@pytest.mark.skipif(not wp.is_cuda_available(), reason="CUDA unavailable")
+@pytest.mark.parametrize("mode", ["jrel", "strict"])
+def test_cuda_confined_contrast_preserves_requested_profile(mode):
+    """Changing layout or smoother must preserve Newton and Krylov controls."""
+    from working_tests.validate_npf662_confined import make_gpu_model
+    from DARCY_WARP_PACKAGE.solvers.flow_profiles import forward_controls
+
+    expected = forward_controls(mode)
+    case = _case("masked", nz=3, ny=24, nx=40)
+    options = dict(npf_profile=mode, acceptance_mode="independent", return_info=True)
+    with make_gpu_model(case=case, device="cuda:0") as model:
+        for layout in ("dense", "packed"):
+            settings = dict(options, npf_layout=layout)
+            if layout == "packed":
+                settings["npf_kcycle_controls"] = NPF662KCycleControls(
+                    levels=9, coefficient_state="current", cycle_kind="v")
+            _, info = model.solve(**settings)
+            assert info["converged"] and info["independent_acceptance"]["independent_accepted"]
+            assert info["npf_layout"] == layout
+            assert info["krylov_method"] == "FGMRES"
+            actual = info["effective_solver_settings"]
+            assert actual["npf_profile"] == mode
+            assert actual["restart"] == expected.restart
+            assert actual["nonlinear"]["inner_forcing"] == expected.steady_linear
+            hierarchy = info["multigrid"]
+            if layout == "packed":
+                assert hierarchy["cycle_kind"] == "v"
+                assert hierarchy["smoother"] == "vertical_line_red_black"
+            else:
+                assert hierarchy["controls"]["cycle_kind"] == "v"

@@ -120,6 +120,13 @@ class NPF662Workspace:
         # A steady adjoint still binds the storage arguments, but the zero
         # storage factor guards all reads. Allocate fields on first transient.
         self.storage_ss = self.storage_sy = wp.empty(0, dtype=wp.float64, device=self.device)
+        self.paired = getattr(model, "_paired_ghb", False)
+        if self.paired:
+            self.low = wp.zeros_like(self.head)
+            self.trial_low = wp.zeros_like(self.head)
+            self.storage_low = wp.zeros_like(self.head)
+        else:
+            self.low = self.trial_low = self.storage_low = self.storage_ss
         self.predictor_increment = self.predictor_older_increment = None
         self.confined = None
         self.cpu = wp.get_device(ident=self.device).is_cpu
@@ -373,6 +380,7 @@ class NPF662Workspace:
         same_resident = (getattr(self, '_resident_session', None) is model._session
                          and getattr(case, '_resident_session', None) is model._session)
         return not self.closed and self.device==model.device and self.shape==case.active.shape and self.restart==restart \
+            and self.paired == getattr(model, "_paired_ghb", False) \
             and self.has_drn == has_drn and self.has_riv == has_riv \
             and self.has_reducing_wel == (case.reducing_wel_entries is not None) \
             and self.has_evt == (case.evt_entries is not None) and self.has_sfr == bool(case.sfr_packages) \
@@ -489,6 +497,16 @@ class NPF662Workspace:
         else:
             _launch_kernel(kernel=kernels.load_resident_heads, dim=self.n, device=self.device,
                       inputs=[initial_head_device, self.prescribed, self.free, self.fixed], outputs=[self.head])
+        if self.paired:
+            previous_low = model._previous_low
+            if previous_low is None:
+                self.low.zero_()
+            elif isinstance(previous_low, np.ndarray):
+                self.low.assign(previous_low.ravel())
+            else:
+                wp.copy(dest=self.low, src=previous_low)
+            wp.copy(dest=self.storage_low, src=self.low)
+            self.trial_low.zero_()
         # Production C0 comes from the Cartesian session, not the CPU oracle.
         faces=model._session.faces
         self.faces_changed = (revisions.get('faces') != session.face_revision if resident
@@ -557,7 +575,8 @@ class NPF662Workspace:
                 _launch_kernel(kernel=kernels.storage_terms,dim=self.active_rows.size or self.n,
                     inputs=[self.storage_previous,self.storage_previous,self.bottom,self.thickness,
                         self.types,self.storage_ss,self.storage_sy,self.free,self.storage_rate,
-                        self.previous_storage_tangent,self.storage_factor,self.active_rows],device=self.device)
+                        self.previous_storage_tangent,self.storage_factor,self.active_rows,
+                        self.storage_low,self.storage_low],device=self.device)
                 reference.preconditioner_storage_device = self.previous_storage_tangent
             else:
                 self.previous_storage_tangent.assign(reference.preconditioner_storage.ravel())
@@ -989,7 +1008,8 @@ class NPF662Workspace:
                 _launch_kernel(kernel=kernels.storage_terms, dim=self.active_rows.size or self.n,
                     inputs=[head, self.storage_previous, self.bottom, self.thickness,
                         self.types, self.storage_ss, self.storage_sy, self.free,
-                        self.trial_storage_rate, self.trial_storage_tangent, self.storage_factor,self.active_rows],
+                        self.trial_storage_rate, self.trial_storage_tangent, self.storage_factor,self.active_rows,
+                        self.low,self.storage_low],
                     device=self.device)
                 activation_tangent = self.trial_storage_tangent
             has_ghb = int(self.ghb_conductance is not None)
@@ -1022,7 +1042,7 @@ class NPF662Workspace:
                            device=self.device)
         if self.ghb_conductance is not None:
             _launch_kernel(kernel=kernels.ghb_budget,dim=self.n,
-                inputs=[self.head,self.ghb_conductance,self.ghb_head,self.ghb_totals],device=self.device)
+                inputs=[self.head,self.ghb_conductance,self.ghb_head,self.ghb_totals,self.low],device=self.device)
         if self.has_drn_riv and self.boundary_budget_rows.size:
             _launch_kernel(kernel=kernels.drn_riv_budget,dim=self.boundary_budget_rows.size,inputs=[self.head,
                 self.drn_offsets,self.drn_entry_c,self.drn_entry_elev,
@@ -1095,6 +1115,7 @@ class NPF662Workspace:
         :return: Physical and scaled residual metrics.
         """
         head=self.trial if trial else self.head
+        low=self.trial_low if trial else self.low
         q=self.trial_q if trial else self.q;c=self.trial_c if trial else self.c
         r=self.trial_residual if trial else self.residual;rhs=self.trial_rhs if trial else self.rhs
         storage=self.trial_storage_rate if trial else self.storage_rate
@@ -1106,17 +1127,17 @@ class NPF662Workspace:
             _launch_kernel(kernel=kernels.storage_terms,dim=self.active_rows.size or self.n,
                 inputs=[head,self.storage_previous,self.bottom,self.thickness,self.types,
                         self.storage_ss,self.storage_sy,self.free,storage,tangent,
-                        self.storage_factor,self.active_rows],device=self.device)
+                        self.storage_factor,self.active_rows,low,self.storage_low],device=self.device)
         if self.ghb_conductance is not None and not self.has_head_dependent_boundary:
             _launch_kernel(kernel=kernels.ghb_diagonal,dim=self.n,
                 inputs=[tangent,self.ghb_conductance,self.trial_ghb_operator if trial else self.ghb_operator],device=self.device)
         face_row_count = self.active_rows.size or self.n
         if self.confined:
             _launch_kernel(kernel=kernels.confined_fluxes, dim=face_row_count, device=self.device,
-                      inputs=[head, self.right, self.c0, q, self.active_rows])
+                      inputs=[head, self.right, self.c0, q, self.active_rows, low])
         else:
             _launch_kernel(kernel=kernels.physical_faces,dim=face_row_count,inputs=[head,self.bottom,self.types,self.right,
-                self.c0,q,c,dl,dr,self.thickness,int(linearize or cache_trial),self.active_rows],device=self.device)
+                self.c0,q,c,dl,dr,self.thickness,int(linearize or cache_trial),self.active_rows,low],device=self.device)
         if not self.cpu:
             self.metric_partials.zero_()
         block_size=self.metric_block_size if (getattr(self,'device_native',False) or
@@ -1139,7 +1160,7 @@ class NPF662Workspace:
             row_kernel = kernels.physical_rows_drn_riv_tiled if tiled else kernels.physical_rows_drn_riv
             row_inputs.extend((
                 self.zero if self.ghb_conductance is None else self.ghb_conductance,
-                self.zero if self.ghb_head is None else self.ghb_head,
+                self.zero if self.ghb_head is None else self.ghb_head, low,
                 self.drn_offsets, self.drn_entry_c, self.drn_entry_elev,
                 self.riv_offsets, self.riv_entry_c, self.riv_entry_stage, self.riv_entry_bottom,
                 self.drn_entry_rate, self.riv_entry_rate,
@@ -1330,7 +1351,7 @@ class NPF662Workspace:
 
     def candidate(self,*,alpha):
         _launch_kernel(kernel=kernels.candidate_head,dim=self.n,inputs=[self.head,self.delta,self.free,self.trial,
-            alpha,self.bottom,self.types,int(self.damp_drying),self.right,self.left,self.c0,self.source],
+            alpha,self.bottom,self.types,int(self.damp_drying),self.right,self.left,self.c0,self.source,self.low,self.trial_low],
             device=self.device)
         return self.evaluate(trial=True)
 
@@ -1354,7 +1375,7 @@ class NPF662Workspace:
                   inputs=[limits, sfr_transient, correction_limit, self.metrics])
         _launch_kernel(kernel=kernels.capped_candidate_head, dim=self.n, device=self.device,
             inputs=[self.head,self.delta,self.free,self.trial,self.metrics,self.bottom,self.types,
-                    int(self.damp_drying),self.right,self.left,self.c0,self.source])
+                    int(self.damp_drying),self.right,self.left,self.c0,self.source,self.low,self.trial_low])
         return self.evaluate(trial=True,search_current=current)
 
     def wetting_direction(self, current, trials):
@@ -1487,7 +1508,26 @@ class NPF662Workspace:
                           head_tolerance,self.trial,self.left,self.c0], device=self.device)
         return self.evaluate(trial=True)
 
+    def save_candidate(self, *, trial, buffers=None):
+        """Preserve both head terms before a recovery probe can overwrite them."""
+        high = self.trial if trial else self.head
+        low = self.trial_low if trial else self.low
+        if buffers is None:
+            return wp.clone(src=high), wp.clone(src=low) if self.paired else None
+        wp.copy(dest=buffers[0], src=high)
+        if self.paired:
+            wp.copy(dest=buffers[1], src=low)
+        return buffers
+
+    def restore_candidate(self, buffers, *, trial=True):
+        """Restore a recovery probe into graph-stable arrays."""
+        wp.copy(dest=self.trial if trial else self.head, src=buffers[0])
+        if self.paired:
+            wp.copy(dest=self.trial_low if trial else self.low, src=buffers[1])
+
     def _enqueue_commit(self):
+        if self.paired:
+            wp.copy(dest=self.low, src=self.trial_low)
         for package in getattr(self, "surface", ()):
             if package.terms.size:
                 wp.copy(dest=package.terms,src=package.trial)
@@ -1516,6 +1556,8 @@ class NPF662Workspace:
         if record_relaxation and self.relaxation is not None:
             self.relaxation.commit(workspace=self)
         if not self.reuse_trial_state:
+            if self.paired:
+                wp.copy(dest=self.low, src=self.trial_low)
             wp.copy(dest=self.head,src=self.trial)
             return self.evaluate(trial=False,linearize=True)
         if (self.use_cuda_graphs and wp.get_device(ident=self.device).is_cuda and not self.commit_graph_failed
@@ -1872,7 +1914,8 @@ def search_direction(*,workspace,current,controls,physical_tolerance=1e-12,relat
             factor = 1. if index == 0 else reduction
             workspace.maximum.zero_()
             _launch_kernel(kernel=kernels.backtrack_head, dim=workspace.n, device=workspace.device,
-                      inputs=[workspace.head, workspace.trial, factor, workspace.maximum])
+                      inputs=[workspace.head, workspace.trial, factor, workspace.maximum,
+                              workspace.low, workspace.trial_low])
             displacement = float(workspace.maximum.numpy()[0])
             if index:
                 alpha *= reduction
@@ -2152,7 +2195,7 @@ def reference_recovery_step(*, workspace, reference, current, controls,
     # Strong damping means the linear direction did not predict the trial
     # fluxes. Infer a local correction restraint from that measured error.
     # The ratio has conductance units and contributes only to the next solve.
-    saved_trial = wp.clone(src=workspace.trial) if search['accepted'] else None
+    saved_trial = workspace.save_candidate(trial=True) if search['accepted'] else None
     forecast = workspace.candidate(alpha=full_fraction)
     if forecast['finite']:
         displacement = workspace.trial.numpy()[cells] - head[cells]
@@ -2174,7 +2217,7 @@ def reference_recovery_step(*, workspace, reference, current, controls,
                     record['search'] = corrected
                     return record
     if saved_trial is not None:
-        wp.copy(dest=workspace.trial, src=saved_trial)
+        workspace.restore_candidate(saved_trial)
         search['metrics'] = workspace.evaluate(trial=True)
     return record
 
@@ -2192,7 +2235,7 @@ def correct_rejected_recovery(*, workspace, reference, current, controls,
     :return: Accepted composite search record, or None. The committed state
         is restored before returning. A successful candidate remains in trial.
     """
-    checkpoint = wp.clone(src=workspace.head)
+    checkpoint = workspace.save_candidate(trial=False)
     improved = None
     candidate = None
     try:
@@ -2206,17 +2249,19 @@ def correct_rejected_recovery(*, workspace, reference, current, controls,
                 break
             next_metrics = search['metrics']
             if next_metrics['physical_rms'] < current['physical_rms']:
-                candidate = wp.clone(src=workspace.trial)
+                candidate = workspace.save_candidate(trial=True)
                 improved = dict(search, mode='corrected_ims_trial')
                 break
             probe = workspace.accept_trial(metrics=next_metrics, record_relaxation=False)
     finally:
-        wp.copy(dest=workspace.head, src=checkpoint)
+        workspace.restore_candidate(checkpoint, trial=False)
         workspace.evaluate(trial=False, linearize=True)
     if candidate is not None:
-        wp.copy(dest=workspace.trial, src=candidate)
+        workspace.restore_candidate(candidate)
         improved['metrics'] = workspace.evaluate(trial=True)
-        displacement = candidate.numpy() - checkpoint.numpy()
+        displacement = candidate[0].numpy() - checkpoint[0].numpy()
+        if workspace.paired:
+            displacement += candidate[1].numpy() - checkpoint[1].numpy()
         improved.update(alpha=1., raw_max=float(np.max(np.abs(displacement))))
     return improved
 
@@ -2829,16 +2874,14 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                 # directions that may reduce the physical residual.
                 if (recovery_attempt is None or search['metrics']['physical_rms']
                         < recovery_attempt['search']['metrics']['physical_rms']):
-                    if recovery_head is None:
-                        recovery_head = wp.empty_like(workspace.head)
-                    wp.copy(dest=recovery_head, src=workspace.trial)
+                    recovery_head = workspace.save_candidate(trial=True, buffers=recovery_head)
                     recovery_attempt = dict(direction=direction, preconditioner=pc_label,
                                             krylov=0, reused_candidate=True, search=search.copy())
                 search.update(accepted=False, deferred=True)
             if (mode == 1 and not retry_ptc and not polishing
                     and (not search['accepted'] or search['alpha'] <= .25)
                     and workspace.relaxation is not None and workspace.relaxation.apply(workspace=workspace)):
-                original_trial = wp.clone(src=workspace.trial) if search['accepted'] else None
+                original_trial = workspace.save_candidate(trial=True) if search['accepted'] else None
                 best_rms = (min(current['physical_rms'], search['metrics']['physical_rms'])
                             if search['accepted'] else current['physical_rms'])
                 relaxed_search = search_direction(workspace=workspace, current=current, controls=controls,
@@ -2850,7 +2893,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                 dbd_attempt = dict(direction='dbd_newton', preconditioner=pc_label,
                                    krylov=0, remaining=remaining, search=relaxed_search)
                 if original_trial is not None and not relaxed_search['accepted']:
-                    wp.copy(dest=workspace.trial, src=original_trial)
+                    workspace.restore_candidate(original_trial)
                     search['metrics'] = workspace.evaluate(trial=True)
                     attempts.insert(len(attempts) - 1, dbd_attempt)
                 else:
@@ -2862,11 +2905,13 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                     and not stream_stage_tried and not polishing
                     and (not search['accepted'] or search['mode'] == 'bounded_recovery')):
                 stream_stage_tried = True
-                deferred_stage_trial = wp.clone(src=workspace.trial) if search['accepted'] else None
+                deferred_stage_trial = workspace.save_candidate(trial=True) if search['accepted'] else None
                 previous_head = workspace.head.numpy().reshape(workspace.shape)
                 try:
                     guess = steady_sfr_stage_guess(case=case, head=previous_head)
                     workspace.trial.assign(guess.ravel())
+                    if workspace.paired:
+                        workspace.trial_low.zero_()
                     candidate_metrics = workspace.evaluate(trial=True)
                     best_rms = min(current['physical_rms'], search['metrics']['physical_rms']) if search['accepted'] else current['physical_rms']
                     use_guess = (candidate_metrics['finite'] and candidate_metrics['physical_rms'] < best_rms
@@ -2883,7 +2928,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                                          stopping=str(error)))
                     use_guess = False
                 if not use_guess and deferred_stage_trial is not None:
-                    wp.copy(dest=workspace.trial, src=deferred_stage_trial)
+                    workspace.restore_candidate(deferred_stage_trial)
                     search['metrics'] = workspace.evaluate(trial=True)
             weak_saturated_update = (mode == 2 and search['accepted']
                 and search['metrics']['physical_rms'] >= (1. - controls.linear_minimum_reduction)
@@ -2902,7 +2947,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                 stream_recovery_tried = True
                 last_stream_recovery_outer = outer
                 sparse_recovery_attempts += 1
-                deferred_trial = wp.clone(src=workspace.trial) if search['accepted'] else None
+                deferred_trial = workspace.save_candidate(trial=True) if search['accepted'] else None
                 recovery = stream_recovery_step(workspace=workspace, reference=reference, case=case,
                     current=current, controls=controls, physical_tolerance=physical_tolerance,
                     relative_tolerance=relative_tolerance,
@@ -2924,7 +2969,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                     search.update(accepted=False, replaced_by_stream_recovery=True)
                     search = corrected
                 elif deferred_trial is not None:
-                    wp.copy(dest=workspace.trial, src=deferred_trial)
+                    workspace.restore_candidate(deferred_trial)
                     search['metrics'] = workspace.evaluate(trial=True)
             if progress_callback is not None:
                 progress_callback("Line search", direction=direction, accepted=search['accepted'],
@@ -2953,8 +2998,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             if (recovery_attempt is not None and not recovery_attempt['search']['accepted']
                     and (not search or not search['accepted'] or search['metrics']['physical_rms']
                          >= (1. - controls.linear_minimum_reduction) * current['physical_rms'])):
-                descending = wp.clone(src=workspace.trial) if search and search['accepted'] else None
-                wp.copy(dest=workspace.trial, src=recovery_head)
+                descending = workspace.save_candidate(trial=True) if search and search['accepted'] else None
+                workspace.restore_candidate(recovery_head)
                 corrected = correct_rejected_recovery(workspace=workspace, reference=reference,
                     current=current, controls=controls, physical_tolerance=physical_tolerance,
                     relative_tolerance=relative_tolerance)
@@ -2963,7 +3008,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                     record.update(direction=recovery_attempt['direction'], search=corrected)
                     search = corrected
                 elif descending is not None:
-                    wp.copy(dest=workspace.trial, src=descending)
+                    workspace.restore_candidate(descending)
                     search['metrics'] = workspace.evaluate(trial=True)
             if search is not None:
                 backtracks += max(len(search['trials']) - 1, 0)
@@ -2983,11 +3028,9 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                                   local_regularised_updates=local_regularised_updates)
         if not accepted and recovery_attempt is not None and recovery_attempt['search']['accepted']:
             if current['physical_rms'] < checkpoint_rms:
-                if recovery_checkpoint is None:
-                    recovery_checkpoint = wp.empty_like(workspace.head)
-                wp.copy(dest=recovery_checkpoint, src=workspace.head)
+                recovery_checkpoint = workspace.save_candidate(trial=False, buffers=recovery_checkpoint)
                 checkpoint_rms = current['physical_rms']
-            wp.copy(dest=workspace.trial, src=recovery_head)
+            workspace.restore_candidate(recovery_head)
             recovery_metrics = workspace.evaluate(trial=True)
             current = workspace.accept_trial(metrics=recovery_metrics)
             recovery_attempt['remaining'] = remaining
@@ -3079,6 +3122,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                     # This is a new numerical guess, never a change to the
                     # physical previous head or an accepted historical state.
                     workspace.head.assign(seeded.ravel())
+                    if workspace.paired:
+                        workspace.low.zero_()
                     if workspace.relaxation is not None:
                         workspace.relaxation.reset()
                     workspace.refresh_previous_operator(activation_head=workspace.head)
@@ -3131,7 +3176,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     if restored_recovery_checkpoint:
         # Reassemble fluxes, saturation-dependent derivatives, and package
         # terms from the checkpoint heads instead of carrying trial buffers.
-        wp.copy(dest=workspace.trial, src=recovery_checkpoint)
+        workspace.restore_candidate(recovery_checkpoint)
         current = workspace.accept_trial(metrics=workspace.evaluate(trial=True), record_relaxation=False)
         if workspace.relaxation is not None:
             workspace.relaxation.reset()
@@ -3164,6 +3209,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                 datum_head, nullspace_datum = reference.apply_nullspace_datum(head=datum_input)
                 if nullspace_datum:
                     workspace.head.assign(datum_head.ravel())
+                    if workspace.paired:
+                        workspace.low.zero_()
                     current = workspace.evaluate(trial=False, linearize=True, ordered=True)
                     sfr_endpoint_ready = True
                     head = workspace.head.numpy().reshape(case.active.shape).copy()
@@ -3191,6 +3238,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             static_labels=workspace._static_component_labels if workspace._component_layout_static else None)
         if corrected is not None:
             workspace.trial.assign(corrected.ravel())
+            if workspace.paired:
+                workspace.trial_low.zero_()
             refined_metrics = workspace.evaluate(trial=True, linearize=True)
             sfr_endpoint_ready = False
             # Only the pre-existing steady recovery needs the additional
@@ -3464,7 +3513,14 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             workspace=workspace, dt=float(reference.dt) if workspace.transient else None,
             resident_outputs=resident_outputs,
             record_transport=getattr(model, '_record_water_receipts', False))
+    if workspace.paired and converged:
+        if resident_head:
+            result["head_low_device"] = workspace.low
+        else:
+            result["head_low"] = workspace.low.numpy().reshape(case.active.shape).copy()
     if not converged and workspace.transient and not resident_outputs:
+        if workspace.paired:
+            wp.copy(dest=workspace.low, src=workspace.storage_low)
         wp.copy(dest=workspace.head, src=workspace.storage_previous)
     result['krylov_workspace_reused']=krylov_reused
     result.update(requested_layout=npf_layout, npf_layout='packed' if packed else 'dense',

@@ -40,6 +40,8 @@ pub struct Step {
     pub ghb_head: Field,
     pub convertible: Vec<i32>,
     pub previous: Field,
+    /// Optional remainder of the accepted transient storage head.
+    pub previous_low: Field,
     pub ss: Field,
     pub sy: Field,
     pub dt: f64,
@@ -59,6 +61,9 @@ pub struct Stress {
 impl Stress {
     // Returns outward flow, head tangent and direct parameter partials.
     pub fn eval(&self, h: f64) -> (f64, f64, [f64; 4]) {
+        self.eval_paired(h, 0.)
+    }
+    fn eval_paired(&self, h: f64, low: f64) -> (f64, f64, [f64; 4]) {
         let [c, a, b, f] = self.values;
         let mut p = [0.; 4];
         let slope = match self.kind {
@@ -86,7 +91,7 @@ impl Stress {
                 c - p[2]
             }
             2 => {
-                let t = ((h - a) / (b - a)).clamp(0., 1.);
+                let t = (((h - a) + low) / (b - a)).clamp(0., 1.);
                 p[0] = t * t * (3. - 2. * t);
                 let s = c * 6. * t * (1. - t) / (b - a);
                 p[1] = -s * (1. - t);
@@ -267,7 +272,7 @@ impl Incident {
 }
 pub struct State {
     pub head: Field,
-    /// Remainder of an opt-in compensated steady solve. Empty otherwise.
+    /// Remainder of an opt-in compensated solve. Empty otherwise.
     pub head_low: Field,
     pub residual: Field,
     pub storage: Field,
@@ -716,9 +721,11 @@ impl Model {
         let bot = self.grid.interfaces[i + self.grid.shape[1] * self.grid.shape[2]];
         let (v, d) = a.sat.get(i).copied().unwrap_or((1., 0.));
         let prev = s.previous[i];
-        let (old, ds) = sat(t, bot, prev, s.convertible[i] != 0);
+        let prior = s.previous_low.get(i).copied().unwrap_or_default();
+        let (old, ds) = sat(t, 0., (prev - bot) + prior, s.convertible[i] != 0);
         let fac = self.area[i] * t / s.dt;
-        let elastic = fac * (v * (h - prev) + (v - old) * (prev - bot - 0.5 * t * (v + old)));
+        let change = (h - prev) + (a.tail(i) - prior);
+        let elastic = fac * (v * change + (v - old) * (prev - bot + prior - 0.5 * t * (v + old)));
         let gravity = fac * (v - old);
         let slope =
             |x: f64, w: f64, g: f64| fac * (s.ss[i] * (w + g * (x - bot - t * w)) + s.sy[i] * g);
@@ -802,8 +809,8 @@ impl Model {
         }
         for t in &s.stresses {
             let i = t.cell;
-            let (q, d) = if a.head_low.is_empty() {
-                let (q, d, _) = t.eval(a.head[i]);
+            let (q, d) = if a.head_low.is_empty() || t.kind == 2 {
+                let (q, d, _) = t.eval_paired(a.head[i], a.tail(i));
                 (q, d)
             } else {
                 // Only steady drain switches support compensated heads.
@@ -1194,7 +1201,13 @@ impl Model {
                 _ => *head = 0.,
             }
         }
-        let mut a = self.evaluate(s, h)?;
+        let mut low = s.previous_low.clone();
+        for (i, value) in low.iter_mut().enumerate() {
+            if self.grid.status[i] != 1 || h[i] != s.previous[i] {
+                *value = 0.;
+            }
+        }
+        let mut a = self.evaluate_parts(s, h, low)?;
         if continuation && !self.accepted_step(&a) {
             Continuation::open_inflow_drains(s, &mut a);
             ensure!(
@@ -1220,12 +1233,15 @@ impl Model {
                     let seed = bottom + rise.min(0.01 * self.height[i]);
                     if seed > a.head[i] {
                         a.head[i] = seed;
+                        if let Some(low) = a.head_low.get_mut(i) {
+                            *low = 0.;
+                        }
                         report.seeded_cells += 1;
                     }
                 }
             }
             if report.seeded_cells > 0 {
-                a = self.evaluate(s, a.head)?;
+                a = self.evaluate_parts(s, a.head, a.head_low)?;
             }
         }
         let anchors = self.anchors(&a);
@@ -1242,11 +1258,14 @@ impl Model {
         for &i in &floating {
             if let Some(seed) = self.dry_seed(s, i) {
                 a.head[i] = seed;
+                if let Some(low) = a.head_low.get_mut(i) {
+                    *low = 0.;
+                }
                 report.seeded_cells += 1;
             }
         }
         if report.seeded_cells > before {
-            a = self.evaluate(s, a.head)?;
+            a = self.evaluate_parts(s, a.head, a.head_low)?;
         }
         // A dry neighbour with its own restraint can be the only way
         // to open a lateral face into a still-floating component.
@@ -1270,12 +1289,15 @@ impl Model {
             if let Some(seed) = self.dry_seed(s, neighbour) {
                 if seed > a.head[neighbour] && seed > a.head[dry] {
                     a.head[neighbour] = seed;
+                    if let Some(low) = a.head_low.get_mut(neighbour) {
+                        *low = 0.;
+                    }
                     report.seeded_cells += 1;
                 }
             }
         }
         ensure!(report.seeded_cells > before, UNGROUNDED);
-        let seeded = self.evaluate(s, a.head)?;
+        let seeded = self.evaluate_parts(s, a.head, a.head_low)?;
         self.prepare(&seeded, true, false)?;
         Ok(seeded)
     }
@@ -1515,12 +1537,25 @@ impl Model {
             revision: self.revision + 1,
         };
         let continuation = Continuation::new(self, s);
+        let mut routed = !s.streams.reaches.is_empty();
+        for stress in &s.stresses {
+            routed &= stress.kind == 2;
+        }
         ensure!(
-            !paired || continuation.is_some(),
-            "compensated heads require a steady drain plane"
+            !paired || continuation.is_some() || routed,
+            "compensated heads require a steady drain plane or stream grid with optional reducing wells"
+        );
+        ensure!(
+            s.previous_low.is_empty()
+                || (paired
+                    && routed
+                    && s.dt > 0.
+                    && s.previous_low.len() == self.size()
+                    && s.previous_low.iter().copied().all(f64::is_finite)),
+            "invalid previous head remainder"
         );
         let mut a = self.initial_state(s, &mut report, continuation.is_some())?;
-        if paired {
+        if paired && a.head_low.is_empty() {
             a.head_low = vec![0.; self.size()];
         }
         let initial = a.physical;
@@ -1638,7 +1673,7 @@ impl Model {
         self.solve_parts(s, opts, false)
     }
 
-    /// Experimental steady plane solve. Read both head and head_low.
+    /// Compensated plane or stream solve. Read both head and head_low.
     pub fn solve_compensated(&mut self, s: Step, opts: Controls) -> Result<Report> {
         self.solve_parts(s, opts, true)
     }
@@ -1753,7 +1788,7 @@ pub struct Snapshot {
 impl Snapshot {
     pub fn memory_bytes(&self) -> usize {
         self.head.len() * (9 * 8 + 4)
-            + self.head_low.len() * 8
+            + (self.head_low.len() + self.step.previous_low.len()) * 8
             + self.step.stresses.len() * std::mem::size_of::<Stress>()
             + self.step.streams.reaches.len() * std::mem::size_of::<crate::routing::Reach>()
     }
@@ -2035,6 +2070,7 @@ mod row_derivatives {
             ghb_head: vec![0.; 2],
             convertible: vec![1; 2],
             previous: vec![3., 1.5],
+            previous_low: Vec::new(),
             ss: vec![0.01; 2],
             sy: vec![0.2; 2],
             dt: 0.5,
@@ -2080,6 +2116,7 @@ mod row_derivatives {
             ghb_head: vec![0.; 2],
             convertible: vec![1; 2],
             previous: vec![3., 1.5],
+            previous_low: Vec::new(),
             ss: vec![0.01; 2],
             sy: vec![0.2; 2],
             dt: 0.5,

@@ -203,3 +203,41 @@ def test_vulkan_live_history_rebind_and_reordered_snapshot():
     st.landflag.fill(1)
     reordered = live.reshape(3, 4, 4)[order].reshape(12, 4)
     np.testing.assert_array_equal(seed(package, compact=True), reordered)
+
+
+def test_live_checkpoint_matches_full_wave_planes():
+    from DARCY_WARP_PACKAGE.solvers.shared_uzf import PackedWaves
+
+    counts = np.array([3, 1, 2])
+    order = np.array([2, 0, 1])
+    live = np.arange(48, dtype=float).reshape(12, 4)
+    live[0, 0] = -0.0
+    st = SimpleNamespace(n=3, capacity=40, thtr=np.array([0.2, 0.3, 0.4]))
+    state = PackedWaves(st, order, live, counts, *np.ones((4, 3)))
+    compact, width = state.checkpoint_snapshot()
+    full = state.snapshot()
+    for name in ("dp", "th", "fl", "sp"):
+        restored = mf6_checkpoint._restore_wave_plane(
+            getattr(compact, name), np.array([width], dtype=np.int64), 3
+        )
+        np.testing.assert_array_equal(
+            restored.view(np.uint64), getattr(full, name).view(np.uint64)
+        )
+
+
+def test_dedicated_wave_reply_is_immutable_and_independent():
+    from DARCY_WARP_PACKAGE.solvers.shared_uzf import PackedWaves
+
+    st = SimpleNamespace(n=2, capacity=9, thtr=np.array([.04, .03]))
+    order = np.arange(2)
+    count = np.ones(2, dtype=int)
+    source = np.arange(24, dtype=float).reshape(6, 4)
+    wire = np.frombuffer(source.tobytes(), dtype=float).reshape(6, 4)
+    direct = PackedWaves(st, order, wire, count, *np.ones((4, 2)))
+    assert direct.packed is wire
+    mixed = np.frombuffer(source.tobytes() + bytes(4096), dtype=float, count=24).reshape(6, 4)
+    copied = PackedWaves(st, order, mixed, count, *np.ones((4, 2)))
+    assert not np.shares_memory(copied.packed, mixed)
+    owned = PackedWaves(st, order, source, count, *np.ones((4, 2)))
+    source[:] = -1.
+    np.testing.assert_array_equal(owned.packed, direct.packed)
