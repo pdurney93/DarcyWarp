@@ -539,7 +539,7 @@ class SFRNetwork:
         their allocated flow before these fractions are applied.
     :param diversions: (source, destination, MF6 priority) edges.
     """
-    def __init__(self, reaches, connections, *, diversions=()):
+    def __init__(self, reaches, connections, *, diversions=(), movers=()):
         """Validate connectivity and sort reaches in dependency order.
 
         :param reaches: Reach geometries in zero-based reach order.
@@ -562,7 +562,30 @@ class SFRNetwork:
         successors = [[] for unused in range(n)]
         outgoing = np.zeros(n, dtype=np.float64)
         ordered_diversions = sorted((source, target, str(priority).upper()) for source, target, priority in diversions)
-        priorities = {'EXCESS': 1, 'FRACTION': 2, 'THRESHOLD': 3, 'UPTO': 4}
+        if any(rule.startswith("MVR_") for _, _, rule in ordered_diversions):
+            raise ValueError("Use movers for SFR water transfers")
+        self.movers = tuple(map(tuple, movers))
+        self.mover_indices = np.empty(len(self.movers), dtype=np.int32)
+        if self.movers:
+            # Stable per-source priority, including the original MVR file order.
+            ordinary = ordered_diversions
+            ordered_diversions = []
+            by_source = [[] for _ in range(n)]
+            for src, dst, priority in ordinary:
+                if not 0 <= src < n:
+                    raise ValueError("Invalid diversion reach")
+                by_source[src].append((dst, priority, -1))
+            for index, (src, dst, rule) in enumerate(self.movers):
+                if not 0 <= src < n:
+                    raise ValueError("Invalid MVR reach")
+                by_source[src].append((dst, "MVR_" + rule, index))
+            for src, group in enumerate(by_source):
+                for dst, priority, index in group:
+                    if index >= 0:
+                        self.mover_indices[index] = len(ordered_diversions)
+                    ordered_diversions.append((src, dst, priority))
+        priorities = {'EXCESS': 1, 'FRACTION': 2, 'THRESHOLD': 3, 'UPTO': 4,
+                      'MVR_EXCESS': 5, 'MVR_FACTOR': 6, 'MVR_THRESHOLD': 7, 'MVR_UPTO': 8}
         self.diversions = tuple(ordered_diversions)
         self.diversion_priorities = np.zeros(len(self.diversions), dtype=np.int32)
         self.diversion_offsets = np.zeros(n + 1, dtype=np.int32)
@@ -677,6 +700,12 @@ class SFRNetwork:
         sources = self.connection_sources
         fractions = self.connection_fractions
         if upstream_fraction is not None:
+            if self.movers:
+                receiving = receiving.copy()
+                for j, parents in enumerate(self.predecessors):
+                    for e, (_, _, right) in enumerate(parents, self.connection_offsets[j]):
+                        if right >= 0 and self.diversion_priorities[right] >= 5:
+                            receiving[e] = False
             fractions = upstream_fraction[self.connection_targets]
             edge_count = np.bincount(sources[receiving], minlength=len(self.reaches))
             total = np.bincount(sources[receiving], weights=fractions[receiving], minlength=len(self.reaches))
@@ -819,12 +848,19 @@ class SFRNetwork:
                     depth[i] = result.depth
                     outflow[i] = result.outflow
                     remaining[i] = result.outflow
+                    available = remaining[i]
                     for edge in range(self.diversion_offsets[i], self.diversion_offsets[i + 1]):
                         if reach_status[self.diversions[edge][1]] == 0:
                             continue
-                        diversion[edge] = float(diversion_flow(supply=float64(remaining[i]),
-                            target=float64(diversion_values[edge]), priority=int(self.diversion_priorities[edge])))
+                        priority = int(self.diversion_priorities[edge])
+                        if priority == 6:
+                            diversion[edge] = min(available*diversion_values[edge], remaining[i])
+                        else:
+                            diversion[edge] = float(diversion_flow(supply=float64(remaining[i]),
+                                target=float64(diversion_values[edge]), priority=(priority-1)%4+1))
                         remaining[i] -= diversion[edge]
+                        if priority <= 4:
+                            available = remaining[i]
                     exchange[i] = result.exchange
                     storage[i] = result.storage
                     residual[i] = result.kinematic_residual
@@ -975,7 +1011,7 @@ class SFRPackage:
         values = np.zeros(count) if self.diversion_values is None else np.array(self.diversion_values, dtype=np.float64, copy=True)
         if values.shape != (count,) or not np.all(np.isfinite(values) & (values >= 0.0)):
             raise ValueError(f'SFR requires {count} finite nonnegative diversion settings')
-        if np.any(values[self.network.diversion_priorities == 2] > 1.0):
+        if np.any(values[np.isin(self.network.diversion_priorities, (2, 6))] > 1.0):
             raise ValueError('SFR FRACTION diversion settings must be between zero and one')
         values.setflags(write=False)
         object.__setattr__(self, 'diversion_values', values)
@@ -1051,21 +1087,30 @@ class SFRPackage:
         follows the same one-sided choice as the native Warp adjoint.
         """
         remaining = outflow.copy()
+        base = outflow.copy()
         for j, (origin, dest, priority) in enumerate(self.network.diversions):
             supply = remaining[origin]
             request = self.diversion_values[j]
             rate, slope, control = 0., 0., 0.
             if self.reach_status[origin] and self.reach_status[dest]:
-                if priority == "FRACTION":
+                if priority == "MVR_FACTOR":
+                    rate = min(supply, base[origin]*request)
+                    if rate == supply:
+                        slope = 1.
+                    else:
+                        control = base[origin]
+                elif priority == "FRACTION":
                     rate, slope, control = supply*request, request, supply
-                elif priority == "EXCESS":
+                elif priority in ("EXCESS", "MVR_EXCESS"):
                     if supply > request:
                         rate, slope, control = supply-request, 1., -1.
                 elif supply >= request:
                     rate, control = request, 1.
-                elif priority == "UPTO":
+                elif priority in ("UPTO", "MVR_UPTO"):
                     rate, slope = supply, 1.
             remaining[origin] -= rate
+            if not priority.startswith("MVR_"):
+                base[origin] = remaining[origin]
             yield origin, dest, rate, slope, control
 
     def connection_rates(self, outflow):
@@ -1393,21 +1438,26 @@ def audit_stream_endpoint(*, package, result, head, active, fixed, absolute, rel
     expected_edges = np.zeros_like(result.connection_flows)
     expected_diversions = np.zeros_like(result.diversion)
     remaining = result.outflow.copy()
+    base = remaining.copy()
     for index, (origin, target, priority) in enumerate(network.diversions):
         if not working[origin] or not working[target]:
             continue
         available = remaining[origin]
         requested = package.diversion_values[index]
-        if priority == 'EXCESS':
+        if priority == 'MVR_FACTOR':
+            allocated = min(available, base[origin]*requested)
+        elif priority in ('EXCESS', 'MVR_EXCESS'):
             allocated = max(available - requested, 0.)
         elif priority == 'FRACTION':
             allocated = requested * available
-        elif priority == 'THRESHOLD':
+        elif priority in ('THRESHOLD', 'MVR_THRESHOLD'):
             allocated = requested if available >= requested else 0.
         else:
             allocated = min(available, requested)
         expected_diversions[index] = allocated
         remaining[origin] -= allocated
+        if not priority.startswith("MVR_"):
+            base[origin] = remaining[origin]
     edge_weights = package.connection_weights()
     expected_rainfall = np.where(working, package.rainfall, 0.)
     expected_runoff = np.where(working, np.maximum(package.lateral, -result.upstream - expected_rainfall), 0.)

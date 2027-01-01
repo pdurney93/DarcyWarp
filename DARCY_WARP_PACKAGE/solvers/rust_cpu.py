@@ -302,6 +302,14 @@ def _channels(packages, history, dt, independent):
             pkg.lateral,
             pkg.rainfall,
         ]
+        if net.diversions:
+            # Mover and diversion edges are allocated by the trial ledger.
+            # Only ordinary edges participate in the Rust stream CSR.
+            ordinary = net.ordinary_edges
+            integer[4] = np.r_[0, np.cumsum(np.bincount(
+                net.connection_targets[ordinary], minlength=len(pkg.inflow)))]
+            integer[5] = net.connection_sources[ordinary]
+            fields[2] = fields[2][ordinary]
         if prescribed:
             fields.append(np.where(pkg.reach_status == -1, pkg.constant_stage, np.nan))
         records.append(

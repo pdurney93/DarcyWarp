@@ -1071,6 +1071,32 @@ def test_mvr_order_and_restart(native_module, tmp_path, monkeypatch):
     test_surface_prepared_resume(native_module, {"mvr": source}, tmp_path, monkeypatch, "mvr")
 
 
+def test_stream_mover_device_schedule(native_module, tmp_path):
+    from DARCY_WARP_PACKAGE.mf6_import import run_mf6_model
+    from DARCY_WARP_PACKAGE.mf6_setup import prepare_mf6_setup
+    from working_tests.mf6_stream_mover import create
+
+    source = tmp_path / "input"
+    create(source)
+    setup = tmp_path / "mover.dw"
+    prepare_mf6_setup(model_directory=source, setup_file=setup)
+    direct = run_mf6_model(source, tmp_path / "native", backend="rust", threads=4,
+                           acceptance_mode="independent", verbose=False)
+    prepared = run_mf6_model(setup, tmp_path / "warp", backend="warp", device="cpu",
+                             precision="float64", verbose=False)
+    assert direct["physical_model_id"] == prepared["physical_model_id"]
+    for x, y in zip(direct["steps"], prepared["steps"], strict=True):
+        a = x["mvr_rates"]
+        np.testing.assert_allclose(a, y["mvr_rates"], rtol=0., atol=1.e-10)
+        for row in (x, y):
+            assert row["final_metrics"]["internal_mvr_rate"] == pytest.approx(sum(a))
+        assert a[0] == a[1]
+        assert a[2] == 0.
+        stream, = x["sfr_reaches"].values()
+        np.testing.assert_allclose(sum(a), stream["outflow"][0])
+        assert stream["outlet"][0] < 1.e-12
+
+
 def test_wave_storage_grows_without_losing_state(uzf_only_ws):
     from DARCY_WARP_PACKAGE.solvers.rust_cpu import _initial_waves, _trial_waves
 

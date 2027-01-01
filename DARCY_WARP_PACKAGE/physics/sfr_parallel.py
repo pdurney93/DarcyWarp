@@ -69,18 +69,25 @@ def local_solutions(guess: wp.array(dtype=wp.float64), geometry: wp.array2d(dtyp
                                                units, tolerance, limit, channel, sections, modes).hydraulic
         if shifted[5] == wp.float64(0.):
             slope = wp.clamp((shifted[1] - remaining) / perturb, wp.float64(-1.), wp.float64(1.))
+    available = remaining
+    base_slope = slope
     for j in range(independent.diversion_offsets[i], independent.diversion_offsets[i + 1]):
         d = wp.float64(0.)
         if modes.status[independent.diversion_targets[j]] != 0:
             target = independent.diversion_values[j]
             priority = independent.diversion_priorities[j]
-            if priority == 2:
+            if priority == 6:
+                d = wp.where(available*target >= remaining, slope, base_slope*target)
+            elif priority == 2:
                 d = slope * target
-            elif (priority == 1 and remaining > target) or (priority == 4 and remaining < target):
+            elif ((priority == 1 or priority == 5) and remaining > target) or ((priority == 4 or priority == 8) and remaining < target):
                 d = slope
         diversion_slope[j] = d
         slope -= d
         remaining -= independent.diversion_rates[j]
+        if independent.diversion_priorities[j] <= 4:
+            available = remaining
+            base_slope = slope
     remainder_slope[i] = slope
 
 

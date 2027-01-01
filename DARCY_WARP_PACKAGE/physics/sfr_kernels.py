@@ -525,6 +525,16 @@ def diversion_flow(supply: wp.float64, target: wp.float64, priority: int) -> wp.
 
 
 @wp.func
+def routed_allocation(remaining: wp.float64, available: wp.float64,
+                      value: wp.float64, priority: int) -> wp.float64:
+    if priority == 6:
+        return wp.min(remaining, available*value)
+    if priority > 4:
+        return diversion_flow(remaining, value, priority-4)
+    return diversion_flow(remaining, value, priority)
+
+
+@wp.func
 def _reach_hydraulics(i: int, geometry: wp.array2d(dtype=wp.float64), connected: bool,
                       unit_conversion: wp.float64, sections: PackedSections) -> ReachHydraulics:
     """Read one reach's section and Manning coefficients.
@@ -822,12 +832,15 @@ def _route_reach(
     errors[i] = int(result[5])
     diagnostics[i] = wp.vec3d(result[3], result[4], result[6])
     remaining = result[1]
+    available = remaining
     for j in range(connections.diversion_offsets[i], connections.diversion_offsets[i + 1]):
         rate = wp.float64(0.0)
         if modes.status[connections.diversion_targets[j]] != 0:
-            rate = diversion_flow(remaining, connections.diversion_values[j], connections.diversion_priorities[j])
+            rate = routed_allocation(remaining, available, connections.diversion_values[j], connections.diversion_priorities[j])
         connections.diversion_rates[j] = rate
         remaining -= rate
+        if connections.diversion_priorities[j] <= 4:
+            available = remaining
     connections.remaining[i] = remaining
 
 
@@ -998,16 +1011,19 @@ def _audit_connections(connections: ReachConnections, modes: ReachModes, audit: 
     i = wp.tid()
     zero = wp.float64(0.0)
     remaining = audit.outflow[i]
+    available = remaining
     for j in range(connections.diversion_offsets[i], connections.diversion_offsets[i + 1]):
         rate = zero
         if modes.status[i] != 0 and modes.status[connections.diversion_targets[j]] != 0:
-            rate = diversion_flow(remaining, connections.diversion_values[j], connections.diversion_priorities[j])
+            rate = routed_allocation(remaining, available, connections.diversion_values[j], connections.diversion_priorities[j])
         actual = connections.diversion_rates[j]
         if (not wp.isfinite(actual) or actual < zero
                 or wp.abs(actual - rate) > absolute + relative * wp.max(wp.abs(actual), wp.abs(rate))):
             wp.atomic_max(audit.metrics, 0, wp.float64(1.0))
         audit.diversions[j] = rate
         remaining -= rate
+        if connections.diversion_priorities[j] <= 4:
+            available = remaining
     audit.remaining[i] = remaining
     for j in range(connections.offsets[i], connections.offsets[i + 1]):
         wp.atomic_add(audit.outgoing, connections.parents[j], connections.edge_rates[j])

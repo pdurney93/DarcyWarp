@@ -182,19 +182,27 @@ def _prepare(geometry: wp.array2d(dtype=wp.float64), mapping: wp.array(dtype=wp.
 
     # Sequential diversion priorities apply to remaining, not total flow.
     remaining = q
+    available = q
     for j in range(links.diversion_offsets[i], links.diversion_offsets[i+1]):
         if modes.status[links.diversion_targets[j]] != 0:
             priority = links.diversion_priorities[j]
             target = links.diversion_values[j]
-            if priority == 2:
+            if priority == 6:
+                if target*available >= remaining:
+                    op.diversion[j] = wp.vec2d(one, zero)
+                else:
+                    op.diversion[j] = wp.vec2d(target, available)
+            elif priority == 2:
                 op.diversion[j] = wp.vec2d(target, remaining)
-            elif priority == 1 and remaining > target:
+            elif (priority == 1 or priority == 5) and remaining > target:
                 op.diversion[j] = wp.vec2d(one, -one)
-            elif priority == 4 and remaining < target:
+            elif (priority == 4 or priority == 8) and remaining < target:
                 op.diversion[j] = wp.vec2d(one, zero)
-            elif priority >= 3 and remaining >= target:
+            elif priority >= 3 and priority != 5 and remaining >= target:
                 op.diversion[j] = wp.vec2d(zero, one)
             remaining -= links.diversion_rates[j]
+            if priority <= 4:
+                available = remaining
 
     length = geometry[i, 0]
     rough = geometry[i, 6]
@@ -403,12 +411,17 @@ def _tangent(order: wp.array(dtype=wp.int32), mapping: wp.array(dtype=wp.int32),
         result += op.partial[i, 8]*b.evaporation[i]+op.partial[i, 9]*b.stage[i]
     result += op.partial[i, 1]*upstream
     remaining = result[1]
+    available = remaining
     for j in range(links.diversion_offsets[i], links.diversion_offsets[i+1]):
         diverted = op.diversion[j][0]*remaining
+        if links.diversion_priorities[j] == 6 and op.diversion[j][0] < wp.float64(1.):
+            diverted = op.diversion[j][0]*available
         if mode != 0:
             diverted += op.diversion[j][1]*b.diversion[j]
         b.diverted[j] = diverted
         remaining -= diverted
+        if links.diversion_priorities[j] <= 4:
+            available = remaining
     b.routed[i] = remaining
     if mode == 2:
         b.flux[i, 0] = result[0]
@@ -433,11 +446,19 @@ def _reverse(order: wp.array(dtype=wp.int32), mapping: wp.array(dtype=wp.int32),
     i = order[order.shape[0]-1-wp.tid()]
     cell = mapping[i]
     out_bar = b.routed[i]
+    available_bar = wp.float64(0.)
     for j in range(links.diversion_offsets[i+1]-1, links.diversion_offsets[i]-1, -1):
+        if links.diversion_priorities[j] <= 4:
+            out_bar += available_bar
+            available_bar = wp.float64(0.)
         diverted_bar = b.diverted[j]-out_bar
-        out_bar += op.diversion[j][0]*diverted_bar
+        if links.diversion_priorities[j] == 6 and op.diversion[j][0] < wp.float64(1.):
+            available_bar += op.diversion[j][0]*diverted_bar
+        else:
+            out_bar += op.diversion[j][0]*diverted_bar
         if mode != 0:
             b.diversion[j] += op.diversion[j][1]*diverted_bar
+    out_bar += available_bar
     bar = wp.vec3d(wp.float64(0.), out_bar, wp.float64(0.))
     inlet_bar = wp.float64(0.)
     if mode == 2:

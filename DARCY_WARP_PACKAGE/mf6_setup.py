@@ -168,7 +168,8 @@ def _network_spec(*, network):
                 connections=[(source, target, fraction)
                              for target, incoming in enumerate(network.predecessors)
                              for source, fraction, diversion in incoming if diversion < 0],
-                diversions=network.diversions)
+                diversions=[entry for entry in network.diversions if not entry[2].startswith("MVR_")],
+                **({"movers": network.movers} if network.movers else {}))
 
 
 def _read_network(*, spec):
@@ -181,7 +182,7 @@ def _read_network(*, spec):
 
     reaches = [Reach(**{key: _tuples(value=value) for key, value in entry.items()})
                for entry in spec['reaches']]
-    return SFRNetwork(reaches=reaches, connections=spec['connections'], diversions=spec['diversions'])
+    return SFRNetwork(reaches=reaches, connections=spec['connections'], diversions=spec['diversions'], movers=spec.get('movers', ()))
 
 
 def _write_fields(values, record):

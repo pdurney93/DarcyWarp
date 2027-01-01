@@ -1919,6 +1919,8 @@ def _schedules(model):
         else:
             rate_schedule = _ListRateSchedule() if package.package_type in ('wel', 'rch', 'drn') else None
             result.append((package, _list_schedule(package, nper), rate_schedule))
+    from .mf6_mover import attach_stream_rights
+    attach_stream_rights(result)
     return result
 
 
@@ -2247,6 +2249,8 @@ class _CudaStreamHistory:
     def __init__(self, *, capacity, schedules):
         self.capacity = capacity
         self.names = [package.package_name for package, _, _ in schedules if package.package_type == 'sfr']
+        self.networks = {pkg.package_name: settings["network"] for pkg, _, settings in schedules
+                         if pkg.package_type == "sfr"}
         self.indices = []
         self.total_steps = 0
         self.bed_tops = None
@@ -2299,6 +2303,9 @@ class _CudaStreamHistory:
             data['kinematic_residual'] = diagnostics[..., 1]
             for row, index in enumerate(self.indices):
                 steps[index].setdefault('sfr_reaches', {})[name] = {field: array[row].tolist() for field, array in data.items()}
+                if self.networks[name].movers:
+                    from .mf6_mover import publish_stream_rights
+                    publish_stream_rights(steps[index], name, self.networks[name])
         self.indices.clear()
 
 
@@ -2841,7 +2848,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
         backtracking = _mf6_backtracking(simulation=simulation)
         outer_dvclose = _mf6_outer_dvclose(simulation=simulation) if closure == "mf6" else None
         ignore_inactive_boundaries = bool(ignore_inactive_boundaries)
-    has_uzf_lak = any(p.package_type in ('uzf', 'lak', 'mvr') for p in model.packages)
+    has_uzf_lak = any(p.package_type in ('uzf', 'lak') for p in model.packages)
+    has_mover = any(p.package_type == 'mvr' for p in model.packages)
     if model.amt_hmk and backend != "rust":
         raise UnsupportedMF6Model("AMT-HMK requires native Rust")
     if has_uzf_lak:
@@ -2906,6 +2914,11 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
             backend = "warp"
             progress("Using Warp", reason=reason)
     native = backend == "rust"
+    if has_mover and not native:
+        routed = any(pkg.package_type == "sfr" and settings["network"].movers
+                     for pkg, _, settings in schedules)
+        if not routed:
+            raise UnsupportedMF6Model("Device MVR requires a fixed acyclic network within one SFR package")
     if stage_experiment is not None:
         stage_experiment.validate_backend(native, direct)
     fresh_steady = (native or direct) and not has_transient and total_steps == 1 and not resume and existing_heads is None
@@ -3433,7 +3446,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                                       drn=_numeric_summary(info.get("drn_budget")),
                                       riv=_numeric_summary(info.get("riv_budget")), **timing, **recovery))
                     _report_gross_inputs(row=steps[-1], forcing=forcing, head=head)
-                    if has_uzf_lak and detailed_diagnostics:
+                    if (has_uzf_lak or has_mover) and detailed_diagnostics:
                         for key in ("mvr_rates", "lak_next_stage", "lak_volume", "lak_qsto", "lak_simoutrate",
                                     "lak_outflow_gw", "lak_chterm", "lak_ext_outlet", "lak_precip",
                                     "lak_evap", "lak_withr", "uzf_next_wcold", "uzf_applied",
@@ -3445,6 +3458,11 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                     if "sfr_results" in info:
                         if detailed_diagnostics:
                             steps[-1]["sfr_reaches"] = _sfr_step_output(schedules=schedules, results=info["sfr_results"])
+                            if has_mover:
+                                from .mf6_mover import publish_stream_rights
+                                for pkg, _, settings in schedules:
+                                    if pkg.package_type == "sfr":
+                                        publish_stream_rights(steps[-1], pkg.package_name, settings["network"])
                         steps[-1]['sfr_physical_acceptance'] = info['physical_acceptance']['sfr_physical_acceptance']
                     elif info.get('sfr_output_resident'):
                         steps[-1]['sfr_physical_acceptance'] = info['physical_acceptance']['sfr_physical_acceptance']

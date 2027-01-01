@@ -34,7 +34,11 @@ def _response(device, shift=0.0, history=False, split=False, storage=False, dive
     if divert:
         links = [(2, 0, 1.0), (0, 1, 1.0), (3, 1, 1.0)]
         diversions = [(2, 3, "FRACTION"), (2, 1, "UPTO")]
-    network = SFRNetwork(reaches=reaches, connections=links, diversions=diversions)
+    movers = ()
+    if divert == "mover":
+        movers = [(2, 3, "FACTOR"), (2, 1, "FACTOR")]
+        diversions = []
+    network = SFRNetwork(reaches=reaches, connections=links, diversions=diversions, movers=movers)
     take = np.array([0.06, -0.03])
     outlet = np.arange(n) == 1
     evaporating = np.where(outlet, 1.0, 0.25 if split else 0.0)
@@ -124,7 +128,10 @@ def _response(device, shift=0.0, history=False, split=False, storage=False, dive
             for row, pkg in zip(rows, packages):
                 r = row["sfr_results"][0]
                 requested, fraction = pkg.diversion_values
-                np.testing.assert_allclose(r.diversion, [requested, fraction * (r.outflow[2] - requested)])
+                if movers:
+                    np.testing.assert_allclose(r.diversion, pkg.diversion_values*r.outflow[2])
+                else:
+                    np.testing.assert_allclose(r.diversion, [requested, fraction * (r.outflow[2] - requested)])
                 arrivals = np.bincount(network.connection_targets, weights=r.connection_flows, minlength=n)
                 np.testing.assert_allclose(r.upstream, arrivals + package.inflow)
         if shift:
@@ -153,6 +160,7 @@ def _response(device, shift=0.0, history=False, split=False, storage=False, dive
         (False, True, False, False),
         (True, False, True, False),
         (False, True, False, True),
+        (False, True, False, "mover"),
         (True, True, False, False),
         (True, True, True, True),
     ],

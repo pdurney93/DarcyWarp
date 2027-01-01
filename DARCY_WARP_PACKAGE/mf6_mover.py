@@ -73,8 +73,11 @@ def diversions(packages):
     result = []
     for pkg in packages:
         for j, (src, dst, priority) in enumerate(pkg.network.diversions):
-            rule = 0 if priority == "FRACTION" else RULES.index(priority)
-            result.append((0, 0, offset + src, 0, 0, offset + dst, rule + 4,
+            if priority.startswith("MVR_"):
+                rule = RULES.index(priority[4:])
+            else:
+                rule = 4 if priority == "FRACTION" else 4+RULES.index(priority)
+            result.append((0, 0, offset + src, 0, 0, offset + dst, rule,
                            float(pkg.diversion_values[j]), 0., 0.))
         offset += len(pkg.inflow)
     return result
@@ -196,3 +199,59 @@ def bind_wells(transfers, wells):
             row = (*row[:8], max(0., -float(wells.rates[row[2]])), row[9])
         rows.append(row)
     return rows
+
+
+def attach_stream_rights(schedules):
+    """Compile fixed acyclic MVR stream topology into the resident SFR graph."""
+    from .physics.sfr import SFRNetwork
+
+    streams = [x for x in schedules if x[0].package_type == "sfr"]
+    movers = [x for x in schedules if x[0].package_type == "mvr"]
+    if len(streams) != 1 or len(movers) != 1:
+        return
+    package, periods, controls = streams[0]
+    _, rights, _ = movers[0]
+    if not rights or not len(rights[0]) or not package.mover.get_data():
+        return
+    name = package.package_name.lower()
+    topology = None
+    for rows in rights:
+        edges = []
+        for row in rows:
+            if any(str(row[key]).lower() != name for key in ("pname1", "pname2")):
+                return
+            edges.append((int(row["id1"]), int(row["id2"]), str(row["mvrtype"]).upper()))
+        if topology is not None and topology != edges:
+            return
+        topology = edges
+    old = controls["network"]
+    ordinary = [(a, b, w) for b, parents in enumerate(old.predecessors)
+                for a, w, right in parents if right < 0]
+    try:
+        network = SFRNetwork(old.reaches, ordinary, diversions=old.diversions, movers=topology)
+    except ValueError:
+        # The native fixed-point ledger can also handle repeated or cyclic edges.
+        return
+    indices = np.flatnonzero(network.diversion_priorities <= 4)
+    for k, rows in enumerate(rights):
+        entries = []
+        for record in periods[k]:
+            j = int(record["diversion_index"])
+            entries.append(dict(ifno=int(record["ifno"]), sfrsetting=record["sfrsetting"],
+                                sfrsetting_data=record["sfrsetting_data"],
+                                diversion_index=int(indices[j]) if j >= 0 else -1))
+        for row, index in zip(rows, network.mover_indices, strict=True):
+            entries.append(dict(ifno=int(row["id1"]), sfrsetting="DIVERSION",
+                                sfrsetting_data=row["value"], diversion_index=int(index)))
+        periods[k] = entries
+        rights[k] = ()
+    controls["network"] = network
+
+
+def publish_stream_rights(step, name, network):
+    if network.movers:
+        stream = step["sfr_reaches"][name]
+        step["mvr_rates"] = [stream["diversion"][int(i)] for i in network.mover_indices]
+        for key in ("final_metrics", "physical_acceptance"):
+            if key in step:
+                step[key]["internal_mvr_rate"] = float(sum(step["mvr_rates"]))

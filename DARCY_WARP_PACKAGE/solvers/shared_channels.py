@@ -234,8 +234,13 @@ class ChannelMap:
                     self.children[offset + a].append((offset + b, weight))
             if net.diversions:
                 outflow = streams[offset : offset + len(cells), 1]
-                for a, b, _, slope, control in pkg.diversion_partials(outflow):
-                    self.diversions[offset + a].append((offset + b, diversion_count, slope, control))
+                for k, (a, b, _, slope, control) in enumerate(pkg.diversion_partials(outflow)):
+                    priority = net.diversion_priorities[k]
+                    factor = priority == 6 and slope == 0. and pkg.reach_status[a] and pkg.reach_status[b]
+                    if factor:
+                        slope = pkg.diversion_values[k]
+                    self.diversions[offset + a].append(
+                        (offset + b, diversion_count, slope, control, priority <= 4, factor))
                     diversion_count += 1
             for i, cell in enumerate(cells):
                 j = offset + i
@@ -276,13 +281,16 @@ class ChannelMap:
         requested = controls.get("sfr_diversion")
         for i in self.route:
             remaining = result[i, 1]
-            for child, j, slope, control in self.diversions[i]:
-                take = slope * remaining
+            available = remaining
+            for child, j, slope, control, prior, factor in self.diversions[i]:
+                take = slope * (available if factor else remaining)
                 if requested is not None:
                     take += control * requested[j]
                 inputs[child, 1] += take
                 result[child] += self.partial[child, :, 1] * take
                 remaining -= take
+                if prior:
+                    available = remaining
             for child, weight in self.children[i]:
                 inflow = weight * remaining
                 inputs[child, 1] += inflow
@@ -322,11 +330,18 @@ class ChannelMap:
             remaining = 0.0
             for child, weight in self.children[i]:
                 remaining += weight * rates[child]
-            for child, j, slope, control in reversed(self.diversions[i]):
+            available = 0.
+            for child, j, slope, control, prior, factor in reversed(self.diversions[i]):
+                if prior:
+                    remaining += available
+                    available = 0.
                 difference = rates[child] - remaining
                 diverted[j] = control * difference
-                remaining += slope * difference
-            forcing[i, 1] += remaining
+                if factor:
+                    available += slope * difference
+                else:
+                    remaining += slope * difference
+            forcing[i, 1] += remaining + available
             rates[i] = self.partial[i, :, 1] @ forcing[i]
             if self.advance[i] and not self.restricted[i, 0]:
                 rates[i] += inlet[i]
