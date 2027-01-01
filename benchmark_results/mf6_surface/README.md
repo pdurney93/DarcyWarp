@@ -475,3 +475,22 @@ Maximum absolute local residual was 2.02e-10, the 95th percentile of
 step maxima was 1.51e-10 and maximum absolute signed imbalance was
 3.19e-10 or less. The audit itself took 164.88 seconds and overlapped
 CPU testing. Use the device run for application time.
+
+### Soil water budgets
+
+The [tightened sfr-p01b audit](vulkan-sfr-p01b-tight.json) compares
+69,200 individual soil records. Maximum rate differences are 2.19e-9
+for rejected infiltration, 5.47e-13 for percolation, 1.12e-10 for soil
+ET, 8.27e-11 for groundwater ET and 7.35e-9 for seepage. The saved
+MF6 6.8.2 model record UZF-GWD already agrees with total seepage in
+this case. Adding UZF-GWD TO-MVR again would introduce an error of
+7.73. The comparison checks the transfer ledger separately. Model
+budget terms are omitted when the reference did not save them.
+
+For each soil the check subtracts downward percolation, recharge, soil
+ET and storage gain from infiltration including inflow from above.
+Internal percolation cancels in the sum. Both engines have a nonzero
+maximum soil imbalance of 3.79e-7 locally and 1.03e-5 or less globally.
+Integrated signed imbalances are 143.42664 and 143.42661 on 6.25e9
+applied. This shared wave balance error is larger than rounding error.
+The groundwater residual check remains separate.

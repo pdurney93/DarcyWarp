@@ -11,6 +11,55 @@
       "rms": 4.978565862771368e-09,
       "maximum": 2.534329723857809e-08
     },
+    "uzf_applied": {
+      "count": 69200,
+      "rms": 2.0675822895250857e-17,
+      "maximum": 4.440892098500626e-16,
+      "integrated_dw": 6245745271.2,
+      "integrated_stock": 6245745271.2
+    },
+    "uzf_rejected": {
+      "count": 69200,
+      "rms": 3.2182780132531893e-11,
+      "maximum": 2.1867663495961365e-09,
+      "integrated_dw": 22962477.205484092,
+      "integrated_stock": 22962477.21425381
+    },
+    "uzf_infiltration": {
+      "count": 69200,
+      "rms": 3.2182781769779385e-11,
+      "maximum": 2.1867663235752843e-09,
+      "integrated_dw": 8830270445.596014,
+      "integrated_stock": 8830270445.587248
+    },
+    "uzf_percolation": {
+      "count": 69200,
+      "rms": 1.043503650550043e-14,
+      "maximum": 5.468958619303521e-13,
+      "integrated_dw": 2607487651.601498,
+      "integrated_stock": 2607487651.601501
+    },
+    "uzf_uzet": {
+      "count": 69200,
+      "rms": 7.574664301755942e-12,
+      "maximum": 1.1189363324781709e-10,
+      "integrated_dw": 1342156548.7140589,
+      "integrated_stock": 1342156548.7020798
+    },
+    "uzf_gwet": {
+      "count": 69200,
+      "rms": 5.2503085061584195e-12,
+      "maximum": 8.264133821711539e-11,
+      "integrated_dw": 37974367.81652469,
+      "integrated_stock": 37974367.82583317
+    },
+    "uzf_gwd": {
+      "count": 69200,
+      "rms": 1.2023369083299598e-10,
+      "maximum": 7.3491861762864374e-09,
+      "integrated_dw": 410241198.2579741,
+      "integrated_stock": 410241198.37103397
+    },
     "water_content": {
       "count": 69200,
       "rms": 8.108327592033293e-12,
@@ -91,19 +140,33 @@
       "maximum": 0.015879828482866287
     }
   },
+  "uzf_closure": {
+    "dw": {
+      "max_local": 3.7866188762336606e-07,
+      "p95_step_max_local": 2.603647188959002e-07,
+      "max_abs_global": 1.0228083800391252e-05,
+      "integrated_signed": 143.42663686769507
+    },
+    "stock": {
+      "max_local": 3.786618036905054e-07,
+      "p95_step_max_local": 2.603646438448237e-07,
+      "max_abs_global": 1.0228076822323823e-05,
+      "integrated_signed": 143.42660893338504
+    }
+  },
   "totals": {
     "sentinel_disagreements": 0.0,
     "wet_disagreements": 0.0,
     "outer_iterations": 1112.0,
     "krylov_iterations": 10355.0,
-    "numerical_solution_seconds": 55.77477263533946,
+    "numerical_solution_seconds": 57.529469344248234,
     "dry_stream_disagreements": 0.0,
     "dw_rewet": 11.0,
     "dw_dry": 0.0,
     "stock_rewet": 11.0,
     "stock_dry": 0.0
   },
-  "max_abs_global_imbalance": 3.1846814021560424e-10,
-  "max_cell_residual": null,
-  "p95_step_max_cell_residual": null
+  "max_abs_global_imbalance": 3.1832198719854127e-10,
+  "max_cell_residual": 2.0168586841193933e-10,
+  "p95_step_max_cell_residual": 1.5052848668200112e-10
 }

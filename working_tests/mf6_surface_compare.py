@@ -61,7 +61,7 @@ def mover_order(path):
     return periods
 
 
-def budget_series(path):
+def budget_series(path, prefix=None):
     """Read package budgets by record index, avoiding repeated full-file searches."""
     budget = flopy.utils.CellBudgetFile(path, precision="double")
     current = None
@@ -72,10 +72,12 @@ def budget_series(path):
             yield current, records
             records = {}
         current = key
+        name = header["text"].decode().strip()
+        if prefix and not name.startswith(prefix):
+            continue
         rows = budget.get_data(idx=i)[0]
         if not len(rows):
             continue
-        name = header["text"].decode().strip()
         if name == "MOVER-FLOW":
             a = header["paknam"].decode().strip().upper()
             b = header["paknam2"].decode().strip().upper()
@@ -85,6 +87,53 @@ def budget_series(path):
             records[name] = rows
     if current is not None:
         yield current, records
+
+
+def soil_budget(errors, s, b, groundwater, dt):
+    """Compare water crossing each soil boundary with the MF6 output records."""
+    applied = b["INFILTRATION"]["q"].copy()
+    if "FROM-MVR" in b:
+        applied += b["FROM-MVR"]["q"]
+    rejected = -b["REJ-INF"]["q"]
+    if "REJ-INF-TO-MVR" in b:
+        rejected -= b["REJ-INF-TO-MVR"]["q"]
+    incoming = np.zeros_like(applied)
+    outgoing = np.zeros_like(applied)
+    if "FLOW-JA-FACE" in b:
+        edges = b["FLOW-JA-FACE"]
+        np.add.at(incoming, edges["node"] - 1, np.maximum(edges["q"], 0))
+        np.add.at(outgoing, edges["node"] - 1, np.maximum(-edges["q"], 0))
+    errors.add("uzf_applied", s["uzf_applied"], applied, dt)
+    errors.add("uzf_rejected", s["uzf_rejected"], rejected, dt)
+    errors.add(
+        "uzf_infiltration", s["uzf_infiltration"], applied + incoming - rejected, dt
+    )
+    errors.add("uzf_percolation", s["uzf_percolation"], outgoing, dt)
+    if "UZET" in b:
+        errors.add("uzf_uzet", s["uzf_uzet"], -b["UZET"]["q"], dt)
+    # Internal percolation is a sink at the upper soil and a source below.
+    # Compare closure to zero independently of head and wave agreement.
+    dw_net = (
+        np.asarray(s["uzf_infiltration"])
+        - s["uzf_percolation"]
+        - s["uzf_recharge"]
+        - s["uzf_uzet"]
+        - s["uzf_qsto"]
+    )
+    mf_net = (
+        applied - rejected + incoming - outgoing + b["GWF"]["q"] + b["STORAGE"]["q"]
+    )
+    if "UZET" in b:
+        mf_net += b["UZET"]["q"]
+    # The saved 6.8.2 sfr-p01b GWD record includes routed seepage.
+    # Compare the model record directly and audit MVR independently.
+    for term, field in (("UZF-GWET", "uzf_gwet"), ("UZF-GWD", "uzf_gwd")):
+        if term in groundwater:
+            values = np.zeros_like(applied)
+            rows = groundwater[term]
+            np.add.at(values, rows["node2"] - 1, -rows["q"])
+            errors.add(field, s[field], values, dt)
+    return dw_net, mf_net
 
 
 def compare(control, run):
@@ -109,9 +158,14 @@ def compare(control, run):
                 fields[name] = flopy.utils.HeadFile(
                     next(control.glob(f"*.{name}.{suffix}")), text=text
                 )
+    cbc = control / "stock.cbc"
+    model = None
+    if "uzf" in budgets and cbc.exists() and cbc.stat().st_size:
+        model = budget_series(cbc, "UZF-")
     totals = defaultdict(float)
     errors = Errors()
     local, signed = [], []
+    soil = defaultdict(list)
     previous = None
     order = []
     with (run / "darcywarp_steps.jsonl").open() as records:
@@ -168,6 +222,16 @@ def compare(control, run):
                         "lake_storage_rate", s["lak_qsto"], b["STORAGE"]["q"], dt
                     )
                 elif name == "uzf":
+                    groundwater = {}
+                    if model is not None:
+                        stamp, groundwater = next(model)
+                        if stamp != period:
+                            raise ValueError("Inconsistent groundwater budget schedule")
+                    nets = soil_budget(errors, s, b, groundwater, dt)
+                    for engine, net in zip(("dw", "stock"), nets, strict=True):
+                        soil[engine].append(
+                            (float(np.max(abs(net))), float(net.sum()), dt)
+                        )
                     errors.add("water_content", s["uzf_next_wcold"], reference)
                     errors.add("uzf_recharge", s["uzf_recharge"], -b["GWF"]["q"], dt)
                     errors.add(
@@ -204,6 +268,15 @@ def compare(control, run):
     return {
         "steps": len(signed),
         "errors": errors.summary(),
+        "uzf_closure": {
+            engine: {
+                "max_local": max(abs(local_max) for local_max, _, _ in rows),
+                "p95_step_max_local": float(np.percentile([r[0] for r in rows], 95)),
+                "max_abs_global": max(abs(total) for _, total, _ in rows),
+                "integrated_signed": sum(dt * total for _, total, dt in rows),
+            }
+            for engine, rows in soil.items()
+        },
         "totals": dict(totals),
         "max_abs_global_imbalance": max(map(abs, signed)),
         "max_cell_residual": max(local) if len(local) == len(signed) else None,
