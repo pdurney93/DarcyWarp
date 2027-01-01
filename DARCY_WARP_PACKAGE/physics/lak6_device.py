@@ -3,6 +3,8 @@
 import numpy as np
 import warp as wp
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
+
 
 @wp.struct
 class Links:
@@ -447,7 +449,7 @@ class DeviceLake:
         if buffer.size:
             buffer.zero_()
         for first, count in self.groups:
-            wp.launch(
+            _launch_kernel(
                 _solve,
                 dim=count,
                 inputs=[
@@ -462,7 +464,7 @@ class DeviceLake:
                 device=self.device,
             )
         if self.flow.size:
-            wp.launch(
+            _launch_kernel(
                 _scatter,
                 dim=self.flow.size,
                 inputs=[
@@ -479,7 +481,7 @@ class DeviceLake:
 
     def action(self, vector, out, slots, scale, compact, alpha):
         for first, count in self.groups:
-            wp.launch(
+            _launch_kernel(
                 _stage_product,
                 dim=count,
                 inputs=[

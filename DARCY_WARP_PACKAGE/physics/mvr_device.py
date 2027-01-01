@@ -10,6 +10,8 @@ from graphlib import TopologicalSorter
 import numpy as np
 import warp as wp
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
+
 
 @wp.func
 def allocate(rule: int, value: wp.float64, initial: wp.float64, left: wp.float64):
@@ -291,7 +293,7 @@ class Deliveries:
     def apply(self, mover, head):
         if self.count:
             d = mover.uzf.data if mover.uzf else None
-            wp.launch(
+            _launch_kernel(
                 _deliver,
                 dim=self.count,
                 device=mover.device,
@@ -364,7 +366,7 @@ class StreamLakeMover:
         if self.uzf:
             wp.copy(self.uzf.data.forcing, self.forcing)
         if self.depths:
-            wp.launch(
+            _launch_kernel(
                 _drain,
                 dim=len(self.depths),
                 device=self.device,
@@ -379,7 +381,7 @@ class StreamLakeMover:
 
     def accumulate(self, cells):
         if self.uzf:
-            wp.launch(
+            _launch_kernel(
                 _add_packages,
                 dim=cells.size,
                 device=self.device,
@@ -400,7 +402,7 @@ class StreamLakeMover:
             supply = self.lake.data.outflow
         rights = self.rights[source]
         if rights.count:
-            wp.launch(
+            _launch_kernel(
                 _move,
                 dim=rights.count,
                 device=self.device,
@@ -429,7 +431,7 @@ class StreamLakeMover:
     def publish(self, streams, rates):
         rights = self.rights[0]
         if rights.count:
-            wp.launch(
+            _launch_kernel(
                 _external,
                 dim=rights.count,
                 device=self.device,

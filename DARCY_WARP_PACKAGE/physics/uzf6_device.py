@@ -8,6 +8,8 @@ speed. Committed waves are immutable throughout the groundwater solve.
 import numpy as np
 import warp as wp
 
+from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
+
 from .uzf6 import Uzf6State, _chains
 
 wp.set_module_options({"enable_backward": False})
@@ -647,7 +649,7 @@ class DeviceUzf:
 
     def evaluate(self, head, cells, trial=False, tangent=True):
         self.failed.zero_()
-        wp.launch(
+        _launch_kernel(
             _column,
             dim=self.chains,
             inputs=[
@@ -663,7 +665,7 @@ class DeviceUzf:
 
     def action(self, vector, out, slots, scale, compact, alpha):
         if self.terms.size:
-            wp.launch(
+            _launch_kernel(
                 _product,
                 dim=self.terms.size,
                 inputs=[
