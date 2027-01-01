@@ -18,7 +18,7 @@ from ..physics.evt_3d import validate_evt_entries
 from ..physics.hfb_3d import validate_hfb_entries
 from ..physics.lak6 import Lak6Package, Lak6State, initial_lak6_state
 from ..physics.sfr import ChannelState
-from ..physics.uzf6 import Uzf6Package, Uzf6State, initial_uzf6_state
+from ..physics.uzf6 import Uzf6Package, Uzf6State, _initial_waves, _trial_waves, validate_surface_checkpoint
 from ..physics.wel import signed_rate_budget, validate_well_entries
 from ..validation.npf662_matrix_free import NPF662MatrixFreeReference
 from ..validation.npf662_reference import NPF662LayeredCase
@@ -132,37 +132,6 @@ def _farr(x):
 
 def _iarr(x):
     return np.ascontiguousarray(x, dtype=np.int64).ravel()
-
-
-def _wave_capacity(static, nwav):
-    # One falling water table wave, one surface front (or NTRAILWAVES
-    # trailing fronts), and at most one ET split can be added in a trial.
-    # Reserve space for all three and the strict upper bound in trailwav.
-    return min(static.capacity, int(nwav) + static.ntrail + 4)
-
-
-def _initial_waves(static, head):
-    small = replace(static, capacity=_wave_capacity(static, 1))
-    return initial_uzf6_state(small, head)
-
-
-def _trial_waves(static, state):
-    """Grow committed rows only when the next front can exceed their capacity."""
-    used = int(state.nwav.max())
-    available = state.dp.shape[1] - 8
-    required = _wave_capacity(static, used)
-    if required > available:
-        available = min(static.capacity, max(required, 2*available))
-        arrays = {}
-        for name in ("dp", "th", "fl", "sp"):
-            old = getattr(state, name)
-            new = np.zeros((static.n, available+8))
-            new[:, :old.shape[1]] = old
-            if name == "th":
-                new[:, old.shape[1]:] = static.thtr[:, None]
-            arrays[name] = new
-        state = replace(state, **arrays)
-    return replace(static, capacity=available), state
 
 
 def _uzf_native_dicts(packages, states):
@@ -610,24 +579,8 @@ class RustDarcySolver3D:
 
     def restore_uzf_lak_state(self, *, uzf_states, lak_states):
         uzf_states, lak_states = tuple(uzf_states), tuple(lak_states)
-        if len(uzf_states) != len(self._case.uzf_packages) or len(lak_states) != len(self._case.lak_packages):
-            raise ValueError("UZF/LAK state package counts")
-        previous = self._uzf_states + self._lak_states
-        for index, (old, new) in enumerate(zip(previous, uzf_states + lak_states, strict=True)):
-            if type(old) is not type(new):
-                raise ValueError("Incorrect surface state type")
-            for name, expected in vars(old).items():
-                value = getattr(new, name)
-                shape = expected.shape
-                if isinstance(new, Uzf6State) and expected.ndim == 2:
-                    static = self._case.uzf_packages[index].static
-                    if new.dp.ndim != 2 or not 9 <= new.dp.shape[1] <= static.capacity+8:
-                        raise ValueError("Invalid UZF checkpoint wave capacity")
-                    shape = (static.n, new.dp.shape[1])
-                if value.shape != shape or value.dtype != expected.dtype or not np.isfinite(value).all():
-                    raise ValueError(f"Invalid surface state field {name}")
-            if isinstance(new, Uzf6State) and np.any((new.nwav < 1) | (new.nwav > new.dp.shape[1] - 8)):
-                raise ValueError("Invalid UZF wave count")
+        validate_surface_checkpoint(self._case.uzf_packages, self._uzf_states, self._lak_states,
+                                    uzf_states, lak_states)
         self._uzf_states = uzf_states
         self._lak_states = lak_states
         self._invalidate()

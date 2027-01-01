@@ -2853,11 +2853,10 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
     if model.amt_hmk and backend != "rust":
         raise UnsupportedMF6Model("AMT-HMK requires native Rust")
     if has_uzf_lak:
-        warp_lake = (backend == "warp" and not direct
-                     and not any(p.package_type == "uzf" for p in model.packages))
-        if warp_lake and automatic_precision:
+        warp_surface = backend == "warp" and not direct
+        if warp_surface and automatic_precision:
             precision = "float64"
-        if not warp_lake and (backend != "rust" or direct or str(device).startswith(("cuda", "vulkan"))):
+        if not warp_surface and (backend != "rust" or direct or str(device).startswith(("cuda", "vulkan"))):
             raise ValueError("This UZF and LAK combination requires the native Rust CPU backend.")
         if options.get('npf_compensated_head'):
             raise ValueError("UZF and LAK packages do not support compensated heads")

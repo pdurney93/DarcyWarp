@@ -308,8 +308,8 @@ class NPFLinearization:
         self.closed = False
         self.solver = solver
         self.w = w = self._current()
-        if getattr(w, "has_lak", False):
-            raise ValueError("LAK history sensitivities have not been qualified")
+        if getattr(w, "has_surface", False):
+            raise ValueError("UZF and LAK history sensitivities have not been qualified")
         self.n, self.shape, self.device = w.n, w.shape, w.device
         self.free, self.scale = w.free, w.scale
         self.axes = [wp.array(np.broadcast_to(a, n).copy(), dtype=wp.float64, device=w.device)

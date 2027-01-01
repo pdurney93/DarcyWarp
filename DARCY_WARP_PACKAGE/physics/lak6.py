@@ -980,7 +980,12 @@ class _LakSolver:
                     area = self.sarea(n, hlak)
                     qtolfact = delt / area if area > 0.0 else 0.0
                     resid = self.residual(n, hlak)
-                    if self.iboundpak[n] < 0 or (abs(dh) < self.delh and abs(resid) * qtolfact < self.dmaxchg):
+                    # For independent groundwater audits, polish a converged
+                    # Newton step when its stage increment remains resolvable.
+                    tolerance = min(self.dmaxchg, max(1.e-13, 8 * DPREC * abs(hlak)))
+                    if self.iboundpak[n] < 0 or (abs(dh) < self.delh and
+                            abs(resid) * qtolfact < self.dmaxchg and
+                            (abs(dh) <= tolerance or abs(resid) * qtolfact <= tolerance)):
                         ncncvr[n] = 1
                     self.xnewpak[n] = hlak
                     seep0[n] = self.seep_out[n]

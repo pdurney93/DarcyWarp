@@ -311,7 +311,18 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     if _resident_head and importer_owned:
         case._resident_session = model._session
     case.sfr_packages = prepare_sfr_step(model=model, packages=case.sfr_packages, timestep=dt if transient else None)
-    if getattr(model._session, 'lak_packages', ()):
+    if getattr(model._session, 'lak_packages', ()) or getattr(model._session, 'uzf_packages', ()):
+        from ..physics.uzf6 import _trial_waves
+        columns = []
+        for pkg, state in zip(model._session.uzf_packages, model._session.uzf_states, strict=True):
+            duration = surface_dt if surface_dt is not None else dt if transient else pkg.forcing.dt
+            if not np.isfinite(duration) or duration <= 0:
+                raise ValueError("Invalid UZF timestep")
+            forcing = replace(pkg.forcing, dt=duration, steady=not transient,
+                              reset_waves=bool(surface_first_step and pkg.forcing.reset_waves))
+            static, state = _trial_waves(pkg.static, state)
+            columns.append(replace(pkg, static=static, forcing=forcing, state=state))
+        case.uzf_packages = tuple(columns)
         case.mvr = model._session.mvr
         if case.mvr and not case.sfr_packages:
             raise ValueError("Warp MVR requires SFR")
@@ -331,7 +342,7 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
         thresholds['anchored_cell_head_error_m'] = anchored_head_tolerance
     has_head_dependent_boundary = (case.drn_conductance is not None or case.riv_conductance is not None
         or case.drn_entries is not None or case.riv_entries is not None
-        or case.reducing_wel_entries is not None or case.evt_entries is not None or bool(case.sfr_packages) or bool(getattr(case, "lak_packages", ())))
+        or case.reducing_wel_entries is not None or case.evt_entries is not None or bool(case.sfr_packages) or bool(getattr(case, "lak_packages", ())) or bool(getattr(case, "uzf_packages", ())))
     if (choose_layout and layered and str(model.device).startswith("cuda")
             and npf_preconditioner == "kcycle" and npf_kcycle_controls is None
             and npf_krylov_method is None and npf_newton_controls is None):
@@ -560,6 +571,8 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
         if defer_activation:
             active_set_seeds = [seed for row in info['outer_history']
                                 for seed in row.get('active_set_recovery', ())]
+        if info['converged'] and getattr(case, "uzf_packages", ()):
+            model._session.uzf_states = info.pop("_accepted_uzf")
         if info['converged'] and getattr(case, "lak_packages", ()):
             model._session.lak_states = info.pop("_accepted_lakes")
         info['active_set_seeds'] = active_set_seeds

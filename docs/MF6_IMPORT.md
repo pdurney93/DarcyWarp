@@ -171,14 +171,18 @@ head is written to the accepted output.
   selection, MF6 binary CBC, observations and listing-file output are not
   reproduced.
 
-For combined UZF6 and LAK6 use native Rust CPU with qualified FP64 closure.
+For combined UZF6 and LAK6 use qualified FP64 closure. Native Rust CPU,
+Warp CPU and Warp CUDA can run UZF alone or with lakes and streams.
+On Warp each column runs on the selected device and its wave state
+is transferred at timestep boundaries. The same history is reused
+for every Newton trial. A failed step leaves committed state intact.
 Compile with `prepare_mf6_setup` and pass the resulting `.dw` file to
 `run_mf6_model`. Set `resume=True` to continue from an accepted checkpoint.
 The wave fronts, moisture history and lake stages are required for restart.
 Head-only continuation, resident checkpoint intervals, compensated heads
 and auxiliary inputs to these packages remain unsupported on Rust.
 
-For LAK without UZF, Warp CPU and CUDA also support
+For LAK, Warp CPU and CUDA support
 horizontal and vertical connections, tables and acyclic lake outlets.
 Use FP64, device acceptance and detailed diagnostics for lake exchange
 records. CUDA resident history writes restart states when an explicit

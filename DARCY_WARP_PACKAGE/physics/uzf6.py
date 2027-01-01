@@ -6,7 +6,7 @@ one-based wave indices with index 0 unused, matching Fortran wave 1 at the
 water table. Volumetric fluxes are in model L^3/T.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -1080,3 +1080,56 @@ def evaluate_uzf(static, forcing, state, h, active=None, tangent_eps=1.0e-6):
         hcof=hcof, rhs=rhs, local_slope=slope * act, outflow_gw=outflow,
         next_state=next_state, percolation=percolation, cross_tangent=tuple(cross),
     )
+
+
+def _wave_capacity(static, nwav):
+    # One falling water table wave, one surface front (or NTRAILWAVES
+    # trailing fronts), and at most one ET split can be added in a trial.
+    # Reserve space for all three and the strict upper bound in trailwav.
+    return min(static.capacity, int(nwav) + static.ntrail + 4)
+
+
+def _initial_waves(static, head):
+    small = replace(static, capacity=_wave_capacity(static, 1))
+    return initial_uzf6_state(small, head)
+
+
+def _trial_waves(static, state):
+    """Grow committed rows only when the next front can exceed their capacity."""
+    used = int(state.nwav.max())
+    available = state.dp.shape[1] - 8
+    required = _wave_capacity(static, used)
+    if required > available:
+        available = min(static.capacity, max(required, 2*available))
+        arrays = {}
+        for name in ("dp", "th", "fl", "sp"):
+            old = getattr(state, name)
+            new = np.zeros((static.n, available+8))
+            new[:, :old.shape[1]] = old
+            if name == "th":
+                new[:, old.shape[1]:] = static.thtr[:, None]
+            arrays[name] = new
+        state = replace(state, **arrays)
+    return replace(static, capacity=available), state
+
+
+def validate_surface_checkpoint(packages, old_uzf, old_lakes, uzf_states, lak_states):
+    """Check both histories before replacing either committed state."""
+    if len(uzf_states) != len(packages) or len(lak_states) != len(old_lakes):
+        raise ValueError("UZF/LAK state package counts")
+    previous = old_uzf + old_lakes
+    for index, (old, new) in enumerate(zip(previous, uzf_states + lak_states, strict=True)):
+        if type(old) is not type(new):
+            raise ValueError("Incorrect surface state type")
+        for name, expected in vars(old).items():
+            value = getattr(new, name)
+            shape = expected.shape
+            if isinstance(new, Uzf6State) and expected.ndim == 2:
+                static = packages[index].static
+                if new.dp.ndim != 2 or not 9 <= new.dp.shape[1] <= static.capacity+8:
+                    raise ValueError("Invalid UZF checkpoint wave capacity")
+                shape = (static.n, new.dp.shape[1])
+            if value.shape != shape or value.dtype != expected.dtype or not np.isfinite(value).all():
+                raise ValueError(f"Invalid surface state field {name}")
+        if isinstance(new, Uzf6State) and np.any((new.nwav < 1) | (new.nwav > new.dp.shape[1] - 8)):
+            raise ValueError("Invalid UZF wave count")

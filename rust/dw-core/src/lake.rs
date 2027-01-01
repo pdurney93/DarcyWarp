@@ -909,8 +909,15 @@ impl<'a> LakSolver<'a> {
                     let area = self.sarea(n, hlak);
                     let qtolfact = if area > 0.0 { delt / area } else { 0.0 };
                     let resid = self.residual(n, hlak);
+                    // Keep stage iteration noise below the groundwater row tolerance.
+                    let polish = self
+                        .c
+                        .dmaxchg
+                        .min(1e-13_f64.max(8. * f64::EPSILON * hlak.abs()));
                     if self.f.iboundpak[n] < 0
-                        || (dh.abs() < self.c.delh && resid.abs() * qtolfact < self.c.dmaxchg)
+                        || (dh.abs() < self.c.delh
+                            && resid.abs() * qtolfact < self.c.dmaxchg
+                            && (dh.abs() <= polish || resid.abs() * qtolfact <= polish))
                     {
                         ncncvr[n] = 1;
                     }

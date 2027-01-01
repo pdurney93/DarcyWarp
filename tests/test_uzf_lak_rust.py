@@ -674,20 +674,43 @@ def test_native_rollback_and_solver_guards(native_module, uzf_lak_ts6_ws):
         solver.update_lak_packages(packages=())
 
 
-def test_warp_solver_rejects_uzf_lak(uzf_lak_ts6_ws):
-    pytest.importorskip("warp")
-    from DARCY_WARP_PACKAGE.warped_darcy_3d import WarpDarcySolver3D
+@pytest.mark.parametrize("et", [0, 1, 2])
+def test_warp_uzf_transition(lake_device, et):
+    """Shuffled chain, ET, groundwater rise, saturated seepage and drainage."""
+    from types import SimpleNamespace
+    import warp as wp
+    from DARCY_WARP_PACKAGE.physics.uzf6_device import DeviceUzf
+    from DARCY_WARP_PACKAGE.physics.uzf6 import Uzf6Forcing, Uzf6Static
 
-    imp, forcing, _ = _load_step_forcing(uzf_lak_ts6_ws, kper=1, kstp=0)
-    solver = WarpDarcySolver3D(nx=imp.shape[2], ny=imp.shape[1], nz=imp.shape[0],
-                              dx=float(imp.dx), dy=float(imp.dy), device="cpu",
-                              formulation="mf6_6_6_2_npf")
-    with pytest.raises(ValueError, match="UZF6 and LAK6"):
-        solver.build_from_layers(
-            z_interfaces=imp.interfaces, kx_field=imp.kx, ky_field=imp.ky, kz_field=imp.kz,
-            active=imp.active, bc_mask=forcing["bc_mask"], bc_values=forcing["bc_values"],
-            uzf_packages=forcing["uzf_packages"],
-        )
+    dev = lake_device
+    s = Uzf6Static.create(cell=[1, 0, 2], landflag=[0, 1, 1], below=[-1, 0, -1],
+                          surfdep=.4, vks=.8, thtr=.08, thts=.35, thti=.24, eps=5., area=400.,
+                          top=[8., 14., 14.], bot=[2., 8., 8.], ntrailwaves=7, nwavesets=40)
+    case = SimpleNamespace(active=np.ones(3), fixed=np.zeros(3))
+    state = initial_uzf6_state(s, [9., 4., 11.])
+    previous = None
+    for k in range(16):
+        h = np.array([[7., 6., 12.], [7.999995, 6.5, 13.9], [11., 4., 14.], [10., 3., 11.]][k % 4])
+        f = Uzf6Forcing.create(n=3, finf=[.05, .001, .3, .02][k % 4], pet=.006, extdp=9.,
+                               extwc=.12, ha=-.5, hroot=-2., rootact=.8, ietflag=et,
+                               igwetflag=1, iseepflag=1, dt=1. + k * .7)
+        pkg = Uzf6Package(s, f, state)
+        ref = evaluate_uzf(s, f, state, h)
+        head = wp.array(h, dtype=wp.float64, device=dev)
+        cells = wp.zeros(3, dtype=wp.vec4d, device=dev)
+        u = DeviceUzf(pkg, case, dev, previous)
+        u.evaluate(head, cells)
+        terms = u.terms.numpy().copy()
+        u.evaluate(wp.zeros_like(head), wp.zeros_like(cells), trial=True)
+        np.testing.assert_array_equal(terms, u.terms.numpy())
+        state, fields = u.endpoint(head, cells)
+        for key in ('recharge', 'gwd', 'gwet', 'uzet', 'storage_volume', 'outflow_gw', 'qsto'):
+            np.testing.assert_allclose(fields['uzf_'+key], getattr(ref, key), atol=1.e-9, err_msg=key)
+        np.testing.assert_allclose(cells.numpy()[:, 1][s.cell], ref.local_slope, atol=2.e-5, rtol=1.e-5)
+        np.testing.assert_array_equal(state.nwav, ref.next_state.nwav)
+        off_diagonal = sum(value for row, col, value in ref.cross_tangent if (row, col) == (1, 0))
+        np.testing.assert_allclose(terms, off_diagonal, atol=2.e-5, rtol=1.e-5)
+        previous = u
 
 
 def _head_map(path):
@@ -839,7 +862,7 @@ def test_run_mf6_model_and_setup_guards(native_module, uzf_lak_ts6_ws, tmp_path)
     from DARCY_WARP_PACKAGE.mf6_import import run_mf6_model
 
     for i, kw in enumerate([
-        dict(backend="warp"),
+        dict(backend="warp", solver_options={"npf_compensated_head": True}),
         dict(backend="rust", device="cuda"),
         dict(backend="rust", device="vulkan"),
         dict(backend="rust", solver_options={"npf_compensated_head": True}),
@@ -1121,18 +1144,21 @@ def lake_device():
     return os.getenv("DW_LAKE_DEVICE", "cpu")
 
 
-def test_warp_lake_prepared_resume(lake_device, native_module, lak_table_ws, tmp_path, monkeypatch):
+@pytest.mark.parametrize("kind", ["tab", "uzf_only", "sfr", "ts6"])
+def test_warp_lake_prepared_resume(lake_device, native_module, surface_workspaces, tmp_path, monkeypatch, kind):
     from DARCY_WARP_PACKAGE.mf6_checkpoint import RunCheckpoint
     from DARCY_WARP_PACKAGE.mf6_import import run_mf6_model
     from DARCY_WARP_PACKAGE.mf6_setup import prepare_mf6_setup
 
     setup = tmp_path / "test.dw"
-    prepare_mf6_setup(model_directory=lak_table_ws, setup_file=setup)
-    rust = run_mf6_model(lak_table_ws, tmp_path / "rust", backend="rust", threads=4,
+    prepare_mf6_setup(model_directory=surface_workspaces[kind], setup_file=setup)
+    rust = run_mf6_model(surface_workspaces[kind], tmp_path / "rust", backend="rust", threads=4,
                          acceptance_mode="independent", verbose=False)
     options = dict(backend="warp", device=lake_device, verbose=False, detailed_diagnostics=True,
                    checkpoint_interval=2 if lake_device.startswith("cuda") else None,
                    precision="float64", acceptance_mode="independent")
+    if kind != "tab":
+        options["solver_options"] = {"npf_final_relative_tolerance": 1.e-9}
     original = RunCheckpoint.save_batch
     def interrupt(self, **kwargs):
         if kwargs["records"][-1]["kper"] > 1:
@@ -1148,7 +1174,11 @@ def test_warp_lake_prepared_resume(lake_device, native_module, lak_table_ws, tmp
     assert resumed["physical_model_id"] == rust["physical_model_id"]
     for x, y in zip(resumed["steps"], rust["steps"], strict=True):
         assert x["converged"]
-        for name in ("lak_next_stage", "lak_volume", "lak_outflow_gw", "lak_qsto", "lak_simoutrate"):
+        for name in ("lak_next_stage", "lak_volume", "lak_outflow_gw", "lak_qsto", "lak_simoutrate",
+                     "uzf_next_wcold", "uzf_storage_volume", "uzf_recharge", "uzf_uzet", "uzf_qsto"):
+            if name not in y:
+                assert name not in x
+                continue
             np.testing.assert_allclose(x[name], y[name], atol=1e-7, rtol=1e-7)
     for x, y in zip(_head_map(resumed["head_file"]).values(), _head_map(rust["head_file"]).values(), strict=True):
         np.testing.assert_allclose(x, y, rtol=0., atol=1.e-7)

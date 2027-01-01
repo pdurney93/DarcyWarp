@@ -411,7 +411,7 @@ class WarpDarcySolver3D(NativeTransportMethods):
             rhs=rhs, R_field=R_field, wel_entries=wel_entries, active=active, bc_mask=bc_mask,
         )
         initial=np.zeros(self.shape) if initial_head is None else np.asarray(initial_head,dtype=self._np_dtype)
-        if uzf_packages or (lak_packages and str(self.device).startswith("vulkan")) or (mvr and not (lak_packages and sfr_packages)):
+        if ((uzf_packages or lak_packages) and str(self.device).startswith("vulkan")) or (mvr and not (sfr_packages and (lak_packages or uzf_packages))):
             raise ValueError("Coupled MF6 UZF6 and LAK6 packages require the native Rust CPU solver")
         case=NPF662LayeredCase(kx=np.asarray(kx_field,dtype=self._np_dtype),ky=np.asarray(ky_field,dtype=self._np_dtype),
             kz=np.asarray(kz_field,dtype=self._np_dtype),active=np.asarray(active),fixed=np.asarray(bc_mask),
@@ -444,6 +444,12 @@ class WarpDarcySolver3D(NativeTransportMethods):
             session.hfb_base_faces = base_faces
         session.sfr_packages = self._validate_sfr_packages(packages=sfr_packages, session=session)
         session.mvr = tuple(mvr)
+        session.uzf_packages = tuple(uzf_packages)
+        session.uzf_states = session.lak_states = ()
+        if uzf_packages:
+            from .physics.uzf6 import _initial_waves
+            session.uzf_states = tuple(pkg.state or _initial_waves(pkg.static, case.initial.ravel())
+                                       for pkg in uzf_packages)
         session.lak_packages = tuple(lak_packages)
         if lak_packages:
             from .physics.lak6 import initial_lak6_state
@@ -470,6 +476,13 @@ class WarpDarcySolver3D(NativeTransportMethods):
             raise ValueError("Unsupported Warp MVR providers")
         self._session.mvr = tuple(transfers)
 
+    def update_uzf_packages(self, *, packages):
+        previous = self._session.uzf_packages
+        if len(previous) != len(packages) or any(old.static.n != new.static.n
+                for old, new in zip(previous, packages, strict=True)):
+            raise ValueError("UZF count changed. Rebuild the model.")
+        self._session.uzf_packages = tuple(packages)
+
     def update_lak_packages(self, *, packages):
         previous = self._session.lak_packages
         if len(previous) != len(packages) or any(old.static.nlakes != new.static.nlakes
@@ -478,16 +491,13 @@ class WarpDarcySolver3D(NativeTransportMethods):
         self._session.lak_packages = tuple(packages)
 
     def uzf_lak_state(self):
-        return (), self._session.lak_states
+        return self._session.uzf_states, self._session.lak_states
 
     def restore_uzf_lak_state(self, *, uzf_states, lak_states):
-        previous = self._session.lak_states
-        if uzf_states or len(lak_states) != len(previous):
-            raise ValueError("Invalid surface package checkpoint")
-        for old, new in zip(previous, lak_states, strict=True):
-            if (type(old) is not type(new) or old.stage.shape != new.stage.shape
-                    or old.stage.dtype != new.stage.dtype or not np.isfinite(new.stage).all()):
-                raise ValueError("Invalid lake stage checkpoint")
+        from .physics.uzf6 import validate_surface_checkpoint
+        validate_surface_checkpoint(self._session.uzf_packages, self._session.uzf_states,
+                                    self._session.lak_states, tuple(uzf_states), tuple(lak_states))
+        self._session.uzf_states = tuple(uzf_states)
         self._session.lak_states = tuple(lak_states)
 
     def update_ghb(self, *, ghb_conductance, ghb_head, ghb_mask=None):
