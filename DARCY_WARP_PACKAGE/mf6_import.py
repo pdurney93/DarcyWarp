@@ -2780,7 +2780,9 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
     :param resident_history: Keep accepted groundwater heads, storage state,
         and SFR endpoints on CUDA with bounded head-output staging. Defaults
         to enabled on CUDA with device routing and on direct Vulkan.
-        False requests individual Vulkan plans.
+        False requests individual Vulkan plans. Explicit Rust runs can
+        opt in to batch the journal and checkpoints in host memory.
+        This retains every selected head and accepted package report.
     :param head_output_interval: Write every Nth accepted head and the final head.
     :param output_buffer_steps: Selected heads per resident staging buffer.
     :param convergence_mode: Shared forward profile ("jrel" by default or "strict"). Use "mf6" for
@@ -2874,14 +2876,15 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
         checkpoint_interval = positive_integer(value=checkpoint_interval, name="checkpoint_interval")
         if not resident_history:
             raise ValueError("checkpoint_interval applies to resident history")
-    if direct and checkpoint_interval is None:
+    rust_batches = requested == "rust" and resident_history
+    if (direct or rust_batches) and checkpoint_interval is None:
         checkpoint_interval = output_buffer_steps if resident_history else 1
     nonlinear_diagnostics = detailed_diagnostics is True
     if detailed_diagnostics is None:
-        detailed_diagnostics = direct or not resident_history
+        detailed_diagnostics = direct or rust_batches or not resident_history
     if sfr_routing_backend not in ('device', 'cpu'):
         raise ValueError('sfr_routing_backend must be device or cpu')
-    if resident_history and not direct and not str(device).startswith('cuda'):
+    if resident_history and not (direct or rust_batches) and not str(device).startswith('cuda'):
         raise ValueError('Resident history requires CUDA groundwater')
     reserved = {"unconfined", "npf_cell_type", "transient", "dt", "head_prev",
                 "ss", "sy", "return_info", "top_elevation", "progress_callback",
@@ -3165,7 +3168,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
             elapsed = steps[-1]["totim"]
             progress("Recovered accepted state", accepted_steps=len(steps), totim=elapsed,
                      next_period=start_period + 1, next_step=start_step + 1)
-        if resident_history and not direct:
+        if resident_history and not (direct or rust_batches):
             history = _CudaHeadHistory(capacity=output_buffer_steps, active=model.active,
                                        device=device, stream=stream)
             if detailed_diagnostics:
@@ -3635,7 +3638,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                             steps[-1]["solution_retrieval_seconds"] += retention_seconds
                     else:
                         previous = head.copy()
-                    if direct and checkpoint_interval > 1:
+                    if (direct or rust_batches) and checkpoint_interval > 1:
                         if step_number % checkpoint_interval == 0 or step_number == total_steps:
                             if has_uzf_lak:
                                 checkpoint.surface_states = solver.uzf_lak_state()
@@ -3679,8 +3682,9 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                   output_scope="MF6 binary heads and scalar package budgets")
     if initial_steady_only:
         report["initial_steady_only"] = True
-    if direct:
+    if direct or rust_batches:
         report["checkpoint_interval"] = checkpoint_interval
+    if direct:
         report["resident_history"] = dict(
             schedules=sum(row.get("resident_index") == 0 for row in steps[recovered_step_count:]),
             maximum_steps=max((row.get("resident_steps", 1) for row in steps[recovered_step_count:]), default=0))

@@ -910,3 +910,23 @@ time. Treat the wall measurement as diagnostic.
 Rust now publishes the same per-lake signed `lak_residual` after the
 constant-stage balancing term. The nine internal outlet and lake status
 tests compare that value with a separate connection and transfer ledger.
+
+### Matched checkpoint intervals
+
+The prepared runner now requests the same four-step checkpoint interval
+for explicit Rust and both GPUs. The public Rust default still commits
+every step. To batch explicit Rust runs, pass `resident_history=True`
+and a positive `checkpoint_interval`. The native state remains on the
+host between steps. The checkpoint includes every accepted journal row,
+the current head including its low part, channel state and complete surface
+history. An interrupted batch is reconstructed from the previous commitment.
+Changing the interval never changes the requested binary head schedule.
+The restart tests interrupt a two-step batch with and without mover rights.
+
+The production Vulkan smoother now uses vertical lines on multilayer
+confined steady grids as well as transient and convertible grids.
+Single-layer grids retain point smoothing. The explicit option
+`npf_vulkan_lines=False` remains available where pass-throughs allow it.
+Gpu-execution 2a8583e reports `shared_restraint` when a single connected
+confined component shares the instantaneous head allowance. This is
+independent of the permanent GHB check for prescribed-stage streams.

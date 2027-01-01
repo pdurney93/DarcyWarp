@@ -318,6 +318,29 @@ def test_mf6_calibration_output(tmp_path):
 
 
 @requires_worker
+def test_confined_steady_vertical_lines_and_explicit_override():
+    shape = (3, 9, 9)
+    field = np.ones(shape)
+    fixed = np.zeros(shape, dtype=int)
+    fixed[-1] = 1
+    source = np.zeros(shape)
+    source[0] = 1.
+    with create_solver(dim=3, nx=9, ny=9, nz=3, dx=1., dz=1., device="vulkan:0") as model:
+        model.build_from_K_fields(kx_field=field, ky_field=field, kz_field=field,
+                                  active=np.ones(shape, dtype=int), bc_mask=fixed, bc_values=5.*field,
+                                  initial_head=5.*field, rhs=source)
+        _, default = model.solve()
+        assert default["effective_solver_settings"]["npf_profile"] == "jrel"
+        assert default["multigrid"]["smoother"] == "vertical_lines"
+        for choice, smoother in ((None, "vertical_lines"), (False, "red_black")):
+            head, info = model.solve(npf_profile="strict", npf_vulkan_lines=choice)
+            assert info["multigrid"]["smoother"] == smoother
+            assert info["effective_solver_settings"]["lines"] == (choice is None)
+            np.testing.assert_allclose(head[0], 7., atol=1.e-8)
+            np.testing.assert_allclose(head[1], 6., atol=1.e-8)
+
+
+@requires_worker
 def test_shared_vertical_gaps():
     shape = (4, 9, 9)
     field = np.ones(shape)

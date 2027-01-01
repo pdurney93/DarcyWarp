@@ -41,7 +41,8 @@ def main():
 
             settings = json.loads(args.stage_settings.read_text())
             trial = StageExperiment(**settings["settings"])
-        interval = args.checkpoint_interval if args.device.startswith(("cuda", "vulkan")) else None
+        rust_batches = args.backend == "rust"
+        interval = args.checkpoint_interval if rust_batches or args.device.startswith(("cuda", "vulkan")) else None
         started = perf_counter()
         info = run_mf6_model(
             args.setup,
@@ -57,6 +58,7 @@ def main():
             if args.relative is not None
             else None,
             acceptance_mode="independent" if args.audit else "device",
+            resident_history=True if rust_batches else None,
             checkpoint_interval=interval,
             verbose=False,
             detailed_diagnostics=True,

@@ -1629,12 +1629,21 @@ def test_device_resident_restart(
     lake_device, uzf_lak_ts6_ws, tmp_path, monkeypatch, with_mover
 ):
     """Lose an unpublished batch and recover the committed UZF and lake history."""
+    if not lake_device.startswith(("cuda", "vulkan")):
+        pytest.skip("Requires a resident groundwater device")
+    _check_batched_restart("warp", lake_device, uzf_lak_ts6_ws, tmp_path, monkeypatch, with_mover)
+
+
+@pytest.mark.parametrize("with_mover", [False, True])
+def test_rust_batched_restart(native_module, uzf_lak_ts6_ws, tmp_path, monkeypatch, with_mover):
+    _check_batched_restart("rust", "cpu", uzf_lak_ts6_ws, tmp_path, monkeypatch, with_mover)
+
+
+def _check_batched_restart(backend, lake_device, uzf_lak_ts6_ws, tmp_path, monkeypatch, with_mover):
     from DARCY_WARP_PACKAGE.mf6_checkpoint import RunCheckpoint
     from DARCY_WARP_PACKAGE.mf6_import import run_mf6_model
     from DARCY_WARP_PACKAGE.mf6_setup import prepare_mf6_setup
 
-    if not lake_device.startswith(("cuda", "vulkan")):
-        pytest.skip("Requires a resident groundwater device")
     setup = tmp_path / "resident.dw"
     source = (
         _mover_workspace(tmp_path / "rights", storage=False)
@@ -1643,7 +1652,8 @@ def test_device_resident_restart(
     )
     prepare_mf6_setup(model_directory=source, setup_file=setup)
     options = dict(
-        backend="warp",
+        backend=backend,
+        resident_history=True,
         device=lake_device,
         verbose=False,
         detailed_diagnostics=True,

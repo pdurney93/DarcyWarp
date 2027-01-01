@@ -739,8 +739,10 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
         if gaps and lines is False:
             raise ValueError("Vertical pass-through connections require line relaxation")
         if lines is None:
-            lines = gaps or (case.active.shape[0] > 1 and (
-                "mobility" in inputs or any(p.get("transient") for p in steps)))
+            # Confined steady grids can have the same strong vertical
+            # coupling as transient grids. Match the packed CPU and CUDA
+            # smoothers regardless of the stress period type.
+            lines = gaps or case.active.shape[0] > 1
         elif not isinstance(lines, bool):
             raise ValueError("npf_vulkan_lines must be Boolean")
         rolling = False
@@ -877,6 +879,7 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
         final_acceptance_thresholds=thresholds, effective_solver_settings=dict(
             backend="shared_rust_vulkan", npf_profile="prescribed_stage" if prescribed else "strict",
             shared_ghb_restraint=settings.get("shared_ghb_restraint"),
+            shared_restraint=settings.get("shared_restraint"),
             restart=restart, lines=lines, reduction=settings["reduction"],
             z_bits=settings["z_bits"], max_outer=80 if directed else 2000, convergence=thresholds,
             krylov_budget_per_outer=400 if directed and not settings["head_pair"] else 2000))
