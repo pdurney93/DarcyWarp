@@ -14,28 +14,12 @@ from DARCY_WARP_PACKAGE.validation.npf662_mf6 import (
 )
 
 
-def run_transient_mf6(*, case, directory, executable, source_factors, dt, ss, sy,
-                       executable_sha256='21efe1534afd1d9f19227938ff70cca4b2f216d326f7d73073b4d8ebe1ed7176',
-                       timeout_seconds=600., source_package='wel',
-                       head_tolerance=None, residual_tolerance=None, native_solver_options=None):
-    """Run one native simulation with one implicit step per stress period.
-
-    :param case: Canonical NPF geometry, materials, boundary and initial state.
-    :param directory: New native workspace.
-    :param executable: MF6 6.6.2 binary path.
-    :param source_factors: Explicit per-period multipliers for the original source.
-    :param dt: Step duration in days.
-    :param ss: Specific storage in inverse metres.
-    :param sy: Specific yield, used only in convertible cells.
-    :param executable_sha256: Explicit expected binary build hash.
-    :param timeout_seconds: Native process wall-time limit.
-    :param source_package: WEL or fixed-cell top-array RCH representation.
-    :param head_tolerance: Optional matched benchmark outer/inner head tolerance.
-    :param residual_tolerance: Optional matched benchmark STRICT residual tolerance.
-    :param native_solver_options: Complete IMS profile, for source-matched sanity benchmarks.
-    """
+def write_transient_workspace(*, case, directory, source_factors, dt, ss, sy,
+                              source_package='wel', head_tolerance=None, residual_tolerance=None,
+                              native_solver_options=None, executable='mf6'):
+    """Write the canonical transient inputs without invoking a reference binary."""
     import flopy
-    from flopy.mf6.utils.binarygrid_util import MfGrdFile
+
     for name, value in (('head_tolerance', head_tolerance), ('residual_tolerance', residual_tolerance)):
         if value is not None and (not np.isscalar(value) or not np.isfinite(value) or value <= 0.):
             raise ValueError(f'{name} must be positive finite')
@@ -44,9 +28,6 @@ def run_transient_mf6(*, case, directory, executable, source_factors, dt, ss, sy
     factors = np.asarray(source_factors, dtype=float)
     if factors.ndim != 1 or not factors.size or not np.isfinite(factors).all():
         raise ValueError('Finite nonempty source schedule required')
-    executable, version, checksum, build_identity = pinned_native_executable(
-        executable=executable, expected_sha256=executable_sha256,
-    )
     if source_package not in ('wel', 'rch'):
         raise ValueError('Source package must be wel or rch')
     if source_package == 'rch' and (np.any(case.source[1:]) or np.any(case.source < 0.) or np.any(factors < 0.)):
@@ -102,6 +83,41 @@ def run_transient_mf6(*, case, directory, executable, source_factors, dt, ss, sy
     flopy.mf6.ModflowGwfoc(gwf, head_filerecord='transient.hds', budget_filerecord='transient.cbc',
         saverecord=[('HEAD', 'ALL'), ('BUDGET', 'ALL')], printrecord=[('BUDGET', 'ALL')])
     sim.write_simulation(silent=True)
+    return factors, ss, sy, ims_options
+
+
+def run_transient_mf6(*, case, directory, executable, source_factors, dt, ss, sy,
+                       executable_sha256='21efe1534afd1d9f19227938ff70cca4b2f216d326f7d73073b4d8ebe1ed7176',
+                       timeout_seconds=600., source_package='wel',
+                       head_tolerance=None, residual_tolerance=None, native_solver_options=None):
+    """Run one native simulation with one implicit step per stress period.
+
+    :param case: Canonical NPF geometry, materials, boundary and initial state.
+    :param directory: New native workspace.
+    :param executable: MF6 6.6.2 binary path.
+    :param source_factors: Explicit per-period multipliers for the original source.
+    :param dt: Step duration in days.
+    :param ss: Specific storage in inverse metres.
+    :param sy: Specific yield, used only in convertible cells.
+    :param executable_sha256: Explicit expected binary build hash.
+    :param timeout_seconds: Native process wall-time limit.
+    :param source_package: WEL or fixed-cell top-array RCH representation.
+    :param head_tolerance: Optional matched benchmark outer/inner head tolerance.
+    :param residual_tolerance: Optional matched benchmark STRICT residual tolerance.
+    :param native_solver_options: Complete IMS profile, for source-matched sanity benchmarks.
+    """
+    import flopy
+    from flopy.mf6.utils.binarygrid_util import MfGrdFile
+    executable, version, checksum, build_identity = pinned_native_executable(
+        executable=executable, expected_sha256=executable_sha256,
+    )
+    factors, ss, sy, ims_options = write_transient_workspace(
+        case=case, directory=directory, source_factors=source_factors, dt=dt, ss=ss, sy=sy,
+        source_package=source_package, head_tolerance=head_tolerance,
+        residual_tolerance=residual_tolerance, native_solver_options=native_solver_options,
+        executable=executable)
+    count = factors.size
+    reverse = (slice(None), slice(None, None, -1), slice(None))
     engine_start = perf_counter()
     run = subprocess.run([str(executable)], cwd=directory, capture_output=True, text=True,
         timeout=timeout_seconds, check=False)
