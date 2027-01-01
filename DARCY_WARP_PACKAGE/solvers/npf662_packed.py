@@ -827,8 +827,12 @@ class PackedHierarchy:
             slots = np.full(np.prod(shape), -1, dtype=np.int32)
             slots[rows] = np.arange(rows.size, dtype=np.int32)
             if not depth:
-                self.rows = _indices(rows, w.device)
-                self.slots = _indices(slots, w.device)
+                if getattr(w, "dis_rows", None) is None:
+                    self.rows = _indices(rows, w.device)
+                    self.slots = _indices(slots, w.device)
+                else:
+                    self.rows = _indices(w.dis_slots[rows], w.device)
+                    self.slots = _indices(slots[w.dis_rows], w.device)
             more = (rows.size >= 128 and depth + 1 < controls.levels
                     and not (self.lines and shape[1:] == (1, 1)))
             prepared = None
@@ -1320,6 +1324,21 @@ def _packed_saving(w, controls):
         compact_bytes += 8*((-w.free_count) % 4)*(w.restart+3)
     dense_bytes = w.n*(200 + basis)
     return dense_bytes - compact_bytes
+
+
+def can_pack_plane(model, case, reference, layout, preconditioner, controls):
+    """Compact the physical grid only for importer-owned steady CUDA planes."""
+    from types import SimpleNamespace
+    if (layout != "packed" or not getattr(model, "_single_cuda_output", False)
+            or not wp.get_device(model.device).is_cuda or case.active.shape[0] != 1
+            or getattr(model, "_paired_ghb", False) or hasattr(reference, "previous")
+            or case.sfr_packages or getattr(case, "uzf_packages", ()) or getattr(case, "lak_packages", ())
+            or case.evt_entries is not None or case.reducing_wel_entries is not None
+            or (case.drn_entries is None and case.drn_conductance is None)
+            or not np.any(case.cell_types) or np.all(case.active)):
+        return False
+    grid = SimpleNamespace(free_count=np.count_nonzero((case.active != 0) & (case.fixed == 0)))
+    return layout_reason(grid, layout, preconditioner, controls) is None
 
 
 def layout_reason(w, layout, preconditioner, controls):

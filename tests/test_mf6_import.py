@@ -2159,3 +2159,38 @@ def test_single_cuda_history_publishes_one_download(tmp_path, solver_device):
             history.capture(head=head, kstp=2, kper=1, pertim=2., totim=2., output=True)
     with flopy.utils.HeadFile(path) as saved:
         np.testing.assert_array_equal(saved.get_data()[active], [2., 9.])
+
+
+def test_cuda_plane_replays_corrections_without_shortening_restart(tmp_path, solver_device, monkeypatch):
+    import warp as wp
+
+    if not str(solver_device).startswith("cuda") or not wp.is_conditional_graph_supported():
+        pytest.skip("Requires conditional CUDA graphs")
+    folder = tmp_path / "plane"
+    sim = flopy.mf6.MFSimulation(sim_name="plane", sim_ws=str(folder))
+    flopy.mf6.ModflowTdis(sim, time_units="DAYS", perioddata=[(1., 1, 1.)])
+    gwf = flopy.mf6.ModflowGwf(sim, modelname="plane", newtonoptions="NEWTON")
+    flopy.mf6.ModflowIms(sim, linear_acceleration="BICGSTAB")
+    mask = np.ones((1, 24, 32), dtype=int)
+    mask[:, 3:11, 12:20] = 0
+    flopy.mf6.ModflowGwfdis(gwf, nlay=1, nrow=24, ncol=32, idomain=mask,
+                            length_units="METERS", top=10., botm=0.)
+    flopy.mf6.ModflowGwfic(gwf, strt=7.)
+    flopy.mf6.ModflowGwfnpf(gwf, icelltype=1, k=1.)
+    flopy.mf6.ModflowGwfdrn(gwf, stress_period_data=[((0, i, 0), 5., 2.) for i in range(24)])
+    flopy.mf6.ModflowGwfrcha(gwf, recharge=0.001)
+    sim.write_simulation(silent=True)
+    results = []
+    for columns in (24, 0):
+        monkeypatch.setenv("DW_CUDA_Z_COLUMNS", str(columns))
+        path = tmp_path / str(columns)
+        result = run_mf6_model(folder, path, device=solver_device, resident_history=True,
+                               solver_options=dict(npf_layout="packed", krylov_restart=24),
+                               verbose=False)
+        memory = result["steps"][0]["cuda_memory"]
+        assert memory["physical_rows"] == np.count_nonzero(mask)
+        assert memory["restart"] == 24 and memory["retained_columns"] == columns
+        assert (memory["reconstructed_columns"] > 0) == (columns == 0)
+        with flopy.utils.HeadFile(path / "darcywarp.hds") as saved:
+            results.append(saved.get_data())
+    np.testing.assert_allclose(results[0], results[1], rtol=0., atol=1.e-12)

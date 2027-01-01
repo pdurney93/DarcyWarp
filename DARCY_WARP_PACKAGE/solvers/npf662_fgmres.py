@@ -747,6 +747,8 @@ class RestartedFGMRES3D:
         self.shape = workspace.shape
         self.n = workspace.n
         self.compact = None
+        self.retained = restart
+        self.recomputed_columns = 0
         self._borrowed_corrections = None
         self._borrowed_face_columns = 0
         self.borrowed_row_bytes = self.borrowed_correction_bytes = 0
@@ -754,7 +756,7 @@ class RestartedFGMRES3D:
         self.scalar = wp.zeros(shape=1, dtype=wp.float64, device=self.device)
         self.eager_columns = wp.empty(shape=1, dtype=wp.int32, device=self.device)
         self.column_state = wp.zeros(shape=restart+2, dtype=wp.float64, device=self.device)
-        self.active = workspace.free.reshape(shape=self.shape)
+        self.active = workspace.free if getattr(workspace, "dis_rows", None) is not None else workspace.free.reshape(shape=self.shape)
         self.fixed = None
         self.closed = False
         self.readbacks = 0
@@ -856,25 +858,32 @@ class RestartedFGMRES3D:
     def borrowed_face_bytes(self):
         return self._borrowed_face_columns * self.vector_size * 8 + self.borrowed_correction_bytes
 
-    def _set_corrections(self, preconditioner):
+    def _set_corrections(self, preconditioner, *, capture=False):
         # A mixed K-cycle produces FP32 corrections. Store their original
         # bits, widening to FP64 before every product. Arnoldi stays FP64.
         self.mixed_corrections = getattr(preconditioner, 'fp32_corrections', False)
         if self.mixed_corrections and self.Ax is self.V[-1]:
             self.Ax = wp.empty_like(self.r)
         dtype = wp.float32 if self.mixed_corrections else wp.float64
-        if self.correction_basis is not None and self.correction_basis.dtype == dtype:
+        if (self.correction_basis is not None and self.correction_basis.dtype == dtype
+                and (self.retained == self.restart or (capture and not self.ims and preconditioner is self.replay_mg))):
             return
+        self.retained = self.restart
+        if capture and not self.cpu and getattr(self.owner, "dis_rows", None) is not None:
+            from .npf662_cuda_columns import retained_columns
+            self.retained = retained_columns(self, preconditioner)
+        self.replay_mg = preconditioner if self.retained < self.restart else None
         self.restart_graphs.clear()
         self.Z = []
         if self._borrowed_corrections is not None and dtype == wp.float64:
             self.correction_basis = self._borrowed_corrections
             self.borrowed_correction_bytes = self.correction_basis.size * 8
         else:
-            self.correction_basis = wp.empty(shape=(self.restart, self.vector_size), dtype=dtype,
+            allocated = min(self.restart, self.retained + 1)
+            self.correction_basis = wp.empty(shape=(allocated, self.vector_size), dtype=dtype,
                                              device=self.device)
             self.borrowed_correction_bytes = 0
-        self.Z = [self.correction_basis[index] for index in range(self.restart)]
+        self.Z = [self.correction_basis[min(index, self.retained)] for index in range(self.restart)]
         self.corrections4 = self.delta4 = None
         if self.grouped and not self.mixed_corrections and self.vector_size % 4 == 0:
             # The correction basis can be mixed precision or have an unaligned
@@ -1009,8 +1018,31 @@ class RestartedFGMRES3D:
             _launch_kernel(accumulate_correction, dim=self.vector_size, device=self.device,
                            inputs=[self.delta, self.correction_basis, self.mask, weights, columns])
 
+    def _reconstruct(self, *, column):
+        from .npf662_cuda_columns import apply_column
+        # Point V-cycles on one layer have at most two red children per
+        # aggregate. Their restriction sums are order independent. The
+        # coefficients and scale remain fixed for the complete restart.
+        out = self.Z[column]
+        self.replay_mg.enqueue_apply(vector=self.V[column], out=out, diagonal=self.owner.scale,
+                                     free=self.owner.free, rows=self.rows, slots=self.slots)
+        _launch_kernel(apply_column, dim=self.vector_size, device=self.device,
+                       inputs=[self.delta, out, self.state.weights, column])
+
     def _enqueue_true_residual(self):
-        self._accumulate(self.state.weights, self.state.columns)
+        if self.retained == self.restart:
+            self._accumulate(self.state.weights, self.state.columns)
+        else:
+            from .npf662_cuda_columns import retained_update, select_column
+            state = self.state
+            if self.retained:
+                _launch_kernel(retained_update, dim=self.vector_size, device=self.device,
+                               inputs=[self.delta, self.correction_basis, state.weights,
+                                       state.columns, self.retained])
+            for column in range(self.retained, self.restart):
+                _launch_kernel(select_column, dim=1, device=self.device,
+                               inputs=[state.columns, state.column_pending, column])
+                wp.capture_if(condition=state.column_pending, on_true=self._reconstruct, column=column)
         self._matvec(x=self.delta, out=self.Ax)
         self._enqueue_residual(initial=False)
         if self.ims:
@@ -1041,6 +1073,9 @@ class RestartedFGMRES3D:
                 self.grid_rhs = wp.zeros_like(src=self.owner.rhs)
                 self.grid_solution = wp.zeros_like(src=self.owner.rhs)
             _preload_kernels(module=__name__, device=self.device)
+            if self.retained < self.restart:
+                from .npf662_cuda_columns import select_column
+                _preload_kernels(module=select_column.module, device=self.device)
             try:
                 with wp.ScopedCapture(device=self.device) as capture:
                     self.owner.delta.zero_()
@@ -1081,7 +1116,12 @@ class RestartedFGMRES3D:
         for index in range(blocks):
             history.append(dict(iterations=int(report[5 + 2 * index]),
                                 true_residual=float(report[6 + 2 * index])))
-        preconditioner.record_applications(count=used)
+        extra = 0
+        if self.retained < self.restart:
+            for previous, current in zip(history, history[1:]):
+                extra += max(0, current["iterations"] - previous["iterations"] - self.retained)
+            self.recomputed_columns += extra
+        preconditioner.record_applications(count=used + extra)
         if progress_callback is not None:
             progress_callback("FGMRES complete", iterations=used, budget=max_iterations,
                               residual=beta, target=absolute_tolerance, blocks=blocks)
@@ -1304,7 +1344,7 @@ class RestartedFGMRES3D:
                 compact = packed or (hasattr(self.owner, 'compact_matvec') and
                            0 < self.owner.free_count < self.n / 2)
                 self._set_layout(compact=compact)
-                self._set_corrections(preconditioner)
+                self._set_corrections(preconditioner, capture=True)
                 graph = self._restart_graph(preconditioner=preconditioner)
             if graph is not None:
                 return self._solve_graph(
@@ -1504,7 +1544,7 @@ class RestartedFGMRES3D:
             self.V8 = self.w8 = self.V4 = self.w4 = self.r4 = None
             self.corrections4 = self.delta4 = None
             self._borrowed_corrections = None
-            self.correction_basis = self.state = self.host_settings = self.host_report = None
+            self.replay_mg = self.correction_basis = self.state = self.host_settings = self.host_report = None
             self.rows = self.slots = self.grid_rhs = self.grid_solution = self.mask = self.delta = None
             self.warp_sums = None
             self.r = self.w = self.Ax = self.partials = self.scalar = self.column_state = self.eager_columns = None

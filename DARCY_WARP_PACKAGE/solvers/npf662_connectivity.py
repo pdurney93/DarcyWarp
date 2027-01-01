@@ -89,13 +89,25 @@ def _write_weights(labels: wp.array(dtype=wp.int32), size: wp.array(dtype=wp.int
 class DeviceHydraulicComponents:
     """Own scratch buffers for labeling current positive-face components."""
 
-    def __init__(self, *, count, device):
+    def __init__(self, *, count, device, scratch=None):
         self.count = count
         self.device = device
         self.flags = wp.zeros(2, dtype=wp.int32, device=device)
-        self.parent = wp.empty(count, dtype=wp.int32, device=device)
-        self.size = wp.empty_like(self.parent)
-        self.prescribed = wp.empty_like(self.parent)
+        # The component reduction starts only after _write_weights and
+        # overwrites both scratch arrays. Labels and weights never alias.
+        self.scratch = scratch
+        if scratch is None:
+            self.parent = wp.empty(count, dtype=wp.int32, device=device)
+            self.size = wp.empty_like(self.parent)
+            self.prescribed = wp.empty_like(self.parent)
+        else:
+            sums, anchor = scratch
+            if sums.size < count or anchor.size < count:
+                raise ValueError("Insufficient component scratch")
+            integers = wp.array(ptr=sums.ptr, shape=2 * count, dtype=wp.int32, device=device)
+            self.parent = integers[:count]
+            self.size = integers[count:]
+            self.prescribed = wp.array(ptr=anchor.ptr, shape=count, dtype=wp.int32, device=device)
 
     def refresh(self, *, conductance, right, mask, free, fixed, labels, weights):
         """Rebuild labels and restraint weights when the wet edge set changes.

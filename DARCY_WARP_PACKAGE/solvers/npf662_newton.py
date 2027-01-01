@@ -103,7 +103,7 @@ def _surface_layout(case):
 
 class NPF662Workspace:
     def __init__(self,*,model,case,restart,krylov_budget,reference=None,initial_head_device=None,
-                 evaluate_initial=True):
+                 evaluate_initial=True, compact_plane=False):
         self.use_cuda_graphs = getattr(model, "_use_cuda_graphs", True)
         self.device=model.device;self.shape=case.active.shape;self.n=case.active.size;self.closed=False
         self.restart=restart;self.active_snapshot=case.active.copy();self.fixed_snapshot=case.fixed.copy()
@@ -111,6 +111,14 @@ class NPF662Workspace:
         self.sparse_recovery_backends = {}
         self.free_count=int(np.sum((case.active!=0)&(case.fixed==0)))
         active_count = int(np.count_nonzero(case.active))
+        # Preserve DIS order and both free and prescribed active cells.
+        # The MG coarsener still uses the original horizontal coordinates.
+        self.dis_rows = self.dis_slots = None
+        if compact_plane:
+            self.dis_rows = np.flatnonzero(case.active).astype(np.int32)
+            self.dis_slots = np.full(self.n + 1, -1, dtype=np.int32)
+            self.dis_slots[self.dis_rows] = np.arange(active_count, dtype=np.int32)
+            self.n = active_count
         active_rows = (np.flatnonzero(case.active).astype(np.int32)
                        if wp.get_device(ident=self.device).is_cuda and 0 < active_count < self.n / 2
                        else np.empty(0, dtype=np.int32))
@@ -140,11 +148,11 @@ class NPF662Workspace:
             setattr(self,name,wp.zeros(shape=self.n,dtype=wp.int32,device=self.device))
         native = _prepare.backend()
         if native is not None:
-            left, right = (a.reshape(self.n, 3) for a in
+            left, right = (a.reshape(case.active.size, 3) for a in
                            native.warp_links(self.shape, _prepare.flat(case.active, np.int32)))
         else:
-            ids=np.arange(self.n).reshape(self.shape)
-            left=np.full((self.n,3),-1,dtype=np.int32);right=left.copy()
+            ids=np.arange(case.active.size).reshape(self.shape)
+            left=np.full((case.active.size,3),-1,dtype=np.int32);right=left.copy()
             for a,axis in enumerate((2,1,0)):
                 l,u=[slice(None)]*3,[slice(None)]*3;l[axis],u[axis]=slice(None,-1),slice(1,None);l,u=tuple(l),tuple(u)
                 mask=(case.active[l]!=0)&(case.active[u]!=0)
@@ -156,6 +164,10 @@ class NPF662Workspace:
             upper, lower = links
             right[upper, 2] = lower
             left[lower, 2] = upper
+        if self.dis_rows is not None:
+            # The final slot is the -1 no-neighbour sentinel.
+            left = self.dis_slots[left[self.dis_rows]]
+            right = self.dis_slots[right[self.dis_rows]]
         self.left=wp.array(data=left,dtype=wp.int32,device=self.device)
         self.right=wp.array(data=right,dtype=wp.int32,device=self.device)
         self.metrics=wp.zeros(shape=kernels.PHYSICAL_METRIC_COUNT + 3,dtype=wp.float64,device=self.device)
@@ -265,6 +277,8 @@ class NPF662Workspace:
         unused_anchor, labels, weights = npf_ghb_component_anchor(
             conductance=None, active=case.active, fixed=case.fixed,
             return_layout=True, **component_links)
+        labels = self.pack_field(labels)
+        weights = self.pack_field(weights)
         self._right_host = right
         self._static_component_labels = labels.ravel().copy()
         self._static_component_weights = weights.ravel().copy()
@@ -330,6 +344,20 @@ class NPF662Workspace:
                     field = self._trial_faces[begin:begin+3*self.n].reshape((self.n, 3))
                 setattr(self, name, field)
 
+    def pack_field(self, field):
+        """Map a DIS scalar field to the physical CUDA row order."""
+        values = field.ravel()
+        return values if self.dis_rows is None else values[self.dis_rows]
+
+    def grid_field(self, field):
+        """Restore DIS order for independent auditing or recovery."""
+        data = field.numpy()
+        if self.dis_rows is None:
+            return data.reshape(self.shape)
+        grid = np.zeros(self.shape, dtype=data.dtype)
+        grid.ravel()[self.dis_rows] = data
+        return grid
+
     def _configure_components(self, *, case, coefficients):
         # The production proof uses the actual solver links, including
         # pass-through faces. Only the partition can be invariant. Current
@@ -348,6 +376,8 @@ class NPF662Workspace:
         if self.component_sums is None or (not fixed and self.component_sums.size < self.n + 1):
             size = int(self._static_component_labels.max()) + 1 if fixed else self.n + 1
             self.component_sums = wp.empty(size, dtype=wp.float64, device=self.device)
+        if self.dis_rows is not None and self.active_component_anchor is None:
+            self.active_component_anchor = wp.zeros_like(self.zero)
         if fixed and self._wet_partition_fixed is not True:
             self.component_labels.assign(self._static_component_labels)
             self.component_weight.assign(self._static_component_weights)
@@ -364,7 +394,10 @@ class NPF662Workspace:
         if self.device_components is None:
             from .npf662_connectivity import DeviceHydraulicComponents
 
-            self.device_components = DeviceHydraulicComponents(count=self.n, device=self.device)
+            scratch = None
+            if self.dis_rows is not None:
+                scratch = (self.component_sums, self.active_component_anchor)
+            self.device_components = DeviceHydraulicComponents(count=self.n, device=self.device, scratch=scratch)
         self.connectivity_scalar_readbacks += 1
         rebuilt = self.device_components.refresh(conductance=conductance, right=self.right,
             mask=self.component_face_mask, free=self.free, fixed=self.fixed,
@@ -403,6 +436,16 @@ class NPF662Workspace:
             for index in range(min(count-len(vectors), field.size // size)):
                 vectors.append(field[index*size:(index+1)*size])
         self._borrowed_trial_rows = tuple(rows)
+        if self.dis_rows is not None:
+            # Singleton steady planes have no transient checkpoint or
+            # accepted package output in these scratch buffers. The next
+            # component check and candidate fully overwrite their outputs.
+            for field in (self.component_sums, self.active_component_anchor,
+                          self.drn_rate, self.riv_rate, self.trial):
+                if len(vectors) == count:
+                    break
+                if field is not None and field.size >= size:
+                    vectors.append(field[:size])
         return vectors, corrections, face_columns
 
     def select_krylov(self,*,method,krylov_budget):
@@ -510,8 +553,8 @@ class NPF662Workspace:
             if conductance is None:
                 self.ghb_conductance.zero_();self.ghb_head.zero_()
             else:
-                self.ghb_conductance.assign(conductance.ravel())
-                self.ghb_head.assign(boundary_head.ravel())
+                self.ghb_conductance.assign(self.pack_field(conductance))
+                self.ghb_head.assign(self.pack_field(boundary_head))
         if revisions.get('source') != session.source_revision:
             if case.source_gross is None:
                 self.source_gross = None
@@ -520,32 +563,32 @@ class NPF662Workspace:
                 if gross.shape != self.shape or not np.all(np.isfinite(gross)) or np.any(gross < np.abs(case.source)):
                     raise ValueError('Invalid gross physical source')
                 if self.source_gross is None:
-                    self.source_gross = wp.array(gross.ravel(), dtype=wp.float64, device=self.device)
+                    self.source_gross = wp.array(self.pack_field(gross), dtype=wp.float64, device=self.device)
                 else:
-                    self.source_gross.assign(gross.ravel())
-            self.source.assign(case.source.ravel())
+                    self.source_gross.assign(self.pack_field(gross))
+            self.source.assign(self.pack_field(case.source))
             self.gross_source_adjustment = None
         prescribed_changed = (revisions.get('prescribed') != session.prescribed_revision if resident
                               else not static_reused or not np.array_equal(self._prescribed_snapshot, case.values))
         if prescribed_changed:
-            self.prescribed.assign(case.values.ravel())
+            self.prescribed.assign(self.pack_field(case.values))
             self._prescribed_snapshot = case.values.copy() if native and not resident else None
         if not static_reused:
-            self.free.assign(((case.active!=0)&(case.fixed==0)).astype(np.int32).ravel())
-            self.fixed.assign(case.fixed.astype(np.int32).ravel())
-            self.bottom.assign(np.asarray(case.bottoms).ravel())
-            self.thickness.assign(np.asarray(case.thicknesses).ravel())
+            self.free.assign(self.pack_field(((case.active!=0)&(case.fixed==0)).astype(np.int32)))
+            self.fixed.assign(self.pack_field(case.fixed.astype(np.int32)))
+            self.bottom.assign(self.pack_field(np.asarray(case.bottoms)))
+            self.thickness.assign(self.pack_field(np.asarray(case.thicknesses)))
         types_changed = (revisions.get('types') != reference.cell_type_revision if resident
                          else self._types_snapshot is None or not np.array_equal(self._types_snapshot, case.cell_type))
         if types_changed:
             # Keep the host representation for checkpoint compatibility. A
             # scalar type need not be expanded into another full DIS buffer.
             self.derivative_types = np.asarray(case.cell_type)
-            self.types.assign(case.cell_types.astype(np.int32).ravel())
+            self.types.assign(self.pack_field(case.cell_types.astype(np.int32)))
             self._types_snapshot = np.asarray(case.cell_type).copy() if not resident else None
             self._bind_faces(confined=not np.any(case.cell_types != 0))
         if initial_head_device is None:
-            self.head.assign(np.where(case.active,np.where(case.fixed,case.values,case.initial),0.).ravel())
+            self.head.assign(self.pack_field(np.where(case.active,np.where(case.fixed,case.values,case.initial),0.)))
         else:
             _launch_kernel(kernel=kernels.load_resident_heads, dim=self.n, device=self.device,
                       inputs=[initial_head_device, self.prescribed, self.free, self.fixed], outputs=[self.head])
@@ -565,11 +608,11 @@ class NPF662Workspace:
             else self._faces_snapshot is None or any(not np.array_equal(old, new)
                 for old, new in zip(self._faces_snapshot, faces)))
         if self.faces_changed or types_changed:
-            coefficients = np.stack([faces[0].ravel(), faces[2].ravel(), faces[4].ravel()], axis=1)
+            coefficients = np.stack([self.pack_field(face) for face in faces[::2]], axis=1)
             self._configure_components(case=case, coefficients=coefficients)
         if self.faces_changed:
             self.c0.assign(coefficients)
-            self.principal.assign(sum(faces).ravel())
+            self.principal.assign(self.pack_field(sum(faces)))
             self._faces_snapshot = tuple(face.copy() for face in faces) if not resident else None
         if self.confined and (self.faces_changed or types_changed):
             _launch_kernel(kernel=kernels.confined_right_derivative, dim=self.n, device=self.device,
@@ -685,6 +728,10 @@ class NPF662Workspace:
             rate_name='riv_entry_rate')
         cells = [entries.flat_cells for entries in (drn_list, riv_list) if entries is not None]
         rows = np.unique(np.concatenate(cells)) if cells else np.empty(0, dtype=np.int32)
+        if self.dis_rows is not None:
+            rows = self.dis_slots[rows]
+            if np.any(rows < 0):
+                raise ValueError("Boundary entry outside the active mesh")
         self.boundary_budget_rows = wp.array(data=rows.astype(np.int32, copy=False),
                                              dtype=wp.int32, device=self.device)
         self.drn_rate.zero_()
@@ -754,6 +801,12 @@ class NPF662Workspace:
                 del self._entry_offset_cells[name]
         elif previous is None or not np.array_equal(previous, cells):
             values = np.asarray(offsets, dtype=np.int32)
+            if self.dis_rows is not None:
+                # Dropping empty rows preserves every entry and its order.
+                packed = np.empty(self.n + 1, dtype=np.int32)
+                packed[:-1] = values[self.dis_rows]
+                packed[-1] = values[-1]
+                values = packed
             if len(buffer) == len(values):
                 buffer.assign(values)
             else:
@@ -1098,6 +1151,9 @@ class NPF662Workspace:
         if self.ghb_conductance is not None:
             _launch_kernel(kernel=kernels.ghb_budget,dim=self.n,
                 inputs=[self.head,self.ghb_conductance,self.ghb_head,self.ghb_totals,self.low],device=self.device)
+        if self.dis_rows is not None:
+            self.drn_rate.zero_()
+            self.riv_rate.zero_()
         if self.has_drn_riv and self.boundary_budget_rows.size:
             _launch_kernel(kernel=kernels.drn_riv_budget,dim=self.boundary_budget_rows.size,inputs=[self.head,
                 self.drn_offsets,self.drn_entry_c,self.drn_entry_elev,
@@ -2053,7 +2109,7 @@ def assign_sparse_correction(*, workspace, matrix, residual, cells, host=False):
         checks['linear_fallback_reason'] = fallback_reason
     if checks['linear_accepted']:
         delta = np.zeros(workspace.n)
-        delta[cells] = correction
+        delta[cells if workspace.dis_rows is None else workspace.dis_slots[cells]] = correction
         workspace.delta.assign(delta)
     return checks
 
@@ -2182,7 +2238,7 @@ def stream_recovery_step(*, workspace, reference, case, current, controls,
     metrics = dict(network_routing_evaluations=0, reach_routing_evaluations=0)
     if hasattr(reference, 'independent'):
         reference = reference.independent()
-    head = workspace.head.numpy().reshape(workspace.shape)
+    head = workspace.grid_field(workspace.head)
     free = reference.free.ravel()
     cells = np.flatnonzero(free)
     try:
@@ -2192,7 +2248,7 @@ def stream_recovery_step(*, workspace, reference, case, current, controls,
         return dict(linear_accepted=False, stopping=str(error), **metrics,
                     jacobian_seconds=perf_counter() - started, recovery_seconds=perf_counter() - started)
     metrics['jacobian_seconds'] = perf_counter() - started
-    residual = workspace.residual.numpy()[free]
+    residual = workspace.grid_field(workspace.residual).ravel()[free]
     restricted = jacobian[free][:, free].tocsr()
     enabled = restricted.diagonal() > 0.
     if not np.any(enabled) or np.any(residual[~enabled] != 0.):
@@ -2240,10 +2296,10 @@ def reference_recovery_step(*, workspace, reference, current, controls,
     """
     from scipy.sparse import diags
 
-    head = workspace.head.numpy()
+    head = workspace.grid_field(workspace.head).ravel()
     free = reference.free.ravel()
     jacobian = reference.jacobian(head=head.reshape(workspace.shape))[free][:, free].tocsr()
-    residual = workspace.residual.numpy()[free]
+    residual = workspace.grid_field(workspace.residual).ravel()[free]
     enabled = jacobian.diagonal() > 0.
     if not np.any(enabled) or np.any(residual[~enabled] != 0.):
         return dict(linear_accepted=False, stopping='zero_diagonal')
@@ -2270,8 +2326,8 @@ def reference_recovery_step(*, workspace, reference, current, controls,
     saved_trial = workspace.save_candidate(trial=True) if search['accepted'] else None
     forecast = workspace.candidate(alpha=full_fraction)
     if forecast['finite']:
-        displacement = workspace.trial.numpy()[cells] - head[cells]
-        actual = workspace.trial_residual.numpy()[cells]
+        displacement = workspace.grid_field(workspace.trial).ravel()[cells] - head[cells]
+        actual = workspace.grid_field(workspace.trial_residual).ravel()[cells]
         predicted = rhs - matrix @ displacement
         defect = np.abs(actual - predicted)
         restraint = np.divide(defect, np.abs(displacement), out=np.zeros_like(defect),
@@ -2354,6 +2410,9 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     method=('fgmres' if npf_preconditioner=='kcycle' else 'gmres') if npf_krylov_method is None else npf_krylov_method
     if method not in ('gmres','fgmres'):raise ValueError('npf_krylov_method must be gmres or fgmres')
     if npf_preconditioner=='kcycle' and method!='fgmres':raise ValueError('K-cycle requires flexible GMRES')
+    from .npf662_packed import can_pack_plane
+    compact_plane = (resident_head and not retain_accepted_state and initial_head_device is None
+                     and can_pack_plane(model, case, reference, npf_layout, npf_preconditioner, npf_kcycle_controls))
     holder=model._session._npf662_workspace_holder
     workspace=holder.get('workspace')
     if device_sequence and (prepared_workspace is None or not device_native):
@@ -2363,7 +2422,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             raise ValueError('Prepared NPF workspace is no longer current')
         reused=True
     else:
-        reused=workspace is not None and workspace.compatible(model=model,case=case,restart=restart)
+        reused=(workspace is not None and (workspace.dis_rows is not None) == compact_plane
+                and workspace.compatible(model=model,case=case,restart=restart))
     if progress_callback is not None:
         progress_callback("Preparing Newton workspace", reused=reused, method=method.upper(),
                           restart=restart, max_outer=max_outer, krylov_per_outer=krylov_budget)
@@ -2371,7 +2431,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         if workspace is not None:workspace.close()
         workspace=NPF662Workspace(model=model,case=case,restart=restart,krylov_budget=krylov_budget,
                                   reference=reference,initial_head_device=initial_head_device,
-                                  evaluate_initial=False)
+                                  evaluate_initial=False, compact_plane=compact_plane)
         holder['workspace']=workspace
     elif prepared_workspace is None:
         workspace.load(model=model,case=case,reference=reference,initial_head_device=initial_head_device)
@@ -2450,6 +2510,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             mg_values_refreshed = mg_reused
             mg_start = (mg.applications, mg.cycles, mg.graph_replays)
     packed = dense_reason is None
+    if not packed and workspace.dis_rows is not None:
+        raise ValueError(f"Packed CUDA plane unavailable: {dense_reason}")
     if not packed and workspace.has_surface and npf_layout == "packed":
         raise ValueError(f"Packed surface solve unavailable: {dense_reason}")
     if not packed and getattr(workspace.multigrid, 'packed', False):
@@ -2669,7 +2731,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                     # A dry projection changes a numerical head guess, not
                     # the physical equation. Require the same independent
                     # acceptance before committing the candidate.
-                    projected_head = workspace.trial.numpy().reshape(case.active.shape)
+                    projected_head = workspace.grid_field(workspace.trial)
                     projected_checks, unused = reference.evaluate(
                         head=projected_head, physical_tolerance=physical_tolerance, head_tolerance_m=head_tolerance,
                         relative_tolerance=relative_tolerance,
@@ -2989,10 +3051,10 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                     and (not search['accepted'] or search['mode'] == 'bounded_recovery')):
                 stream_stage_tried = True
                 deferred_stage_trial = workspace.save_candidate(trial=True) if search['accepted'] else None
-                previous_head = workspace.head.numpy().reshape(workspace.shape)
+                previous_head = workspace.grid_field(workspace.head)
                 try:
                     guess = steady_sfr_stage_guess(case=case, head=previous_head)
-                    workspace.trial.assign(guess.ravel())
+                    workspace.trial.assign(workspace.pack_field(guess))
                     if workspace.paired:
                         workspace.trial_low.zero_()
                     candidate_metrics = workspace.evaluate(trial=True)
@@ -3196,7 +3258,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                     continue
         if not accepted:
             if not workspace.has_surface and hasattr(reference, 'seed_unanchored_boundary_components'):
-                numerical_head = workspace.head.numpy().reshape(case.active.shape)
+                numerical_head = workspace.grid_field(workspace.head)
                 try:
                     seeded, recovery_seeds = reference.seed_unanchored_boundary_components(head=numerical_head)
                 except SFRConvergenceError:
@@ -3204,7 +3266,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                 if recovery_seeds:
                     # This is a new numerical guess, never a change to the
                     # physical previous head or an accepted historical state.
-                    workspace.head.assign(seeded.ravel())
+                    workspace.head.assign(workspace.pack_field(seeded))
                     if workspace.paired:
                         workspace.low.zero_()
                     if workspace.relaxation is not None:
@@ -3290,26 +3352,26 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         progress_callback("Final physical acceptance", seconds=seconds,
                           outer=len(history), krylov=total)
     resident_outputs = device_sequence or resident_head
-    head=None if resident_outputs else workspace.head.numpy().reshape(case.active.shape).copy()
+    head=None if resident_outputs else workspace.grid_field(workspace.head).copy()
     certificate_started = perf_counter()
     certificate = workspace.final_certificate()
     nullspace_datum = []
     sfr_restraint_verified = True
     if (certificate['ungrounded_free_rows'] or certificate['sfr_only_rows']) and (ims_head_change is not None or device_accepted(
             metrics=current, physical_tolerance=physical_tolerance, relative_tolerance=relative_tolerance)):
-        datum_input = workspace.head.numpy().reshape(case.active.shape).copy() if head is None else head
+        datum_input = workspace.grid_field(workspace.head).copy() if head is None else head
         try:
             workspace.check_sfr_restraint(case=case, head=datum_input, certificate=certificate)
             if certificate['ungrounded_free_rows'] and hasattr(reference, 'apply_nullspace_datum'):
                 datum_head, nullspace_datum = reference.apply_nullspace_datum(
                     head=datum_input, dry_bottom=fixed_plane)
                 if nullspace_datum:
-                    workspace.head.assign(datum_head.ravel())
+                    workspace.head.assign(workspace.pack_field(datum_head))
                     if workspace.paired:
                         workspace.low.zero_()
                     current = workspace.evaluate(trial=False, linearize=True, ordered=True)
                     sfr_endpoint_ready = True
-                    head = workspace.head.numpy().reshape(case.active.shape).copy()
+                    head = workspace.grid_field(workspace.head).copy()
                     certificate = workspace.final_certificate()
                     workspace.check_sfr_restraint(case=case, head=head, certificate=certificate)
         except SFRConvergenceError:
@@ -3329,11 +3391,11 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                       and workspace._component_layout_static)
     if ((steady_ghb or static_storage) and not workspace.has_head_dependent_boundary
             and np.any(workspace._static_component_weights > 0.)):
-        datum_input = workspace.head.numpy().reshape(case.active.shape).copy() if head is None else head
+        datum_input = workspace.grid_field(workspace.head).copy() if head is None else head
         corrected = refine_confined_component_datum(case=case, reference=reference, head=datum_input,
             static_labels=workspace._static_component_labels if workspace._component_layout_static else None)
         if corrected is not None:
-            workspace.trial.assign(corrected.ravel())
+            workspace.trial.assign(workspace.pack_field(corrected))
             if workspace.paired:
                 workspace.trial_low.zero_()
             refined_metrics = workspace.evaluate(trial=True, linearize=True)
@@ -3349,7 +3411,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             if ((refined_checks is None or refined_checks['independent_accepted']) and device_accepted(metrics=refined_metrics,
                     physical_tolerance=physical_tolerance, relative_tolerance=relative_tolerance)):
                 current = workspace.accept_trial(metrics=refined_metrics)
-                head = workspace.head.numpy().reshape(case.active.shape).copy()
+                head = workspace.grid_field(workspace.head).copy()
                 datum_refined = True
                 sfr_endpoint_ready = True
                 certificate = workspace.final_certificate()
@@ -3367,7 +3429,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         safeguard = 'confined component datum recovery'
     independent_performed = verify_endpoint or safeguard is not None
     if independent_performed and head is None:
-        head = workspace.head.numpy().reshape(case.active.shape).copy()
+        head = workspace.grid_field(workspace.head).copy()
     solution_finished = perf_counter()
     surface_reused = workspace.has_surface and workspace.surface_metrics is current
     if workspace.has_surface and workspace.has_sfr and device_passed:
@@ -3560,8 +3622,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         result['riv_budget'] = dict(inflow=ghb_budget['riv_inflow'],
             outflow=ghb_budget['riv_outflow'], net=ghb_budget['riv_net'])
         if not resident_outputs:
-            result['drn_discharge_rate_array'] = workspace.drn_rate.numpy().reshape(case.active.shape).copy()
-            result['riv_discharge_rate_array'] = workspace.riv_rate.numpy().reshape(case.active.shape).copy()
+            result['drn_discharge_rate_array'] = workspace.grid_field(workspace.drn_rate).copy()
+            result['riv_discharge_rate_array'] = workspace.grid_field(workspace.riv_rate).copy()
             if len(workspace.drn_entry_rate):
                 result['drn_entry_rates'] = workspace.drn_entry_rate.numpy().copy()
             if len(workspace.riv_entry_rate):
@@ -3622,8 +3684,11 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         if workspace.paired:
             wp.copy(dest=workspace.low, src=workspace.storage_low)
         wp.copy(dest=workspace.head, src=workspace.storage_previous)
+    if packed and workspace.dis_rows is not None and workspace.flexible is not None:
+        from .cuda_memory import cuda_memory
+        result["cuda_memory"] = cuda_memory(workspace)
     result['krylov_workspace_reused']=krylov_reused
-    result.update(requested_layout=npf_layout, npf_layout='packed' if packed else 'dense',
+    result.update(physical_rows=workspace.n, requested_layout=npf_layout, npf_layout='packed' if packed else 'dense',
                   layout_reason=dense_reason, free_unknowns=workspace.free_count)
     result['npf_preconditioner']='packed_vcycle' if packed else npf_preconditioner
     result.update(accepted_updates=sum(row['accepted'] for row in history),
