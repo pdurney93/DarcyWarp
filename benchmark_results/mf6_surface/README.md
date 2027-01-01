@@ -689,3 +689,58 @@ To reproduce use the monitor and prepared driver above with
 and tight directories. Pass the two JSON outputs to
 `working_tests/mf6_surface_profile.py RUN --profile jrel --timing RUN.log
 --memory RUN-memory.json --stock STOCK.json --tight TIGHT.json`.
+
+### Default jrel and resident UZF waves
+
+These untraced GTX 1050 observations use the same compiled Sagehen file and
+all 399 endpoints. The profile checker validated packed FGMRES, V-cycles,
+restart, iteration budgets, forcing and closure for every step. The four
+physical CPU cores were selected with `taskset -c 0-3`. Rust and Warp CPU
+checkpoint every step. Both GPU paths checkpoint every four. All runs write
+full diagnostic journals. Comparisons with saved MF6 outputs and translation
+are outside the timers. Rust and Warp CPU timings are indicative. Brief
+development checks overlapped those runs.
+
+| Path | Loop s | Setup s | Retrieval s | Numerical s | Prepared s | Newton | Krylov | Tree RSS KiB | GPU MiB | GPU °C | Slowdown samples |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| [Rust](sagehen-rust-jrel.json) | 192.89 | .23 | .99 | 194.10 | 316.52 | 1,370 | 1,775 | 1,536,336 | – | – | – |
+| [Warp CPU](sagehen-warp-cpu-jrel.json) | 213.67 | 115.43 | .02 | 329.13 | 506.75 | 1,493 | 4,178 | 1,572,180 | – | – | – |
+| [Warp CUDA before resident waves](sagehen-cuda-jrel.json) | 104.40 | 66.75 | .009 | 171.16 | 295.13 | 1,493 | 4,178 | 1,557,844 | 550 | 94 | 54 |
+| [Vulkan before resident waves](sagehen-vulkan-jrel.json) | 110.23 | 158.02 | 84.73 | 352.98 | 404.21 | 1,475 | 4,102 | 1,847,320 | 345 | 92 | 0 |
+| [Vulkan resident](sagehen-vulkan-resident.json) | 108.63 | 68.19 | 29.22 | 206.04 | 294.85 | 1,475 | 4,102 | 1,476,268 | 296 | 94 | 8 |
+
+Warp endpoint acceptance is outside its numerical timer. For the CUDA baseline
+it cost 60.13 s, including state materialisation. Interpret the prepared
+column when comparing application costs. The memory sampler reports process
+GPU use and process tree RSS. The raw timing receipts also include peak
+self RSS. Sampling can miss short peaks.
+
+| Path | Head RMS / max vs tight m | Head RMS / max vs stock m | Max UZF storage m³ | Max UZF recharge m³/d | Max stream exchange m³/d | Max MVR m³/d | P95 / peak local m³/d | Peak global m³/d |
+|---|---|---|---:|---:|---:|---:|---|---:|
+| Rust | 1.28e-6 / 1.61e-4 | .012704 / 3.43848 | .02532 | .01852 | .001882 | .01596 | .01139 / .01946 | .08894 |
+| Warp CPU | 2.50e-7 / 4.83e-5 | .012704 / 3.43848 | .03415 | .03305 | .000824 | .008847 | .001952 / .01161 | .07212 |
+| CUDA before resident waves | 2.50e-7 / 4.82e-5 | .012704 / 3.43848 | .03409 | .03299 | .000824 | .008848 | .001952 / .01161 | .07212 |
+| Vulkan resident | 2.74e-7 / 9.66e-5 | .012704 / 3.43858 | .07259 | .06986 | .000849 | .01401 | .002024 / .01750 | .07135 |
+
+Package errors in this table use tight MF6. Local statistics are percentiles
+of the per-step maximum absolute cell residual. No wet mask differences
+occurred. Full-field and jointly wet errors coincide. The separate stock
+comparison retains the [different roots](sagehen-roots.json) near period 206.
+
+The Vulkan worker at `73c1aab` and client at `80feb06` keep a replay seed,
+two alternating wave planes and trial scratch. Compatible periods share
+the same seed upload. The driver downloads the accepted terminal history
+and all requested scalar and per-cell diagnostics. It retains the full
+history path for independent checks. In 144 batches the worker uploaded
+5.47 GB and downloaded 5.14 GB. The recorded bulk transfers took 1.50 and
+6.47 s respectively. Worker sends took 9.55 s. These counters are nested
+in the measured phases. The failed batch spanning periods 205–206 and
+wetting recovery account for 14.41 s recorded as rejected work. Period 206
+accepted a saturated retry. No Krylov restarts were recorded.
+
+[Before and after](sagehen-vulkan-replay.json), the largest head difference
+was 6.29e-10 m. All 2,614,248 individual mover rates agreed within
+6.64e-8 m³/day. Final UZF wave counts matched. Live depths agreed within
+8.5e-11 m. Inactive capacity beyond each row's wave count is workspace.
+Run `python working_tests/mf6_surface_replay.py BEFORE AFTER` to compare
+both output schedules, heads, package diagnostics and live checkpoint rows.
