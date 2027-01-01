@@ -26,6 +26,30 @@ _DEM30 = 1.0e-30
 _DEP20 = 1.0e20
 
 
+def _chains(below, land, area):
+    """Return independent paths in routing order, retaining original object IDs."""
+    parent = np.zeros(len(below), dtype=bool)
+    for i, j in enumerate(below):
+        if j < 0:
+            continue
+        if parent[j] or land[j] != 0:
+            raise ValueError("UZF IVERTCON requires disjoint chains with land forcing at the root")
+        if abs(area[i] - area[j]) > 1.e-6:
+            raise ValueError("Unequal UZF IVERTCON areas")
+        parent[j] = True
+    chains = []
+    for root in np.flatnonzero(~parent):
+        chain = []
+        i = root
+        while i >= 0:
+            chain.append(i)
+            i = below[i]
+        chains.append(chain)
+    if sum(map(len, chains)) != len(below):
+        raise ValueError("UZF IVERTCON chain contains a cycle")
+    return chains
+
+
 @dataclass(frozen=True)
 class Uzf6Static:
     """Static UZF geometry, soil properties and capacity."""
@@ -93,22 +117,7 @@ class Uzf6Static:
         if np.any((thti_a < thtr_a) | (thti_a > thts_a)) or np.any((eps_a < 3.5) | (eps_a > 14.0)):
             raise ValueError("Invalid UZF THTI or EPS")
 
-        indegree = np.zeros(n, dtype=np.int64)
-        for i in range(n):
-            if below_a[i] >= 0:
-                indegree[below_a[i]] += 1
-        ready = [int(i) for i in range(n) if indegree[i] == 0]
-        seen = 0
-        while ready:
-            i = ready.pop()
-            seen += 1
-            j = int(below_a[i])
-            if j >= 0:
-                indegree[j] -= 1
-                if indegree[j] == 0:
-                    ready.append(j)
-        if seen != n:
-            raise ValueError("UZF IVERTCON chain contains a cycle")
+        _chains(below_a, land_a, area_a)
         celtop = np.where(land_a == 1, top_a - 0.5 * surfdep_a, top_a)
         return cls(cell=cell_a, landflag=land_a, below=below_a, surfdep=surfdep_a,
                    vks=vks_a, thtr=thtr_a, thts=thts_a, thti=thti_a, eps=eps_a,
@@ -209,6 +218,8 @@ class Uzf6Result:
     local_slope: np.ndarray
     outflow_gw: np.ndarray
     next_state: Uzf6State
+    percolation: np.ndarray
+    cross_tangent: tuple
 
 
 @dataclass(frozen=True)
@@ -737,7 +748,7 @@ def _sim_gwet(igwetflag, s, x, c, b, h, celtop, celbot, area):
     return (trhs - thcof * h) * area, thcof * area, trhs * area
 
 
-def _uzf_solve_pass(static, forcing, state, h, active, commit):
+def _uzf_solve_pass(static, forcing, state, h, active, commit, order):
     n = static.n
     delt = forcing.dt
     iss = 1 if forcing.steady else 0
@@ -753,7 +764,7 @@ def _uzf_solve_pass(static, forcing, state, h, active, commit):
     hroot = np.zeros(n)
     rootact = np.zeros(n)
 
-    for i in range(n):
+    for i in order:
         below = int(static.below[i])
         lf = static.landflag[i]
         if lf == 1:
@@ -786,7 +797,7 @@ def _uzf_solve_pass(static, forcing, state, h, active, commit):
             hroot[below] = forcing.hroot[i]
             rootact[below] = forcing.rootact[i]
 
-    pet_uz = petmax.copy()
+    pet_uz = np.where(static.landflag == 1, petmax, 0.)
     dp = state.dp.copy()
     th = state.th.copy()
     fl = state.fl.copy()
@@ -794,8 +805,11 @@ def _uzf_solve_pass(static, forcing, state, h, active, commit):
     nwav = state.nwav.copy()
     watabold = state.watabold.copy()
     if forcing.reset_waves:
-        for i in range(n):
+        for i in order:
+            if not active[i]:
+                continue
             nwav[i] = 1
+            sp[i, :] = fl[i, :] = 0.0
             dp[i, :] = 0.0
             th[i, :] = static.thtr[i]
             thick0 = static.celtop[i] - state.watabold[i]
@@ -832,7 +846,7 @@ def _uzf_solve_pass(static, forcing, state, h, active, commit):
     rhs = np.zeros(n)
     surflux_arr = np.zeros(n)
 
-    for i in range(n):
+    for i in order:
         if not active[i]:
             watab_out[i] = np.clip(h[static.cell[i]], static.celbot[i], static.celtop[i])
             wcnew[i] = wcold[i]
@@ -912,7 +926,7 @@ def _uzf_solve_pass(static, forcing, state, h, active, commit):
                     fm1 = _unsat_storage(dp_i, th_i, nw_i, static.celtop[i] - watabold[i], static.thtr[i])
                     fm2 = _unsat_storage(dp_i, th_i, nw_i, static.celtop[i] - watab, static.thtr[i])
                     totflux += fm1 - fm2
-                if below >= 0:
+                if below >= 0 and active[below]:
                     scale_a, _ = sscurve(hgwf - (static.celbot[i] - _DEM5), _DEM5)
                     finf_below = (1.0 - scale_a) * totflux / delt
                     fcheck = finf_below - static.vks[below]
@@ -1022,22 +1036,47 @@ def evaluate_uzf(static, forcing, state, h, active=None, tangent_eps=1.0e-6):
     """
     h_arr = np.asarray(h, dtype=np.float64).ravel()
     act = np.ones(static.n, dtype=np.float64) if active is None else np.asarray(active, dtype=np.float64).ravel()
-    outflow, next_state, fields = _uzf_solve_pass(static, forcing, state, h_arr, act, commit=True)
+    chains = _chains(static.below, static.landflag, static.area)
+    order = [i for chain in chains for i in chain]
+    outflow, next_state, fields = _uzf_solve_pass(static, forcing, state, h_arr, act, True, order)
+    slope = np.zeros(static.n, dtype=np.float64)
+    cross = []
     if tangent_eps and tangent_eps > 0.0:
-        slope = np.zeros(static.n, dtype=np.float64)
-        for i in range(static.n):
-            if act[i] == 0.0:
+        # Perturb one object per independent chain simultaneously. No two
+        # seeded columns can affect the same output.
+        hp = h_arr.copy()
+        for depth in range(max(map(len, chains))):
+            paths = [path for path in chains if len(path) > depth and act[path[depth]]]
+            if not paths:
                 continue
-            hp = h_arr.copy()
-            hp[static.cell[i]] += tangent_eps
-            out2, _, _ = _uzf_solve_pass(static, forcing, state, hp, act, commit=False)
-            slope[i] = (out2[i] - outflow[i]) / tangent_eps
-    else:
-        slope = np.zeros(static.n, dtype=np.float64)
+            cells = static.cell[[path[depth] for path in paths]]
+            increments = np.full(len(paths), tangent_eps, dtype=float)
+            for index, path in enumerate(paths):
+                i = path[depth]
+                if static.below[i] >= 0 and abs(h_arr[cells[index]] - static.celbot[i]) <= 2 * _DEM5:
+                    increments[index] = min(tangent_eps, 1e-9)
+            hp[cells] += increments
+            out2, _, _ = _uzf_solve_pass(static, forcing, state, hp, act, False, order)
+            if np.any(increments < tangent_eps):
+                hp[cells] = h_arr[cells] - increments
+                back, _, _ = _uzf_solve_pass(static, forcing, state, hp, act, False, order)
+            hp[cells] = h_arr[cells]
+            diff = out2 - outflow
+            for path, step in zip(paths, increments, strict=True):
+                i = path[depth]
+                if step < tangent_eps:
+                    diff[path] = 0.5 * (out2[path] - back[path])
+                slope[i] = diff[i] / step
+                for j in path[depth + 1:]:
+                    if diff[j]:
+                        cross.append((int(static.cell[j]), int(static.cell[i]), float(diff[j] / step)))
     (rch, gwet, gwd, uzet, rej, inf, app, qsto, sv, watab, wcnew, hcof, rhs, _) = fields
+    percolation = np.zeros(static.n)
+    linked = static.below >= 0
+    percolation[linked] = inf[static.below[linked]]
     return Uzf6Result(
         recharge=rch, gwet=gwet, gwd=gwd, uzet=uzet, rejected=rej, infiltration=inf,
         applied=app, qsto=qsto, storage_volume=sv, watab=watab, wcnew=wcnew,
         hcof=hcof, rhs=rhs, local_slope=slope * act, outflow_gw=outflow,
-        next_state=next_state,
+        next_state=next_state, percolation=percolation, cross_tangent=tuple(cross),
     )

@@ -500,6 +500,7 @@ def surface_uzf_lak_terms(*, case, head):
             res = evaluate_uzf(pkg.static, pkg.forcing, start, head_flat,
                                active=free_flat[cells].astype(np.float64))
             uzf_results.append(res)
+            cross.extend(res.cross_tangent)
             np.add.at(flow.reshape(-1), cells, res.outflow_gw * w)
             np.add.at(tangent.reshape(-1), cells, res.local_slope * w)
             np.add.at(gross.reshape(-1), cells, np.abs(res.outflow_gw) * w)

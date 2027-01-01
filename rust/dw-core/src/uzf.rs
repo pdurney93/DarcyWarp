@@ -5,6 +5,7 @@
 
 use crate::smoothing::{scubic, scubic_linear, slinear, sscurve, DPREC};
 use crate::{flow::Field, Result};
+use rayon::prelude::*;
 
 const DEM3: f64 = 1.0e-3;
 const DEM4: f64 = 1.0e-4;
@@ -82,6 +83,11 @@ pub struct UzfInput {
 pub struct UzfOutput {
     pub outflow_gw: Field,
     pub local_slope: Field,
+    pub cross_tangent: Vec<(usize, usize, f64)>,
+    pub applied: Field,
+    pub infiltration: Field,
+    pub rejected: Field,
+    pub percolation: Field,
     pub recharge: Field,
     pub gwet: Field,
     pub gwd: Field,
@@ -154,7 +160,8 @@ pub fn validate_uzf_inputs(inputs: &[UzfInput], ncells: usize) -> Result<()> {
         let n = cfg.cell.len();
         ensure!(
             n > 0
-                && cfg.stride >= cfg.capacity + 2
+                && cfg.below.len() == n
+                && cfg.stride >= cfg.capacity + 8
                 && cfg.capacity >= 1
                 && cfg.ntrail >= 1
                 && f.dt > 0.0
@@ -923,306 +930,291 @@ fn sim_gwet(
     }
 }
 
-struct UzfPass {
-    outflow: Field,
-    next: UzfState,
-    rch: Field,
-    gwet: Field,
-    gwd: Field,
-    uzet: Field,
-    qsto: Field,
-    storage_volume: Field,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn uzf_solve_pass(
-    cfg: &UzfConfig,
-    forcing: &UzfForcing,
-    state: &UzfState,
-    h: &[f64],
-    active: &[f64],
-    commit: bool,
-) -> Result<UzfPass> {
+// Each IVERTCON edge has one writer. Walk from roots, preserving external
+// object numbers for storage, diagnostic records and restart.
+fn chain_order(cfg: &UzfConfig) -> Result<(Vec<usize>, Vec<usize>)> {
     let n = cfg.cell.len();
-    let stride = cfg.stride;
-    let delt = forcing.dt;
-    let iss = if forcing.steady { 1i32 } else { 0i32 };
-    let mut landtop = state.landtop.clone();
-    let mut petmax = state.petmax.clone();
-    let mut extdp_obj = forcing.extdp.clone();
-    let mut extdpuz = vec![0.0; n];
-    let mut finf_obj = vec![0.0; n];
-    let mut sinf = vec![0.0; n];
-    let mut extwc_obj = vec![0.0; n];
-    let mut ha = vec![0.0; n];
-    let mut hroot = vec![0.0; n];
-    let mut rootact = vec![0.0; n];
-
-    for i in 0..n {
-        let below = cfg.below[i];
-        let lf = cfg.landflag[i];
-        if lf == 1 {
-            finf_obj[i] = forcing.finf[i];
-            sinf[i] = forcing.finf[i];
-        }
-        let thick_col = cfg.celtop[i] - cfg.celbot[i];
-        let extdp_i = forcing.extdp[i];
-        extdp_obj[i] = extdp_i;
-        if lf > 0 {
-            landtop[i] = cfg.celtop[i];
-            petmax[i] = forcing.pet[i];
-        }
-        if landtop[i] - extdp_i < cfg.celbot[i] {
-            extdpuz[i] = thick_col;
-        } else {
-            extdpuz[i] = cfg.celtop[i] - (landtop[i] - extdp_i);
-        }
-        if extdpuz[i] < 0.0 {
-            extdpuz[i] = 0.0;
-        }
-        if extdpuz[i] > DEM7 && extdp_i < DEM7 {
-            extdp_obj[i] = extdpuz[i];
-        }
-        extwc_obj[i] = forcing.extwc[i];
-        ha[i] = forcing.ha[i];
-        hroot[i] = forcing.hroot[i];
-        rootact[i] = forcing.rootact[i];
-        if below >= 0 {
-            let b = below as usize;
-            landtop[b] = landtop[i];
-            petmax[b] = petmax[i];
-            extwc_obj[b] = forcing.extwc[i];
-            ha[b] = forcing.ha[i];
-            hroot[b] = forcing.hroot[i];
-            rootact[b] = forcing.rootact[i];
-        }
-    }
-
-    let mut pet_uz = petmax.clone();
-    let mut dp = state.dp.clone();
-    let mut th = state.th.clone();
-    let mut fl = state.fl.clone();
-    let mut sp = state.sp.clone();
-    let mut nwav = state.nwav.clone();
-    let mut watabold = state.watabold.clone();
-    if forcing.reset_waves {
-        for i in 0..n {
-            let b = i * stride;
-            nwav[i] = 1;
-            for k in 0..stride {
-                dp[b + k] = 0.0;
-                th[b + k] = cfg.thtr[i];
-            }
-            let thick0 = cfg.celtop[i] - state.watabold[i];
-            if thick0 > 0.0 {
-                dp[b + 1] = thick0;
-                th[b + 1] = cfg.thti[i];
-                let top0 = (th[b + 1] - cfg.thtr[i]).max(0.0);
-                let bot0 = (cfg.thts[i] - cfg.thtr[i]).max(0.0);
-                fl[b + 1] = cfg.vks[i] * (top0 / bot0).powf(cfg.eps[i]);
-                if th[b + 1] < cfg.thtr[i] {
-                    th[b + 1] = cfg.thtr[i];
-                }
-                sp[b + 1] = 0.0;
-                if top0 <= 0.0 {
-                    fl[b + 1] = 0.0;
-                }
-            } else {
-                fl[b + 1] = 0.0;
-                dp[b + 1] = 0.0;
-                sp[b + 1] = 0.0;
-                th[b + 1] = cfg.thtr[i];
-            }
-        }
-    }
-    let wcold = state.wcold.clone();
-
-    let mut rch = vec![0.0; n];
-    let mut gwet = vec![0.0; n];
-    let mut gwd = vec![0.0; n];
-    let mut uzet_out = vec![0.0; n];
-    let mut qsto = vec![0.0; n];
-    let mut storage_volume = vec![0.0; n];
-    let mut watab_out = vec![0.0; n];
-    let mut wcnew = vec![0.0; n];
-    let mut hcof = vec![0.0; n];
-    let mut rhs = vec![0.0; n];
-
-    for i in 0..n {
-        let b = i * stride;
-        let hgwf = h[cfg.cell[i]];
-        if active[i] == 0.0 {
-            watab_out[i] = hgwf.clamp(cfg.celbot[i], cfg.celtop[i]);
-            wcnew[i] = wcold[i];
+    let mut parent = vec![false; n];
+    for (i, &b) in cfg.below.iter().enumerate() {
+        if b < 0 {
             continue;
         }
-        let below = cfg.below[i];
-        let watab_old_i = watabold[i];
-        let watab = hgwf.clamp(cfg.celbot[i], cfg.celtop[i]);
-        let mut surflux = finf_obj[i];
-        if cfg.below[i] >= 0 {
-            finf_obj[below as usize] = 0.0;
+        let j = b as usize;
+        ensure!(
+            j < n && !parent[j],
+            "UZF IVERTCON must form disjoint chains"
+        );
+        ensure!(
+            (cfg.area[i] - cfg.area[j]).abs() <= DEM6,
+            "unequal UZF IVERTCON areas"
+        );
+        ensure!(
+            cfg.landflag[j] == 0,
+            "UZF IVERTCON target cannot receive land forcing"
+        );
+        parent[j] = true;
+    }
+    let mut order = Vec::with_capacity(n);
+    let mut offsets = vec![0];
+    for i in 0..n {
+        if parent[i] {
+            continue;
         }
-        if surflux > cfg.vks[i] {
-            surflux = cfg.vks[i];
+        let mut j = i as i64;
+        while j >= 0 {
+            order.push(j as usize);
+            j = cfg.below[j as usize];
         }
-        let mut trhs_fin = 0.0;
-        let mut thcof_fin = 0.0;
-        if cfg.landflag[i] == 1 {
-            let range_r = cfg.surfdep[i];
-            let (scale, _) = slinear(cfg.celtop[i] - hgwf, range_r);
-            let q = surflux;
-            let mut finfact = q;
-            if scale < 1.0 {
-                finfact = q * scale;
-                trhs_fin = finfact * cfg.area[i] * cfg.celtop[i] / range_r.max(DPREC);
-                thcof_fin = finfact * cfg.area[i] / range_r.max(DPREC);
-            } else {
-                trhs_fin = finfact * cfg.area[i];
-            }
-            surflux = finfact;
-        }
+        offsets.push(order.len());
+    }
+    ensure!(order.len() == n, "UZF IVERTCON cycle");
+    Ok((order, offsets))
+}
 
-        let mut seep = 0.0;
-        let mut trhs_seep = 0.0;
-        let mut thcof_seep = 0.0;
-        if forcing.iseepflag > 0 && cfg.landflag[i] == 1 {
-            let q_seep = cfg.area[i] * cfg.vks[i];
-            let range_s = cfg.surfdep[i];
-            let (scale_s, _) = scubic_linear(hgwf - cfg.celtop[i], range_s);
-            let x_s = hgwf - cfg.celtop[i];
-            seep = scale_s * q_seep * x_s / range_s;
-            trhs_seep = scale_s * q_seep * cfg.celtop[i] / range_s;
-            thcof_seep = -scale_s * q_seep / range_s;
-            if seep < 0.0 {
-                seep = 0.0;
-                trhs_seep = 0.0;
-                thcof_seep = 0.0;
-            }
-        }
+#[derive(Default, Copy, Clone)]
+struct Input {
+    landtop: f64,
+    petmax: f64,
+    water: f64,
+    pet: f64,
+}
 
-        let mut totflux;
-        let mut etact = 0.0;
-        let mut test = watab;
-        if watabold[i] - test < -DEM15 {
-            test = watabold[i];
+#[derive(Default, Copy, Clone)]
+struct Row {
+    outflow: f64,
+    recharge: f64,
+    gwet: f64,
+    gwd: f64,
+    uzet: f64,
+    qsto: f64,
+    storage_volume: f64,
+    infiltration: f64,
+    rejected: f64,
+    percolation: f64,
+    nwav: usize,
+    watab: f64,
+    wc: f64,
+    slope: f64,
+    incoming: Input,
+}
+
+fn root_depth(c: &UzfConfig, f: &UzfForcing, i: usize, landtop: f64) -> f64 {
+    (c.celtop[i] - (landtop - f.extdp[i])).clamp(0., c.celtop[i] - c.celbot[i])
+}
+
+struct Waves<'a> {
+    dp: &'a mut [f64],
+    th: &'a mut [f64],
+    fl: &'a mut [f64],
+    sp: &'a mut [f64],
+}
+#[derive(Clone, Copy)]
+struct Trial<'a> {
+    cfg: &'a UzfConfig,
+    forcing: &'a UzfForcing,
+    state: &'a UzfState,
+    h: &'a [f64],
+    active: &'a [f64],
+}
+
+fn advance(
+    trial: Trial,
+    i: usize,
+    incoming: Input,
+    delta: f64,
+    waves: Waves,
+) -> Result<(Row, Input)> {
+    let Trial {
+        cfg,
+        forcing,
+        state,
+        h,
+        active,
+    } = trial;
+    let mut result = Row {
+        incoming,
+        watab: state.watabold[i],
+        wc: state.wcold[i],
+        nwav: state.nwav[i],
+        ..Row::default()
+    };
+    let mut next = Input {
+        landtop: incoming.landtop,
+        petmax: incoming.petmax,
+        ..Input::default()
+    };
+    let stride = cfg.stride;
+    let Waves {
+        dp: dp_i,
+        th: th_i,
+        fl: fl_i,
+        sp: sp_i,
+    } = waves;
+    let b = i * stride;
+    dp_i.copy_from_slice(&state.dp[b..b + stride]);
+    th_i.copy_from_slice(&state.th[b..b + stride]);
+    fl_i.copy_from_slice(&state.fl[b..b + stride]);
+    sp_i.copy_from_slice(&state.sp[b..b + stride]);
+    if active[i] == 0. {
+        return Ok((result, next));
+    }
+    let hgwf = h[cfg.cell[i]] + delta;
+    let commit = delta == 0.;
+    let below = cfg.below[i];
+    let watab_old_i = state.watabold[i];
+    let mut wb_old = watab_old_i;
+    let watab = hgwf.clamp(cfg.celbot[i], cfg.celtop[i]);
+    let mut nw_i = state.nwav[i];
+    if forcing.reset_waves {
+        nw_i = 1;
+        dp_i.fill(0.);
+        th_i.fill(cfg.thtr[i]);
+        fl_i.fill(0.);
+        sp_i.fill(0.);
+        let depth = cfg.celtop[i] - wb_old;
+        if depth > 0. {
+            dp_i[1] = depth;
+            th_i[1] = cfg.thti[i];
+            fl_i[1] = cfg.vks[i]
+                * ((cfg.thti[i] - cfg.thtr[i]) / (cfg.thts[i] - cfg.thtr[i])).powf(cfg.eps[i]);
         }
-        let mut nw_i = nwav[i];
-        let dp_i = &mut dp[b..b + stride];
-        let th_i = &mut th[b..b + stride];
-        let fl_i = &mut fl[b..b + stride];
-        let sp_i = &mut sp[b..b + stride];
-        if cfg.celtop[i] - test > DEM15 {
-            if iss == 0 {
-                let thick = cfg.celtop[i] - watab;
-                let thickold = cfg.celtop[i] - watabold[i];
-                if thickold < 0.0 {
-                    for iwav in 1..7 {
-                        th_i[iwav] = cfg.thtr[i];
-                        dp_i[iwav] = 0.0;
-                        sp_i[iwav] = 0.0;
-                        fl_i[iwav] = 0.0;
-                    }
-                    nw_i = 1;
+    }
+    let ext_depth = root_depth(cfg, forcing, i, incoming.landtop);
+    let extdp = if ext_depth > DEM7 && forcing.extdp[i] < DEM7 {
+        ext_depth
+    } else {
+        forcing.extdp[i]
+    };
+    let mut surflux = incoming.water;
+    let delt = forcing.dt;
+    let iss = i32::from(forcing.steady);
+    if surflux > cfg.vks[i] {
+        surflux = cfg.vks[i];
+    }
+    let mut trhs_fin = 0.0;
+    let mut thcof_fin = 0.0;
+    if cfg.landflag[i] == 1 {
+        let range_r = cfg.surfdep[i];
+        let (scale, _) = slinear(cfg.celtop[i] - hgwf, range_r);
+        let q = surflux;
+        let mut finfact = q;
+        if scale < 1.0 {
+            finfact = q * scale;
+            trhs_fin = finfact * cfg.area[i] * cfg.celtop[i] / range_r.max(DPREC);
+            thcof_fin = finfact * cfg.area[i] / range_r.max(DPREC);
+        } else {
+            trhs_fin = finfact * cfg.area[i];
+        }
+        surflux = finfact;
+    }
+
+    let mut seep = 0.0;
+    let mut trhs_seep = 0.0;
+    let mut thcof_seep = 0.0;
+    if forcing.iseepflag > 0 && cfg.landflag[i] == 1 {
+        let q_seep = cfg.area[i] * cfg.vks[i];
+        let range_s = cfg.surfdep[i];
+        let (scale_s, _) = scubic_linear(hgwf - cfg.celtop[i], range_s);
+        let x_s = hgwf - cfg.celtop[i];
+        seep = scale_s * q_seep * x_s / range_s;
+        trhs_seep = scale_s * q_seep * cfg.celtop[i] / range_s;
+        thcof_seep = -scale_s * q_seep / range_s;
+        if seep < 0.0 {
+            seep = 0.0;
+            trhs_seep = 0.0;
+            thcof_seep = 0.0;
+        }
+    }
+
+    let mut totflux;
+    let mut etact = 0.0;
+    let mut test = watab;
+    if wb_old - test < -DEM15 {
+        test = wb_old;
+    }
+    if cfg.celtop[i] - test > DEM15 {
+        if iss == 0 {
+            let thick = cfg.celtop[i] - watab;
+            let thickold = cfg.celtop[i] - wb_old;
+            if thickold < 0.0 {
+                for iwav in 1..7 {
+                    th_i[iwav] = cfg.thtr[i];
+                    dp_i[iwav] = 0.0;
+                    sp_i[iwav] = 0.0;
+                    fl_i[iwav] = 0.0;
                 }
-                let (tf, et, n_out) = uzflow(
+                nw_i = 1;
+            }
+            let (tf, et, n_out) = uzflow(
+                dp_i,
+                th_i,
+                fl_i,
+                sp_i,
+                nw_i,
+                thick,
+                thickold,
+                surflux,
+                delt,
+                forcing.ietflag,
+                forcing.feps1,
+                forcing.feps2,
+                cfg.ntrail,
+                cfg.thtr[i],
+                cfg.thts[i],
+                cfg.vks[i],
+                cfg.eps[i],
+                ext_depth,
+                extdp,
+                incoming.pet,
+                forcing.rootact[i],
+                forcing.extwc[i],
+                forcing.ha[i],
+                forcing.hroot[i],
+                cfg.capacity,
+                stride,
+            )?;
+            totflux = tf;
+            etact = et;
+            nw_i = n_out;
+            if watab - wb_old > DEM30 {
+                let fm1 = unsat_storage(dp_i, th_i, nw_i, cfg.celtop[i] - wb_old, cfg.thtr[i]);
+                let fm2 = unsat_storage(dp_i, th_i, nw_i, cfg.celtop[i] - watab, cfg.thtr[i]);
+                totflux += fm1 - fm2;
+            }
+            if below >= 0 && active[below as usize] != 0. {
+                let bi = below as usize;
+                let (scale_a, _) = sscurve(hgwf - (cfg.celbot[i] - DEM5), DEM5);
+                let finf_below = (1.0 - scale_a) * totflux / delt;
+                let mut fcheck = finf_below - cfg.vks[bi];
+                if fcheck < DEM14 {
+                    fcheck = 0.0;
+                }
+                next.water = finf_below - fcheck;
+                totflux = scale_a * totflux + fcheck * delt;
+            }
+            trhs_fin = totflux * cfg.area[i] / delt;
+            thcof_fin = 0.0;
+            if commit {
+                let (n2, wb) = update_wav(
                     dp_i,
                     th_i,
                     fl_i,
                     sp_i,
                     nw_i,
-                    thick,
-                    thickold,
-                    surflux,
-                    delt,
-                    forcing.ietflag,
-                    forcing.feps1,
-                    forcing.feps2,
-                    cfg.ntrail,
+                    watab,
+                    wb_old,
+                    cfg.celtop[i],
                     cfg.thtr[i],
+                    cfg.thti[i],
                     cfg.thts[i],
                     cfg.vks[i],
                     cfg.eps[i],
-                    extdpuz[i],
-                    extdp_obj[i],
-                    pet_uz[i],
-                    rootact[i],
-                    extwc_obj[i],
-                    ha[i],
-                    hroot[i],
-                    cfg.capacity,
-                    stride,
-                )?;
-                totflux = tf;
-                etact = et;
-                nw_i = n_out;
-                if watab - watabold[i] > DEM30 {
-                    let fm1 =
-                        unsat_storage(dp_i, th_i, nw_i, cfg.celtop[i] - watabold[i], cfg.thtr[i]);
-                    let fm2 = unsat_storage(dp_i, th_i, nw_i, cfg.celtop[i] - watab, cfg.thtr[i]);
-                    totflux += fm1 - fm2;
-                }
-                if below >= 0 {
-                    let bi = below as usize;
-                    let (scale_a, _) = sscurve(hgwf - (cfg.celbot[i] - DEM5), DEM5);
-                    let finf_below = (1.0 - scale_a) * totflux / delt;
-                    let mut fcheck = finf_below - cfg.vks[bi];
-                    if fcheck < DEM14 {
-                        fcheck = 0.0;
-                    }
-                    finf_obj[bi] = finf_below - fcheck;
-                    totflux = scale_a * totflux + fcheck * delt;
-                }
-                trhs_fin = totflux * cfg.area[i] / delt;
-                thcof_fin = 0.0;
-                if commit {
-                    let (n2, wb) = update_wav(
-                        dp_i,
-                        th_i,
-                        fl_i,
-                        sp_i,
-                        nw_i,
-                        watab,
-                        watabold[i],
-                        cfg.celtop[i],
-                        cfg.thtr[i],
-                        cfg.thti[i],
-                        cfg.thts[i],
-                        cfg.vks[i],
-                        cfg.eps[i],
-                        delt,
-                        iss,
-                        0,
-                    );
-                    nw_i = n2;
-                    watabold[i] = wb;
-                }
-            } else {
-                totflux = surflux * delt;
-                if commit {
-                    let (n2, wb) = update_wav(
-                        dp_i,
-                        th_i,
-                        fl_i,
-                        sp_i,
-                        nw_i,
-                        watab,
-                        watabold[i],
-                        cfg.celtop[i],
-                        cfg.thtr[i],
-                        cfg.thti[i],
-                        cfg.thts[i],
-                        cfg.vks[i],
-                        cfg.eps[i],
-                        delt,
-                        iss,
-                        0,
-                    );
-                    nw_i = n2;
-                    watabold[i] = wb;
-                }
-                trhs_fin = totflux * cfg.area[i] / delt;
-                thcof_fin = 0.0;
+                    delt,
+                    iss,
+                    0,
+                );
+                nw_i = n2;
+                wb_old = wb;
             }
         } else {
             totflux = surflux * delt;
@@ -1234,7 +1226,7 @@ fn uzf_solve_pass(
                     sp_i,
                     nw_i,
                     watab,
-                    watabold[i],
+                    wb_old,
                     cfg.celtop[i],
                     cfg.thtr[i],
                     cfg.thti[i],
@@ -1243,110 +1235,206 @@ fn uzf_solve_pass(
                     cfg.eps[i],
                     delt,
                     iss,
-                    1,
+                    0,
                 );
                 nw_i = n2;
-                watabold[i] = wb;
+                wb_old = wb;
             }
-        }
-
-        nwav[i] = nw_i;
-        rch[i] = totflux * cfg.area[i] / delt;
-        gwd[i] = seep;
-        let hcof1 = thcof_fin + thcof_seep;
-        let trhs1 = trhs_fin + trhs_seep;
-
-        let mut gwet_i = 0.0;
-        let mut thcof2 = 0.0;
-        let mut trhs2 = 0.0;
-        if forcing.igwetflag > 0 {
-            let gwpet_i = (pet_uz[i] - etact / delt).max(0.0);
-            let (g, t2, r2) = sim_gwet(
-                forcing.igwetflag,
-                landtop[i],
-                extdp_obj[i],
-                gwpet_i,
-                cfg.celbot[i],
-                hgwf,
-                cfg.celtop[i],
-                cfg.celbot[i],
-                cfg.area[i],
-            );
-            gwet_i = g;
-            thcof2 = t2;
-            trhs2 = r2;
-        }
-        gwet[i] = gwet_i;
-        if forcing.ietflag > 0 && below >= 0 {
-            let mut pet_down = 0.0;
-            if extdpuz[below as usize] > DEM3 {
-                pet_down = pet_uz[i] - etact / delt - gwet[i] / cfg.area[i];
-                if pet_down < 0.0 {
-                    pet_down = 0.0;
-                }
-            }
-            pet_uz[below as usize] = pet_down;
-        }
-
-        uzet_out[i] = etact * cfg.area[i] / delt;
-        let thk = cfg.celtop[i] - cfg.celbot[i].max(watab);
-        let wc = if thk > 0.0 {
-            unsat_storage(dp_i, th_i, nw_i, thk, cfg.thtr[i]) / thk + cfg.thtr[i]
-        } else {
-            0.0
-        };
-        wcnew[i] = wc;
-        watab_out[i] = watab;
-        if !forcing.steady {
-            let thk_old = cfg.celtop[i] - cfg.celbot[i].max(watab_old_i);
-            let mut qval = 0.0;
-            if thk > 0.0 {
-                qval += thk * (wc - cfg.thtr[i]);
-            }
-            if thk_old > 0.0 {
-                qval -= thk_old * (wcold[i] - cfg.thtr[i]);
-            }
-            qsto[i] = qval * cfg.area[i] / delt;
-        }
-        storage_volume[i] = if thk > 0.0 {
-            thk * (wc - cfg.thtr[i]) * cfg.area[i]
-        } else {
-            0.0
-        };
-
-        hcof[i] = hcof1 + thcof2;
-        rhs[i] = -trhs1 + trhs2;
-    }
-
-    let mut outflow = vec![0.0; n];
-    for i in 0..n {
-        outflow[i] = (rhs[i] - hcof[i] * h[cfg.cell[i]]) * active[i];
-    }
-    let next = if commit {
-        UzfState {
-            dp,
-            th,
-            fl,
-            sp,
-            nwav,
-            watabold,
-            wcold: wcnew.clone(),
-            landtop,
-            petmax,
+            trhs_fin = totflux * cfg.area[i] / delt;
+            thcof_fin = 0.0;
         }
     } else {
-        state.clone()
+        totflux = surflux * delt;
+        if commit {
+            let (n2, wb) = update_wav(
+                dp_i,
+                th_i,
+                fl_i,
+                sp_i,
+                nw_i,
+                watab,
+                wb_old,
+                cfg.celtop[i],
+                cfg.thtr[i],
+                cfg.thti[i],
+                cfg.thts[i],
+                cfg.vks[i],
+                cfg.eps[i],
+                delt,
+                iss,
+                1,
+            );
+            nw_i = n2;
+            wb_old = wb;
+        }
+    }
+
+    result.nwav = nw_i;
+    result.watab = wb_old;
+    result.recharge = totflux * cfg.area[i] / delt;
+    result.gwd = seep;
+    let hcof1 = thcof_fin + thcof_seep;
+    let trhs1 = trhs_fin + trhs_seep;
+
+    let mut gwet_i = 0.0;
+    let mut thcof2 = 0.0;
+    let mut trhs2 = 0.0;
+    if forcing.igwetflag > 0 {
+        let gwpet_i = (incoming.pet - etact / delt).max(0.0);
+        let (g, t2, r2) = sim_gwet(
+            forcing.igwetflag,
+            incoming.landtop,
+            extdp,
+            gwpet_i,
+            cfg.celbot[i],
+            hgwf,
+            cfg.celtop[i],
+            cfg.celbot[i],
+            cfg.area[i],
+        );
+        gwet_i = g;
+        thcof2 = t2;
+        trhs2 = r2;
+    }
+    result.gwet = gwet_i;
+    if forcing.ietflag > 0 && below >= 0 {
+        let mut pet_down = 0.0;
+        if root_depth(cfg, forcing, below as usize, incoming.landtop) > DEM3 {
+            pet_down = incoming.pet - etact / delt - result.gwet / cfg.area[i];
+            if pet_down < 0.0 {
+                pet_down = 0.0;
+            }
+        }
+        next.pet = pet_down;
+    }
+
+    result.uzet = etact * cfg.area[i] / delt;
+    let thk = cfg.celtop[i] - cfg.celbot[i].max(watab);
+    let wc = if thk > 0.0 {
+        unsat_storage(dp_i, th_i, nw_i, thk, cfg.thtr[i]) / thk + cfg.thtr[i]
+    } else {
+        0.0
     };
-    Ok(UzfPass {
-        outflow,
-        next,
-        rch,
-        gwet,
-        gwd,
-        uzet: uzet_out,
-        qsto,
-        storage_volume,
-    })
+    result.wc = wc;
+
+    if !forcing.steady {
+        let thk_old = cfg.celtop[i] - cfg.celbot[i].max(watab_old_i);
+        let mut qval = 0.0;
+        if thk > 0.0 {
+            qval += thk * (wc - cfg.thtr[i]);
+        }
+        if thk_old > 0.0 {
+            qval -= thk_old * (state.wcold[i] - cfg.thtr[i]);
+        }
+        result.qsto = qval * cfg.area[i] / delt;
+    }
+    result.storage_volume = if thk > 0.0 {
+        thk * (wc - cfg.thtr[i]) * cfg.area[i]
+    } else {
+        0.0
+    };
+
+    result.outflow = (-trhs1 + trhs2) - (hcof1 + thcof2) * hgwf;
+    result.infiltration = surflux * cfg.area[i];
+    result.rejected = (incoming.water - surflux) * cfg.area[i];
+    result.percolation = next.water * cfg.area[i];
+    Ok((result, next))
+}
+
+// Hand each worker disjoint output slices and one scratch wave row. A
+// perturbation starts at the changed object and stops when routing is unchanged.
+struct Job<'a> {
+    trial: Trial<'a>,
+    ids: &'a [usize],
+    rows: &'a mut [Row],
+    waves: Vec<Waves<'a>>,
+    cross: Vec<(usize, usize, f64)>,
+}
+fn solve_chains(job: &mut Job) -> Result<()> {
+    let t = job.trial;
+    let c = t.cfg;
+    let mut scratch = vec![0.; 4 * c.stride];
+    let mut incoming = Input::default();
+    for (k, w) in job.waves.drain(..).enumerate() {
+        let i = job.ids[k];
+        if k == 0 || c.below[job.ids[k - 1]] < 0 {
+            incoming = Input {
+                landtop: t.state.landtop[i],
+                petmax: t.state.petmax[i],
+                ..Input::default()
+            };
+        }
+        if c.landflag[i] == 1 {
+            incoming = Input {
+                landtop: c.celtop[i],
+                petmax: t.forcing.pet[i],
+                pet: t.forcing.pet[i],
+                water: t.forcing.finf[i],
+            };
+        }
+        (job.rows[k], incoming) = advance(t, i, incoming, 0., w)?;
+    }
+    for k in 0..job.ids.len() {
+        let i = job.ids[k];
+        if t.active[i] == 0. {
+            continue;
+        }
+        // Resolve the narrow cubic transition immediately below the cell bottom.
+        let eps = if c.below[i] >= 0 && (t.h[c.cell[i]] - c.celbot[i]).abs() <= 2. * DEM5 {
+            1e-9
+        } else {
+            TANGENT_EPS
+        };
+        let mut input = job.rows[k].incoming;
+        let mut minus = input;
+        for l in k..job.ids.len() {
+            let j = job.ids[l];
+            let (dp, rest) = scratch.split_at_mut(c.stride);
+            let (th, rest) = rest.split_at_mut(c.stride);
+            let (fl, sp) = rest.split_at_mut(c.stride);
+            let shift = if k == l { eps } else { 0. };
+            let (row, next) = advance(t, j, input, shift, Waves { dp, th, fl, sp })?;
+            let slope = if eps < TANGENT_EPS {
+                let (dp, rest) = scratch.split_at_mut(c.stride);
+                let (th, rest) = rest.split_at_mut(c.stride);
+                let (fl, sp) = rest.split_at_mut(c.stride);
+                let (back, routed) = advance(t, j, minus, -shift, Waves { dp, th, fl, sp })?;
+                minus = routed;
+                (row.outflow - back.outflow) / (2. * eps)
+            } else {
+                (row.outflow - job.rows[l].outflow) / eps
+            };
+            if k == l {
+                job.rows[l].slope = slope
+            } else if slope != 0. {
+                job.cross.push((c.cell[j], c.cell[i], slope))
+            }
+            if c.below[j] < 0 {
+                break;
+            }
+            let base = job.rows[l + 1].incoming;
+            if next.water == base.water
+                && next.pet == base.pet
+                && (eps == TANGENT_EPS || (minus.water == base.water && minus.pet == base.pet))
+            {
+                break;
+            }
+            input = next;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn evaluate_on_pool(
+    pool: &crate::ThreadPool,
+    u: &UzfInput,
+    h: &[f64],
+    active: &[f64],
+) -> Result<UzfOutput> {
+    if active.len() <= 256 {
+        return evaluate_uzf(&u.config, &u.forcing, &u.state, h, active);
+    }
+    pool.install(|| evaluate_uzf(&u.config, &u.forcing, &u.state, h, active))
 }
 
 pub fn evaluate_uzf(
@@ -1356,26 +1444,105 @@ pub fn evaluate_uzf(
     h: &[f64],
     active: &[f64],
 ) -> Result<UzfOutput> {
-    let pass = uzf_solve_pass(cfg, forcing, state, h, active, true)?;
-    let mut slope = vec![0.0; active.len()];
-    for i in 0..active.len() {
-        if active[i] == 0.0 {
+    let trial = Trial {
+        cfg,
+        forcing,
+        state,
+        h,
+        active,
+    };
+    let (ids, offsets) = chain_order(cfg)?;
+    let n = ids.len();
+    let stride = cfg.stride;
+    let mut next = UzfState {
+        dp: vec![0.; n * stride],
+        th: vec![0.; n * stride],
+        fl: vec![0.; n * stride],
+        sp: vec![0.; n * stride],
+        nwav: vec![0; n],
+        watabold: vec![0.; n],
+        wcold: vec![0.; n],
+        landtop: vec![0.; n],
+        petmax: vec![0.; n],
+    };
+    let mut slots = Vec::with_capacity(n);
+    for (((dp, th), fl), sp) in next
+        .dp
+        .chunks_exact_mut(stride)
+        .zip(next.th.chunks_exact_mut(stride))
+        .zip(next.fl.chunks_exact_mut(stride))
+        .zip(next.sp.chunks_exact_mut(stride))
+    {
+        slots.push(Some(Waves { dp, th, fl, sp }));
+    }
+    let mut rows = vec![Row::default(); n];
+    let mut tail = rows.as_mut_slice();
+    let mut jobs = Vec::new();
+    let mut start = 0;
+    for &end in &offsets[1..] {
+        if end - start < 256 && end < n {
             continue;
         }
-        let mut hp = h.to_vec();
-        hp[cfg.cell[i]] += TANGENT_EPS;
-        let pass2 = uzf_solve_pass(cfg, forcing, state, &hp, active, false)?;
-        slope[i] = (pass2.outflow[i] - pass.outflow[i]) / TANGENT_EPS;
+        let mut waves = Vec::with_capacity(end - start);
+        for &i in &ids[start..end] {
+            waves.push(slots[i].take().unwrap())
+        }
+        let (chunk, rest) = tail.split_at_mut(end - start);
+        tail = rest;
+        jobs.push(Job {
+            trial,
+            ids: &ids[start..end],
+            rows: chunk,
+            waves,
+            cross: Vec::new(),
+        });
+        start = end;
     }
-    Ok(UzfOutput {
-        outflow_gw: pass.outflow,
-        local_slope: slope,
-        recharge: pass.rch,
-        gwet: pass.gwet,
-        gwd: pass.gwd,
-        uzet: pass.uzet,
-        qsto: pass.qsto,
-        storage_volume: pass.storage_volume,
-        next: pass.next,
-    })
+    if jobs.len() > 1 {
+        jobs.par_iter_mut().try_for_each(solve_chains)?;
+    } else if let Some(job) = jobs.first_mut() {
+        solve_chains(job)?
+    }
+    let mut cross_tangent = Vec::new();
+    for job in jobs {
+        cross_tangent.extend(job.cross)
+    }
+    let mut out = UzfOutput {
+        outflow_gw: vec![0.; n],
+        local_slope: vec![0.; n],
+        cross_tangent,
+        recharge: vec![0.; n],
+        gwet: vec![0.; n],
+        gwd: vec![0.; n],
+        uzet: vec![0.; n],
+        qsto: vec![0.; n],
+        storage_volume: vec![0.; n],
+        applied: vec![0.; n],
+        infiltration: vec![0.; n],
+        rejected: vec![0.; n],
+        percolation: vec![0.; n],
+        next,
+    };
+    for (&i, r) in ids.iter().zip(rows) {
+        out.outflow_gw[i] = r.outflow;
+        out.local_slope[i] = r.slope;
+        out.next.watabold[i] = r.watab;
+        out.next.wcold[i] = r.wc;
+        out.next.nwav[i] = r.nwav;
+        out.next.landtop[i] = r.incoming.landtop;
+        out.next.petmax[i] = r.incoming.petmax;
+        if cfg.landflag[i] == 1 && active[i] != 0. {
+            out.applied[i] = forcing.finf[i] * cfg.area[i]
+        }
+        out.recharge[i] = r.recharge;
+        out.gwet[i] = r.gwet;
+        out.gwd[i] = r.gwd;
+        out.uzet[i] = r.uzet;
+        out.qsto[i] = r.qsto;
+        out.storage_volume[i] = r.storage_volume;
+        out.infiltration[i] = r.infiltration;
+        out.rejected[i] = r.rejected;
+        out.percolation[i] = r.percolation;
+    }
+    Ok(out)
 }

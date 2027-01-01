@@ -656,6 +656,10 @@ impl Engine {
             let mut wcold = Vec::new();
             let mut landtop = Vec::new();
             let mut petmax = Vec::new();
+            let mut applied = Vec::new();
+            let mut infiltration = Vec::new();
+            let mut rejected = Vec::new();
+            let mut percolation = Vec::new();
             let mut recharge = Vec::new();
             let mut gwet = Vec::new();
             let mut gwd = Vec::new();
@@ -673,6 +677,10 @@ impl Engine {
                 wcold.extend_from_slice(&u.next.wcold);
                 landtop.extend_from_slice(&u.next.landtop);
                 petmax.extend_from_slice(&u.next.petmax);
+                applied.extend_from_slice(&u.applied);
+                infiltration.extend_from_slice(&u.infiltration);
+                rejected.extend_from_slice(&u.rejected);
+                percolation.extend_from_slice(&u.percolation);
                 recharge.extend_from_slice(&u.recharge);
                 gwet.extend_from_slice(&u.gwet);
                 gwd.extend_from_slice(&u.gwd);
@@ -690,6 +698,10 @@ impl Engine {
             dict.set_item("uzf_next_wcold", wcold.into_pyarray(py))?;
             dict.set_item("uzf_next_landtop", landtop.into_pyarray(py))?;
             dict.set_item("uzf_next_petmax", petmax.into_pyarray(py))?;
+            dict.set_item("uzf_applied", applied.into_pyarray(py))?;
+            dict.set_item("uzf_infiltration", infiltration.into_pyarray(py))?;
+            dict.set_item("uzf_rejected", rejected.into_pyarray(py))?;
+            dict.set_item("uzf_percolation", percolation.into_pyarray(py))?;
             dict.set_item("uzf_recharge", recharge.into_pyarray(py))?;
             dict.set_item("uzf_gwet", gwet.into_pyarray(py))?;
             dict.set_item("uzf_gwd", gwd.into_pyarray(py))?;

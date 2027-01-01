@@ -333,15 +333,21 @@ fn sat(t: f64, b: f64, h: f64, convert: bool) -> (f64, f64) {
         )
     }
 }
-fn apply_lak_cross(
-    lak: &[crate::lake::LakOutput],
+fn apply_surface_cross(
+    state: &State,
     slots: &[usize],
     nrows: usize,
     x: &[f64],
     y: &mut [f64],
     transpose: bool,
 ) {
-    for l in lak {
+    for u in &state.uzf {
+        for &(ca, cb, v) in &u.cross_tangent {
+            let (row, col) = if transpose { (cb, ca) } else { (ca, cb) };
+            y[slots[row]] += v * x[slots[col]];
+        }
+    }
+    for l in &state.lak {
         for &(ca, cb, v) in &l.cross_tangent {
             if ca >= slots.len() || cb >= slots.len() {
                 continue;
@@ -824,7 +830,7 @@ impl Model {
                 .iter()
                 .map(|&c| f64::from(self.grid.status[c] == 1))
                 .collect();
-            let out = crate::uzf::evaluate_uzf(&u.config, &u.forcing, &u.state, &a.head, &active)?;
+            let out = crate::uzf::evaluate_on_pool(&self.pool, u, &a.head, &active)?;
             for k in 0..u.config.cell.len() {
                 let c = u.config.cell[k];
                 if self.grid.status[c] == 1 {
@@ -1141,7 +1147,7 @@ impl Model {
                             *out = rows[p].action(faces, x, x[p], a.diag[ids[p]] * x[p], transpose);
                         });
                     a.route.action(slots, x, y, transpose);
-                    apply_lak_cross(&a.lak, slots, nrows_lak, x, y, transpose);
+                    apply_surface_cross(a, slots, nrows_lak, x, y, transpose);
                     return;
                 }
                 for (p, &i) in ids.iter().enumerate() {
@@ -1170,7 +1176,7 @@ impl Model {
                     }
                 }
                 a.route.action(slots, x, y, transpose);
-                apply_lak_cross(&a.lak, slots, nrows_lak, x, y, transpose);
+                apply_surface_cross(a, slots, nrows_lak, x, y, transpose);
             })
         })
     }

@@ -15,4 +15,4 @@ export DARCY_FLOAT=float64 DARCYWARP_TEST_CPU_ONLY=1 OPENBLAS_NUM_THREADS=1
 python -m pip install --no-deps --force-reinstall .
 python -c 'from darcywarp_rust import PACKED_VERTICAL_LINES; assert PACKED_VERTICAL_LINES'
 python -m pytest -q -ra rust/tests tests/integrated tests/test_npf_packed.py \
-    tests/test_npf662_adjoint.py tests/test_sfr_history.py
+    tests/test_npf662_adjoint.py tests/test_sfr_history.py tests/test_uzf_lak_rust.py

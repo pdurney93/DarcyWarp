@@ -1618,6 +1618,7 @@ def _uzf_schedule(package, model, nper):
     pd = package.packagedata.get_data()
     if pd is None or not len(pd):
         raise UnsupportedMF6Model("UZF packagedata is empty")
+    pd = np.sort(pd, order="ifno")
     n = len(pd)
     ifnos = [int(r['ifno']) for r in pd]
     pos_by_ifno = {ifno: i for i, ifno in enumerate(ifnos)}
@@ -1697,6 +1698,7 @@ def _lak_schedule(package, model, nper):
     pd = package.packagedata.get_data()
     if pd is None or not len(pd):
         raise UnsupportedMF6Model("LAK packagedata is empty")
+    pd = np.sort(pd, order="ifno")
     nl = len(pd)
     pos_by_ifno = {int(r['ifno']): i for i, r in enumerate(pd)}
     if len(pos_by_ifno) != nl:

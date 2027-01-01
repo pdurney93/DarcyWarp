@@ -913,3 +913,47 @@ def test_lake_exhaustion_preserves_state(native_module, uzf_lak_ts6_ws):
                      sy=imp.sy, unconfined=False, npf_cell_type=imp.cell_type)
     for a, b in zip(old, solver.uzf_lak_state(), strict=True):
         assert _states_identical(a, b)
+
+
+def test_uzf_downstream_derivative_and_mask():
+    from DARCY_WARP_PACKAGE.physics.uzf6 import Uzf6Static, Uzf6Forcing
+    static = Uzf6Static.create(cell=[2, 0, 1], landflag=[0, 1, 0], below=[-1, 2, 0],
+                               area=10., top=[4., 12., 8.], bot=[0., 8., 4.],
+                               vks=1., thtr=.05, thts=.35, thti=.22, eps=4., surfdep=.2)
+    forcing = Uzf6Forcing.create(n=3, finf=.2, pet=.002, extdp=10., extwc=.11,
+                                 dt=2., ietflag=1, igwetflag=1, iseepflag=1)
+    h = np.array([7.999995, 3.5, 2.5])
+    state = initial_uzf6_state(static, h)
+    result = evaluate_uzf(static, forcing, state, h)
+    assert result.percolation[1] > 0 and result.percolation[2] > 0
+    np.testing.assert_allclose(result.infiltration - result.percolation,
+                               result.recharge + result.uzet + result.qsto, atol=3e-8, rtol=0)
+    np.testing.assert_allclose(result.outflow_gw, result.gwet + result.gwd - result.recharge)
+    dh = np.array([3.e-9, 0., 0.])
+    plus = evaluate_uzf(static, forcing, state, h + dh, tangent_eps=0)
+    minus = evaluate_uzf(static, forcing, state, h - dh, tangent_eps=0)
+    fd = (plus.outflow_gw - minus.outflow_gw) / (2 * dh[0])
+    assert abs(fd[0]) > 1
+    cross = {(a, b): v for a, b, v in result.cross_tangent}
+    assert cross[2, 0] == pytest.approx(fd[0], rel=2.e-5)
+    masked = evaluate_uzf(static, forcing, state, h, active=[1, 1, 0])
+    assert masked.percolation[1] == masked.outflow_gw[2] == masked.infiltration[0] == 0
+    np.testing.assert_array_equal(masked.next_state.th[2], state.th[2])
+    assert masked.recharge[1] == pytest.approx(result.recharge[1] + result.percolation[1])
+
+
+def test_package_record_permutation(native_module, uzf_lak_ts6_ws, tmp_path):
+    from DARCY_WARP_PACKAGE.mf6_import import run_mf6_model
+    shuffled = tmp_path / "shuffled"
+    shutil.copytree(uzf_lak_ts6_ws, shuffled)
+    for name in ("g.uzf", "g.lak"):
+        path = shuffled / name
+        lines = path.read_text().splitlines(keepends=True)
+        first = lines.index("BEGIN packagedata\n") + 1
+        last = lines.index("END packagedata\n")
+        lines[first:last] = reversed(lines[first:last])
+        path.write_text("".join(lines))
+    for i, workspace in enumerate((uzf_lak_ts6_ws, shuffled)):
+        run_mf6_model(workspace, tmp_path / str(i), device="cpu", backend="rust",
+                      threads=4, acceptance_mode="independent", verbose=False)
+    assert (tmp_path / "0/darcywarp.hds").read_bytes() == (tmp_path / "1/darcywarp.hds").read_bytes()
