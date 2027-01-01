@@ -662,7 +662,7 @@ def _check_parallel_inlet_repair_matches_ordered_channel(solver_device, chain):
     from DARCY_WARP_PACKAGE.physics.sfr_kernels import SFRRouter
     from DARCY_WARP_PACKAGE.physics.sfr_parallel import ParallelInlets
 
-    count = 96
+    count = 320 if chain else 96
     reaches = [Reach(length=20., width=3., bed_top=9.8 - .002 * i, bed_thickness=.5,
                      bed_k=.0005, slope=.0001, manning_n=.03, cell=(0, 0, i)) for i in range(count)]
     edges = [(i, i + 1, 1.) for i in range(count - 1)]

@@ -377,7 +377,11 @@ class ParallelInlets:
             with wp.ScopedCapture(device=r.device) as capture:
                 wp.copy(dest=self.guess, src=r.upstream)
                 self._evaluate()
-                for unused in range(5):
+                # Long chains commonly retain a handful of downstream
+                # mismatches after five rounds. Additional conditional nodes
+                # only run while a physical inlet still differs.
+                rounds = 9 if self.chain and r.count >= 256 else 5
+                for unused in range(rounds):
                     wp.capture_if(condition=self.pending, on_true=self._correct)
                 wp.capture_if(condition=self.pending, on_true=self._ordered_fallback)
             self.graph = capture.graph
