@@ -157,29 +157,123 @@ impl Network {
         receipts: &[f64],
         sent: &[f64],
     ) -> Result<Route> {
-        let mut reaches: Vec<Endpoint> = Vec::with_capacity(self.reaches.len());
-        for (j, r) in self.reaches.iter().enumerate() {
-            let mut up = r.forcing[0] + receipts[j];
-            for &(i, w) in &r.parents {
-                up += w * (reaches[i].out - sent[i]).max(0.);
+        self.schedule(h, Some((receipts, sent)))
+    }
+
+    pub fn route(&self, h: &[f64]) -> Result<Route> {
+        self.schedule(h, None)
+    }
+
+    fn schedule(&self, heads: &[f64], mover: Transfers) -> Result<Route> {
+        let task = Channel {
+            begin: 0,
+            reaches: &self.reaches,
+            heads,
+            mover,
+            first: None,
+        };
+        if self.reaches.len() < 256 || rayon::current_num_threads() == 1 {
+            return task.serial();
+        }
+        task.parallel()
+    }
+}
+
+type Transfers<'a> = Option<(&'a [f64], &'a [f64])>;
+
+/// Keep dependent stretches on one core. At a fork, independent stretches
+/// may run concurrently. Their outlets are gathered in original edge order.
+struct Channel<'a> {
+    begin: usize,
+    reaches: &'a [Reach],
+    heads: &'a [f64],
+    mover: Transfers<'a>,
+    first: Option<f64>,
+}
+
+impl Channel<'_> {
+    fn inlet(&self, i: usize, parents: &[Endpoint], offset: usize) -> f64 {
+        let reach = &self.reaches[i];
+        let mut flow = reach.forcing[0];
+        if let Some((received, sent)) = self.mover {
+            flow += received[self.begin + i];
+            for &(p, w) in &reach.parents {
+                flow += w * (parents[p - offset].out - sent[p]).max(0.);
             }
+        } else {
+            for &(p, w) in &reach.parents {
+                flow += w * parents[p - offset].out;
+            }
+        }
+        flow
+    }
+
+    fn serial(self) -> Result<Route> {
+        let mut reaches = Vec::with_capacity(self.reaches.len());
+        for (i, r) in self.reaches.iter().enumerate() {
+            let flow = match (i, self.first) {
+                (0, Some(value)) => value,
+                _ => self.inlet(i, &reaches, self.begin),
+            };
             let head = match r.cell {
-                Some(i) => h[i],
+                Some(cell) => self.heads[cell],
                 None => 0.,
             };
-            reaches.push(r.solve(up, head)?);
+            reaches.push(r.solve(flow, head)?);
         }
         Ok(Route { reaches })
     }
 
-    pub fn route(&self, h: &[f64]) -> Result<Route> {
+    fn parallel(self) -> Result<Route> {
+        use rayon::prelude::*;
+        // Cut immediately before starts and junctions. The interior of
+        // every stretch has precisely one edge from the preceding record.
+        let mut cuts = vec![0];
+        for i in 1..self.reaches.len() {
+            let edges = &self.reaches[i].parents;
+            if edges.len() != 1 || edges[0].0 != i - 1 {
+                cuts.push(i);
+            }
+        }
+        if cuts.len() == 1 {
+            return self.serial();
+        }
+        cuts.push(self.reaches.len());
         let mut reaches: Vec<Endpoint> = Vec::with_capacity(self.reaches.len());
-        for r in &self.reaches {
-            let u = r
-                .parents
-                .iter()
-                .fold(r.forcing[0], |a, &(i, w)| a + w * reaches[i].out);
-            reaches.push(r.solve(u, r.cell.map_or(0., |i| h[i]))?);
+        let mut next = 0;
+        while next + 1 < cuts.len() {
+            let mut group = Vec::new();
+            while next + 1 < cuts.len() {
+                let i = cuts[next];
+                let mut ready = true;
+                for &(parent, _) in &self.reaches[i].parents {
+                    if parent >= reaches.len() {
+                        ready = false;
+                        break;
+                    }
+                }
+                if !ready {
+                    break;
+                }
+                group.push(Channel {
+                    begin: i,
+                    reaches: &self.reaches[i..cuts[next + 1]],
+                    heads: self.heads,
+                    mover: self.mover,
+                    first: Some(self.inlet(i, &reaches, 0)),
+                });
+                next += 1;
+            }
+            ensure!(!group.is_empty(), "unresolved reach dependency");
+            if group.len() == 1 {
+                reaches.extend(group.pop().unwrap().serial()?.reaches);
+            } else {
+                let chunks: Vec<Result<Route>> =
+                    group.into_par_iter().map(Channel::serial).collect();
+                for chunk in chunks {
+                    reaches.extend(chunk?.reaches);
+                }
+            }
         }
         Ok(Route { reaches })
     }
@@ -196,12 +290,16 @@ fn smooth(d: D) -> D {
 }
 impl Reach {
     // Flow, wetted perimeter and area.
+    #[inline(always)]
     fn section_terms(&self, d: D, n: D) -> (D, D, D) {
         let [_, w, _, _, _, s, _] = self.geometry;
         let k = c(self.conversion * s.sqrt()) / n;
         if self.section.len() < 2 {
             return (k * c(w) * d.pow(5. / 3.) * smooth(d), c(w), c(w) * d);
         }
+        self.tabulated(d, k)
+    }
+    fn tabulated(&self, d: D, k: D) -> (D, D, D) {
         let (mut q, mut per, mut area) = (c(0.), c(0.), c(0.));
         for (i, p) in self.section.windows(2).enumerate() {
             let [x, y, m] = p[0];
@@ -233,6 +331,7 @@ impl Reach {
         }
         (q * k * smooth(d), per, area)
     }
+    #[inline]
     fn depth(&self, q: D, n: D) -> D {
         if q.0 <= 0. {
             return c(0.);
@@ -481,6 +580,59 @@ impl Route {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_paths_preserve_endpoints_and_tangents() {
+        let mut reaches = Vec::new();
+        for i in 0..330 {
+            let parents = match i {
+                0 | 160 => vec![],
+                80 => vec![(39, 0.4)],
+                40 => vec![(39, 0.6)],
+                120 => vec![(79, 1.), (119, 1.)],
+                240 => vec![(159, 1.), (239, 1.)],
+                _ => vec![(i - 1, 1.)],
+            };
+            let supply = if parents.is_empty() { 100. } else { 0. };
+            reaches.push(Reach {
+                fixed_stage: None,
+                cell: Some(0),
+                geometry: [20., 3., 9., 0.5, 0.0005, 0.0001, 0.03],
+                parents,
+                forcing: [supply, 0., 0.],
+                conversion: 86400.,
+                old: [100., 100.],
+                dt: 1.,
+                weight: 1.,
+                depth_tolerance: 1e-9,
+                section: vec![],
+            });
+        }
+        let mut sent = vec![0.; 330];
+        let mut received = vec![0.; 330];
+        sent[10] = 0.1;
+        received[161] = 0.1;
+        for mover in [None, Some((received.as_slice(), sent.as_slice()))] {
+            let serial = Channel {
+                begin: 0,
+                heads: &[10.],
+                reaches: &reaches,
+                mover,
+                first: None,
+            };
+            let parallel = Channel { ..serial };
+            let expected = serial.serial().unwrap();
+            let actual = parallel.parallel().unwrap();
+            assert_eq!(expected.reaches.len(), actual.reaches.len());
+            for (a, b) in expected.reaches.iter().zip(&actual.reaches) {
+                assert_eq!(
+                    (a.upstream, a.depth, a.out, a.release, a.gain),
+                    (b.upstream, b.depth, b.out, b.release, b.gain)
+                );
+                assert_eq!((a.ddepth, a.dout, a.dgain), (b.ddepth, b.dout, b.dgain));
+            }
+        }
+    }
 
     #[test]
     fn depleted_rectangular_depth_and_tangent() {
