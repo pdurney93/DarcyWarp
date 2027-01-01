@@ -835,3 +835,27 @@ Run `working_tests/mf6_surface_regress.py BASE hawea OUT` and repeat with
 `usgs`. Prefix the Python invocation with the monitor and CPU affinity
 as in the regional driver. The retained screen is used only for the
 explicit Hāwea regression.
+
+### Live wave transfer with GPU Execution 23e09c9
+
+A compatible client now sends and receives just the UZF wave prefixes
+at the ends of a resident batch. It preserves every step's requested
+outputs, both sentinel positions, all live fronts and the original
+checkpoint format. Older Python clients use the rectangular device plan.
+The client and native worker must come from the same GPU Execution build.
+
+The [transfer and replay receipt](https://github.com/pdurney93/Gpu-execution/blob/23e09c9/platform/results/darcy-consolidation/uzf-live-gtx1050.json)
+covers 100,000 regional cells and 399 Sagehen periods. All 33 and 37
+compared fields respectively matched the earlier Vulkan results exactly.
+Sagehen still took 1,475 Newton and 4,102 Krylov iterations. The saved
+tight reference gave head RMS 2.7422e-7 m and maximum 9.6612e-5 m.
+The stock reference gave 0.01270 m and 3.4386 m. Neither had a wet-mask
+disagreement. The two comparisons retain their distinct reference roots.
+
+Setup plus retrieval fell from 97.41 to 46.03 s in that diagnostic
+Sagehen run. CPU thermal events and 100.03 s of supervised cooling
+prevent a fair wall time comparison. Both raw observations are retained.
+Use working_tests/mf6_surface_replay.py on the original and candidate
+output folders. Run tests/test_uzf_lak_rust.py with DW_LAKE_DEVICE=vulkan:0
+and select device_resident_restart to exercise loss of an unpublished batch
+with and without mover transfers.

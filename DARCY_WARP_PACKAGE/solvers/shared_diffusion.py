@@ -701,7 +701,10 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
         if getattr(case, "uzf_packages", ()):
             from .shared_uzf import center_elevations, seed
             if series is None or series.get("resident_soil"):
-                steps[0]["soil_waves"] = seed(case.uzf_packages[0])
+                from gpu_execution import finite_volume
+                compact = hasattr(finite_volume, "live_wave_indices")
+                steps[0]["live_waves" if compact else "soil_waves"] = seed(
+                    case.uzf_packages[0], compact=compact)
             datum = center_elevations(inputs, case)
         gaps = getattr(case, "pass_through", None) is not None and bool(np.any(case.pass_through))
         if gaps and lines is False:

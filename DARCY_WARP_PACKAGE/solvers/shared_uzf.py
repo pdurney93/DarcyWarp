@@ -85,11 +85,17 @@ def append(case, rows, step):
     return first + 1 + 4 * np.argsort(order)
 
 
-def seed(pkg):
+def seed(pkg, *, compact=False):
     """One committed wave plane per schedule in routing order."""
     order, _, _, _, stride = layout(pkg)
     state = pkg.state
     arrays = (state.dp, state.th, state.fl, state.sp)
+    if compact:
+        from gpu_execution.finite_volume import live_wave_indices
+
+        rows, local = live_wave_indices(state.nwav[order])
+        soil = order[rows]
+        return np.column_stack([field[soil, local] for field in arrays])
     if np.any(pkg.static.below >= 0):
         return np.stack([a[order, :stride] for a in arrays], axis=-1)
     return np.stack([a[:, :stride] for a in arrays], axis=-1)
@@ -119,16 +125,27 @@ def endpoint(case, records, datum, *, resident=False, terminal=None):
     state = None
     if waves is not None:
         arrays = []
-        valid = np.arange(st.capacity + 3)[None, :] <= count[:, None] + 1
+        if waves.ndim == 2:
+            from gpu_execution.finite_volume import live_wave_indices
+
+            rows, local = live_wave_indices(count)
+            soil = order[rows]
+            if waves.shape != (len(rows), 4) or not np.isfinite(waves).all():
+                raise RuntimeError("Invalid packed UZF waves")
+        else:
+            valid = np.arange(st.capacity + 3)[None, :] <= count[:, None] + 1
         for j in range(4):
             a = np.zeros((st.n, st.capacity + 8))
             if j == 1:
                 a[:] = st.thtr[:, None]
-            a[order, : st.capacity + 3] = np.where(
-                valid, waves[:, : st.capacity + 3, j], a[order, : st.capacity + 3]
-            )
-            if not np.isfinite(a).all():
-                raise RuntimeError("Invalid UZF waves")
+            if waves.ndim == 2:
+                a[soil, local] = waves[:, j]
+            else:
+                a[order, : st.capacity + 3] = np.where(
+                    valid, waves[:, : st.capacity + 3, j], a[order, : st.capacity + 3]
+                )
+                if not np.isfinite(a).all():
+                    raise RuntimeError("Invalid UZF waves")
             arrays.append(a)
         roots = order[starts]
         pet = np.where(
