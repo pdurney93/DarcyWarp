@@ -253,6 +253,11 @@ def _check_history_refresh_and_rebinding():
         for step in history["periods"]:
             assert step["converged"] and step["npf_layout"] == "packed"
             assert step["multigrid"]["hierarchy_reused"]
+            settings = step["effective_solver_settings"]
+            assert settings["npf_profile"] == "strict"
+            assert settings["restart"] == step["krylov_restart"]
+            assert settings["hierarchy"] == step["multigrid"]
+            assert settings["convergence"] == history["final_acceptance_thresholds"]
         op.refresh(conductivity_changed=False)
         op.restore(previous)
         np.testing.assert_allclose(response, op.jvp(dict(source=case.source)), atol=1.e-9, rtol=1.e-9)

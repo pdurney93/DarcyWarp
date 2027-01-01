@@ -659,6 +659,21 @@ def solve_transient_history(*, model, dt, head_prev, ss, sy,
                 device_native=True,
                 prepared_workspace=workspace, device_sequence=True, acceptance_mode=acceptance_mode,
                 acceptance_interval=acceptance_interval, acceptance_step=acceptance_step + index)
+            # Later steps enter the Newton solver directly. The physical
+            # gates and profile are fixed by the first call, while work and
+            # hierarchy diagnostics belong to this particular step.
+            info["effective_solver_settings"] = dict(
+                first_info["effective_solver_settings"],
+                krylov_method=info["krylov_method"],
+                restart=info["krylov_restart"],
+                krylov_budget_per_outer=info["max_krylov_per_outer"],
+                max_outer=info["max_outer"],
+                nonlinear=info["controls"],
+                hierarchy=info.get("multigrid"),
+                preconditioner=info["npf_preconditioner"],
+                layout=info["npf_layout"],
+                convergence=thresholds,
+            )
             head_readbacks += int(head is not None)
             wp.copy(dest=history.flatten(), src=workspace.head, dest_offset=index*workspace.n, count=workspace.n)
             periods.append(dict(info, index=index, dt=reference.dt, source_factor=float(factors[index]),
