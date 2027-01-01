@@ -17,6 +17,9 @@ def main():
     mode.add_argument("--compile", type=Path, metavar="WORKSPACE")
     mode.add_argument("--execute", type=Path, metavar="OUTPUT")
     parser.add_argument("--audit", action="store_true")
+    parser.add_argument(
+        "--relative", type=float, help="Set the final local relative flow tolerance"
+    )
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--backend", default="rust")
     args = parser.parse_args()
@@ -32,6 +35,9 @@ def main():
             backend=args.backend,
             threads=4 if args.backend == "rust" else None,
             precision="float64",
+            solver_options={"npf_final_relative_tolerance": args.relative}
+            if args.relative is not None
+            else None,
             acceptance_mode="independent" if args.audit else "device",
             checkpoint_interval=4 if args.device.startswith("cuda") else None,
             verbose=False,
@@ -40,6 +46,7 @@ def main():
         result = {
             "prepared_seconds": perf_counter() - started,
             "backend": info["backend"],
+            "requested_relative_tolerance": args.relative,
             "steps": len(info["steps"]),
             "physical_model_id": info["physical_model_id"],
             "numerical_seconds": sum(

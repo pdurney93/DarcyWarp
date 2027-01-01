@@ -399,3 +399,61 @@ reruns are correctness controls and include competing CPU activity.
 The Linux monitor now includes the worker process and uses the NVIDIA
 XML graphics process list. The RSS estimate sums process samples and
 can count shared pages twice. Short-lived peaks can fall between samples.
+
+## Regional UZF and lake scaling
+
+The generator in working_tests/mf6_surface_scale.py builds a transient
+aquifer with one active lake, GHB, convertible storage and soil columns
+on half of all cells. Five steps include infiltration onset and recession
+with varying durations. The three initial sizes have 10, 100 and 1,000
+lake contacts. The million-cell input option caps the lake at 2,000.
+The lake has no stream or outlet. These runs isolate soil and shared-stage
+scaling. Use the official examples for directed network costs.
+
+### Initial production defaults
+
+Table entries give numerical and prepared seconds. The latter includes
+setup reads, diagnostics and outputs. The numerical column includes
+per-solve setup and retrieval. The JSON also breaks out solve time,
+sampled RSS and GPU usage, per-package errors and iteration counts.
+Only the stock XMI solve calls enter the MF6 numerical column. The
+second MF6 value is full process wall time. Stock executable and XMI
+outputs were byte-identical for heads and all four package files.
+One-off compilation took 1.53, 5.70 and 26.63 seconds, respectively,
+and is outside all the application timings.
+
+| Cells | MF6 | Rust 4 cores | Warp CPU | Warp CUDA | Vulkan |
+|---:|---:|---:|---:|---:|---:|
+| [1,000](scale-1000.json) | .22 / .41 | .047 / 1.37 | .71 / 3.40 | .91 / 3.49 | 3.27 / 6.07 |
+| [10,000](scale-10000.json) | 3.90 / 6.09 | .25 / 2.04 | 1.25 / 4.52 | 1.15 / 4.64 | 2.15 / 5.53 |
+| [100,000](scale-100000.json) | 24.50 / 31.57 | 3.41 / 10.83 | 7.90 / 15.24 | 3.37 / 9.68 | 11.78 / 19.90 |
+
+These are single-run observations with the default profiles. Rust used
+1e-10 relative closure, Warp used 1e-7 and Vulkan used 1e-11. They
+do not establish equal-work speedups. On 100,000 cells, 15 outer
+iterations needed 67, 22, 19 and 120 Krylov iterations respectively.
+Vulkan's solve loop took .976 seconds, with most of its remaining
+numerical time in setup and retrieval. The 100,000-cell preparation
+and first Vulkan execution overlapped a compiler job on separate CPU
+cores. No thermal slowdown was sampled in these runs. The largest
+head difference over all sizes and implementations was below 7.5e-10.
+The regional receipts use the GTX 1050, FP64 and a locked release
+worker. Application workloads ran sequentially.
+
+### Reproduction
+
+Set BASE to the GroundwaterBenchmarks checkout containing the stock
+executable and XMI library. Select the locked release hydrology binary
+using FINITE_VOLUME_BIN. Use a fresh output root for each tolerance
+or code revision. The driver checks cached MF6 outputs before reuse.
+It uses the first four physical cores on this machine. With the current
+driver all four DarcyWarp calls request 1e-11 relative closure. Omit
+the `--relative` option in the prepared invocation to reproduce the
+default profiles above.
+
+```sh
+for size in 1000 10000 100000
+do
+  bash working_tests/mf6_surface_scale.sh ./regional "$size" vulkan rust cpu cuda
+done
+```

@@ -1,0 +1,461 @@
+{
+  "cells": 100000,
+  "soils": 50000,
+  "lake_contacts": 1000,
+  "stock": {
+    "outer": [
+      21,
+      21,
+      21,
+      21,
+      20
+    ],
+    "timers": {
+      "initialize": 1.2695284740184434,
+      "get_subcomponent_count": 4.710047505795956e-06,
+      "get_value_int": 1.8561026081442833e-05,
+      "get_current_time": 1.8717895727604628e-05,
+      "get_end_time": 9.00996383279562e-07,
+      "get_time_step": 4.063127562403679e-06,
+      "prepare_time_step": 1.3717663960414939,
+      "prepare_solve": 0.020706486015114933,
+      "solve": 24.501306442252826,
+      "finalize_solve": 0.41529470996465534,
+      "finalize_time_step": 4.152345663052984,
+      "extra_export": 0.0,
+      "finalize": 0.11007933103246614
+    },
+    "elapsed_s": 31.57,
+    "peak_rss_kib": 204688
+  },
+  "translation": {
+    "compilation_seconds": 26.6318710790365,
+    "timesteps": 5,
+    "bytes": 274432,
+    "peak_rss_kib": 309772
+  },
+  "vulkan": {
+    "timing": {
+      "prepared_seconds": 19.90311993303476,
+      "backend": "direct_vulkan",
+      "steps": 5,
+      "physical_model_id": "sha256-v1:2172fd811b9c72b5e63ef4fa0af073206dcf4f6af9b7ab827ff2808983dcd981",
+      "numerical_seconds": 11.782713822049685,
+      "checkpoint_bytes": 44408320,
+      "peak_rss_kib": 572764,
+      "worker_peak_allocated_bytes": 240264528,
+      "numerical_setup_seconds": 6.543689678122322,
+      "solution_retrieval_seconds": 4.263455785927363,
+      "solve_seconds": 0.975568358,
+      "bulk_upload_bytes": 564616952,
+      "bulk_download_bytes": 236200600,
+      "bulk_upload_seconds": 0.161820232,
+      "bulk_download_seconds": 0.35144818
+    },
+    "monitor": {
+      "gpu": "NVIDIA GeForce GTX 1050",
+      "samples": 100,
+      "elapsed_s": 20.80304534197785,
+      "peak_process_mib": 240,
+      "peak_board_mib": 640,
+      "max_gpu_c": 86,
+      "peak_tree_rss_kib": 924496,
+      "thermal_slowdown_samples": 0
+    },
+    "comparison": {
+      "steps": 5,
+      "errors": {
+        "heads": {
+          "count": 500000,
+          "rms": 1.963552890219963e-11,
+          "maximum": 1.3443646196265036e-10
+        },
+        "jointly_wet": {
+          "count": 500000,
+          "rms": 1.963552890219963e-11,
+          "maximum": 1.3443646196265036e-10
+        },
+        "water_content": {
+          "count": 250000,
+          "rms": 5.142426678639583e-14,
+          "maximum": 2.8688162956314045e-13
+        },
+        "uzf_recharge": {
+          "count": 250000,
+          "rms": 1.8848036945224272e-09,
+          "maximum": 8.468839851616394e-09,
+          "integrated_dw": 4370960.212677921,
+          "integrated_stock": 4370960.212401958
+        },
+        "uzf_storage_rate": {
+          "count": 250000,
+          "rms": 1.8847930977035334e-09,
+          "maximum": 8.469086765217071e-09,
+          "integrated_dw": -308460.26628476294,
+          "integrated_stock": -308460.26600879984
+        },
+        "uzf_volume": {
+          "count": 250000,
+          "rms": 5.2794736228832734e-09,
+          "maximum": 2.6887278181675356e-08
+        },
+        "lake_stage": {
+          "count": 5,
+          "rms": 3.504423857423744e-14,
+          "maximum": 5.684341886080802e-14
+        },
+        "lake_volume": {
+          "count": 5,
+          "rms": 8.699538706668871e-08,
+          "maximum": 1.157168298959732e-07
+        },
+        "lake_exchange": {
+          "count": 5000,
+          "rms": 1.7114244032117436e-13,
+          "maximum": 2.7755575615628914e-13,
+          "integrated_dw": -20012.63535717962,
+          "integrated_stock": -20012.635357178235
+        },
+        "lake_storage_rate": {
+          "count": 5,
+          "rms": 4.461990731862482e-08,
+          "maximum": 8.352799341082573e-08,
+          "integrated_dw": -32487.364642806813,
+          "integrated_stock": -32487.36464271183
+        }
+      },
+      "totals": {
+        "sentinel_disagreements": 0.0,
+        "wet_disagreements": 0.0,
+        "outer_iterations": 15.0,
+        "krylov_iterations": 120.0,
+        "numerical_solution_seconds": 11.782713822049686,
+        "dw_rewet": 0.0,
+        "dw_dry": 0.0,
+        "stock_rewet": 0.0,
+        "stock_dry": 0.0
+      },
+      "max_abs_global_imbalance": 1.979042707489498e-09,
+      "max_cell_residual": null,
+      "p95_step_max_cell_residual": null
+    }
+  },
+  "rust": {
+    "timing": {
+      "prepared_seconds": 10.829123015049845,
+      "backend": "rust",
+      "steps": 5,
+      "physical_model_id": "sha256-v1:2172fd811b9c72b5e63ef4fa0af073206dcf4f6af9b7ab827ff2808983dcd981",
+      "numerical_seconds": 3.411647043947596,
+      "checkpoint_bytes": 44408320,
+      "peak_rss_kib": 743976,
+      "worker_peak_allocated_bytes": 0,
+      "numerical_setup_seconds": 0.5079679237678647,
+      "solution_retrieval_seconds": 0.11138734506675974,
+      "solve_seconds": 2.7922917751129717,
+      "bulk_upload_bytes": 0,
+      "bulk_download_bytes": 0,
+      "bulk_upload_seconds": 0,
+      "bulk_download_seconds": 0
+    },
+    "monitor": {
+      "gpu": "NVIDIA GeForce GTX 1050",
+      "samples": 57,
+      "elapsed_s": 11.580638104001991,
+      "peak_process_mib": null,
+      "peak_board_mib": 397,
+      "max_gpu_c": 86,
+      "peak_tree_rss_kib": 744288,
+      "thermal_slowdown_samples": 0
+    },
+    "comparison": {
+      "steps": 5,
+      "errors": {
+        "heads": {
+          "count": 500000,
+          "rms": 1.963402936340619e-11,
+          "maximum": 1.3443646196265036e-10
+        },
+        "jointly_wet": {
+          "count": 500000,
+          "rms": 1.963402936340619e-11,
+          "maximum": 1.3443646196265036e-10
+        },
+        "water_content": {
+          "count": 250000,
+          "rms": 5.1426193911840224e-14,
+          "maximum": 2.868538739875248e-13
+        },
+        "uzf_recharge": {
+          "count": 250000,
+          "rms": 1.8846889596121325e-09,
+          "maximum": 8.468399315120223e-09,
+          "integrated_dw": 4370960.212677903,
+          "integrated_stock": 4370960.212401958
+        },
+        "uzf_storage_rate": {
+          "count": 250000,
+          "rms": 1.88469183133133e-09,
+          "maximum": 8.468315826348771e-09,
+          "integrated_dw": -308460.2662847433,
+          "integrated_stock": -308460.26600879984
+        },
+        "uzf_volume": {
+          "count": 250000,
+          "rms": 5.279080881190783e-09,
+          "maximum": 2.6887164494837634e-08
+        },
+        "lake_stage": {
+          "count": 5,
+          "rms": 3.6117314308700545e-14,
+          "maximum": 6.039613253960852e-14
+        },
+        "lake_volume": {
+          "count": 5,
+          "rms": 8.84411421631033e-08,
+          "maximum": 1.5203841030597687e-07
+        },
+        "lake_exchange": {
+          "count": 5000,
+          "rms": 1.7658083769504135e-13,
+          "maximum": 2.9531932455029164e-13,
+          "integrated_dw": -20012.6353571797,
+          "integrated_stock": -20012.635357178235
+        },
+        "lake_storage_rate": {
+          "count": 5,
+          "rms": 3.071104864530854e-08,
+          "maximum": 6.228219717741013e-08,
+          "integrated_dw": -32487.364642863857,
+          "integrated_stock": -32487.36464271183
+        }
+      },
+      "totals": {
+        "sentinel_disagreements": 0.0,
+        "wet_disagreements": 0.0,
+        "outer_iterations": 15.0,
+        "krylov_iterations": 67.0,
+        "numerical_solution_seconds": 3.411647043947596,
+        "dw_rewet": 0.0,
+        "dw_dry": 0.0,
+        "stock_rewet": 0.0,
+        "stock_dry": 0.0
+      },
+      "max_abs_global_imbalance": 1.461397512985546e-09,
+      "max_cell_residual": 1.3357093209265258e-12,
+      "p95_step_max_cell_residual": 1.3157475109437656e-12
+    }
+  },
+  "cpu": {
+    "timing": {
+      "prepared_seconds": 15.23546225199243,
+      "backend": "warp",
+      "steps": 5,
+      "physical_model_id": "sha256-v1:2172fd811b9c72b5e63ef4fa0af073206dcf4f6af9b7ab827ff2808983dcd981",
+      "numerical_seconds": 7.898862456146162,
+      "checkpoint_bytes": 44408320,
+      "peak_rss_kib": 863820,
+      "worker_peak_allocated_bytes": 0,
+      "numerical_setup_seconds": 3.7515059059951454,
+      "solution_retrieval_seconds": 0.0023989140172488987,
+      "solve_seconds": 4.144957636133768,
+      "bulk_upload_bytes": 0,
+      "bulk_download_bytes": 0,
+      "bulk_upload_seconds": 0,
+      "bulk_download_seconds": 0
+    },
+    "monitor": {
+      "gpu": "NVIDIA GeForce GTX 1050",
+      "samples": 85,
+      "elapsed_s": 16.180158849048894,
+      "peak_process_mib": null,
+      "peak_board_mib": 399,
+      "max_gpu_c": 87,
+      "peak_tree_rss_kib": 843108,
+      "thermal_slowdown_samples": 0
+    },
+    "comparison": {
+      "steps": 5,
+      "errors": {
+        "heads": {
+          "count": 500000,
+          "rms": 3.072208831240341e-11,
+          "maximum": 1.4134293735423853e-10
+        },
+        "jointly_wet": {
+          "count": 500000,
+          "rms": 3.072208831240341e-11,
+          "maximum": 1.4134293735423853e-10
+        },
+        "water_content": {
+          "count": 250000,
+          "rms": 7.35098691556988e-14,
+          "maximum": 3.3936742305229473e-13
+        },
+        "uzf_recharge": {
+          "count": 250000,
+          "rms": 3.906199930069975e-09,
+          "maximum": 2.8026452270069058e-08,
+          "integrated_dw": 4370960.212790909,
+          "integrated_stock": 4370960.212401958
+        },
+        "uzf_storage_rate": {
+          "count": 250000,
+          "rms": 3.906195587844654e-09,
+          "maximum": 2.8026541087911028e-08,
+          "integrated_dw": -308460.26639775245,
+          "integrated_stock": -308460.26600879984
+        },
+        "uzf_volume": {
+          "count": 250000,
+          "rms": 7.568826491655735e-09,
+          "maximum": 2.826857325999299e-08
+        },
+        "lake_stage": {
+          "count": 5,
+          "rms": 4.512785517746843e-14,
+          "maximum": 7.460698725481052e-14
+        },
+        "lake_volume": {
+          "count": 5,
+          "rms": 1.1878543911218224e-07,
+          "maximum": 1.708976924419403e-07
+        },
+        "lake_exchange": {
+          "count": 5000,
+          "rms": 2.2050699571548652e-13,
+          "maximum": 3.645972412869014e-13,
+          "integrated_dw": -20012.635357180065,
+          "integrated_stock": -20012.635357178235
+        },
+        "lake_storage_rate": {
+          "count": 5,
+          "rms": 3.85285776207921e-08,
+          "maximum": 6.228219717741013e-08,
+          "integrated_dw": -32487.364642882716,
+          "integrated_stock": -32487.36464271183
+        }
+      },
+      "totals": {
+        "sentinel_disagreements": 0.0,
+        "wet_disagreements": 0.0,
+        "outer_iterations": 15.0,
+        "krylov_iterations": 22.0,
+        "numerical_solution_seconds": 7.898862456146162,
+        "dw_rewet": 0.0,
+        "dw_dry": 0.0,
+        "stock_rewet": 0.0,
+        "stock_dry": 0.0
+      },
+      "max_abs_global_imbalance": 0.0006261884404243911,
+      "max_cell_residual": 4.76954369332816e-08,
+      "p95_step_max_cell_residual": 3.86239499050589e-08
+    }
+  },
+  "cuda": {
+    "timing": {
+      "prepared_seconds": 9.674971223983448,
+      "backend": "warp",
+      "steps": 5,
+      "physical_model_id": "sha256-v1:2172fd811b9c72b5e63ef4fa0af073206dcf4f6af9b7ab827ff2808983dcd981",
+      "numerical_seconds": 3.3653206740273163,
+      "checkpoint_bytes": 44408320,
+      "peak_rss_kib": 792092,
+      "worker_peak_allocated_bytes": 0,
+      "numerical_setup_seconds": 2.3922476589796133,
+      "solution_retrieval_seconds": 7.66790471971035e-05,
+      "solve_seconds": 0.9729963360005058,
+      "bulk_upload_bytes": 0,
+      "bulk_download_bytes": 0,
+      "bulk_upload_seconds": 0,
+      "bulk_download_seconds": 0
+    },
+    "monitor": {
+      "gpu": "NVIDIA GeForce GTX 1050",
+      "samples": 58,
+      "elapsed_s": 10.552078255044762,
+      "peak_process_mib": 348,
+      "peak_board_mib": 747,
+      "max_gpu_c": 87,
+      "peak_tree_rss_kib": 792608,
+      "thermal_slowdown_samples": 0
+    },
+    "comparison": {
+      "steps": 5,
+      "errors": {
+        "heads": {
+          "count": 500000,
+          "rms": 1.2988870954154713e-10,
+          "maximum": 4.797797714672924e-10
+        },
+        "jointly_wet": {
+          "count": 500000,
+          "rms": 1.2988870954154713e-10,
+          "maximum": 4.797797714672924e-10
+        },
+        "water_content": {
+          "count": 250000,
+          "rms": 1.860011250786822e-13,
+          "maximum": 9.337808304366035e-13
+        },
+        "uzf_recharge": {
+          "count": 250000,
+          "rms": 1.691802462293054e-08,
+          "maximum": 9.595595251710165e-08,
+          "integrated_dw": 4370960.2134337695,
+          "integrated_stock": 4370960.212401958
+        },
+        "uzf_storage_rate": {
+          "count": 250000,
+          "rms": 1.691803252780896e-08,
+          "maximum": 9.595596495159953e-08,
+          "integrated_dw": -308460.26704060915,
+          "integrated_stock": -308460.26600879984
+        },
+        "uzf_volume": {
+          "count": 250000,
+          "rms": 2.555113646205958e-08,
+          "maximum": 9.595601113687735e-08
+        },
+        "lake_stage": {
+          "count": 5,
+          "rms": 3.504423857423744e-14,
+          "maximum": 5.684341886080802e-14
+        },
+        "lake_volume": {
+          "count": 5,
+          "rms": 8.699538706668871e-08,
+          "maximum": 1.157168298959732e-07
+        },
+        "lake_exchange": {
+          "count": 5000,
+          "rms": 1.7114244032117436e-13,
+          "maximum": 2.7755575615628914e-13,
+          "integrated_dw": -20012.63535717962,
+          "integrated_stock": -20012.635357178235
+        },
+        "lake_storage_rate": {
+          "count": 5,
+          "rms": 4.461990731862482e-08,
+          "maximum": 8.352799341082573e-08,
+          "integrated_dw": -32487.364642806813,
+          "integrated_stock": -32487.36464271183
+        }
+      },
+      "totals": {
+        "sentinel_disagreements": 0.0,
+        "wet_disagreements": 0.0,
+        "outer_iterations": 15.0,
+        "krylov_iterations": 19.0,
+        "numerical_solution_seconds": 3.3653206740273163,
+        "dw_rewet": 0.0,
+        "dw_dry": 0.0,
+        "stock_rewet": 0.0,
+        "stock_dry": 0.0
+      },
+      "max_abs_global_imbalance": 0.0023109442472835084,
+      "max_cell_residual": 1.9850773824714452e-07,
+      "p95_step_max_cell_residual": 1.7502497691168627e-07
+    }
+  }
+}
