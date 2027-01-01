@@ -241,7 +241,7 @@ def period(case, *, dt=None, ss=None, sy=None, scheduled_splits=False, layouts=N
     order = None
     boundaries = (drain, river, case.reducing_wel_entries, case.evt_entries)
     has_entries = any(entries is not None for entries in boundaries)
-    if has_entries or case.sfr_packages or getattr(case,"lak_packages",()):
+    if has_entries or case.sfr_packages or getattr(case,"lak_packages",()) or getattr(case,"uzf_packages",()):
         rows = np.full(free.size, -1, dtype=np.int32)
         rows[free.ravel()] = np.arange(free.sum())
         if getattr(case,"lak_packages",()):
@@ -249,6 +249,9 @@ def period(case, *, dt=None, ss=None, sy=None, scheduled_splits=False, layouts=N
             step.update(prepare(case,rows))
         if has_entries:
             step["exchanges"] = _exchanges(*boundaries, rows)
+            if len(getattr(case,"drn_depths",())):
+                entries=step["exchanges"]
+                entries[entries[:,4]==0,3]=case.drn_depths
         if case.sfr_packages:
             channels, order, links, surface, history, allocations, sections = _channels(case, rows, dt, scheduled_splits, layouts)
             step["channels"] = channels
@@ -262,9 +265,11 @@ def period(case, *, dt=None, ss=None, sy=None, scheduled_splits=False, layouts=N
                 step["channel_evaporation"] = surface
             if links is not None:
                 step["connections"] = links
+    if getattr(case,"uzf_packages",()) and "lake_records" not in step:
+        step.update(lake_count=0,lake_records=np.empty((0,10)))
     if "lake_records" in step:
         from .shared_lakes import coupled
-        order = coupled(case, step, order)
+        order = coupled(case, step, order, rows)
     return step, order
 
 
@@ -301,7 +306,7 @@ def grid(model, case, free, initial, directed):
     faces = model._session.faces
     inputs = dict(state=state, initial=np.where(fixed, case.values, np.where(free, initial, 0.)),
                   faces=faces[::2])
-    if np.any(case.cell_types) or case.sfr_packages or case.evt_entries is not None or getattr(case,"lak_packages",()):
+    if np.any(case.cell_types) or case.sfr_packages or case.evt_entries is not None or getattr(case,"lak_packages",()) or getattr(case,"uzf_packages",()):
         thickness = case.thicknesses
         signed = np.where(case.cell_types != 0, thickness, -thickness)
         inputs["mobility"] = tuple(np.concatenate((field[free], field[fixed]))
@@ -418,6 +423,11 @@ def _device_budgets(reference, head, report, limits):
             drn = drains.discharge[free]
         if riv is None and case.riv_conductance is not None:
             riv = rivers.discharge[free]
+        if len(getattr(case,"drn_depths",())):
+            depth=np.asarray(case.drn_depths)
+            rise=head.ravel()[case.drn_entries.flat_cells]-case.drn_entries.first_level
+            t=np.clip(np.divide(rise,np.abs(depth),out=np.ones_like(rise),where=depth!=0.),0.,1.)
+            drn=case.drn_entries.conductance*np.maximum(rise,0.)*np.where(depth>0,t*t*(2.-t),t)
         record("drn", None if drn is None else -drn)
         record("riv", None if riv is None else -riv)
     else:
@@ -451,12 +461,24 @@ def _endpoint(plan, i, report, reference, order, tolerances, verify, bulk=None):
     case = reference.case
     head = np.where(case.fixed, case.values, case.initial).astype(np.float64)
     head[reference.free] = plan.field(i) if bulk is None else bulk["heads"][i]
+    datum = getattr(plan, "_surface_datum", 0.)
+    if datum:
+        head[reference.free] += datum
     data = {}
-    if getattr(case,"lak_packages",()):
+    ledger = None
+    if getattr(case, "uzf_packages", ()) or getattr(case, "lak_packages", ()):
+        ledger = plan.channel_state(i) if bulk is None else bulk["channels"][i]
+    if getattr(case, "uzf_packages", ()):
+        from .shared_uzf import endpoint as soil_endpoint
+        if not plan.settings.get("soils"):
+            raise RuntimeError("Native Vulkan worker lacks UZF histories")
+        result, ledger = soil_endpoint(case, ledger, datum)
+        data.update(result)
+    if getattr(case,"lak_packages",()) or getattr(case,"uzf_packages",()):
         from .shared_lakes import endpoint
-        if not plan.settings.get("lakes"):
+        if getattr(case,"lak_packages",()) and not plan.settings.get("lakes"):
             raise RuntimeError("Native Vulkan worker lacks lake balances")
-        data.update(endpoint(case, plan.lake_state(i) if bulk is None else bulk["channels"][i]))
+        data.update(endpoint(case, ledger))
     if plan.settings["head_pair"]:
         low = np.zeros_like(head)
         low[reference.free] = plan.low_field() if bulk is None else bulk["low"]
@@ -464,7 +486,9 @@ def _endpoint(plan, i, report, reference, order, tolerances, verify, bulk=None):
             raise RuntimeError("Invalid compensated head remainder")
         data["head_low"] = low
     if order is not None:
-        routed = (np.asarray(plan.channel_state(i)).reshape(-1, 5) if bulk is None else bulk["channels"][i])[order]
+        if ledger is None:
+            ledger = plan.channel_state(i) if bulk is None else bulk["channels"][i]
+        routed = np.asarray(ledger).reshape(-1, 5)[order]
         streams = np.zeros((len(order), 6))
         streams[:, :4] = routed[:, [1, 3, 2, 0]]
         if plan.settings.get("channel_storage"):
@@ -501,7 +525,7 @@ def _endpoint(plan, i, report, reference, order, tolerances, verify, bulk=None):
             from ..mf6_mover import audit_case
             from ..validation.npf662_reference import NPF662Reference
             from ..validation.npf662_transient_reference import NPF662TransientReference
-            audited = audit_case(case, head, case.mvr, (), data, data["streams"][:, [3, 1]])
+            audited = audit_case(case, head, case.mvr, case.drn_depths, data, data["streams"][:, [3, 1]])
             if hasattr(reference, "previous"):
                 reference = NPF662TransientReference(case=audited, previous=reference.previous,
                     dt=reference.dt, ss=reference.ss, sy=reference.sy)
@@ -521,6 +545,9 @@ def _endpoint(plan, i, report, reference, order, tolerances, verify, bulk=None):
         checks, fields = _device_budgets(reference, head, report, tolerances)
     if "mvr_rates" in data:
         checks["internal_mvr_rate"] = float(np.sum(data["mvr_rates"]))
+    if "uzf_budget" in data:
+        for key, value in data["uzf_budget"].items():
+            checks["uzf_"+key]=value
     if "lak_budget" in data:
         for key, value in data["lak_budget"].items():
             checks["lak_"+key]=value
@@ -646,6 +673,10 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
                 offset += len(rows)
             steps[0] = dict(steps[0], channel_storage=storage)
         inputs["periods"] = steps
+        datum = 0.
+        if getattr(case, "uzf_packages", ()):
+            from .shared_uzf import center_elevations
+            datum = center_elevations(inputs, case)
         gaps = getattr(case, "pass_through", None) is not None and bool(np.any(case.pass_through))
         if gaps and lines is False:
             raise ValueError("Vertical pass-through connections require line relaxation")
@@ -666,10 +697,46 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
     bulk = None
     try:
         if not index:
-            reports = plan.run()
+            try:
+                reports = plan.run()
+            except RuntimeError as failure:
+                from .shared_uzf import retryable
+
+                soils = getattr(case, "uzf_packages", ())
+                if not soils or series is not None or not retryable(failure):
+                    raise
+                # Start on either side of the surface depression interval.
+                # Both guesses keep the accepted storage and wave histories.
+                initial = inputs["initial"]
+                for saturated in (True, False):
+                    guess = initial.copy()
+                    for pkg in soils:
+                        st = pkg.static
+                        live = reference.free.ravel()[st.cell]
+                        if saturated:
+                            np.maximum.at(guess.ravel(), st.cell[live], st.celtop[live]-datum)
+                        else:
+                            np.minimum.at(guess.ravel(), st.cell[live], (st.celtop-np.maximum(st.surfdep,pkg.forcing.extdp))[live]-datum)
+                    if np.array_equal(guess, initial):
+                        continue
+                    inputs["initial"] = guess
+                    plan, reused = _prepare(model, inputs, restart, lines, bool(pair), rolling, linearize, prescribed)
+                    setup = perf_counter() - start
+                    try:
+                        reports = plan.run()
+                    except RuntimeError as retry_error:
+                        if not retryable(retry_error):
+                            raise
+                        continue
+                    reports[0]["uzf_retry"] = "saturated" if saturated else "unsaturated"
+                    break
+                else:
+                    raise
+            if getattr(case, "uzf_packages", ()):
+                plan._surface_datum = datum
             if series is not None:
                 series["reports"] = reports
-        if series is not None or calibration is not None:
+        if series is not None or calibration is not None or getattr(case, "uzf_packages", ()):
             if index:
                 bulk = series["bulk"]
             else:
@@ -681,6 +748,8 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
                     del series["steps"]
         report = reports[index]
         head, info = _endpoint(plan, index, report, reference, order, limits, verify, bulk)
+        if report.get("uzf_retry"):
+            info["uzf_retry"] = report["uzf_retry"]
         info["solution_retrieval_seconds"] += download + report.get("archive_s", 0.)
     except RuntimeError as error:
         if not directed or pair is not None or series is not None:

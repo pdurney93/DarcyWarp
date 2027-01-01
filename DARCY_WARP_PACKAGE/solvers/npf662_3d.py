@@ -328,7 +328,7 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
         case.mvr = model._session.mvr
         if case.mvr and not case.sfr_packages:
             raise ValueError("Warp MVR requires SFR")
-        if str(model.device).startswith("vulkan") and (columns or npf_vulkan=="importer" or npf_vulkan_calibration is not None):
+        if str(model.device).startswith("vulkan") and (npf_vulkan=="importer" or npf_vulkan_calibration is not None):
             raise ValueError("Native Vulkan supports forward lakes")
         lakes = []
         for pkg, state in zip(model._session.lak_packages, model._session.lak_states, strict=True):
@@ -381,6 +381,8 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
                 relative_tolerance = _PROFILES["prescribed_stage"]["npf_final_relative_tolerance"]
             if default_restart:
                 krylov_restart = _PROFILES["prescribed_stage"]["krylov_restart"] if prescribed else 8
+                if getattr(case,"uzf_packages",()) and not transient:
+                    krylov_restart = 64
         directed = directed_plane(case, transient)
         native_history = transient and _vulkan_series is not None and "durations" in _vulkan_series
         if (native_history and _vulkan_series["index"] and not verify and progress_callback is None
@@ -438,6 +440,8 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
                     reference_reused=reference_reused, reference_setup_seconds=reference_seconds,
                     public_total_seconds=perf_counter()-started)
         accept_sfr_step(model=model, packages=case.sfr_packages, info=info)
+        if "_accepted_uzf" in info:
+            model._session.uzf_states = info.pop("_accepted_uzf")
         if "_accepted_lakes" in info:
             model._session.lak_states = info.pop("_accepted_lakes")
         return accepted_head_result(head=head, info=info, return_info=return_info)

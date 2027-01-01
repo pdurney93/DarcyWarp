@@ -1,0 +1,135 @@
+{
+  "device": {
+    "prepared_seconds": 60.898282992013264,
+    "backend": "direct_vulkan",
+    "steps": 346,
+    "physical_model_id": "sha256-v1:a4d72ee28b6dcff1f957124e4c6c48dc09b026f2871c286b988a7fba13fc0c47",
+    "numerical_seconds": 55.77477263533948,
+    "checkpoint_bytes": 3141932,
+    "peak_rss_kib": 342876,
+    "monitor": {
+      "gpu": "NVIDIA GeForce GTX 1050",
+      "samples": 385,
+      "elapsed_s": 61.49584868195234,
+      "peak_process_mib": null,
+      "peak_board_mib": 474,
+      "max_gpu_c": 88
+    },
+    "comparison": {
+      "steps": 346,
+      "errors": {
+        "heads": {
+          "count": 74736,
+          "rms": 6.608341970727039e-06,
+          "maximum": 0.00014258591659199737
+        },
+        "jointly_wet": {
+          "count": 53958,
+          "rms": 7.610445426377961e-06,
+          "maximum": 0.00014258591659199737
+        },
+        "water_content": {
+          "count": 69200,
+          "rms": 3.021228617317632e-08,
+          "maximum": 3.837178048832213e-06
+        },
+        "uzf_recharge": {
+          "count": 69200,
+          "rms": 4.975902853623505e-06,
+          "maximum": 0.0003374104643887321,
+          "integrated_dw": 2902682164.3535,
+          "integrated_stock": 2902681932.29355
+        },
+        "uzf_storage_rate": {
+          "count": 69200,
+          "rms": 4.852296668947629e-06,
+          "maximum": 0.0003374104644011666,
+          "integrated_dw": 1977943937.5003202,
+          "integrated_stock": 1977944293.333922
+        },
+        "steady_uzf_volume": {
+          "count": 200,
+          "rms": 8453774.210841285,
+          "maximum": 12487500.000000006
+        },
+        "lake_stage": {
+          "count": 692,
+          "rms": 2.6048494741485093e-08,
+          "maximum": 8.048414201766718e-08
+        },
+        "lake_volume": {
+          "count": 692,
+          "rms": 7.369295864839146,
+          "maximum": 24.145244598388672
+        },
+        "lake_exchange": {
+          "count": 13148,
+          "rms": 1.1505924070969077e-07,
+          "maximum": 9.294226688272289e-07,
+          "integrated_dw": 287332581.63052016,
+          "integrated_stock": 287332451.21140933
+        },
+        "lake_storage_rate": {
+          "count": 692,
+          "rms": 1.170859423055045e-06,
+          "maximum": 8.56682590152924e-06,
+          "integrated_dw": -11243675.174365044,
+          "integrated_stock": -11243658.686462402
+        },
+        "stream_stage": {
+          "count": 10726,
+          "rms": 2.5097570836434063e-08,
+          "maximum": 7.0170381150092e-07
+        },
+        "stream_exchange": {
+          "count": 10726,
+          "rms": 2.134106030721453e-06,
+          "maximum": 3.52129434988413e-05,
+          "integrated_dw": -321328023.32427,
+          "integrated_stock": -321328608.0052302
+        },
+        "stream_outflow": {
+          "count": 10726,
+          "rms": 5.993093230047266e-06,
+          "maximum": 0.00015875642267815238,
+          "integrated_dw": 90029106694.81462,
+          "integrated_stock": 90029104240.30382
+        },
+        "mvr": {
+          "count": 39444,
+          "rms": 1.6444090354958217e-06,
+          "maximum": 0.00014560934687317395,
+          "integrated_dw": 27732068937.502045,
+          "integrated_stock": 27732067903.584637
+        },
+        "uzf_volume": {
+          "count": 69000,
+          "rms": 8.118235937797763,
+          "maximum": 222.15207892656326
+        }
+      },
+      "totals": {
+        "sentinel_disagreements": 0.0,
+        "wet_disagreements": 0.0,
+        "outer_iterations": 1112.0,
+        "krylov_iterations": 10355.0,
+        "numerical_solution_seconds": 55.77477263533946,
+        "dry_stream_disagreements": 0.0,
+        "dw_rewet": 11.0,
+        "dw_dry": 0.0,
+        "stock_rewet": 11.0,
+        "stock_dry": 0.0
+      },
+      "max_abs_global_imbalance": 3.1846814021560424e-10,
+      "max_cell_residual": null,
+      "p95_step_max_cell_residual": null
+    },
+    "solution_retrieval_seconds": 6.933462543825286,
+    "independent_acceptance_seconds": 0,
+    "production_acceptance_seconds": 0.22631720342906192,
+    "numerical_setup_seconds": 18.243160316514192,
+    "bulk_upload_seconds": 0.282218344,
+    "bulk_download_seconds": 2.1706630700000002,
+    "peak_device_bytes": 79300160
+  }
+}

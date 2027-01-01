@@ -172,7 +172,7 @@ head is written to the accepted output.
   reproduced.
 
 For combined UZF6 and LAK6 use qualified FP64 closure. Native Rust CPU,
-Warp CPU and Warp CUDA can run UZF alone or with lakes and streams.
+Warp CPU, Warp CUDA and native Vulkan can run UZF alone or with lakes and streams.
 On Warp each column runs on the selected device and its wave state
 is transferred at timestep boundaries. The same history is reused
 for every Newton trial. A failed step leaves committed state intact.
@@ -191,7 +191,17 @@ external lake releases to streams. Mixed routing currently requires
 rectangular SFR chains without stream storage or evaporation. Lake
 calibration and embedded contacts remain excluded.
 
-Warp also supports ordered transfers from pumping wells, drains with
+For UZF use Gpu-execution main at ed2d55a or later with DWVK000K.
+One invocation evaluates a complete IVERTCON chain. Accepted histories
+stay on the device within compatible batches. The client retrieves them
+for checkpoints and outputs and rebinds them between batches. At high
+absolute elevations the client can shift the transient vertical origin
+for precision. It restores model elevations on output. A rejected
+line search or exhausted inner solve may retry from another starting
+head with the same committed histories and closure tests. No UZF or
+mixed mover gradients are enabled.
+
+Warp and Vulkan also support ordered transfers from pumping wells, drains with
 optional depth, rivers and general head boundaries to active surface
 receivers. UZF runoff can feed streams and lakes. The independent
 reference reconstructs the received forcing for endpoint checks.

@@ -67,22 +67,23 @@ def prepare(case, rows):
         (rows[cells], st.telev, st.belev, st.sarea0, st.satcond, full)
     )
     table[tab:, :3] = np.column_stack((st.tabstage, st.tabvolume, st.tabsarea))
-    return dict(lake_count=st.nlakes, lake_records=table)
+    return {"lake_count": st.nlakes, "lake_records": table}
 
 
-def coupled(case, step, order):
+def coupled(case, step, order, rows):
     """Pack contiguous stream chains and acyclic rights into the lake schedule."""
     from graphlib import TopologicalSorter
+
     from ..physics.lak6 import outlet_coefficients
 
-    (pkg,) = case.lak_packages
-    st = pkg.static
+    pkg = case.lak_packages[0] if getattr(case, "lak_packages", ()) else None
+    st = pkg.static if pkg else None
+    nl = st.nlakes if st else 0
+    no = st.noutlets if st else 0
     transfers = getattr(case, "mvr", ())
     if any(
         k in step
         for k in (
-            "connections",
-            "allocations",
             "channel_storage",
             "channel_sections",
             "channel_evaporation",
@@ -93,27 +94,63 @@ def coupled(case, step, order):
         )
     streams = step.pop("channels", np.zeros((0, 10)))
     n = len(streams)
-    if not (st.noutlets or n or transfers):
+    if nl and not (no or n or transfers):
+        if getattr(case, "uzf_packages", ()):
+            from .shared_uzf import append
+
+            append(case, rows, step)
         return order
     if len(case.sfr_packages) > 1:
         raise ValueError("Expected one stream package for lake transfers")
     table = step["lake_records"]
     header = len(table)
     first = header + 1
-    channel = first + st.noutlets
+    channel = first + no
     metadata = channel + n
-    rights = metadata + n
+    edges = metadata + n
+    links = step.pop("connections", ())
+    rules = step.pop("allocations", None)
+    providers = edges + len(links)
+    boundary = {}
+    for row in transfers:
+        kind, g, i, _, _, _, _, _, c, elev = row
+        if kind >= 3 and (kind, g, i) not in boundary:
+            boundary[kind, g, i] = providers + len(boundary)
+    rights = providers + len(boundary)
     records = np.zeros((rights + len(transfers), 10))
     records[:header] = table
-    records[1, 9] = header
-    records[header, :2] = (n, st.noutlets)
+    if nl:
+        records[1, 9] = header
+    records[header, :4] = (n, no, len(links), len(boundary))
     records[channel:metadata] = streams
     step["lake_records"] = records
-    # Each channel invocation owns an entire unbranched chain.
-    chains = np.cumsum(streams[:, 1].astype(int)) - 1 + st.nlakes
-    dep = {i: set() for i in range(st.nlakes + int(streams[:, 1].sum()))}
-    coefficients, _ = outlet_coefficients(st, pkg.forcing)
-    for j in reversed(range(st.noutlets)):
+    if getattr(case, "uzf_packages", ()):
+        from .shared_uzf import append
+
+        soil = append(case, rows, step)
+        records = step["lake_records"]
+    else:
+        soil = None
+    for idx in reversed(range(len(links))):
+        a, b, k = links[idx]
+        a, b = int(a), int(b)
+        pos = edges + idx
+        rule, value = (0, k) if rules is None else (k, rules[idx])
+        records[pos, :6] = (
+            a,
+            b,
+            rule,
+            value,
+            records[metadata + a, 3],
+            records[metadata + b, 4],
+        )
+        records[metadata + a, 3] = records[metadata + b, 4] = pos
+    # Each channel invocation owns a topologically sorted component.
+    chains = np.cumsum(streams[:, 1].astype(int)) - 1 + nl
+    dep = {i: set() for i in range(nl + int(streams[:, 1].sum()))}
+    if no:
+        coefficients, _ = outlet_coefficients(st, pkg.forcing)
+    for j in reversed(range(no)):
         a, b = st.lakein[j], st.lakeout[j]
         k = first + j
         records[k, :6] = (
@@ -133,11 +170,51 @@ def coupled(case, step, order):
             records[k, 7] = records[i, 7]
             records[i, 7] = k
     for idx in reversed(range(len(transfers))):
-        kind, g, i, recv, p, j, rule, value, _, _ = transfers[idx]
-        if not n or g or p or (kind, recv) not in ((0, 2), (2, 0)):
+        kind, g, i, recv, p, j, rule, value, c, elev = transfers[idx]
+        if (
+            p
+            or (kind < 3 and g)
+            or (kind in (0, 2) and (kind, recv) not in ((0, 2), (2, 0)))
+        ):
             raise ValueError("Mixed Vulkan rights require SFR to LAK or LAK to SFR")
         pos = rights + idx
-        if kind == 0:
+        if kind == 1 or kind >= 3:
+            if kind == 1:
+                if recv == 1:
+                    raise ValueError("Cyclic UZF receipts are unsupported")
+                source = soil[i]
+                send = (source + 2, 6)
+            else:
+                source = boundary[kind, g, i]
+                cell = -1
+                depth = 0.0
+                if kind == 3:
+                    drn = case.drn_entries
+                    cell = rows[drn.flat_cells[i]]
+                    c, elev = drn.conductance[i], drn.first_level[i]
+                    depth = case.drn_depths[i] if len(case.drn_depths) else 0.0
+                elif kind == 4:
+                    riv = case.riv_entries
+                    cell = rows[riv.flat_cells[i]]
+                    c, elev, depth = (
+                        riv.conductance[i],
+                        riv.second_level[i],
+                        riv.third_level[i],
+                    )
+                elif kind == 6:
+                    cell = rows[g]
+                records[source, :5] = (cell, kind, c, elev, depth)
+                send = (source, 5)
+            if recv == 0:
+                target = channel + order[j]
+                receive = (metadata + order[j], 2)
+            elif recv == 2:
+                target = 2 * j
+                receive = (int(records[target, 0]), 8)
+            else:
+                target = soil[j]
+                receive = (target + 2, 7)
+        elif kind == 0:
             r = order[i]
             if r + 1 < n and not streams[r + 1, 1]:
                 raise ValueError("Expected terminal SFR provider")
@@ -163,15 +240,17 @@ def coupled(case, step, order):
     levels = {}
     for node in TopologicalSorter(dep).static_order():
         levels[node] = max((levels[src] + 1 for src in dep[node]), default=0)
-    for j in range(st.nlakes):
+    for j in range(nl):
         records[2 * j + 1, 8] = levels[j]
-    records[metadata:rights, 0] = [levels[node] for node in chains]
+    records[metadata:edges, 0] = [levels[node] for node in chains]
     return None if order is None else order + channel
 
 
 def endpoint(case, records):
     from ..physics.wel import signed_rate_budget
 
+    if not getattr(case, "lak_packages", ()):
+        return transfers_only(case, np.asarray(records).reshape(-1, 5), {})
     (pkg,) = case.lak_packages
     n = pkg.static.nlakes
     table = np.asarray(records).reshape(-1, 5)
@@ -181,7 +260,7 @@ def endpoint(case, records):
     transfers = getattr(case, "mvr", ())
     first = start + int(bool(st.noutlets or reaches or transfers))
     rights = first + st.noutlets + 2 * reaches
-    if len(table) != rights + len(transfers) or not np.isfinite(table).all():
+    if len(table) < rights + len(transfers) or not np.isfinite(table).all():
         raise RuntimeError("Invalid lake ledger")
     values = table[: 2 * n].reshape(n, 10)
     if np.any(values[:, 1] < 0.0) or np.any(
@@ -208,13 +287,20 @@ def endpoint(case, records):
         lak_simoutrate=table[first : first + st.noutlets, 0].copy(),
         _accepted_lakes=(Lak6State(stage=values[:, 0].copy()),),
     )
+    return transfers_only(case, table, result)
+
+
+def transfers_only(case, table, result):
+    transfers = getattr(case, "mvr", ())
     if transfers:
-        rates = table[rights:, 0].copy()
-        sent = np.zeros(reaches)
+        rates = table[-len(transfers) :, 0].copy()
+        sent = np.zeros(sum(len(stream.inflow) for stream in case.sfr_packages))
+        if not np.isfinite(rates).all() or np.any(rates < 0.0):
+            raise RuntimeError("Invalid native transfer")
         for t, q in zip(transfers, rates, strict=True):
             if t[0] == 0:
                 sent[t[2]] += q
-            else:
-                result["lak_ext_outlet"][st.lakein[t[2]]] += q
+            elif t[0] == 2:
+                result["lak_ext_outlet"][case.lak_packages[0].static.lakein[t[2]]] += q
         result.update(mvr_rates=rates, sfr_to_mvr=sent)
     return result

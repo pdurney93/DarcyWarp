@@ -2019,6 +2019,12 @@ def _vulkan_periods(*, solver, model, schedules, prepared_steps, forcing, elapse
     layouts = {}
     active = int(np.count_nonzero(model.active))
     budget = _vulkan_schedule_budget(solver)
+    soil_steps=None
+    if forcing.get("uzf_packages"):
+        from .solvers.shared_uzf import steps_available
+        soil_steps=steps_available(solver._session)
+        if soil_steps<2:
+            return None
     minimum_cost = _vulkan_period_cost(active, {})
     cost = minimum_cost
     if budget < 2 * cost:
@@ -2033,6 +2039,8 @@ def _vulkan_periods(*, solver, model, schedules, prepared_steps, forcing, elapse
                     and len(series["steps"]) + len(lengths) > capacity):
                 break
             for j in range(kstp if p == kper else 0, len(lengths)):
+                if soil_steps and len(series["steps"])>=soil_steps:
+                    break
                 duration = float(lengths[j])
                 if (p, j) != (kper, kstp):
                     diagnostics = {}
@@ -2063,11 +2071,18 @@ def _vulkan_periods(*, solver, model, schedules, prepared_steps, forcing, elapse
                     if current.get("lak_packages"):
                         from .solvers.shared_lakes import bind
                         bind(case,solver._session,duration,transient)
+                    if soil_steps:
+                        from .solvers.shared_uzf import bind as bind_soils
+                        bind_soils(case,solver._session,duration,transient,False)
                     stresses, order = period(case, layouts=layouts)
                     cost = _vulkan_period_cost(active, stresses)
                     if series["steps"] and ("allocations" in stresses) != ("allocations" in series["steps"][0]):
                         # Inactive receivers can change a compact chain into
                         # an explicit network. Keep the common chain fast.
+                        break
+                    if soil_steps and series["steps"] and (
+                            series["steps"][0].get("transient",False) != transient or
+                            stresses["soil_start"] != series["steps"][0]["soil_start"]):
                         break
                     if series["steps"] and len(stresses.get("lake_records", ())) != len(
                             series["steps"][0].get("lake_records", ())):
@@ -2083,6 +2098,10 @@ def _vulkan_periods(*, solver, model, schedules, prepared_steps, forcing, elapse
                 if "lake_records" in step:
                     step["lake_records"] = step["lake_records"].copy()
                     step["lake_records"][1:2*step["lake_count"]:2,1:3] = (duration,int(transient))
+                    if soil_steps:
+                        control=step["lake_records"][step["soil_start"]]
+                        control[3]=duration
+                        control[7]=int(j==0 and current["uzf_packages"][0].forcing.reset_waves)
                 if transient:
                     if duration not in storage_by_duration:
                         storage = {}
@@ -2860,11 +2879,9 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
         ignore_inactive_boundaries = bool(ignore_inactive_boundaries)
     has_uzf_lak = any(p.package_type in ('uzf', 'lak') for p in model.packages)
     has_mover = any(p.package_type == 'mvr' for p in model.packages)
-    if model.amt_hmk and backend != "rust" and (direct or not has_uzf_lak):
+    if model.amt_hmk and backend != "rust" and not has_uzf_lak:
         raise UnsupportedMF6Model("AMT-HMK requires native Rust or a coupled Warp surface model")
     if has_uzf_lak:
-        if direct and any(p.package_type == "uzf" for p in model.packages):
-            raise ValueError("Direct Vulkan does not yet support UZF")
         warp_surface = backend == "warp" or direct
         if warp_surface and automatic_precision:
             precision = "float64"
@@ -3270,7 +3287,24 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                             rebuilt=rebuild and kstp == first_step, progress=progress,
                             allow_compensated_retry=allow_compensated_retry)
                     else:
-                        head, info = solver.solve(**controls)
+                        trial_start = perf_counter()
+                        try:
+                            head, info = solver.solve(**controls)
+                        except RuntimeError as failure:
+                            # A rejected candidate in a recorded batch has not
+                            # published any history. Retry only the initial step
+                            # so that the active-set solver can change its guess.
+                            from .solvers.shared_uzf import retryable
+                            if (not vulkan_series or vulkan_series["index"] or not forcing.get("uzf_packages")
+                                    or not retryable(failure)):
+                                raise
+                            vulkan_series = None
+                            controls.pop("_vulkan_series")
+                            rejected = perf_counter() - trial_start
+                            head, info = solver.solve(**controls)
+                            info["numerical_solution_seconds"] += rejected
+                            info["uzf_rejected_seconds"] = rejected
+                            info["uzf_batch_retry"] = True
                     if (stopping and info["converged"]
                             and info.get("physical_acceptance", {}).get("ims_closed") is not True):
                         raise RuntimeError("Solver returned no proof of imported IMS closure")
@@ -3279,6 +3313,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                         "compensated_retry", "head_refinements", "sparse_recovery_attempts", "sparse_recovery_updates",
                         "sparse_recovery_solves", "sparse_recovery_backends", "sparse_recovery_seconds",
                         "routed_sfr_recovery",
+                        "uzf_retry", "uzf_batch_retry", "uzf_rejected_seconds",
                         "local_regularised_updates",
                         "corrected_recovery_updates", "restored_recovery_checkpoint",
                         "physical_krylov_retry", "ptc_recovery_attempts", "ptc_recovery_updates",

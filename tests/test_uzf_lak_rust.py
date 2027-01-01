@@ -1055,13 +1055,16 @@ def test_surface_physical_identity(uzf_lak_ts6_ws):
         records[-1][0][field] = old
 
 
-def _mover_workspace(path):
+def _mover_workspace(path, *, storage=True):
     """All four rights compete for one pumped supply, then change allocation."""
     import flopy.mf6 as mf6
 
     _build_uzf_lak_sfr_ws(path)
     sim = mf6.MFSimulation.load(sim_ws=path, verbosity_level=0)
     gwf = sim.get_model()
+    if not storage:
+        gwf.sfr.storage = False
+        gwf.sfr.initialstages.set_data(None)
     for package in (gwf.uzf, gwf.lak, gwf.sfr):
         package.mover = True
     mf6.ModflowGwfwel(gwf, mover=True, pname="wel",
@@ -1312,8 +1315,11 @@ def test_warp_mvr_order_and_restart(lake_device, native_module, tmp_path, monkey
     test_warp_lake_prepared_resume(lake_device, native_module, {"mvr": source}, tmp_path, monkeypatch, "mvr")
 
 @pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a direct Vulkan worker")
-def test_vulkan_lake_resume(native_module, surface_workspaces, tmp_path, monkeypatch):
-    test_warp_lake_prepared_resume("vulkan:0", native_module, surface_workspaces, tmp_path, monkeypatch, "tab")
+@pytest.mark.parametrize("name", ["tab", "uzf_only", "ts6", "mvr"])
+def test_vulkan_lake_resume(native_module, surface_workspaces, tmp_path, monkeypatch, name):
+    if name == "mvr":
+        surface_workspaces = {"mvr": _mover_workspace(tmp_path / "input", storage=False)}
+    test_warp_lake_prepared_resume("vulkan:0", native_module, surface_workspaces, tmp_path, monkeypatch, name)
 
 
 @pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a direct Vulkan worker")
