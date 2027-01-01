@@ -457,3 +457,21 @@ do
   bash working_tests/mf6_surface_scale.sh ./regional "$size" vulkan rust cpu cuda
 done
 ```
+
+### Independent sfr-p01b local balance
+
+The independent check initially rejected a row at elevation 997.00295.
+The separate recharge, seepage and groundwater ET terms agreed to within
+1e-15. Forming the residual from a large coefficient times absolute
+head and a nearly equal intercept lost 5.63e-11. The reference and
+Rust now sum groundwater ET plus seepage minus recharge directly.
+The reference retains the coefficient outputs.
+
+The [independent rerun](vulkan-sfr-p01b.json) with the compact worker
+passed all 346 steps at the original thresholds. Head files were
+byte-identical to the device run. All individual mover, recharge,
+seepage, groundwater ET and unsaturated volume records agreed exactly.
+Maximum absolute local residual was 2.02e-10, the 95th percentile of
+step maxima was 1.51e-10 and maximum absolute signed imbalance was
+3.19e-10 or less. The audit itself took 164.88 seconds and overlapped
+CPU testing. Use the device run for application time.

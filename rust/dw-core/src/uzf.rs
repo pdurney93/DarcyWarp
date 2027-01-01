@@ -3,7 +3,7 @@
 //! DARCY_WARP_PACKAGE.physics.uzf6. Wave arrays use one-based indices with
 //! index 0 unused and a padded row stride capacity + 8.
 
-use crate::smoothing::{scubic, scubic_linear, slinear, sscurve, DPREC};
+use crate::smoothing::{scubic, scubic_linear, slinear, sscurve};
 use crate::{flow::Field, Result};
 use rayon::prelude::*;
 
@@ -1091,39 +1091,18 @@ fn advance(
     if surflux > cfg.vks[i] {
         surflux = cfg.vks[i];
     }
-    let mut trhs_fin = 0.0;
-    let mut thcof_fin = 0.0;
     if cfg.landflag[i] == 1 {
-        let range_r = cfg.surfdep[i];
-        let (scale, _) = slinear(cfg.celtop[i] - hgwf, range_r);
-        let q = surflux;
-        let mut finfact = q;
-        if scale < 1.0 {
-            finfact = q * scale;
-            trhs_fin = finfact * cfg.area[i] * cfg.celtop[i] / range_r.max(DPREC);
-            thcof_fin = finfact * cfg.area[i] / range_r.max(DPREC);
-        } else {
-            trhs_fin = finfact * cfg.area[i];
-        }
-        surflux = finfact;
+        let (scale, _) = slinear(cfg.celtop[i] - hgwf, cfg.surfdep[i]);
+        surflux *= scale.min(1.);
     }
 
     let mut seep = 0.0;
-    let mut trhs_seep = 0.0;
-    let mut thcof_seep = 0.0;
     if forcing.iseepflag > 0 && cfg.landflag[i] == 1 {
         let q_seep = cfg.area[i] * cfg.vks[i];
         let range_s = cfg.surfdep[i];
         let (scale_s, _) = scubic_linear(hgwf - cfg.celtop[i], range_s);
         let x_s = hgwf - cfg.celtop[i];
-        seep = scale_s * q_seep * x_s / range_s;
-        trhs_seep = scale_s * q_seep * cfg.celtop[i] / range_s;
-        thcof_seep = -scale_s * q_seep / range_s;
-        if seep < 0.0 {
-            seep = 0.0;
-            trhs_seep = 0.0;
-            thcof_seep = 0.0;
-        }
+        seep = (scale_s * q_seep * x_s / range_s).max(0.);
     }
 
     let mut totflux;
@@ -1192,8 +1171,6 @@ fn advance(
                 next.water = finf_below - fcheck;
                 totflux = scale_a * totflux + fcheck * delt;
             }
-            trhs_fin = totflux * cfg.area[i] / delt;
-            thcof_fin = 0.0;
             if commit {
                 let (n2, wb) = update_wav(
                     dp_i,
@@ -1240,8 +1217,6 @@ fn advance(
                 nw_i = n2;
                 wb_old = wb;
             }
-            trhs_fin = totflux * cfg.area[i] / delt;
-            thcof_fin = 0.0;
         }
     } else {
         totflux = surflux * delt;
@@ -1273,15 +1248,11 @@ fn advance(
     result.watab = wb_old;
     result.recharge = totflux * cfg.area[i] / delt;
     result.gwd = seep;
-    let hcof1 = thcof_fin + thcof_seep;
-    let trhs1 = trhs_fin + trhs_seep;
 
     let mut gwet_i = 0.0;
-    let mut thcof2 = 0.0;
-    let mut trhs2 = 0.0;
     if forcing.igwetflag > 0 {
         let gwpet_i = (incoming.pet - etact / delt).max(0.0);
-        let (g, t2, r2) = sim_gwet(
+        let (g, _, _) = sim_gwet(
             forcing.igwetflag,
             incoming.landtop,
             extdp,
@@ -1293,8 +1264,6 @@ fn advance(
             cfg.area[i],
         );
         gwet_i = g;
-        thcof2 = t2;
-        trhs2 = r2;
     }
     result.gwet = gwet_i;
     if forcing.ietflag > 0 && below >= 0 {
@@ -1334,7 +1303,9 @@ fn advance(
         0.0
     };
 
-    result.outflow = (-trhs1 + trhs2) - (hcof1 + thcof2) * hgwf;
+    // Keep the local residual equal to the signed physical budget.
+    // Expanding seepage into separate coefficients can cancel a large datum.
+    result.outflow = result.gwet + result.gwd - result.recharge;
     result.infiltration = surflux * cfg.area[i];
     result.rejected = (incoming.water - surflux) * cfg.area[i];
     result.percolation = next.water * cfg.area[i];

@@ -1008,7 +1008,9 @@ def _uzf_solve_pass(static, forcing, state, h, active, commit, order):
         hcof[i] = hcof1 + thcof2
         rhs[i] = -trhs1 + trhs2
 
-    outflow = (rhs - hcof * h[static.cell]) * active
+    # Evaluate the signed physical ledger directly. The equivalent MF6
+    # coefficients lose low bits when seepage begins at a high elevation.
+    outflow = (gwet + gwd - rch) * active
     if commit:
         next_state = Uzf6State(
             dp=dp, th=th, fl=fl, sp=sp, nwav=nwav, watabold=watabold.copy(),

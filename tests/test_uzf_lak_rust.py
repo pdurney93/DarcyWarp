@@ -1386,3 +1386,18 @@ def test_surface_source_action(native_module, surface_workspaces, name):
     np.testing.assert_allclose(result["source"], gradient, rtol=1.e-9, atol=1.e-9)
     with pytest.raises(RuntimeError, match="single-step"):
         linear.vjp(weights, fields=("conductivity",))
+
+
+def test_high_elevation_seepage_residual_uses_signed_budget():
+    from DARCY_WARP_PACKAGE.physics.uzf6 import Uzf6Forcing, Uzf6Static
+
+    top = 997.
+    static = Uzf6Static.create(cell=[0], landflag=[1], below=[-1],
+                               area=250000., top=[top], bot=[top-10.],
+                               vks=1., thtr=.05, thts=.35, thti=.22, eps=4., surfdep=.1)
+    forcing = Uzf6Forcing.create(n=1, finf=.01, pet=1.e-6, extdp=2., extwc=.11,
+                                 dt=1., ietflag=1, igwetflag=1, iseepflag=1)
+    h = np.array([top+.00295066])
+    result = evaluate_uzf(static, forcing, initial_uzf6_state(static, h), h)
+    assert result.gwd[0] > 0.
+    np.testing.assert_array_equal(result.outflow_gw, result.gwet + result.gwd - result.recharge)
