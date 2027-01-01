@@ -2022,7 +2022,7 @@ def _vulkan_periods(*, solver, model, schedules, prepared_steps, forcing, elapse
     soil_steps=None
     if forcing.get("uzf_packages"):
         from .solvers.shared_uzf import steps_available
-        soil_steps=steps_available(solver._session)
+        soil_steps = steps_available(solver._session, budget)
         if soil_steps<2:
             return None
     minimum_cost = _vulkan_period_cost(active, {})

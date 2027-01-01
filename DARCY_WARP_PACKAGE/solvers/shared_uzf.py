@@ -8,6 +8,11 @@ from ..physics.wel import signed_rate_budget
 
 def layout(pkg):
     st = pkg.static
+    if not np.any(st.below >= 0):
+        # One independent soil per column is common in regional models.
+        # Avoid building and concatenating millions of singleton lists.
+        ids = np.arange(st.n)
+        return ids, ids, ids + 1, np.zeros(st.n, dtype=np.int64), st.capacity + 3
     chains = _chains(st.below, st.landflag, st.area)
     order = np.concatenate(chains)
     lengths = np.array(list(map(len, chains)))
@@ -142,14 +147,23 @@ def endpoint(case, records, datum):
     return info, table[:first]
 
 
-def steps_available(session):
+def steps_available(session, budget):
     """Keep the wave stride fixed through the longest safe resident batch."""
     from ..physics.uzf6 import _trial_waves
 
     if len(session.uzf_packages) != 1:
         return 1
     (pkg,) = session.uzf_packages
-    st, state = _trial_waves(pkg.static, session.uzf_states[0])
+    # Reject oversized batches before materialising a single extra plane
+    # or growing a duplicate wave state just to measure its size.
+    state = session.uzf_states[0]
+    st = pkg.static
+    available = state.dp.shape[1] - 8
+    if 2 * 120 * st.n * (available + 7) > budget:
+        return 1
+    st, state = _trial_waves(st, state)
+    if 2 * 120 * st.n * (st.capacity + 7) > budget:
+        return 1
     if st.capacity == pkg.static.capacity:
         return 32
     # At most one trailing fan, a falling table and one ET split per step.
