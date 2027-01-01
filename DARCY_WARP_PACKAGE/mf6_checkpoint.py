@@ -50,20 +50,22 @@ def _serialisable_controls(value):
 
 
 def encode_step(record):
-    """Encode finite reach histories directly, preserving null diagnostics."""
+    """Return the JSON text for callers that require a string."""
+    return encode_step_bytes(record).decode("utf-8")
+
+
+def encode_step_bytes(record):
+    """Keep large diagnostic histories in their UTF-8 representation."""
     if orjson is not None:
         try:
-            # Nonfinite floats become null. Preserve the stdlib path for
-            # integer keys, large integers and other legacy records.
-            return orjson.dumps(record, default=_serialisable_controls).decode("utf-8")
+            return orjson.dumps(record, default=_serialisable_controls)
         except TypeError:
             pass
     try:
-        return json.dumps(record, default=_serialisable_controls, allow_nan=False)
+        data = json.dumps(record, default=_serialisable_controls, allow_nan=False)
     except ValueError:
-        # Python floats bypass the encoder's default hook. Normalise rare
-        # nonfinite diagnostics without walking every ordinary channel value.
-        return json.dumps(_serialisable_controls(record), allow_nan=False)
+        data = json.dumps(_serialisable_controls(record), allow_nan=False)
+    return data.encode("utf-8")
 
 
 class HeadRecords:
@@ -231,7 +233,7 @@ class RunCheckpoint:
         self.prefixes[name] = (end, digest)
         return digest.hexdigest()
 
-    def encoded_steps(self):
+    def encoded_steps(self, *, binary=False):
         """Reuse committed JSON lines, validating the prefix before publication."""
         if "journal" not in self.prefixes:
             return
@@ -243,7 +245,7 @@ class RunCheckpoint:
                 if not line.endswith(b"\n"):
                     raise ValueError("Incomplete committed timestep journal")
                 digest.update(line)
-                yield line[:-1].decode("utf-8")
+                yield memoryview(line)[:-1] if binary else line[:-1].decode("utf-8")
         if digest.digest() != expected.digest():
             raise ValueError("Timestep journal changed before report publication")
 
@@ -280,7 +282,8 @@ class RunCheckpoint:
         :return: None.
         """
         for record in records:
-            journal.write((encode_step(record) + "\n").encode("utf-8"))
+            journal.write(encode_step_bytes(record))
+            journal.write(b"\n")
         for handle in (stream, journal):
             handle.flush()
             os.fsync(handle.fileno())

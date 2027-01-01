@@ -18,7 +18,7 @@ from time import perf_counter
 
 import numpy as np
 from DARCY_WARP_PACKAGE.grid import spacing, areas_at
-from DARCY_WARP_PACKAGE.mf6_checkpoint import _serialisable_controls, encode_step
+from DARCY_WARP_PACKAGE.mf6_checkpoint import _serialisable_controls, encode_step_bytes
 from DARCY_WARP_PACKAGE.solver_profiles import load_controls
 
 
@@ -2590,25 +2590,23 @@ def _write_run_record(path, report, checkpoint):
     from .validation._provenance import atomic_text
 
     header = {key: value for key, value in report.items() if key != "steps"}
-    with atomic_text(path=path) as output:
-        output.write(json.dumps(_serialisable_controls(header), allow_nan=False)[:-1])
-        output.write(', "steps": [')
+    with atomic_text(path=path) as stream:
+        # Write only through the binary buffer so no text can be reordered.
+        output = stream.buffer
+        output.write(json.dumps(_serialisable_controls(header), allow_nan=False)[:-1].encode("utf-8"))
+        output.write(b', "steps": [')
         count = 0
-        for encoded in checkpoint.encoded_steps():
-            if count:
-                output.write(",")
-            output.write("\n")
+        for encoded in checkpoint.encoded_steps(binary=True):
+            output.write(b",\n" if count else b"\n")
             output.write(encoded)
             count += 1
         if count > len(report["steps"]):
             raise ValueError("Journal exceeds the accepted step count")
         # CUDA can run without checkpoints or resume from a partial journal.
         for index in range(count, len(report["steps"])):
-            if index:
-                output.write(",")
-            output.write("\n")
-            output.write(encode_step(report["steps"][index]))
-        output.write("\n]}\n")
+            output.write(b",\n" if index else b"\n")
+            output.write(encode_step_bytes(report["steps"][index]))
+        output.write(b"\n]}\n")
 
 
 class _ImportProgress:
