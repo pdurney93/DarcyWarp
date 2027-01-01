@@ -1,0 +1,187 @@
+{
+  "control": {
+    "steps": 399,
+    "errors": {
+      "heads": {
+        "count": 1351413,
+        "rms": 0.012703661734457142,
+        "maximum": 3.4384808871482164
+      },
+      "jointly_wet": {
+        "count": 1351413,
+        "rms": 0.012703661734457142,
+        "maximum": 3.4384808871482164
+      },
+      "water_content": {
+        "count": 1346625,
+        "rms": 4.1797373614018466e-05,
+        "maximum": 0.006830468220170721
+      },
+      "uzf_recharge": {
+        "count": 1346625,
+        "rms": 3.0444483002819176,
+        "maximum": 2430.7835082119623,
+        "integrated_dw": 14274836.726444826,
+        "integrated_stock": 14270820.858680457
+      },
+      "uzf_storage_rate": {
+        "count": 1346625,
+        "rms": 3.0458309099888807,
+        "maximum": 2431.893721876587,
+        "integrated_dw": 2734064.7132987143,
+        "integrated_stock": 2737349.9231694224
+      },
+      "steady_uzf_volume": {
+        "count": 3375,
+        "rms": 745.5603563952044,
+        "maximum": 8099.608200282801
+      },
+      "stream_stage": {
+        "count": 84987,
+        "rms": 1.5281593317034133e-05,
+        "maximum": 0.00016607627526354918
+      },
+      "stream_exchange": {
+        "count": 84987,
+        "rms": 0.03778092042805084,
+        "maximum": 0.8728028370850893,
+        "integrated_dw": 5585863.659809333,
+        "integrated_stock": 5585275.402342969
+      },
+      "stream_outflow": {
+        "count": 84987,
+        "rms": 8.102642143099134,
+        "maximum": 100.92235562668066,
+        "integrated_dw": 853347310.0751861,
+        "integrated_stock": 853094993.2090641
+      },
+      "mvr": {
+        "count": 2614248,
+        "rms": 0.10653609209469081,
+        "maximum": 80.31732698359983,
+        "integrated_dw": 10921590.404306604,
+        "integrated_stock": 10918043.52754807
+      },
+      "uzf_volume": {
+        "count": 1343250,
+        "rms": 7.003683404167717,
+        "maximum": 2755.689508141817
+      }
+    },
+    "totals": {
+      "sentinel_disagreements": 0.0,
+      "wet_disagreements": 0.0,
+      "outer_iterations": 2161.0,
+      "krylov_iterations": 156502.0,
+      "dry_stream_disagreements": 0.0,
+      "dw_rewet": 0.0,
+      "dw_dry": 0.0,
+      "stock_rewet": 0.0,
+      "stock_dry": 0.0
+    },
+    "max_abs_global_imbalance": 7.767547624895621e-08,
+    "max_cell_residual": null,
+    "p95_step_max_cell_residual": null
+  },
+  "tight": {
+    "steps": 399,
+    "errors": {
+      "heads": {
+        "count": 1351413,
+        "rms": 9.616382103460945e-10,
+        "maximum": 8.48458512336947e-08
+      },
+      "jointly_wet": {
+        "count": 1351413,
+        "rms": 9.616382103460945e-10,
+        "maximum": 8.48458512336947e-08
+      },
+      "water_content": {
+        "count": 1346625,
+        "rms": 4.80474149254675e-12,
+        "maximum": 1.5917428208833684e-09
+      },
+      "uzf_recharge": {
+        "count": 1346625,
+        "rms": 6.9854238747053e-08,
+        "maximum": 5.739534117310541e-05,
+        "integrated_dw": 14274836.726444826,
+        "integrated_stock": 14274836.72652373
+      },
+      "uzf_storage_rate": {
+        "count": 1346625,
+        "rms": 6.981883736170472e-08,
+        "maximum": 5.739530129744708e-05,
+        "integrated_dw": 2734064.7132987143,
+        "integrated_stock": 2734064.7132068933
+      },
+      "steady_uzf_volume": {
+        "count": 3375,
+        "rms": 745.5603563952044,
+        "maximum": 8099.608200282801
+      },
+      "stream_stage": {
+        "count": 84987,
+        "rms": 1.5980971426178374e-09,
+        "maximum": 4.3787167669506744e-08
+      },
+      "stream_exchange": {
+        "count": 84987,
+        "rms": 2.1383261837895727e-07,
+        "maximum": 8.434988899352902e-06,
+        "integrated_dw": 5585863.659809333,
+        "integrated_stock": 5585863.659363014
+      },
+      "stream_outflow": {
+        "count": 84987,
+        "rms": 1.5936041144826753e-06,
+        "maximum": 1.758823054842651e-05,
+        "integrated_dw": 853347310.0751861,
+        "integrated_stock": 853347310.0670363
+      },
+      "mvr": {
+        "count": 2614248,
+        "rms": 3.284604137332117e-09,
+        "maximum": 1.1288882184601334e-06,
+        "integrated_dw": 10921590.404306604,
+        "integrated_stock": 10921590.40469795
+      },
+      "uzf_volume": {
+        "count": 1343250,
+        "rms": 3.317782341135661e-07,
+        "maximum": 5.743902238464216e-05
+      }
+    },
+    "totals": {
+      "sentinel_disagreements": 0.0,
+      "wet_disagreements": 0.0,
+      "outer_iterations": 2161.0,
+      "krylov_iterations": 156502.0,
+      "dry_stream_disagreements": 0.0,
+      "dw_rewet": 0.0,
+      "dw_dry": 0.0,
+      "stock_rewet": 0.0,
+      "stock_dry": 0.0
+    },
+    "max_abs_global_imbalance": 7.767547624895621e-08,
+    "max_cell_residual": null,
+    "p95_step_max_cell_residual": null
+  },
+  "accepted_ranges": [
+    [
+      1,
+      4
+    ],
+    [
+      5,
+      176
+    ],
+    [
+      177,
+      399
+    ]
+  ],
+  "device": "NVIDIA GeForce GTX 1050",
+  "backend": "direct_vulkan",
+  "physical_model_id": "sha256-v1:db0a68c161b60d2a0cf186ee664a40b04cd40e009bf600231cb804c2e4797e8a"
+}
