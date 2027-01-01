@@ -178,13 +178,19 @@ The wave fronts, moisture history and lake stages are required for restart.
 Head-only continuation, resident checkpoint intervals, compensated heads
 and auxiliary inputs to these packages remain unsupported on Rust.
 
-For LAK without SFR, MVR or UZF, Warp CPU and CUDA also support
+For LAK without UZF, Warp CPU and CUDA also support
 horizontal and vertical connections, tables and acyclic lake outlets.
 Use FP64, device acceptance and detailed diagnostics for lake exchange
 records. CUDA resident history writes restart states when an explicit
 `checkpoint_interval` is supplied. The stage solution runs on the
 requested device, including each backtracking candidate. Endpoint
 diagnostics and checkpoints download lake budgets and stages.
+An acyclic network can move water between one SFR and one LAK package
+using terminal stream providers and external lake outlets. All four rules
+are available with active receivers. Repeated device sweeps propagate
+receipts through the entire network in each trial. The groundwater
+linearization holds these receipts fixed. The independent audit rebuilds
+receipt forcing and checks the rights against the final provider rates.
 Embedded connections and negative withdrawals are excluded on Warp.
 See the [measured scope](../benchmark_results/mf6_surface/README.md).
 

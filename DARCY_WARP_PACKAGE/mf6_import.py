@@ -2853,8 +2853,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
     if model.amt_hmk and backend != "rust":
         raise UnsupportedMF6Model("AMT-HMK requires native Rust")
     if has_uzf_lak:
-        warp_lake = (backend == "warp" and not direct and not has_mover
-                     and not any(p.package_type in ("sfr", "uzf") for p in model.packages))
+        warp_lake = (backend == "warp" and not direct
+                     and not any(p.package_type == "uzf" for p in model.packages))
         if warp_lake and automatic_precision:
             precision = "float64"
         if not warp_lake and (backend != "rust" or direct or str(device).startswith(("cuda", "vulkan"))):
@@ -2918,7 +2918,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
             backend = "warp"
             progress("Using Warp", reason=reason)
     native = backend == "rust"
-    if has_mover and not native:
+    if has_mover and not native and not has_uzf_lak:
         routed = any(pkg.package_type == "sfr" and settings["network"].movers
                      for pkg, _, settings in schedules)
         if not routed:

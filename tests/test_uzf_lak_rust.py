@@ -1214,3 +1214,60 @@ def test_warp_lake_stage_action(lake_device, uzf_lak_ts6_ws):
     slots = wp.empty(0, dtype=wp.int32, device=lake_device)
     lake.action(vector, action, slots, scale, False, 1.)
     np.testing.assert_allclose(action.numpy()[st.conn_cell], fd, rtol=1.e-5, atol=1.e-7)
+
+
+def test_warp_lake_stream_mover(lake_device, native_module, tmp_path, monkeypatch):
+    """Change transfer direction on restart and check external outlets."""
+    import flopy.mf6 as mf6
+    from DARCY_WARP_PACKAGE.mf6_checkpoint import RunCheckpoint
+    from DARCY_WARP_PACKAGE.mf6_import import run_mf6_model
+    from DARCY_WARP_PACKAGE.mf6_setup import prepare_mf6_setup
+
+    source = _build_uzf_lak_sfr_ws(tmp_path / "source")
+    sim = mf6.MFSimulation.load(sim_ws=source, verbosity_level=0)
+    gwf = sim.get_model()
+    gwf.remove_package("uzf")
+    gwf.lak.mover = True
+    gwf.lak.perioddata.set_data({1: [(0, "INFLOW", 100.)]})
+    gwf.sfr.mover = True
+    rights = [("sfr", 1, "lak", 0, "factor", .01),
+              ("sfr", 1, "lak", 0, "threshold", 2000.),
+              ("sfr", 1, "lak", 0, "excess", 980.),
+              ("sfr", 1, "lak", 0, "upto", 1.)]
+    mf6.ModflowGwfmvr(gwf, maxmvr=4, maxpackages=2, packages=[("sfr",), ("lak",)],
+                      perioddata={0: rights, 1: [("lak", 0, "sfr", 0, "factor", .5)]})
+    sim.write_simulation(silent=True)
+    setup = tmp_path / "mixed.dw"
+    prepare_mf6_setup(model_directory=source, setup_file=setup)
+    rust = run_mf6_model(source, tmp_path / "rust", backend="rust", threads=4,
+                         acceptance_mode="independent", verbose=False, detailed_diagnostics=True)
+    options = dict(backend="warp", device=lake_device, verbose=False, detailed_diagnostics=True,
+                   checkpoint_interval=2 if lake_device.startswith("cuda") else None,
+                   precision="float64", acceptance_mode="independent")
+    original = RunCheckpoint.save_batch
+
+    def interrupt(self, **kwargs):
+        if kwargs["records"][-1]["kper"] > 1:
+            raise InterruptedError("Uncommitted transfer")
+        original(self, **kwargs)
+
+    dest = tmp_path / "resume"
+    with monkeypatch.context() as patch:
+        patch.setattr(RunCheckpoint, "save_batch", interrupt)
+        with pytest.raises(InterruptedError):
+            run_mf6_model(setup, dest, **options)
+    resumed = run_mf6_model(setup, dest, resume=True, **options)
+    assert len(resumed["steps"]) == 8
+    for x, y in zip(resumed["steps"], rust["steps"], strict=True):
+        for name in ("mvr_rates", "lak_next_stage", "lak_qsto", "lak_ext_outlet"):
+            np.testing.assert_allclose(x[name], y[name], atol=1e-7, rtol=1e-7)
+        stream, = x["sfr_reaches"].values()
+        moved = sum(x["mvr_rates"])
+        assert moved > 0.
+        assert x["final_metrics"]["internal_mvr_rate"] == pytest.approx(moved)
+        if x["kper"] == 1:
+            assert stream["outlet"][1] + moved == pytest.approx(stream["outflow"][1])
+        else:
+            assert x["lak_ext_outlet"][0] - moved == pytest.approx(x["lak_simoutrate"][0])
+    for x, y in zip(_head_map(resumed["head_file"]).values(), _head_map(rust["head_file"]).values(), strict=True):
+        np.testing.assert_allclose(x, y, rtol=0., atol=1.e-7)

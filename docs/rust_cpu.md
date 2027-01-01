@@ -954,11 +954,11 @@ run_mf6_model(
 )
 ```
 
-`backend=None` on a compatible float64 CPU run also resolves to Rust. Any
-non-Rust backend, CUDA/Vulkan device or unsupported native option raises
-`ValueError` for models carrying UZF/LAK; DarcyWarp never substitutes Warp
-silently. `backend=None` with `closure="mf6"` resolves outside native Rust and
-is likewise rejected for UZF/LAK.
+`backend=None` on a compatible float64 CPU run also resolves to Rust. For
+device-specific coverage including Warp lake and stream coupling, see
+[the import guide](MF6_IMPORT.md) and the
+[qualification matrix](../benchmark_results/mf6_surface/README.md).
+An unsupported native UZF/LAK request raises an error.
 
 On `RustDarcySolver3D` pass `uzf_packages` and `lak_packages` (from
 `physics/uzf6.py` and `physics/lak6.py`, or built by the MF6 importer) to

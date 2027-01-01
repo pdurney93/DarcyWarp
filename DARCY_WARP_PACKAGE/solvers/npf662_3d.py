@@ -312,8 +312,11 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
         case._resident_session = model._session
     case.sfr_packages = prepare_sfr_step(model=model, packages=case.sfr_packages, timestep=dt if transient else None)
     if getattr(model._session, 'lak_packages', ()):
-        if case.sfr_packages or str(model.device).startswith("vulkan"):
-            raise ValueError("Warp LAK requires CPU or CUDA without SFR")
+        case.mvr = model._session.mvr
+        if case.mvr and not case.sfr_packages:
+            raise ValueError("Warp MVR requires SFR")
+        if str(model.device).startswith("vulkan"):
+            raise ValueError("Warp LAK requires CPU or CUDA")
         lakes = []
         for pkg, state in zip(model._session.lak_packages, model._session.lak_states, strict=True):
             duration = surface_dt if surface_dt is not None else dt if transient else pkg.forcing.dt

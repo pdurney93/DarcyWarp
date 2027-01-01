@@ -375,7 +375,7 @@ class WarpDarcySolver3D(NativeTransportMethods):
                           riv_conductance=None, riv_stage=None, riv_bottom=None, riv_mask=None,
                           drn_entries=None, riv_entries=None, reducing_wel_entries=None,
                           evt_entries=None, hfb_entries=None, sfr_packages=(), pass_through=None,
-                          uzf_packages=(), lak_packages=()):
+                          uzf_packages=(), lak_packages=(), mvr=()):
         """Build conventional layered DIS/NPF connections (not terrain metrics).
 
         Interfaces (nz+1,ny,nx) are authoritative. Constructor dz is unused;
@@ -411,7 +411,7 @@ class WarpDarcySolver3D(NativeTransportMethods):
             rhs=rhs, R_field=R_field, wel_entries=wel_entries, active=active, bc_mask=bc_mask,
         )
         initial=np.zeros(self.shape) if initial_head is None else np.asarray(initial_head,dtype=self._np_dtype)
-        if uzf_packages or (lak_packages and (sfr_packages or str(self.device).startswith("vulkan"))):
+        if uzf_packages or (lak_packages and str(self.device).startswith("vulkan")) or (mvr and not (lak_packages and sfr_packages)):
             raise ValueError("Coupled MF6 UZF6 and LAK6 packages require the native Rust CPU solver")
         case=NPF662LayeredCase(kx=np.asarray(kx_field,dtype=self._np_dtype),ky=np.asarray(ky_field,dtype=self._np_dtype),
             kz=np.asarray(kz_field,dtype=self._np_dtype),active=np.asarray(active),fixed=np.asarray(bc_mask),
@@ -443,6 +443,7 @@ class WarpDarcySolver3D(NativeTransportMethods):
         if case.hfb_entries is not None:
             session.hfb_base_faces = base_faces
         session.sfr_packages = self._validate_sfr_packages(packages=sfr_packages, session=session)
+        session.mvr = tuple(mvr)
         session.lak_packages = tuple(lak_packages)
         if lak_packages:
             from .physics.lak6 import initial_lak6_state
@@ -463,6 +464,11 @@ class WarpDarcySolver3D(NativeTransportMethods):
         if previous is not None:
             previous.close()
         return self
+
+    def update_mover(self, transfers, depths):
+        if len(depths) or (transfers and not self._session.lak_packages):
+            raise ValueError("Unsupported Warp MVR providers")
+        self._session.mvr = tuple(transfers)
 
     def update_lak_packages(self, *, packages):
         previous = self._session.lak_packages

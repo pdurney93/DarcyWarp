@@ -171,6 +171,7 @@ class NPF662Workspace:
         self.has_sfr = bool(case.sfr_packages)
         self.has_lak = bool(getattr(case, "lak_packages", ()))
         self.lakes = ()
+        self.mover = self.stream_only = None
         self.lake_sizes = _lake_layout(case)
         self._sfr_networks = self._sfr_mappings = self._sfr_audit_mappings = ()
         self.sfr_slots = wp.empty(shape=0, dtype=wp.int32, device=self.device)
@@ -405,6 +406,15 @@ class NPF662Workspace:
                 self.sfr_cells = wp.zeros(self.n,dtype=wp.vec4d,device=self.device)
                 self.trial_sfr_cells = wp.empty_like(self.sfr_cells)
             self.sfr_cells.zero_()
+            if self.has_sfr:
+                if self.stream_only is None:
+                    self.stream_only = wp.empty_like(self.sfr_cells)
+                if self.mover is not None:
+                    self.sfr_routers[0].inflow.assign(case.sfr_packages[0].inflow)
+                self.mover = None
+                if case.mvr:
+                    from ..physics.mvr_device import StreamLakeMover
+                    self.mover = StreamLakeMover(case, self.sfr_routers, self.lakes, self.device)
         anchor_revision = (resident, session.ghb_revision if resident else session.operator_revision)
         if self.anchor_revision != anchor_revision:
             anchors = npf_ghb_component_anchor(conductance=conductance, active=case.active, fixed=case.fixed)
@@ -759,7 +769,7 @@ class NPF662Workspace:
         count = self.n
         slots = np.empty(0, dtype=np.int32)
         audit_maps = ()
-        if 2 * owners.size < self.n:
+        if 2 * owners.size < self.n and not self.has_lak:
             count = owners.size
             if count:
                 slots = np.full(self.n, -1, dtype=np.int32)
@@ -861,7 +871,23 @@ class NPF662Workspace:
         :return: None.
         """
         cells = self.trial_sfr_cells if trial else self.sfr_cells
-        cells.zero_()
+        if self.mover is not None:
+            self.mover.reset()
+        passes = 1 if self.mover is None else self.mover.passes
+        for sweep in range(passes):
+            cells.zero_()
+            self._route_stream_once(head, cells, parallel and not self.has_lak)
+            if self.has_lak:
+                if sweep == passes - 1:
+                    wp.copy(self.stream_only, cells)
+                if self.mover is not None:
+                    self.mover.move(0)
+                for lake in self.lakes:
+                    lake.evaluate(head, cells, trial)
+                if self.mover is not None:
+                    self.mover.move(2)
+
+    def _route_stream_once(self, head, cells, parallel):
         self.sfr_failed.zero_()
         for router in self.sfr_routers:
             router.parallel_trial = parallel and router.host_router is None
@@ -892,7 +918,7 @@ class NPF662Workspace:
                           inputs=[mapping, router.exchange, self.sfr_audit_cells])
         if self.sfr_cells.size:
             _launch_kernel(kernel=check_assembled_cell_exchange, dim=self.sfr_cells.size, device=self.device,
-                      inputs=[self.sfr_audit_cells, self.sfr_cells, absolute, relative, self.sfr_audit_metrics])
+                      inputs=[self.sfr_audit_cells, self.stream_only if self.has_lak else self.sfr_cells, absolute, relative, self.sfr_audit_metrics])
         flag, error = self.sfr_audit_metrics.numpy()
         audits = tuple(router.endpoint_check() for router in self.sfr_routers)
         return audits, bool(flag == 0. and np.isfinite(error)), float(error)
@@ -1072,10 +1098,10 @@ class NPF662Workspace:
             self.metric_partials.flatten() if tiled else self.metric_partials,storage,tangent,block_size,
             self.source if self.source_gross is None else self.source_gross,self.physical_tolerance]
         if self.has_sfr:
-            if trial or ordered or not self._matches_sfr_activation(head=head):
+            if self.has_lak or trial or ordered or not self._matches_sfr_activation(head=head):
                 self._route_sfr(head=head, trial=trial, parallel=not ordered)
             self.sfr_activation_routed = False
-        if self.has_lak:
+        elif self.has_lak:
             cells = self.trial_sfr_cells if trial else self.sfr_cells
             cells.zero_()
             for lake in getattr(self, "lakes", ()):
@@ -2489,7 +2515,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         else:
             if ptc_enabled and current['relative_cell_imbalance'] > relative_tolerance:
                 directions.insert(1, (1, 'ptc_retry'))
-            if workspace.has_sfr and krylov_budget > 0:
+            if workspace.has_sfr and not workspace.has_lak and krylov_budget > 0:
                 position = 0 if prioritize_routed else len(directions)
                 directions.insert(position, (None, 'routed_sfr_recovery'))
         for mode, pc_choice in directions:
@@ -2777,7 +2803,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             weak_safeguard_update = weak_saturated_update or stalled_local_balance
             early_stream_recovery = (mode == 1 and not stream_recovery_tried
                 and (not search['accepted'] or search['mode'] == 'bounded_recovery'))
-            if (workspace.has_sfr and not polishing and last_stream_recovery_outer != outer
+            if (workspace.has_sfr and not workspace.has_lak and not polishing and last_stream_recovery_outer != outer
                     and (early_stream_recovery or weak_safeguard_update)):
                 stream_recovery_tried = True
                 last_stream_recovery_outer = outer
@@ -2819,7 +2845,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             if search['accepted']:
                 current=workspace.accept_trial(metrics=search['metrics'])
                 accepted=True;break
-        if not accepted and not polishing and workspace.backtracking is not None and hasattr(reference, 'jacobian'):
+        if not accepted and not workspace.has_lak and not polishing and workspace.backtracking is not None and hasattr(reference, 'jacobian'):
             sparse_started = perf_counter()
             sparse_recovery_attempts += 1
             if progress_callback is not None:
@@ -3079,6 +3105,9 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     if independent_performed and head is None:
         head = workspace.head.numpy().reshape(case.active.shape).copy()
     solution_finished = perf_counter()
+    if workspace.has_lak and workspace.has_sfr and device_passed:
+        workspace._route_sfr(head=workspace.head)
+        sfr_endpoint_ready = True
     ghb_budget = workspace.boundary_budget(sfr_endpoint_ready=sfr_endpoint_ready)
     lake_info = {}
     if workspace.has_lak and device_passed:
@@ -3086,12 +3115,15 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         workspace.maximum.zero_()
         _launch_kernel(kernel=kernels.correction_max,dim=workspace.n,
                        inputs=[workspace.residual,workspace.maximum],device=workspace.device)
-        workspace.sfr_cells.zero_()
-        for lake in workspace.lakes:
-            lake.evaluate(workspace.head,workspace.sfr_cells)
+        if not workspace.has_sfr:
+            workspace.sfr_cells.zero_()
+            for lake in workspace.lakes:
+                lake.evaluate(workspace.head,workspace.sfr_cells)
         states, records = zip(*(lake.endpoint() for lake in workspace.lakes))
         lake_info = {key: np.concatenate([r[key] for r in records]) for key in records[0]}
         lake_info["_accepted_lakes"] = states
+        if workspace.mover is not None:
+            ghb_budget["internal_mvr_rate"] = workspace.mover.endpoint(lake_info)
         ghb_budget["max_cell_residual"] = float(workspace.maximum.numpy()[0])
         flux = lake_info["lak_outflow_gw"]
         gain = float(np.maximum(-flux,0.).sum())
@@ -3126,6 +3158,10 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     accepted = production_accepted
     if independent_performed:
         independent_started = perf_counter()
+        audit_packages = case.sfr_packages
+        if workspace.mover is not None and streams:
+            reference = workspace.mover.independent(reference, head, streams, lake_info)
+            audit_packages = reference.case.sfr_packages
         try:
             if datum_refined and refined_checks is not None and not roundoff_acceptance:
                 checks = refined_checks
@@ -3142,7 +3178,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
 
             verified = tuple(audit_stream_endpoint(package=package, result=routed, head=head,
                 active=case.active, fixed=case.fixed, absolute=physical_tolerance, relative=relative_tolerance)
-                for package, routed in zip(case.sfr_packages, streams, strict=True))
+                for package, routed in zip(audit_packages, streams, strict=True))
             checks['sfr_independent_verification'] = verified
             checks['independent_accepted'] &= all(audit['accepted'] for audit in verified)
         independent_seconds += perf_counter() - independent_started
@@ -3262,6 +3298,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         if not resident_outputs:
             result['evt_entry_rates'] = workspace.evt_entry_rate.numpy().copy()
     if converged and workspace.has_lak:
+        if workspace.mover is not None:
+            workspace.mover.publish(streams, lake_info["mvr_rates"])
         result.update(lake_info)
     if converged and workspace.has_sfr:
         if defer_sfr_output:
