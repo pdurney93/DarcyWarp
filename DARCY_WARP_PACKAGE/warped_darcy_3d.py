@@ -496,12 +496,14 @@ class WarpDarcySolver3D(NativeTransportMethods):
         self._session.lak_packages = tuple(packages)
 
     def uzf_lak_state(self):
-        return self._session.uzf_states, self._session.lak_states
+        states = tuple(state.snapshot() if hasattr(state, "snapshot") else state
+                       for state in self._session.uzf_states)
+        return states, self._session.lak_states
 
     def restore_uzf_lak_state(self, *, uzf_states, lak_states):
         from .physics.uzf6 import validate_surface_checkpoint
-        validate_surface_checkpoint(self._session.uzf_packages, self._session.uzf_states,
-                                    self._session.lak_states, tuple(uzf_states), tuple(lak_states))
+        previous, lakes = self.uzf_lak_state()
+        validate_surface_checkpoint(self._session.uzf_packages, previous, lakes, tuple(uzf_states), tuple(lak_states))
         self._session.uzf_states = tuple(uzf_states)
         self._session.lak_states = tuple(lak_states)
 

@@ -1036,6 +1036,8 @@ def evaluate_uzf(static, forcing, state, h, active=None, tangent_eps=1.0e-6):
     :param active: Per-object flags (1 on variable GWF cells with ibound > 0, 0 otherwise).
     :param tangent_eps: Head perturbation for local partial outflow tangent (0 disables).
     """
+    if hasattr(state, "snapshot"):
+        state = state.snapshot(static.capacity)
     h_arr = np.asarray(h, dtype=np.float64).ravel()
     act = np.ones(static.n, dtype=np.float64) if active is None else np.asarray(active, dtype=np.float64).ravel()
     chains = _chains(static.below, static.landflag, static.area)
@@ -1099,10 +1101,15 @@ def _initial_waves(static, head):
 def _trial_waves(static, state):
     """Grow committed rows only when the next front can exceed their capacity."""
     used = int(state.nwav.max())
-    available = state.dp.shape[1] - 8
+    resident = hasattr(state, "wave_capacity")
+    available = state.wave_capacity if resident else state.dp.shape[1] - 8
     required = _wave_capacity(static, used)
     if required > available:
         available = min(static.capacity, max(required, 2*available))
+        if resident:
+            # The old plane only supplies live waves. Grow the next trial
+            # plane on the device when binding its scratch buffers.
+            return replace(static, capacity=available), state
         arrays = {}
         for name in ("dp", "th", "fl", "sp"):
             old = getattr(state, name)

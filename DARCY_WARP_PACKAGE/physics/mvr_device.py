@@ -167,7 +167,9 @@ def _drain(
         if x > zero and x < one:
             # The ordinary DRN operator already contributes C(h).
             # Keep its rate available for the ordered MVR allocation.
-            wp.atomic_add(extra, cell[i], wp.vec4d(zero, c * x * derivative, zero, zero))
+            wp.atomic_add(
+                extra, cell[i], wp.vec4d(zero, c * x * derivative, zero, zero)
+            )
         c *= multiplier
     conductance[i] = c
 
@@ -222,6 +224,30 @@ def _deliver(
 def _add_packages(runoff: wp.array(dtype=wp.vec4d), cells: wp.array(dtype=wp.vec4d)):
     i = wp.tid()
     cells[i] = cells[i] + runoff[i]
+
+
+def _delivery_key(case):
+    """Snapshot all mutable inputs used to validate or compile provider rows."""
+    drn, riv = case.drn_entries, case.riv_entries
+    drain = () if drn is None else (drn.flat_cells.tobytes(), drn.first_level.tobytes())
+    river = (
+        ()
+        if riv is None
+        else (
+            riv.flat_cells.tobytes(),
+            riv.conductance.tobytes(),
+            riv.second_level.tobytes(),
+            riv.third_level.tobytes(),
+        )
+    )
+    return (
+        tuple(tuple(right) for right in case.mvr),
+        case.sfr_packages[0].reach_status.tobytes(),
+        tuple(pkg.static.landflag.tobytes() for pkg in case.uzf_packages),
+        tuple(pkg.forcing.iboundpak.tobytes() for pkg in case.lak_packages),
+        drain,
+        river,
+    )
 
 
 class Deliveries:
@@ -323,7 +349,7 @@ class Deliveries:
 
 
 class StreamLakeMover:
-    def __init__(self, case, routers, lakes, columns, drains, device):
+    def __init__(self, case, routers, lakes, columns, drains, device, previous=None):
         if (
             len(routers) != 1
             or len(lakes) > 1
@@ -364,8 +390,19 @@ class StreamLakeMover:
                 dtype=wp.vec3d,
                 device=device,
             )
-        self.boundary = Deliveries(case, False, device)
-        self.runoff = Deliveries(case, True, device)
+        # The ordered rights and group offsets have no mutable flow state.
+        # Conductances for depth-dependent drains are rebound separately.
+        self.delivery_key = _delivery_key(case)
+        if (
+            previous is not None
+            and previous.device == device
+            and previous.delivery_key == self.delivery_key
+        ):
+            self.boundary = previous.boundary
+            self.runoff = previous.runoff
+        else:
+            self.boundary = Deliveries(case, False, device)
+            self.runoff = Deliveries(case, True, device)
         if self.uzf:
             self.forcing = wp.clone(self.uzf.data.forcing)
         if self.uzf or self.depths:
@@ -384,7 +421,13 @@ class StreamLakeMover:
                 _drain,
                 dim=len(self.depths),
                 device=self.device,
-                inputs=[head, self.drain_cell, self.drain_data, self.drains, self.cells],
+                inputs=[
+                    head,
+                    self.drain_cell,
+                    self.drain_data,
+                    self.drains,
+                    self.cells,
+                ],
             )
         self.boundary.apply(self, head)
         if self.uzf:

@@ -605,54 +605,78 @@ def seed_unsaturated(d: Columns, guess: wp.array(dtype=F)):
         wp.atomic_min(guess, d.cell[i], d.geometry[i, 0] - depth)
 
 
+@wp.kernel
+def _check_wave_endpoint(d: Columns, history: wp.array(dtype=Wave)):
+    """Fold live wave checks and counts into the existing diagnostic transfer."""
+    i = wp.tid()
+    n = d.count[i]
+    invalid = d.failed[0]
+    if n < 1 or n > d.cap:
+        invalid = 1
+    else:
+        for j in range(1, n + 2):
+            wave = d.scratch[i, j]
+            for k in range(4):
+                if not wp.isfinite(wave[k]):
+                    invalid = 1
+    land = d.history[i][2]
+    pet = d.history[i][3]
+    if d.land[i] != 0:
+        land = d.geometry[i, 0]
+        pet = d.forcing[i, 1]
+    history[i] = Wave(d.report[i, 11], d.report[i, 0], land, pet)
+    d.report[i, 13] = F(n)
+    d.report[i, 14] = F(invalid)
+
+
+class ResidentWaves:
+    """Private importer state. Only audits and checkpoints need host wave rows."""
+
+    def __init__(self, columns, report):
+        self.waves = columns.data.scratch
+        self.history = columns.next_history
+        self.count = columns.data.count
+        self.wave_capacity = columns.data.cap
+        self.nwav = report[:, 13].astype(np.int64)
+        self.watabold = report[:, 11].copy()
+        self.wcold = report[:, 0].copy()
+        self.landtop = columns.landtop
+        self.petmax = columns.petmax
+        self.residual = columns.residual
+
+    def snapshot(self, capacity=None):
+        source = self.waves.numpy()
+        width = self.wave_capacity + 8
+        result_width = width if capacity is None else capacity + 8
+        live = np.arange(width)[None, :] <= self.nwav[:, None] + 1
+        arrays = []
+        for j in range(4):
+            values = np.zeros((len(self.nwav), result_width))
+            if j == 1:
+                values[:] = self.residual[:, None]
+            np.copyto(values[:, :width], source[:, :, j], where=live)
+            arrays.append(values)
+        return Uzf6State(
+            *arrays,
+            self.nwav.copy(),
+            self.watabold.copy(),
+            self.wcold.copy(),
+            self.landtop.copy(),
+            self.petmax.copy(),
+        )
+
+
 class DeviceUzf:
     def __init__(self, pkg, case, device, previous=None):
         st, f, state = pkg.static, pkg.forcing, pkg.state
         self.device = device
         self.state = state
+        self.residual = st.thtr
         self.landtop = state.landtop.copy()
         self.petmax = state.petmax.copy()
         active = (case.active.ravel()[st.cell] != 0) & (
             case.fixed.ravel()[st.cell] == 0
         )
-        if not np.any(st.below >= 0):
-            # Flat regional layouts need no path lists or cross derivatives.
-            self.chains = st.n
-            order = np.arange(st.n, dtype=np.int32)
-            starts = np.arange(st.n + 1, dtype=np.int32)
-            offsets = np.zeros(st.n, dtype=np.int32)
-            land = st.landflag != 0
-            self.landtop[land] = st.celtop[land]
-            self.petmax[land] = f.pet[land]
-            pairs = []
-        else:
-            chains = _chains(st.below, st.landflag, st.area)
-            self.chains = len(chains)
-            order = np.concatenate(chains)
-            starts = np.cumsum([0] + list(map(len, chains)))
-            pairs = []
-            offsets = []
-            for path in chains:
-                root = path[0]
-                if st.landflag[root]:
-                    self.landtop[root] = st.celtop[root]
-                    self.petmax[root] = f.pet[root]
-                for k, i in enumerate(path):
-                    self.landtop[i] = self.landtop[root]
-                    self.petmax[i] = self.petmax[root]
-                    offsets.append(len(pairs))
-                    for j in path[k + 1 :]:
-                        pairs.append(
-                            (st.cell[j], st.cell[i])
-                            if active[i] and active[j]
-                            else (-1, -1)
-                        )
-
-        self.adverse_start = len(pairs)
-        indices = np.empty((self.adverse_start + st.n, 2), dtype=np.int32)
-        if pairs:
-            indices[: self.adverse_start] = pairs
-        indices[self.adverse_start :] = np.where(active, st.cell, -1)[:, None]
 
         def ints(values):
             return wp.array(
@@ -660,22 +684,119 @@ class DeviceUzf:
             )
 
         d = Columns()
-        d.offsets = ints(starts)
-        d.order = ints(order)
-        d.cell = ints(st.cell)
-        d.active = ints(active)
-        d.land = ints(st.landflag)
-        d.below = ints(st.below)
-        d.soil = wp.array(
-            np.column_stack([st.thtr, st.thts, st.eps, st.vks]),
-            dtype=Wave,
-            device=device,
+        # Individual arrays are writable, even inside the frozen package.
+        # Snapshot geometry so in-place edits invalidate the device binding.
+        self.geometry_key = tuple(
+            field.tobytes()
+            for field in (
+                st.cell,
+                st.below,
+                st.landflag,
+                st.area,
+                st.thtr,
+                st.thts,
+                st.eps,
+                st.vks,
+                st.celtop,
+                st.celbot,
+                st.surfdep,
+                st.thti,
+                active,
+            )
         )
-        d.geometry = wp.array(
-            np.column_stack([st.celtop, st.celbot, st.area, st.surfdep, st.thti]),
-            dtype=F,
-            device=device,
-        )
+        if (
+            previous is not None
+            and previous.device == device
+            and previous.geometry_key == self.geometry_key
+        ):
+            for key in (
+                "offsets",
+                "order",
+                "cell",
+                "active",
+                "land",
+                "below",
+                "soil",
+                "geometry",
+            ):
+                setattr(d, key, getattr(previous.data, key))
+            self.chains = previous.chains
+            self.roots = previous.roots
+            self.adverse_start = previous.adverse_start
+            self.cross_offsets = previous.cross_offsets
+            self.pairs = previous.pairs
+            self.terms = previous.terms
+            self.trial = previous.trial
+        else:
+            if not np.any(st.below >= 0):
+                # Flat regional layouts need no path lists or cross derivatives.
+                self.chains = st.n
+                order = np.arange(st.n, dtype=np.int32)
+                starts = np.arange(st.n + 1, dtype=np.int32)
+                offsets = np.zeros(st.n, dtype=np.int32)
+                self.roots = order
+                pairs = []
+            else:
+                chains = _chains(st.below, st.landflag, st.area)
+                self.chains = len(chains)
+                order = np.concatenate(chains)
+                starts = np.cumsum([0] + list(map(len, chains)))
+                pairs = []
+                offsets = []
+                self.roots = np.empty(st.n, dtype=np.int32)
+                for path in chains:
+                    for k, i in enumerate(path):
+                        self.roots[i] = path[0]
+                        offsets.append(len(pairs))
+                        for j in path[k + 1 :]:
+                            pairs.append(
+                                (st.cell[j], st.cell[i])
+                                if active[i] and active[j]
+                                else (-1, -1)
+                            )
+
+            self.adverse_start = len(pairs)
+            indices = np.empty((self.adverse_start + st.n, 2), dtype=np.int32)
+            if pairs:
+                indices[: self.adverse_start] = pairs
+            indices[self.adverse_start :] = np.where(active, st.cell, -1)[:, None]
+
+            d.offsets = ints(starts)
+            d.order = ints(order)
+            d.cell = ints(st.cell)
+            d.active = ints(active)
+            d.land = ints(st.landflag)
+            d.below = ints(st.below)
+            d.soil = wp.array(
+                np.column_stack([st.thtr, st.thts, st.eps, st.vks]),
+                dtype=Wave,
+                device=device,
+            )
+            d.geometry = wp.array(
+                np.column_stack([st.celtop, st.celbot, st.area, st.surfdep, st.thti]),
+                dtype=F,
+                device=device,
+            )
+            self.cross_offsets = ints(offsets)
+            if previous is None:
+                self.pairs = wp.array(
+                    indices,
+                    dtype=wp.vec2i,
+                    device=device,
+                )
+                self.terms = wp.zeros(len(indices), dtype=F, device=device)
+                self.trial = wp.zeros_like(self.terms)
+            else:
+                self.pairs = previous.pairs
+                self.pairs.assign(indices)
+                self.terms = previous.terms
+                self.trial = previous.trial
+
+        land = st.landflag != 0
+        self.landtop[land] = st.celtop[land]
+        self.petmax[land] = f.pet[land]
+        self.landtop = self.landtop[self.roots]
+        self.petmax = self.petmax[self.roots]
         d.forcing = wp.array(
             np.column_stack(
                 [f.finf, f.pet, f.extdp, f.extwc, f.ha, f.hroot, f.rootact]
@@ -683,23 +804,51 @@ class DeviceUzf:
             dtype=F,
             device=device,
         )
-        d.old = wp.array(
-            np.stack([state.dp, state.th, state.fl, state.sp], axis=2),
-            dtype=Wave,
-            device=device,
-        )
-        d.scratch = wp.clone(d.old)
-        d.backup = (
-            wp.empty_like(d.old)
-            if f.ietflag
-            else wp.empty((0, 0), dtype=Wave, device=device)
-        )
-        d.old_count = ints(state.nwav)
-        d.history = wp.array(
-            np.column_stack([state.watabold, state.wcold, state.landtop, state.petmax]),
-            dtype=Wave,
-            device=device,
-        )
+        if isinstance(state, ResidentWaves):
+            d.old = state.waves
+            d.old_count = state.count
+            shape = (st.n, st.capacity + 8)
+            # A failed trial may be revisited with exactly the same old
+            # plane. Only recycle the buffer that does not own that state.
+            scratch = None
+            if previous is not None:
+                for candidate in (previous.data.old, previous.data.scratch):
+                    if candidate.ptr != d.old.ptr and candidate.shape == shape:
+                        scratch = candidate
+                        break
+            d.scratch = (
+                scratch
+                if scratch is not None
+                else wp.zeros(shape, dtype=Wave, device=device)
+            )
+        else:
+            d.old = wp.array(
+                np.stack([state.dp, state.th, state.fl, state.sp], axis=2),
+                dtype=Wave,
+                device=device,
+            )
+            d.scratch = wp.clone(d.old)
+            d.old_count = ints(state.nwav)
+        if (
+            f.ietflag
+            and previous is not None
+            and previous.data.backup.shape == d.scratch.shape
+        ):
+            d.backup = previous.data.backup
+        elif f.ietflag:
+            d.backup = wp.empty_like(d.scratch)
+        else:
+            d.backup = wp.empty((0, 0), dtype=Wave, device=device)
+        if isinstance(state, ResidentWaves):
+            d.history = state.history
+        else:
+            d.history = wp.array(
+                np.column_stack(
+                    [state.watabold, state.wcold, state.landtop, state.petmax]
+                ),
+                dtype=Wave,
+                device=device,
+            )
         d.count = wp.empty_like(d.old_count)
         d.report = wp.zeros((st.n, 15), dtype=F, device=device)
         d.supply = wp.zeros(st.n, dtype=F, device=device)
@@ -716,20 +865,6 @@ class DeviceUzf:
         d.depth_eps = f.feps1
         d.flux_eps = f.feps2
         self.data = d
-        self.cross_offsets = ints(offsets)
-        if previous is None:
-            self.pairs = wp.array(
-                indices,
-                dtype=wp.vec2i,
-                device=device,
-            )
-            self.terms = wp.zeros(len(indices), dtype=F, device=device)
-            self.trial = wp.zeros_like(self.terms)
-        else:
-            self.pairs = previous.pairs
-            self.pairs.assign(indices)
-            self.terms = previous.terms
-            self.trial = previous.trial
 
     def evaluate(self, head, cells, trial=False, tangent=True):
         self.failed.zero_()
@@ -765,22 +900,35 @@ class DeviceUzf:
                 device=self.device,
             )
 
-    def endpoint(self, head, cells):
+    def endpoint(self, head, cells, *, resident=False):
         self.evaluate(head, cells, tangent=False)
-        if self.failed.numpy()[0]:
-            raise RuntimeError("UZF wave capacity exhausted")
-        result = self.data.report.numpy().copy()
-        waves = self.data.scratch.numpy()
-        if not np.isfinite(result).all() or not np.isfinite(waves).all():
-            raise RuntimeError("Nonfinite UZF state")
-        state = Uzf6State(
-            *(waves[:, :, j].copy() for j in range(4)),
-            self.data.count.numpy().astype(np.int64),
-            result[:, 11].copy(),
-            result[:, 0].copy(),
-            self.landtop,
-            self.petmax,
-        )
+        if resident:
+            self.next_history = wp.empty_like(self.data.history)
+            _launch_kernel(
+                _check_wave_endpoint,
+                dim=self.data.cell.size,
+                inputs=[self.data, self.next_history],
+                device=self.device,
+            )
+            result = self.data.report.numpy().copy()
+            if np.any(result[:, 14]) or not np.isfinite(result).all():
+                raise RuntimeError("Invalid UZF wave endpoint")
+            state = ResidentWaves(self, result)
+        else:
+            if self.failed.numpy()[0]:
+                raise RuntimeError("UZF wave capacity exhausted")
+            result = self.data.report.numpy().copy()
+            waves = self.data.scratch.numpy()
+            if not np.isfinite(result).all() or not np.isfinite(waves).all():
+                raise RuntimeError("Nonfinite UZF state")
+            state = Uzf6State(
+                *(waves[:, :, j].copy() for j in range(4)),
+                self.data.count.numpy().astype(np.int64),
+                result[:, 11].copy(),
+                result[:, 0].copy(),
+                self.landtop,
+                self.petmax,
+            )
         names = (
             "next_wcold",
             "applied",

@@ -1528,3 +1528,163 @@ def test_default_profile_on_prepared_forward_run(lake_device, native_module, uzf
                     assert settings["linear_tolerance"] == target
                 else:
                     assert settings["nonlinear"]["inner_forcing"] == target
+
+
+def test_device_wave_planes_and_snapshot(lake_device):
+    if lake_device.startswith("vulkan"):
+        pytest.skip("Warp wave planes require a Warp device")
+    from types import SimpleNamespace
+
+    import warp as wp
+
+    from DARCY_WARP_PACKAGE.physics.uzf6 import (
+        Uzf6Forcing,
+        Uzf6Static,
+        _initial_waves,
+        _trial_waves,
+    )
+    from DARCY_WARP_PACKAGE.physics.uzf6_device import DeviceUzf
+
+    static = Uzf6Static.create(
+        cell=[1, 0, 2],
+        landflag=[0, 1, 1],
+        below=[-1, 0, -1],
+        area=400.0,
+        top=[8.0, 14.0, 14.0],
+        bot=[2.0, 8.0, 8.0],
+        vks=0.8,
+        thtr=0.08,
+        thts=0.35,
+        thti=0.24,
+        eps=5.0,
+        surfdep=0.4,
+        ntrailwaves=7,
+        nwavesets=40,
+    )
+    case = SimpleNamespace(active=np.ones(3), fixed=np.zeros(3))
+    state = _initial_waves(static, np.array([9.0, 4.0, 11.0]))
+    previous = None
+    head = wp.array(np.array([7.0, 6.0, 12.0]), dtype=wp.float64, device=lake_device)
+    cells = wp.zeros(3, dtype=wp.vec4d, device=lake_device)
+    for k in range(12):
+        if k == 5:
+            static.vks[1] *= 0.75
+        st, start = _trial_waves(static, state)
+        forcing = Uzf6Forcing.create(
+            n=3,
+            finf=[0.12, 0.001, 0.25][k % 3],
+            pet=0.006,
+            extdp=9.0,
+            extwc=0.12,
+            ietflag=1,
+            igwetflag=1,
+            iseepflag=1,
+            dt=0.5 + 0.2 * k,
+        )
+        package = Uzf6Package(st, forcing, start)
+        column = DeviceUzf(package, case, lake_device, previous)
+        if previous is not None:
+            assert (column.data.soil.ptr == previous.data.soil.ptr) == (k != 5)
+            assert column.data.old.ptr == state.waves.ptr
+            assert column.data.scratch.ptr != state.waves.ptr
+            before = state.snapshot()
+            column.evaluate(wp.zeros_like(head), cells, trial=True)
+            after = state.snapshot()
+            for key, values in vars(before).items():
+                np.testing.assert_array_equal(values, getattr(after, key))
+        ref = evaluate_uzf(st, forcing, start, head.numpy())
+        state, fields = column.endpoint(head, cells, resident=True)
+        snapshot = state.snapshot()
+        np.testing.assert_array_equal(snapshot.nwav, ref.next_state.nwav)
+        for key in ("recharge", "storage_volume", "qsto", "uzet"):
+            np.testing.assert_allclose(
+                fields["uzf_" + key], getattr(ref, key), atol=1.0e-9
+            )
+        for key in ("dp", "th", "fl", "sp"):
+            for i, count in enumerate(snapshot.nwav):
+                np.testing.assert_allclose(
+                    getattr(snapshot, key)[i, 1 : count + 1],
+                    getattr(ref.next_state, key)[i, 1 : count + 1],
+                    atol=1.0e-9,
+                )
+        previous = column
+
+
+@pytest.mark.parametrize("with_mover", [False, True])
+def test_device_resident_restart(
+    lake_device, uzf_lak_ts6_ws, tmp_path, monkeypatch, with_mover
+):
+    """Lose an unpublished batch and recover the committed UZF and lake history."""
+    from DARCY_WARP_PACKAGE.mf6_checkpoint import RunCheckpoint
+    from DARCY_WARP_PACKAGE.mf6_import import run_mf6_model
+    from DARCY_WARP_PACKAGE.mf6_setup import prepare_mf6_setup
+
+    if not lake_device.startswith(("cuda", "vulkan")):
+        pytest.skip("Requires a resident groundwater device")
+    setup = tmp_path / "resident.dw"
+    source = (
+        _mover_workspace(tmp_path / "rights", storage=False)
+        if with_mover
+        else uzf_lak_ts6_ws
+    )
+    prepare_mf6_setup(model_directory=source, setup_file=setup)
+    options = dict(
+        backend="warp",
+        device=lake_device,
+        verbose=False,
+        detailed_diagnostics=True,
+        checkpoint_interval=2,
+        acceptance_mode="device",
+        precision="float64",
+    )
+    full = tmp_path / "full"
+    dest = tmp_path / "recover"
+    uninterrupted = run_mf6_model(setup, full, **options)
+    original = RunCheckpoint.save_batch
+
+    def interrupt(self, **kwargs):
+        if kwargs["records"][-1]["kper"] > 1:
+            raise InterruptedError("Unpublished batch")
+        original(self, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(RunCheckpoint, "save_batch", interrupt)
+        with pytest.raises(InterruptedError):
+            run_mf6_model(setup, dest, **options)
+    resumed = run_mf6_model(setup, dest, resume=True, **options)
+    assert len(resumed["steps"]) == (8 if with_mover else 7)
+    for step, ref in zip(resumed["steps"], uninterrupted["steps"], strict=True):
+        assert step["converged"]
+        if with_mover:
+            amounts = [2.5, 2.5, 0.0, 2.0, 1.0, 2.0] if step["kper"] == 1 else [1.0]
+            np.testing.assert_array_equal(step["mvr_rates"], amounts)
+            np.testing.assert_array_equal(ref["mvr_rates"], amounts)
+        for key in (
+            "uzf_next_wcold",
+            "uzf_storage_volume",
+            "uzf_qsto",
+            "uzf_recharge",
+            "uzf_uzet",
+            "lak_volume",
+            "lak_next_stage",
+            "lak_outflow_gw",
+            "lak_qsto",
+        ):
+            np.testing.assert_allclose(step[key], ref[key], rtol=1.0e-10, atol=1.0e-9)
+    for x, y in zip(
+        _head_map(resumed["head_file"]).values(),
+        _head_map(uninterrupted["head_file"]).values(),
+        strict=True,
+    ):
+        np.testing.assert_allclose(x, y, rtol=0.0, atol=1.0e-9)
+    with (
+        np.load(full / "darcywarp_checkpoint.npz") as ref,
+        np.load(dest / "darcywarp_checkpoint.npz") as got,
+    ):
+        for key in ref.files:
+            if key.startswith(("uzf_", "lak_")):
+                a, b = got[key], ref[key]
+                if key in ("uzf_0_dp", "uzf_0_th", "uzf_0_fl", "uzf_0_sp"):
+                    live = np.arange(a.shape[1]) <= ref["uzf_0_nwav"][:, None]
+                    a, b = a[live], b[live]
+                np.testing.assert_allclose(a, b, rtol=1.0e-10, atol=1.0e-9)

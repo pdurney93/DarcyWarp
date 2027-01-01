@@ -421,11 +421,12 @@ class NPF662Workspace:
                     self.sfr_routers[0].inflow.assign(case.sfr_packages[0].inflow)
                     if self.mover.depths and case.drn_entries is not None:
                         self.drn_entry_c.assign(case.drn_entries.conductance)
+                previous_mover = self.mover
                 self.mover = None
                 if case.mvr:
                     from ..physics.mvr_device import StreamLakeMover
                     self.mover = StreamLakeMover(case, self.sfr_routers, self.lakes, self.columns,
-                                                 self.drn_entry_c, self.device)
+                                                 self.drn_entry_c, self.device, previous_mover)
         anchor_revision = (resident, session.ghb_revision if resident else session.operator_revision)
         if self.anchor_revision != anchor_revision:
             anchors = npf_ghb_component_anchor(conductance=conductance, active=case.active, fixed=case.fixed)
@@ -3207,7 +3208,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             if name == "lak":
                 states, records = zip(*(pkg.endpoint() for pkg in packages))
             else:
-                states, records = zip(*(pkg.endpoint(workspace.head,workspace.sfr_cells) for pkg in packages))
+                states, records = zip(*(pkg.endpoint(workspace.head, workspace.sfr_cells,
+                    resident=resident_head and acceptance_mode == "device") for pkg in packages))
             for key in records[0]:
                 surface_info[key] = np.concatenate([r[key] for r in records])
             surface_info["_accepted_lakes" if name == "lak" else "_accepted_uzf"] = states
