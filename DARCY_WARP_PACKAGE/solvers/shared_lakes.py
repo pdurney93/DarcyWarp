@@ -81,17 +81,10 @@ def coupled(case, step, order, rows):
     nl = st.nlakes if st else 0
     no = st.noutlets if st else 0
     transfers = getattr(case, "mvr", ())
-    if any(
-        k in step
-        for k in (
-            "channel_storage",
-            "channel_sections",
-            "channel_evaporation",
-        )
-    ):
-        raise ValueError(
-            "Mixed Vulkan lake routing requires rectangular non-storing SFR chains"
-        )
+    storage = step.pop("channel_storage", None)
+    surface = step.pop("channel_evaporation", None)
+    if "channel_sections" in step or (surface is not None and storage is None):
+        raise ValueError("Mixed Vulkan routing requires rectangular SFR chains and storage for evaporation")
     streams = step.pop("channels", np.zeros((0, 10)))
     n = len(streams)
     if nl and not (no or n or transfers):
@@ -107,7 +100,8 @@ def coupled(case, step, order, rows):
     first = header + 1
     channel = first + no
     metadata = channel + n
-    edges = metadata + n
+    memory = metadata + n
+    edges = memory + (n if storage is not None else 0)
     links = step.pop("connections", ())
     rules = step.pop("allocations", None)
     providers = edges + len(links)
@@ -123,6 +117,11 @@ def coupled(case, step, order, rows):
         records[1, 9] = header
     records[header, :4] = (n, no, len(links), len(boundary))
     records[channel:metadata] = streams
+    if storage is not None:
+        records[header, 4] = 1
+        records[memory:edges, :6] = storage
+        records[memory:edges, 6:8] = surface
+        step["mixed_storage"] = (memory, edges)
     step["lake_records"] = records
     if getattr(case, "uzf_packages", ()):
         from .shared_uzf import append
@@ -242,7 +241,7 @@ def coupled(case, step, order, rows):
         levels[node] = max((levels[src] + 1 for src in dep[node]), default=0)
     for j in range(nl):
         records[2 * j + 1, 8] = levels[j]
-    records[metadata:edges, 0] = [levels[node] for node in chains]
+    records[metadata:memory, 0] = [levels[node] for node in chains]
     return None if order is None else order + channel
 
 
@@ -259,7 +258,8 @@ def endpoint(case, records):
     reaches = sum(len(stream.inflow) for stream in case.sfr_packages)
     transfers = getattr(case, "mvr", ())
     first = start + int(bool(st.noutlets or reaches or transfers))
-    rights = first + st.noutlets + 2 * reaches
+    storing = any(stream.storage_weight is not None for stream in case.sfr_packages)
+    rights = first + st.noutlets + (3 if storing else 2) * reaches
     if len(table) < rights + len(transfers) or not np.isfinite(table).all():
         raise RuntimeError("Invalid lake ledger")
     values = table[: 2 * n].reshape(n, 10)

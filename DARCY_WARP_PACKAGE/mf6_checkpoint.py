@@ -13,6 +13,11 @@ from tempfile import NamedTemporaryFile
 
 import numpy as np
 
+try:
+    import orjson
+except ImportError:
+    orjson = None
+
 from DARCY_WARP_PACKAGE.physics.sfr import ChannelState
 
 
@@ -46,6 +51,13 @@ def _serialisable_controls(value):
 
 def encode_step(record):
     """Encode finite reach histories directly, preserving null diagnostics."""
+    if orjson is not None:
+        try:
+            # Nonfinite floats become null. Preserve the stdlib path for
+            # integer keys, large integers and other legacy records.
+            return orjson.dumps(record, default=_serialisable_controls).decode("utf-8")
+        except TypeError:
+            pass
     try:
         return json.dumps(record, default=_serialisable_controls, allow_nan=False)
     except ValueError:

@@ -88,6 +88,7 @@ pub struct LakOutput {
     pub qsto: Field,
     pub ext_outlet: Field,
     pub chterm: Field,
+    pub residual: Field,
     pub volume: Field,
 }
 
@@ -957,6 +958,7 @@ impl<'a> LakSolver<'a> {
         let mut qsto = vec![0.0; nl];
         let mut ext_out = vec![0.0; nl];
         let mut chterm = vec![0.0; nl];
+        let mut residual = vec![0.0; nl];
         let mut volume = vec![0.0; nl];
         let mut routed = vec![0.; nl];
         for k in 0..nout {
@@ -1009,6 +1011,7 @@ impl<'a> LakSolver<'a> {
             precip[n] = self.precip[n];
             evap[n] = self.evap[n];
             withr[n] = self.withr[n];
+            residual[n] = balance + chterm[n];
         }
 
         Ok(LakOutput {
@@ -1025,6 +1028,7 @@ impl<'a> LakSolver<'a> {
             qsto,
             ext_outlet: ext_out,
             chterm,
+            residual,
             volume,
         })
     }

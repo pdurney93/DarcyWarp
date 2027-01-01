@@ -247,25 +247,22 @@ def initial_uzf6_state(static, h_init):
         watabold=watab.copy(), wcold=np.zeros(n), landtop=np.zeros(n),
         petmax=np.zeros(n),
     )
-    for i in range(n):
-        state.th[i, :] = static.thtr[i]
-        thick = static.celtop[i] - watab[i]
-        if thick > 0.0:
-            t = static.thti[i]
-            state.th[i, 1] = t
-            state.dp[i, 1] = thick
-            top = max(t - static.thtr[i], 0.0)
-            bottom = max(static.thts[i] - static.thtr[i], 0.0)
-            state.fl[i, 1] = static.vks[i] * (top / bottom) ** static.eps[i]
-            if t < static.thtr[i]:
-                state.th[i, 1] = static.thtr[i]
-            if top <= 0.0:
-                state.fl[i, 1] = 0.0
-        else:
-            state.fl[i, 1] = 0.0
-            state.dp[i, 1] = 0.0
-            state.th[i, 1] = static.thtr[i]
-    state.wcold = _column_water_contents(static, state.dp, state.th, state.nwav, state.watabold)
+    # With one wave the integrated storage is the moisture excess
+    # times the unsaturated depth. Preserve the scalar operation order.
+    state.th[:] = static.thtr[:, None]
+    depth = static.celtop - watab
+    unsaturated = depth > 0.0
+    d = depth[unsaturated]
+    residual = static.thtr[unsaturated]
+    theta = np.maximum(static.thti[unsaturated], residual)
+    excess = theta - residual
+    state.th[unsaturated, 1] = theta
+    state.dp[unsaturated, 1] = d
+    state.wcold[unsaturated] = (excess * d) / d + residual
+    flowing = unsaturated & (static.thti > static.thtr)
+    lower = static.thtr[flowing]
+    saturation = (static.thti[flowing] - lower) / (static.thts[flowing] - lower)
+    state.fl[flowing, 1] = static.vks[flowing] * np.float_power(saturation, static.eps[flowing])
     return state
 
 

@@ -351,7 +351,10 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
                 raise ValueError("Invalid UZF timestep")
             forcing = replace(pkg.forcing, dt=duration, steady=not transient,
                               reset_waves=bool(surface_first_step and pkg.forcing.reset_waves))
-            static, state = _trial_waves(pkg.static, state)
+            if _vulkan_series and "soil_capacity" in _vulkan_series:
+                static = replace(pkg.static, capacity=_vulkan_series["soil_capacity"])
+            else:
+                static, state = _trial_waves(pkg.static, state)
             columns.append(replace(pkg, static=static, forcing=forcing, state=state))
         case.uzf_packages = tuple(columns)
         case.drn_depths = model._session.drn_depths

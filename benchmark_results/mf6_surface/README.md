@@ -878,3 +878,35 @@ Test the signed net against the independent storage equation and both
 gross flows against free-cell rates with tests/test_npf_packed.py and
 the confined_cuda_product test. This also changes duration and conductivity
 and switches back to a steady solve.
+
+### Wave reservation, mixed channels and balance output
+
+Native Vulkan reserves a bounded trial stride for a compatible soil batch.
+Checkpoint boundaries still end batches. The worker sends and receives
+live wave prefixes and keeps the trial planes on the GPU. Mixed schedules
+with stored rectangular streams require the worker with mixed_storage
+support (Gpu-execution b0ad712). A changed wave stride or period layout
+starts a new plan. The journals distinguish rejected rebinds, bytes sent,
+worker setup and pipeline creation from device submission and waiting.
+The optional journal extra accelerates JSON writing. Use
+`working_tests/mf6_surface_prepared.py --checkpoint-interval 4` for matched
+GPU intervals and `working_tests/mf6_surface_profile.py` for the breakdown.
+
+On GTX 1050 the two 166-step drain cases each retained 368 Newton and 759
+Krylov iterations. Wave reservation reduced plan construction from 39 to 14
+on drn-p01a. Numerical time went from 14.11 to 7.26 seconds on drn-p01a
+and from 14.29 to 7.08 seconds on drn-p01b. Maximum head changes were below
+1.1e-8 m. For sfr-p01b the 346 endpoints matched exactly. These are local
+diagnostic timings, subject to CPU thermal events.
+
+The 399-step Sagehen replay used packed point smoothing, FGMRES and V-cycles
+throughout, with 1,475 Newton and 4,102 Krylov iterations. Against the
+retained tight control the full field and jointly wet RMS were 2.743e-7 m
+or less, maximum 9.662e-5 m. The stock comparison was 0.012704 m RMS
+and 3.439 m maximum. The 447.61 s prepared observation included 243.46 s
+of thermal holds across ten pauses. The worker reported 109.13 s of GPU
+time. Treat the wall measurement as diagnostic.
+
+Rust now publishes the same per-lake signed `lak_residual` after the
+constant-stage balancing term. The nine internal outlet and lake status
+tests compare that value with a separate connection and transfer ledger.

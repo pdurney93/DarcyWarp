@@ -956,6 +956,7 @@ def test_internal_lake_ledger(native_module, uzf_lak_ts6_ws, kind, status):
               + info["lak_withr"] + info["lak_qsto"] + leak
               + (step.inflow + step.runoff) * (step.iboundpak != 0))
     np.testing.assert_allclose(ledger, [-q, q], atol=1e-9, rtol=0)
+    np.testing.assert_allclose(info["lak_residual"], ledger + [q, -q], atol=1e-11, rtol=0)
     assert abs(ledger.sum()) < 1e-9
 
 
@@ -1197,7 +1198,7 @@ def test_warp_lake_prepared_resume(lake_device, native_module, surface_workspace
     setup = tmp_path / "test.dw"
     prepare_mf6_setup(model_directory=surface_workspaces[kind], setup_file=setup)
     rust = run_mf6_model(surface_workspaces[kind], tmp_path / "rust", backend="rust", threads=4, convergence_mode="strict",
-                         acceptance_mode="independent", verbose=False)
+                         acceptance_mode="independent", verbose=False, detailed_diagnostics=True)
     options = dict(backend="warp", convergence_mode="strict", device=lake_device, verbose=False, detailed_diagnostics=True,
                    checkpoint_interval=2 if lake_device.startswith(("cuda", "vulkan")) else None,
                    precision="float64", acceptance_mode="independent")
@@ -1231,6 +1232,12 @@ def test_warp_lake_prepared_resume(lake_device, native_module, surface_workspace
             assert settings["linear_tolerance"] == 1.e-6
         else:
             assert settings["nonlinear"]["inner_forcing"] == 1.e-6
+        if "sfr_reaches" in x or "sfr_reaches" in y:
+            assert x["sfr_reaches"].keys() == y["sfr_reaches"].keys()
+            for package, reference in y["sfr_reaches"].items():
+                actual = x["sfr_reaches"][package]
+                for field in ("upstream", "outflow", "exchange", "storage"):
+                    np.testing.assert_allclose(actual[field], reference[field], rtol=1.e-7, atol=1.e-7)
         for name in ("mvr_rates", "lak_next_stage", "lak_volume", "lak_outflow_gw", "lak_qsto", "lak_simoutrate",
                      "uzf_next_wcold", "uzf_storage_volume", "uzf_recharge", "uzf_uzet", "uzf_qsto"):
             if name not in y:
@@ -1366,6 +1373,12 @@ def test_warp_lake_stream_mover(lake_device, native_module, tmp_path, monkeypatc
 def test_warp_mvr_order_and_restart(lake_device, native_module, tmp_path, monkeypatch):
     source = _mover_workspace(tmp_path / "input")
     test_warp_lake_prepared_resume(lake_device, native_module, {"mvr": source}, tmp_path, monkeypatch, "mvr")
+
+
+@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a direct Vulkan worker")
+def test_vulkan_stored_mover_restart(native_module, tmp_path, monkeypatch):
+    test_warp_mvr_order_and_restart("vulkan:0", native_module, tmp_path, monkeypatch)
+
 
 @pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a direct Vulkan worker")
 @pytest.mark.parametrize("name", ["tab", "uzf_only", "ts6", "mvr"])

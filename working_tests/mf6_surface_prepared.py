@@ -27,6 +27,7 @@ def main():
         "--relative", type=float, help="Set the final local relative flow tolerance"
     )
     parser.add_argument("--convergence-mode", choices=("jrel", "strict", "mf6"))
+    parser.add_argument("--checkpoint-interval", type=int, default=4)
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--backend", default="rust")
     args = parser.parse_args()
@@ -40,6 +41,7 @@ def main():
 
             settings = json.loads(args.stage_settings.read_text())
             trial = StageExperiment(**settings["settings"])
+        interval = args.checkpoint_interval if args.device.startswith(("cuda", "vulkan")) else None
         started = perf_counter()
         info = run_mf6_model(
             args.setup,
@@ -55,13 +57,14 @@ def main():
             if args.relative is not None
             else None,
             acceptance_mode="independent" if args.audit else "device",
-            checkpoint_interval=4 if args.device.startswith("cuda") else None,
+            checkpoint_interval=interval,
             verbose=False,
             detailed_diagnostics=True,
         )
         prepared = perf_counter() - started
         result = {
             "prepared_seconds": prepared,
+            "checkpoint_interval": interval,
             "solve_seconds": sum(s["solve_seconds"] for s in info["steps"]),
             "backend": info["backend"],
             "convergence_mode": info["convergence_mode"],

@@ -93,9 +93,18 @@ def seed(pkg, *, compact=False):
     if compact:
         from gpu_execution.finite_volume import live_wave_indices
 
+        if not np.any(pkg.static.below >= 0) and np.all(state.nwav == state.nwav[0]):
+            width = int(state.nwav[0]) + 2
+            return np.stack([a[:, :width] for a in arrays], axis=-1).reshape(-1, 4)
         rows, local = live_wave_indices(state.nwav[order])
         soil = order[rows]
         return np.column_stack([field[soil, local] for field in arrays])
+    if stride > state.dp.shape[1]:
+        # DWVK000L clients require padding when a longer trial is reserved.
+        values = np.zeros((pkg.static.n, stride, 4))
+        for j, array in enumerate(arrays):
+            values[:, :array.shape[1], j] = array[order]
+        return values
     if np.any(pkg.static.below >= 0):
         return np.stack([a[order, :stride] for a in arrays], axis=-1)
     return np.stack([a[:, :stride] for a in arrays], axis=-1)
@@ -114,7 +123,8 @@ def endpoint(case, records, datum, *, resident=False, terminal=None):
         else table[start : start + st.n * stride].reshape(st.n, stride, 5)
     )
     values = table[first + 1 : start].reshape(st.n, 20)
-    idx = np.argsort(order)
+    independent = not np.any(st.below >= 0)
+    idx = slice(None) if independent else np.argsort(order)
     count = values[:, 17].astype(np.int64)
     if not np.isfinite(values).all() or np.any(
         (count < 1) | (count > st.capacity) | (values[:, 17] != count)
@@ -125,7 +135,13 @@ def endpoint(case, records, datum, *, resident=False, terminal=None):
     state = None
     if waves is not None:
         arrays = []
-        if waves.ndim == 2:
+        uniform = waves.ndim == 2 and independent and np.all(count == count[0])
+        if uniform:
+            width = int(count[0]) + 2
+            if waves.shape != (st.n * width, 4) or not np.isfinite(waves).all():
+                raise RuntimeError("Invalid packed UZF waves")
+            plane = waves.reshape(st.n, width, 4)
+        elif waves.ndim == 2:
             from gpu_execution.finite_volume import live_wave_indices
 
             rows, local = live_wave_indices(count)
@@ -138,7 +154,9 @@ def endpoint(case, records, datum, *, resident=False, terminal=None):
             a = np.zeros((st.n, st.capacity + 8))
             if j == 1:
                 a[:] = st.thtr[:, None]
-            if waves.ndim == 2:
+            if uniform:
+                a[:, :width] = plane[:, :, j]
+            elif waves.ndim == 2:
                 a[soil, local] = waves[:, j]
             else:
                 a[order, : st.capacity + 3] = np.where(
@@ -158,7 +176,7 @@ def endpoint(case, records, datum, *, resident=False, terminal=None):
             *arrays,
             count[idx],
             values[idx, 16] + datum,
-            values[idx, 5],
+            values[idx, 5].copy() if independent else values[idx, 5],
             np.repeat(land, end - starts)[idx],
             np.repeat(pet, end - starts)[idx],
         )
@@ -176,6 +194,8 @@ def endpoint(case, records, datum, *, resident=False, terminal=None):
         "qsto",
         "watab",
     )
+    if independent:
+        values = np.asfortranarray(values)
     info = {"uzf_" + name: values[idx, j] for j, name in enumerate(names, 5)}
     info["uzf_watab"] = values[idx, 16] + datum
     if state is not None:
@@ -185,6 +205,16 @@ def endpoint(case, records, datum, *, resident=False, terminal=None):
         uzf_outflow_gw=values[idx, 2],
     )
     return info, table[:first]
+
+
+def resident_capacity(static, state, steps):
+    """Reserve the falling table, trailing fan and ET split for each trial."""
+    used = int(state.nwav.max())
+    available = state.dp.shape[1] - 8
+    needed = min(static.capacity, used + steps * (static.ntrail + 2) + 2)
+    if needed <= available:
+        return available
+    return min(static.capacity, max(needed, 2 * available))
 
 
 def steps_available(session, budget, resident_limit=None):
@@ -204,20 +234,13 @@ def steps_available(session, budget, resident_limit=None):
     if resident_limit is not None:
         if resident_limit < 2:
             return 1
-        # Growth is handled by bind(). Bound batch size without copying
-        # a possibly large wave plane just to determine the new stride.
-        from ..physics.uzf6 import _wave_capacity
-
-        used = int(state.nwav.max())
-        needed = _wave_capacity(st, used)
-        cap = (
-            available
-            if needed <= available
-            else min(st.capacity, max(needed, 2 * available))
-        )
-        if cap == st.capacity:
-            return min(32, resident_limit)
-        return max(1, min(32, resident_limit, (cap - used - 2) // (st.ntrail + 2)))
+        # Budget the seed, two device trial planes and the host endpoint.
+        # Reusing an existing stride does not incur speculative growth.
+        for steps in range(min(32, resident_limit), 1, -1):
+            cap = resident_capacity(st, state, steps)
+            if cap <= available or 4 * 32 * st.n * (cap + 3) <= budget:
+                return steps
+        return 1
     st, state = _trial_waves(st, state)
     if 2 * 120 * st.n * (st.capacity + 7) > budget:
         return 1
@@ -227,13 +250,17 @@ def steps_available(session, budget, resident_limit=None):
     return max(1, min(32, (st.capacity - int(state.nwav.max()) - 2) // (st.ntrail + 2)))
 
 
-def bind(case, session, duration, transient, reset):
+def bind(case, session, duration, transient, reset, capacity=None):
     from dataclasses import replace
 
     from ..physics.uzf6 import _trial_waves
 
     (pkg,) = session.uzf_packages
-    st, state = _trial_waves(pkg.static, session.uzf_states[0])
+    state = session.uzf_states[0]
+    if capacity is None:
+        st, state = _trial_waves(pkg.static, state)
+    else:
+        st = replace(pkg.static, capacity=capacity)
     forcing = replace(pkg.forcing, dt=duration, steady=not transient, reset_waves=reset)
     case.uzf_packages = (replace(pkg, state=state, static=st, forcing=forcing),)
     case.mvr = session.mvr

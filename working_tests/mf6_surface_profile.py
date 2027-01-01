@@ -18,6 +18,18 @@ FIELDS = (
     "production_acceptance_seconds",
     "independent_acceptance_seconds",
     "worker_send_seconds",
+    "worker_topology_s",
+    "worker_pipelines_s",
+    "worker_record_s",
+    "worker_setup_s",
+    "rebind_rejected_s",
+    "dispatches",
+    "worker_submissions",
+    "worker_gpu_ns",
+    "worker_wait_ns",
+    "worker_submit_ns",
+    "worker_encode_ns",
+    "worker_downloads",
     "worker_input_bytes",
     "bulk_upload_bytes",
     "bulk_download_bytes",
@@ -97,6 +109,8 @@ def summarize(path, expected=None):
     rows = []
     groups = Counter()
     retries = []
+    kernels = Counter()
+    rebinds = Counter()
     for line in (path / "darcywarp_steps.jsonl").open():
         # Discard per-cell output immediately, retaining only scalar diagnostics.
         r = json.loads(line)
@@ -104,6 +118,9 @@ def summarize(path, expected=None):
             raise ValueError("Rejected endpoint in accepted journal")
         if expected is not None:
             check_forward(r, expected)
+        if r.get("rebind_reason"):
+            rebinds[r["rebind_reason"]] += 1
+        kernels.update(r.get("worker_kernels_ns", {}))
         if r.get("resident_index") == 0:
             groups[r["resident_steps"]] += 1
         if r.get("uzf_retry") or r.get("uzf_batch_retry"):
@@ -132,6 +149,8 @@ def summarize(path, expected=None):
         "all": aggregate(rows),
         "first": aggregate(rows[:1]),
         "resident_batches": dict(groups),
+        "worker_kernels_ns": dict(kernels),
+        "rejected_rebinds": dict(rebinds),
         "retries": retries,
     }
     if expected is not None:

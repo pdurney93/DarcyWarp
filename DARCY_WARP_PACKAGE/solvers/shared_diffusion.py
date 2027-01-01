@@ -346,22 +346,36 @@ def _prepare(model, inputs, restart, lines, pair, gradient_only=False, linearize
         kwargs.update(stage_linear_tolerance=trial.linear,
                       stage_closure=(trial.head, trial.relative, trial.absolute, trial.local, trial.steady_linear or trial.linear))
     key = (binary, restart, lines, pair, gradient_only, linearize, prescribed, "calibration" in inputs, kwargs.get("ims"), trial, routed_flow)
+    # Never encode and transfer a resident soil frame for offsets that
+    # cannot match. Rust still validates all data for candidate rebinds.
+    periods = inputs.get("periods")
+    if periods and "live_waves" in periods[0]:
+        first = periods[0]
+        capacity = int(first["lake_records"][first["soil_start"], 1])
+        key += (first["soil_count"], first["soil_start"], capacity,
+                tuple(bool(step.get("transient")) for step in periods))
     holder = model._session._npf662_workspace_holder
     cached = holder.get("diffusion")
+    rejected = None
     if cached is not None and cached[0] == key:
         if hasattr(cached[1], "take_transfers"):
             cached[1].take_transfers()
         try:
+            requested = perf_counter()
             cached[1].rebind(inputs)
         except RuntimeError as error:
             if not any(word in str(error) for word in ("layout", "new plan", "topology", "incompatible", "changed", "split", "period kind")):
                 raise
+            rejected = (str(error), perf_counter() - requested,
+                        getattr(cached[1], "last_input_bytes", 0),
+                        getattr(cached[1], "last_send_seconds", 0.))
         else:
             return cached[1], True
     release_plan(model._session, replacing=True)
     plan = Session(binary, inputs, restart, lines=lines, head_pair=pair, gradient_only=gradient_only,
                    tight_derivatives=True if linearize or "calibration" in inputs else None, linearize=linearize, prescribed_stage=prescribed,
                    plane_limit=2000 if pair else None, **kwargs)
+    plan.rejected_rebind = rejected
     holder["diffusion"] = (key, plan)
     return plan, False
 
@@ -502,7 +516,12 @@ def _endpoint(plan, i, report, reference, order, tolerances, verify, bulk=None):
         routed = np.asarray(ledger).reshape(-1, 5)[order]
         streams = np.zeros((len(order), 6))
         streams[:, :4] = routed[:, [1, 3, 2, 0]]
-        if plan.settings.get("channel_storage"):
+        if plan.settings.get("mixed_storage"):
+            saved = np.asarray(ledger).reshape(-1, 5)[order + 2 * len(order), :3]
+            if not np.isfinite(saved).all() or np.any(saved[:, 2] < 0.):
+                raise RuntimeError("Invalid stored mixed channel result")
+            streams[:, 4:] = saved[:, 1:]
+        elif plan.settings.get("channel_storage"):
             saved = (np.asarray(plan.channel_storage(i)).reshape(-1, 3) if bulk is None
                      else bulk["channel_storage"][i])[order]
             if not np.isfinite(saved).all() or np.any(saved[:, 2] < 0.):
@@ -696,6 +715,16 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
                     storage[rows, 5] = pkg.previous.downstream
                 offset += len(rows)
             steps[0] = dict(steps[0], channel_storage=storage)
+        if "mixed_storage" in steps[0]:
+            # The packed order addresses the reach records. The third
+            # block carries the previous accepted inlet and outlet.
+            (pkg,) = case.sfr_packages
+            if pkg.previous is not None:
+                records = steps[0]["lake_records"].copy()
+                positions = order + 2 * len(order)
+                records[positions, 4] = pkg.previous.upstream
+                records[positions, 5] = pkg.previous.downstream
+                steps[0] = dict(steps[0], lake_records=records)
         inputs["periods"] = steps
         datum = 0.
         if getattr(case, "uzf_packages", ()):
@@ -721,6 +750,8 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
             inputs["calibration"] = _calibration(case, reference.free, calibration)
             rolling = calibration.get("gradient_only", False)
         plan, reused = _prepare(model, inputs, restart, lines, bool(pair), rolling, linearize, prescribed, routed_flow)
+        if "mixed_storage" in steps[0] and not plan.settings.get("mixed_storage"):
+            raise RuntimeError("Vulkan worker lacks mixed channel storage")
         setup = perf_counter() - start
     download = 0.
     bulk = None
@@ -849,6 +880,18 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
             restart=restart, lines=lines, reduction=settings["reduction"],
             z_bits=settings["z_bits"], max_outer=80 if directed else 2000, convergence=thresholds,
             krylov_budget_per_outer=400 if directed and not settings["head_pair"] else 2000))
+    for counter in ("submissions", "gpu_ns", "wait_ns", "submit_ns", "encode_ns", "downloads", "kernels_ns"):
+        if counter in report:
+            info["worker_" + counter] = report[counter]
+    if not index and not reused:
+        for counter in ("topology_s", "pipelines_s", "record_s", "setup_s"):
+            if counter in settings:
+                info["worker_" + counter] = settings[counter]
+        rejected = getattr(plan, "rejected_rebind", None)
+        if rejected:
+            info["rebind_reason"], info["rebind_rejected_s"], size, duration = rejected
+            info["worker_input_bytes"] += size
+            info["worker_send_seconds"] += duration
     if forward:
         info["effective_solver_settings"].update(
             max_outer=forward.max_outer, krylov_budget_per_outer=forward.max_cycles,

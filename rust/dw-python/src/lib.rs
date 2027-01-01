@@ -745,6 +745,7 @@ impl Engine {
             let mut qsto = Vec::new();
             let mut volume = Vec::new();
             let mut chterm = Vec::new();
+            let mut residual = Vec::new();
             let mut precip = Vec::new();
             let mut evap = Vec::new();
             let mut withr = Vec::new();
@@ -757,6 +758,7 @@ impl Engine {
                 qsto.extend_from_slice(&l.qsto);
                 volume.extend_from_slice(&l.volume);
                 chterm.extend_from_slice(&l.chterm);
+                residual.extend_from_slice(&l.residual);
                 precip.extend_from_slice(&l.precip);
                 evap.extend_from_slice(&l.evap);
                 withr.extend_from_slice(&l.withr);
@@ -769,6 +771,7 @@ impl Engine {
             dict.set_item("lak_qsto", qsto.into_pyarray(py))?;
             dict.set_item("lak_volume", volume.into_pyarray(py))?;
             dict.set_item("lak_chterm", chterm.into_pyarray(py))?;
+            dict.set_item("lak_residual", residual.into_pyarray(py))?;
             dict.set_item("lak_precip", precip.into_pyarray(py))?;
             dict.set_item("lak_evap", evap.into_pyarray(py))?;
             dict.set_item("lak_withr", withr.into_pyarray(py))?;

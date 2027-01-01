@@ -2022,10 +2022,14 @@ def _vulkan_periods(*, solver, model, schedules, prepared_steps, forcing, elapse
     soil_steps=None
     if forcing.get("uzf_packages"):
         series["resident_soil"] = resident_limit is not None
-        from .solvers.shared_uzf import steps_available
+        from .solvers.shared_uzf import resident_capacity, steps_available
         soil_steps = steps_available(solver._session, budget, resident_limit)
-        if soil_steps<2:
+        if soil_steps < 2:
             return None
+        if resident_limit is not None:
+            session = solver._session
+            series["soil_capacity"] = resident_capacity(
+                session.uzf_packages[0].static, session.uzf_states[0], soil_steps)
     minimum_cost = _vulkan_period_cost(active, {})
     cost = minimum_cost
     if budget < 2 * cost:
@@ -2074,7 +2078,7 @@ def _vulkan_periods(*, solver, model, schedules, prepared_steps, forcing, elapse
                         bind(case,solver._session,duration,transient)
                     if soil_steps:
                         from .solvers.shared_uzf import bind as bind_soils
-                        bind_soils(case,solver._session,duration,transient,False)
+                        bind_soils(case, solver._session, duration, transient, False, series.get("soil_capacity"))
                         case._resident_soil = resident_limit is not None
                     stresses, order = period(case, layouts=layouts)
                     cost = _vulkan_period_cost(active, stresses)
@@ -2099,6 +2103,9 @@ def _vulkan_periods(*, solver, model, schedules, prepared_steps, forcing, elapse
                 step = stresses.copy()
                 if "lake_records" in step:
                     step["lake_records"] = step["lake_records"].copy()
+                    if "mixed_storage" in step:
+                        first_storage, after_storage = step["mixed_storage"]
+                        step["lake_records"][first_storage:after_storage, 2] = duration if transient else 0.
                     step["lake_records"][1:2*step["lake_count"]:2,1:3] = (duration,int(transient))
                     if soil_steps:
                         control=step["lake_records"][step["soil_start"]]
@@ -3338,7 +3345,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                             vulkan_series = _vulkan_periods(solver=solver, model=model, schedules=schedules,
                                 prepared_steps=prepared_steps, forcing=forcing, elapsed=elapsed,
                                 kper=kper, kstp=kstp, ignore_inactive_boundaries=ignore_inactive_boundaries,
-                                resident_limit=(checkpoint_interval - len(steps) % checkpoint_interval
+                                resident_limit=(min(total_steps - len(steps), checkpoint_interval - len(steps) % checkpoint_interval)
                                                 if acceptance_mode == "device" else None))
                         if calibration is not None and not steps and total_steps > 1 and (
                                 vulkan_series is None or len(vulkan_series["steps"]) != total_steps):
@@ -3405,7 +3412,11 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                                       peak_device_bytes=info["peak_device_bytes"],
                                       krylov_restarts=info["krylov_restarts"])
                         for counter in ("bulk_upload_bytes", "bulk_upload_seconds",
-                                        "bulk_download_bytes", "bulk_download_seconds", "solver_report_bytes"):
+                                        "bulk_download_bytes", "bulk_download_seconds", "solver_report_bytes",
+                                        "dispatches", "worker_topology_s", "worker_pipelines_s", "worker_record_s",
+                                        "worker_setup_s", "rebind_reason", "rebind_rejected_s", "worker_submissions",
+                                        "worker_gpu_ns", "worker_wait_ns", "worker_submit_ns", "worker_encode_ns",
+                                        "worker_downloads", "worker_kernels_ns"):
                             if counter in info:
                                 timing[counter] = info[counter]
                         if vulkan_series is not None:
