@@ -947,3 +947,22 @@ least 64 KiB. It restores the same capacity, sentinels and signed zeros.
 The 100k archive changed from 44,408,320 to 15,610,768 bytes. Readers
 still accept earlier checkpoints. Writers retain version 2 when no
 plane qualifies.
+
+### CUDA regional dry rows
+
+On USGS 0104 an isolated drain at zero-based row 1211, column 127
+has no initial slope. Its previous physical diagonal and that of its
+first aggregate were zero. The hierarchy constructor rejected both
+and started the dense hierarchy. The packed inverse now retries with
+the active continuation diagonal. On projection to the dry datum,
+only rows with zero source, residual, tangent and all face slopes get
+a unit diagonal in the inverse. The physical matrix action, budgets
+and local acceptance are unchanged.
+
+A correction that replaced every face with its saturated value after
+projection needed 1,563 Krylov iterations. The local treatment required
+132 iterations over 12 graph solves. The production GTX 1050 jrel
+receipt has 2.291 s in the loop, 4.500 s numerical and 21.127 s prepared
+with every active head within 7e-8 m of Vulkan and four-core Rust.
+The saved reference gave 5.0634e-6 m RMS and 0.001373 m peak error.
+These timings are diagnostic because the host recorded thermal events.

@@ -14,6 +14,7 @@ import numpy as np
 import warp as wp
 
 from . import npf662_columns as columns
+from .npf662_kernels import disconnected_dry_row
 from .npf662_fgmres import scatter_vector, BLOCK_SIZE_3D, STRIPE, _Stripe, _Stripes
 from DARCY_WARP_PACKAGE._rust import prepare as _prepare
 
@@ -245,7 +246,8 @@ def _row_action(x: F, out: F, adjacent: wp.array(dtype=_RowLinks),
 @wp.kernel(enable_backward=False)
 def _fine(rows: I, slots: I, left: Links, right: Links, c: Weights, restraint: F, stencil: I,
           adj: Links, weights: Weights, anchor: F, diag: F, inv: F, invalid: I,
-          newton: bool, dl: Weights, dr: Weights, span: int):
+          newton: bool, dl: Weights, dr: Weights, span: int,
+          head: F, bottom: F, types: I, source: F, residual: F):
     """Retain CHD terms and both ends of long vertical links on the diagonal.
 
     Pass-through edges can join equal colours. Drop only their off-diagonal
@@ -289,6 +291,13 @@ def _fine(rows: I, slots: I, left: Links, right: Links, c: Weights, restraint: F
         # original axis order. Every slot above is written on every refresh.
         for a in range(axes):
             value += weights[t, a] + weights[t, a + axes]
+        # A certified dry null row needs no correction. Give the inverse
+        # alone a unit diagonal, as in the native solver. Keeping the other
+        # rows on their current faces avoids a whole-grid saturated retry.
+        if newton and value == wp.float64(0.) and disconnected_dry_row(
+                i, head, bottom, types, source, residual, restraint, left, dl, dr):
+            value = wp.float64(1.)
+            anchor[p] = value
         diag[t] = value
         if value <= wp.float64(0.) or not wp.isfinite(value):
             wp.atomic_add(invalid, 0, 1)
@@ -987,7 +996,10 @@ class PackedHierarchy:
                        inputs=[self.rows, self.slots, w.left, w.right, coefficients, restraint, fine.stencil,
                                fine.adj, fine.weights, fine.anchor, fine.diag, fine.inv, self.invalid,
                                newton, w.dl if newton else coefficients, w.dr if newton else coefficients,
-                               fine.n if self.serial_warp else 1])
+                               fine.n if self.serial_warp else 1,
+                               w.head if newton else restraint, w.bottom if newton else restraint,
+                               w.types if newton else self.rows, w.source if newton else restraint,
+                               w.residual if newton else restraint])
         if self.capture_factors and self.value_refresh_count and self.factor_graph is None:
             try:
                 with wp.ScopedCapture(device=self.device) as capture:
@@ -1010,7 +1022,12 @@ class PackedHierarchy:
         if self.invalid_count:
             # An isolated dry row can have a zero current diagonal. Keep
             # the physical action, using saturated faces for this inverse.
-            self.refresh(w)
+            # Retain the current boundary and correction diagonal when
+            # replacing dry faces. A separate drain-only component may have
+            # activated since the seed, leaving its old tangent zero.
+            self.refresh(w, w.linear_operator_tangent)
+            if self.invalid_count:
+                self.refresh(w)
             if self.invalid_count:
                 raise ArithmeticError("Invalid packed multigrid diagonal")
 

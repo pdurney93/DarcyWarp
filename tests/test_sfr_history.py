@@ -897,7 +897,7 @@ def test_vulkan_kinematic_history_and_resume():
         with build_history_model(solver_device=device, package=package, initial=initial) as model:
             if saved is not None:
                 model.restore_sfr_state(states=saved)
-            heads, info = model.solve_transient_npf(head_prev=previous, dt=durations[start:stop],
+            heads, info = model.solve_transient_npf(npf_profile="strict", head_prev=previous, dt=durations[start:stop],
                 ss=.001, sy=0., sfr_forcing=forcing[start:stop], acceptance_mode="independent" if audit else "device")
             if device == "vulkan:0":
                 assert info["solver_head_readbacks"] == 0 and info["output_history_readbacks"] == 1

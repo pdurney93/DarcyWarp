@@ -1040,7 +1040,7 @@ def test_cuda_layered_defaults_and_eager_override(convertible):
     from working_tests.benchmark_npf_packed import build
 
     model, active, _, _, _, _, z = build((3, 81, 89), .35, "cuda:0")
-    options = dict(unconfined=convertible, npf_cell_type=(z == 0) * int(convertible),
+    options = dict(npf_profile="strict", unconfined=convertible, npf_cell_type=(z == 0) * int(convertible),
                    acceptance_mode="independent")
     with model:
         head, info = model.solve(**options)
@@ -1139,3 +1139,43 @@ def test_layered_rebind_preserves_links_barriers_and_owned_fields(monkeypatch):
         assert model._session.face_revision == revision
         for actual, expected in zip(model._session.faces, fresh._session.faces, strict=True):
             np.testing.assert_allclose(actual, expected)
+
+
+def test_packed_dry_null_inverse_requires_exact_null_row(solver_device):
+    """Keep a wet neighbour on current faces and reject every uncertified zero."""
+    device = solver_device
+    shape = (1, 1, 2)
+    left = np.array([[-1, -1, -1], [0, -1, -1]], dtype=np.int32)
+    right = np.array([[1, -1, -1], [-1, -1, -1]], dtype=np.int32)
+    faces = np.zeros((2, 3))
+    faces[0, 0] = 2.
+    w = SimpleNamespace(shape=shape, device=device, active_snapshot=np.ones(shape, dtype=bool),
+                        fixed_snapshot=np.zeros(shape, dtype=bool),
+                        left=wp.array(left, device=device), right=wp.array(right, device=device),
+                        c0=wp.array(faces, device=device), previous_operator_tangent=wp.array(
+                            np.array([3., 0.]), device=device),
+                        types=wp.array(np.array([0, 1], dtype=np.int32), device=device))
+    for name in ("dl", "dr", "c"):
+        setattr(w, name, wp.zeros_like(w.c0))
+    for name in ("bottom", "head", "source", "residual"):
+        setattr(w, name, wp.zeros_like(w.previous_operator_tangent))
+    w.linear_operator_tangent = w.previous_operator_tangent
+    w.confined = False
+    controls = NPF662KCycleControls(coefficient_state="current", cycle_kind="v")
+    mg = PackedHierarchy(w, controls)
+    try:
+        mg.refresh_current_operator(workspace=w, mode=1)
+        assert not mg.invalid_count
+        np.testing.assert_array_equal(mg.levels[0].anchor.numpy(), [3., 1.])
+        assert not np.any(mg.levels[0].weights.numpy())
+        for name in ("source", "residual", "head", "dr"):
+            field = getattr(w, name)
+            field.fill_(1.e-20)
+            mg.refresh(w, w.linear_operator_tangent, coefficients=w.c, newton=True)
+            assert mg.invalid_count
+            field.zero_()
+        w.types.zero_()
+        mg.refresh(w, w.linear_operator_tangent, coefficients=w.c, newton=True)
+        assert mg.invalid_count
+    finally:
+        mg.close()

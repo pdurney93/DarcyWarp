@@ -376,7 +376,11 @@ def _check_saturated_fp64_fgmres_executes_multilevel_kcycle(solver_device):
     # The middle free cell is exactly on a zero-rate drain branch above its solved head.
     fields["drn_entries"] = [((0, 4, 8), 2., 20.)]
     with groundwater_model(solver_device, shape, **fields) as model:
-        head, info = model.solve(npf_kcycle_controls=controls)
+        # Exercise the standalone hierarchy graph. An enclosing Arnoldi
+        # capture inlines this cycle and has its own replay counter.
+        from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662NewtonControls
+        head, info = model.solve(npf_profile="strict", npf_kcycle_controls=controls,
+            npf_newton_controls=NPF662NewtonControls(tiled_reductions=False))
         hierarchy = info["multigrid"]
         assert info["converged"] and info["krylov_method"] == "FGMRES"
         assert info["npf_preconditioner"] == "kcycle" and hierarchy["actual_levels"] >= 2
@@ -1090,11 +1094,35 @@ def test_npf_defaults_resolve_a_weak_disconnected_component(solver_device, backe
         model.build_from_K_fields(kx_field=ones, ky_field=ones, kz_field=ones, active=active,
             bc_mask=fixed, bc_values=9.*ones, initial_head=9.*ones, ghb_conductance=ghb,
             ghb_head=8.*ones, ghb_mask=ghb > 0.)
-        head, info = model.solve()
+        default, info = model.solve()
+        assert info["converged"] and info["physical_acceptance"]["local_balance_valid"]
+        assert info["effective_solver_settings"]["npf_profile"] == "jrel"
+        from DARCY_WARP_PACKAGE.solvers.flow_profiles import forward_controls
+        np.testing.assert_allclose(default[active != 0], [9., 9., 8., 8.], rtol=0.,
+                                   atol=forward_controls("jrel").head)
+        # Keep the micrometre assertions on independent strict solves.
+        model.update_initial_head(9.*ones)
+        head, info = model.solve(npf_profile="strict")
         assert info["converged"] and info["physical_acceptance"]["local_balance_valid"]
         np.testing.assert_allclose(head[active != 0], [9., 9., 8., 8.], rtol=0., atol=1.e-6)
         model.update_ghb(ghb_conductance=0., ghb_head=0.)
         model.update_initial_head(9.*ones)
-        resumed, info = model.solve(transient=True, head_prev=head, dt=1., ss=1.e-13, sy=0.)
+        resumed, info = model.solve(npf_profile="strict", transient=True, head_prev=head, dt=1., ss=1.e-13, sy=0.)
         assert info["converged"] and info["physical_acceptance"]["local_balance_valid"]
         np.testing.assert_allclose(resumed[active != 0], head[active != 0], rtol=0., atol=1.e-6)
+
+
+def test_packed_picks_shifted_inverse_for_drain_island(solver_device):
+    """An inactive drain at the initial head must not select the dense hierarchy."""
+    from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662NewtonControls
+
+    shape = (1, 1, 3)
+    active = np.array([[[1, 0, 1]]], dtype=np.int32)
+    with groundwater_model(solver_device, shape=shape, active=active, spacing=(1., 1., 10.),
+            initial_head=np.full(shape, 3.), wel_entries=[((0, 0, 0), 2.), ((0, 0, 2), 3.)],
+            drn_entries=[((0, 0, 0), 2., 4.), ((0, 0, 2), 1., 2.)]) as model:
+        head, info = model.solve(unconfined=True, npf_cell_type=1, top_elevation=10.,
+            npf_layout="packed", npf_newton_controls=NPF662NewtonControls(steady_initial_shift=.2))
+        assert info["converged"] and info["physical_acceptance"]["local_balance_valid"]
+        assert info["npf_layout"] == "packed" and info["multigrid"]["cycle_kind"] == "v"
+        np.testing.assert_allclose(head[active != 0], [5., 5.], rtol=0., atol=1.e-6)

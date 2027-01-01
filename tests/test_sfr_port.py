@@ -241,7 +241,7 @@ def test_sfr_cudss_first_uses_checked_directions(*, solver_device, monkeypatch, 
         monkeypatch.setattr(npf662_newton, 'stream_recovery_step', sparse_step)
         return dict(linear_accepted=False, stopping='test rejection', recovery_seconds=0.)
 
-    solve_options = dict(return_info=True, npf_krylov_method='fgmres', npf_preconditioner='diagonal')
+    solve_options = dict(npf_profile='strict', return_info=True, npf_krylov_method='fgmres', npf_preconditioner='diagonal')
     if transient:
         solve_options.update(transient=True, head_prev=initial, dt=1., ss=.1, sy=0.)
     with WarpDarcySolver3D(nx=4, ny=1, nz=1, dx=1., dy=1., device=solver_device,

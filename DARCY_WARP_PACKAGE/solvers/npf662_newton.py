@@ -2294,6 +2294,14 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         if progress_callback is not None:
             progress_callback("Preparing packed V-cycle hierarchy", free_rows=workspace.free_count)
         mg, mg_reused = prepare_hierarchy(workspace, npf_kcycle_controls, npf_krylov_method)
+        if mg.invalid_count and workspace.has_head_dependent_boundary and initial_shift > 0.:
+            # A drain-only island may be below the invert at the seed. Its
+            # previous physical diagonal is then zero, even though the
+            # actual Newton correction is already regularised. Use that
+            # same shifted diagonal for the starting inverse. Each linear
+            # solve refreshes the current inverse and the residual stays
+            # unshifted throughout.
+            mg.refresh(workspace, restraint=workspace.linear_operator_tangent)
         if mg.invalid_count:
             dense_reason = f'{mg.invalid_count} nonpositive or nonfinite multigrid diagonals'
         else:
@@ -2319,7 +2327,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         mg_controls.validate()
         workspace.fgmres_graphs &= mg_controls.use_cuda_graph
         if progress_callback is not None:
-            progress_callback("Preparing K-cycle hierarchy", levels=mg_controls.levels,
+            progress_callback("Preparing dense hierarchy", reason=dense_reason, cycle=mg_controls.cycle_kind, levels=mg_controls.levels,
                               precision=mg_controls.preconditioner_precision,
                               coefficient_state=mg_controls.coefficient_state)
         direct_refresh = (device_native and workspace.multigrid is not None
