@@ -415,7 +415,7 @@ def _check_mixed_kcycle_on_irregular_strips(solver_device):
     controls = NPF662KCycleControls(levels=4, cached_line_factors=True, device_hierarchy_build=True,
         preconditioner_precision="float32", coarse_sweeps=2, coefficient_state="current")
     with groundwater_model(solver_device, shape, active=active, **fields) as model:
-        head, info = model.solve(npf_kcycle_controls=controls,
+        head, info = model.solve(npf_profile="strict", npf_kcycle_controls=controls,
             npf_newton_controls=NPF662NewtonControls(tiled_reductions=True))
         assert info["converged"] and info["multigrid"]["applications"] > 0
         np.testing.assert_allclose(head[active], exact[active], rtol=0., atol=1.e-6)
@@ -436,7 +436,7 @@ def _check_current_fp32_fgmres_executes_qualified_five_level_profile(solver_devi
     fields["drn_entries"] = [(cell, 2., float(exact[cell])-0.5)]
     fields["wel_entries"] = [(cell, 1.)]
     with groundwater_model(solver_device, shape, **fields) as model:
-        head, info = model.solve(**options)
+        head, info = model.solve(npf_profile="strict", **options)
         hierarchy = info["multigrid"]
         assert info["converged"] and info["krylov_method"] == "FGMRES"
         assert head.dtype == np.float64 and hierarchy["precision"] == "float32"

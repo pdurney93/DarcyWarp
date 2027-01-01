@@ -842,6 +842,7 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
         numerical_setup_seconds=setup + report["restore_s"], acceptance_mode=acceptance_mode,
         final_acceptance_thresholds=thresholds, effective_solver_settings=dict(
             backend="shared_rust_vulkan", npf_profile="prescribed_stage" if prescribed else "strict",
+            shared_ghb_restraint=settings.get("shared_ghb_restraint"),
             restart=restart, lines=lines, reduction=settings["reduction"],
             z_bits=settings["z_bits"], max_outer=80 if directed else 2000, convergence=thresholds,
             krylov_budget_per_outer=400 if directed and not settings["head_pair"] else 2000))

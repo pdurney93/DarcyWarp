@@ -194,7 +194,7 @@ def _check_linear_field_with_k_update(solver_device, layout, backend="warp"):
         for factor in (1.0, 2.0):
             if factor != 1.0:
                 s.update_K_fields(kx_field=one * factor, ky_field=one, kz_field=one)
-            head, info = s.solve(npf_layout=layout, acceptance_mode="independent")
+            head, info = s.solve(npf_profile="strict", npf_layout=layout, acceptance_mode="independent")
             assert info["converged"]
             np.testing.assert_allclose(head, h, atol=1.0e-7, rtol=0.0)
             if backend == "rust":

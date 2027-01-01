@@ -361,7 +361,7 @@ def _check_layered_stream_well_mf6(method, pinned_mf6, solver_device, tmp_path):
                     else {}
                 )
                 previous, info = solver.solve(
-                    unconfined=True, npf_cell_type=types, acceptance_mode="independent", **options
+                    npf_profile="strict", unconfined=True, npf_cell_type=types, acceptance_mode="independent", **options
                 )
                 assert info["converged"], info["stop_reason"]
                 heads.append(previous)
@@ -472,7 +472,7 @@ def _check_vertical_series_resistance(method, pinned_mf6, tmp_path, solver_devic
                 bc_values=start,
                 initial_head=start,
             )
-            head, info = solver.solve(acceptance_mode="independent")
+            head, info = solver.solve(npf_profile="strict", acceptance_mode="independent")
             assert info["converged"], info["stop_reason"]
     else:
         solver = LocalFlowSolver(
