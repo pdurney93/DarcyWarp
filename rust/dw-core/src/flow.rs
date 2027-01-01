@@ -1303,6 +1303,58 @@ impl Model {
                     && !self.local_balance_valid(s, a, self.opts)))
     }
 
+    // A rising water table can release moisture faster than the saturated
+    // storage gain. A negative local slope then points Newton downhill in
+    // head even when recharge exceeds discharge. If backtracking stalls,
+    // search above the current head in just those rows, preserving other
+    // basins and the committed waves. This is a trial direction only.
+    fn wetting_trial(
+        &self,
+        s: &Step,
+        a: &State,
+        direction: &[f64],
+        report: &mut Report,
+    ) -> Option<State> {
+        let mut rows = Vec::new();
+        for u in &s.uzf {
+            for (k, &i) in u.config.cell.iter().enumerate() {
+                let top = u.config.celtop[k];
+                if self.grid.status[i] == 1
+                    && a.diag[i] < 0.
+                    && a.residual[i] < 0.
+                    && direction[self.slots[i]] < 0.
+                    && a.head[i] < top
+                {
+                    rows.push((i, a.head[i], top));
+                }
+            }
+        }
+        if rows.is_empty() {
+            return None;
+        }
+        let mut trial = a.head.clone();
+        for &(i, _, top) in &rows {
+            trial[i] = top;
+        }
+        for _ in 0..10 {
+            report.trials += 1;
+            let candidate = self.evaluate(s, trial).ok()?;
+            if self.trial_improves(s, a, &candidate, false) {
+                return Some(candidate);
+            }
+            trial = candidate.head;
+            for (i, lo, hi) in &mut rows {
+                if candidate.residual[*i] > 0. {
+                    *hi = trial[*i];
+                } else {
+                    *lo = trial[*i];
+                }
+                trial[*i] = 0.5 * (*lo + *hi);
+            }
+        }
+        None
+    }
+
     fn line_search(
         &self,
         s: &Step,
@@ -1319,7 +1371,12 @@ impl Model {
                 length = plan.cap / maximum;
             }
         }
-        for _ in 0..28 {
+        for attempt in 0..28 {
+            if attempt == 4 && !polishing && s.dt > 0. && !s.uzf.is_empty() {
+                if let Some(candidate) = self.wetting_trial(s, a, direction, report) {
+                    return Some(candidate);
+                }
+            }
             let mut trial = a.head.clone();
             let mut low = a.head_low.clone();
             let mut draining = Vec::new();

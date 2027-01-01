@@ -155,3 +155,19 @@ replay](usgs-regression.json) used the four-core Rust solver on the
 retained 0104_0106_0107_0109 setup and compared 708,994 heads with the
 tight cache. Run working_tests/mf6_surface_regress.py with BASE, hawea
 or usgs, and a new output directory.
+
+### Local wetting correction
+
+The table above preserves the runs before the local retry. During step 180,
+the original search stalled at row 31, column 17. The recovery shifted
+initial heads for every UZF object, moving the neighboring cell onto the
+upper branch. On transient steps the solver now tries a bounded wetting
+correction only where an adverse UZF slope drives a deficit row downward.
+Every candidate goes through the original nonlinear residual and acceptance
+checks. No wave state advances during this search.
+
+The [repeat from initial conditions](sagehen-wetting.json) selected
+2356.563782230 at row 30, column 17. The tight MF6 solution there was
+2356.563782229. The same step resumed from a checkpoint after period 179
+gave the same result and required 11 outer iterations. The full repeat
+still differs materially from the loose stock IMS at step 206.
