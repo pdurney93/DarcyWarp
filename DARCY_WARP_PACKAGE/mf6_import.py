@@ -1998,7 +1998,7 @@ def _vulkan_period_cost(active, stresses):
 
 
 def _vulkan_periods(*, solver, model, schedules, prepared_steps, forcing, elapsed,
-                    kper, kstp, ignore_inactive_boundaries):
+                    kper, kstp, ignore_inactive_boundaries, resident_limit=None):
     """Bind one bounded consecutive series with constant topology.
 
     Only the initial field crosses into the solver. Subsequent storage
@@ -2021,8 +2021,9 @@ def _vulkan_periods(*, solver, model, schedules, prepared_steps, forcing, elapse
     budget = _vulkan_schedule_budget(solver)
     soil_steps=None
     if forcing.get("uzf_packages"):
+        series["resident_soil"] = resident_limit is not None
         from .solvers.shared_uzf import steps_available
-        soil_steps = steps_available(solver._session, budget)
+        soil_steps = steps_available(solver._session, budget, resident_limit)
         if soil_steps<2:
             return None
     minimum_cost = _vulkan_period_cost(active, {})
@@ -2074,6 +2075,7 @@ def _vulkan_periods(*, solver, model, schedules, prepared_steps, forcing, elapse
                     if soil_steps:
                         from .solvers.shared_uzf import bind as bind_soils
                         bind_soils(case,solver._session,duration,transient,False)
+                        case._resident_soil = resident_limit is not None
                     stresses, order = period(case, layouts=layouts)
                     cost = _vulkan_period_cost(active, stresses)
                     if series["steps"] and ("allocations" in stresses) != ("allocations" in series["steps"][0]):
@@ -3318,7 +3320,9 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                         if resident_history and vulkan_series is None and total_steps-len(steps) > 1:
                             vulkan_series = _vulkan_periods(solver=solver, model=model, schedules=schedules,
                                 prepared_steps=prepared_steps, forcing=forcing, elapsed=elapsed,
-                                kper=kper, kstp=kstp, ignore_inactive_boundaries=ignore_inactive_boundaries)
+                                kper=kper, kstp=kstp, ignore_inactive_boundaries=ignore_inactive_boundaries,
+                                resident_limit=(checkpoint_interval - len(steps) % checkpoint_interval
+                                                if acceptance_mode == "device" else None))
                         if calibration is not None and not steps and total_steps > 1 and (
                                 vulkan_series is None or len(vulkan_series["steps"]) != total_steps):
                             raise ValueError("MF6 adjoints require one compatible resident schedule")

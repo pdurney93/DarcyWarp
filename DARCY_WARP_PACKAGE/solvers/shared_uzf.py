@@ -33,7 +33,8 @@ def append(case, rows, step):
     prefix = step["lake_records"]
     first = len(prefix)
     wave_start = first + 1 + 4 * st.n
-    matrix = wave_start + st.n * stride
+    resident = getattr(case, "_resident_soil", False)
+    matrix = wave_start if resident else wave_start + st.n * stride
     table = np.zeros((matrix + int(cross.sum()), 10))
     table[:first] = prefix
     table[first] = [
@@ -76,21 +77,36 @@ def append(case, rows, step):
             state.petmax,
         )
     )[order]
-    waves = table[wave_start:matrix].reshape(st.n, stride, 10)
-    for j, array in enumerate((state.dp, state.th, state.fl, state.sp)):
-        waves[:, : st.capacity + 3, j] = array[order, : st.capacity + 3]
+    if not resident:
+        waves = table[wave_start:matrix].reshape(st.n, stride, 10)
+        for j, array in enumerate((state.dp, state.th, state.fl, state.sp)):
+            waves[:, :, j] = array[order, :stride]
     step.update(soil_start=first, soil_count=st.n, lake_records=table)
     return first + 1 + 4 * np.argsort(order)
 
 
-def endpoint(case, records, datum):
+def seed(pkg):
+    """One committed wave plane per schedule in routing order."""
+    order, _, _, _, stride = layout(pkg)
+    state = pkg.state
+    arrays = (state.dp, state.th, state.fl, state.sp)
+    if np.any(pkg.static.below >= 0):
+        return np.stack([a[order, :stride] for a in arrays], axis=-1)
+    return np.stack([a[:, :stride] for a in arrays], axis=-1)
+
+
+def endpoint(case, records, datum, *, resident=False, terminal=None):
     (pkg,) = case.uzf_packages
     st = pkg.static
     order, starts, end, cross, stride = layout(pkg)
     table = np.asarray(records).reshape(-1, 5)
-    first = len(table) - int(cross.sum()) - st.n * (stride + 4) - 1
+    first = len(table) - int(cross.sum()) - st.n * (4 if resident else stride + 4) - 1
     start = first + 1 + st.n * 4
-    waves = table[start : start + st.n * stride].reshape(st.n, stride, 5)
+    waves = (
+        terminal
+        if resident
+        else table[start : start + st.n * stride].reshape(st.n, stride, 5)
+    )
     values = table[first + 1 : start].reshape(st.n, 20)
     idx = np.argsort(order)
     count = values[:, 17].astype(np.int64)
@@ -98,31 +114,37 @@ def endpoint(case, records, datum):
         (count < 1) | (count > st.capacity) | (values[:, 17] != count)
     ):
         raise RuntimeError("Invalid UZF endpoint")
-    arrays = []
-    valid = np.arange(st.capacity + 3)[None, :] <= count[:, None] + 1
-    for j in range(4):
-        a = np.zeros((st.n, st.capacity + 8))
-        if j == 1:
-            a[:] = st.thtr[:, None]
-        a[order, : st.capacity + 3] = np.where(
-            valid, waves[:, : st.capacity + 3, j], a[order, : st.capacity + 3]
+    # A rolling batch publishes the full state only at its terminal
+    # endpoint. The importer always splits it before a checkpoint.
+    state = None
+    if waves is not None:
+        arrays = []
+        valid = np.arange(st.capacity + 3)[None, :] <= count[:, None] + 1
+        for j in range(4):
+            a = np.zeros((st.n, st.capacity + 8))
+            if j == 1:
+                a[:] = st.thtr[:, None]
+            a[order, : st.capacity + 3] = np.where(
+                valid, waves[:, : st.capacity + 3, j], a[order, : st.capacity + 3]
+            )
+            if not np.isfinite(a).all():
+                raise RuntimeError("Invalid UZF waves")
+            arrays.append(a)
+        roots = order[starts]
+        pet = np.where(
+            st.landflag[roots] != 0, pkg.forcing.pet[roots], pkg.state.petmax[roots]
         )
-        if not np.isfinite(a).all():
-            raise RuntimeError("Invalid UZF waves")
-        arrays.append(a)
-    roots = order[starts]
-    pet = np.where(
-        st.landflag[roots] != 0, pkg.forcing.pet[roots], pkg.state.petmax[roots]
-    )
-    land = np.where(st.landflag[roots] != 0, st.celtop[roots], pkg.state.landtop[roots])
-    state = Uzf6State(
-        *arrays,
-        count[idx],
-        values[idx, 16] + datum,
-        values[idx, 5],
-        np.repeat(land, end - starts)[idx],
-        np.repeat(pet, end - starts)[idx],
-    )
+        land = np.where(
+            st.landflag[roots] != 0, st.celtop[roots], pkg.state.landtop[roots]
+        )
+        state = Uzf6State(
+            *arrays,
+            count[idx],
+            values[idx, 16] + datum,
+            values[idx, 5],
+            np.repeat(land, end - starts)[idx],
+            np.repeat(pet, end - starts)[idx],
+        )
     names = (
         "next_wcold",
         "applied",
@@ -138,16 +160,17 @@ def endpoint(case, records, datum):
         "watab",
     )
     info = {"uzf_" + name: values[idx, j] for j, name in enumerate(names, 5)}
-    info["uzf_watab"] = state.watabold
+    info["uzf_watab"] = values[idx, 16] + datum
+    if state is not None:
+        info["_accepted_uzf"] = (state,)
     info.update(
-        _accepted_uzf=(state,),
         uzf_budget=signed_rate_budget(rates=-values[:, 2]),
         uzf_outflow_gw=values[idx, 2],
     )
     return info, table[:first]
 
 
-def steps_available(session, budget):
+def steps_available(session, budget, resident_limit=None):
     """Keep the wave stride fixed through the longest safe resident batch."""
     from ..physics.uzf6 import _trial_waves
 
@@ -159,8 +182,25 @@ def steps_available(session, budget):
     state = session.uzf_states[0]
     st = pkg.static
     available = state.dp.shape[1] - 8
-    if 2 * 120 * st.n * (available + 7) > budget:
+    if resident_limit is None and 2 * 120 * st.n * (available + 7) > budget:
         return 1
+    if resident_limit is not None:
+        if resident_limit < 2:
+            return 1
+        # Growth is handled by bind(). Bound batch size without copying
+        # a possibly large wave plane just to determine the new stride.
+        from ..physics.uzf6 import _wave_capacity
+
+        used = int(state.nwav.max())
+        needed = _wave_capacity(st, used)
+        cap = (
+            available
+            if needed <= available
+            else min(st.capacity, max(needed, 2 * available))
+        )
+        if cap == st.capacity:
+            return min(32, resident_limit)
+        return max(1, min(32, resident_limit, (cap - used - 2) // (st.ntrail + 2)))
     st, state = _trial_waves(st, state)
     if 2 * 120 * st.n * (st.capacity + 7) > budget:
         return 1

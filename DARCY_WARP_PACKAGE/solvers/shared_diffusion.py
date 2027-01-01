@@ -479,7 +479,11 @@ def _endpoint(plan, i, report, reference, order, tolerances, verify, bulk=None):
         from .shared_uzf import endpoint as soil_endpoint
         if not plan.settings.get("soils"):
             raise RuntimeError("Native Vulkan worker lacks UZF histories")
-        result, ledger = soil_endpoint(case, ledger, datum)
+        resident = bool(plan.settings.get("soil_stride"))
+        terminal = None
+        if resident and i + 1 == plan.settings["steps"]:
+            terminal = bulk["soil_waves"]
+        result, ledger = soil_endpoint(case, ledger, datum, resident=resident, terminal=terminal)
         data.update(result)
     if getattr(case,"lak_packages",()) or getattr(case,"uzf_packages",()):
         from .shared_lakes import endpoint
@@ -667,6 +671,8 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
     else:
         if series is None:
             storage = dict(dt=reference.dt, ss=reference.ss, sy=reference.sy) if hasattr(reference, "dt") else {}
+            if getattr(case, "uzf_packages", ()):
+                case._resident_soil = True
             step, order = period(case, **storage)
             steps = [step]
         else:
@@ -693,7 +699,9 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
         inputs["periods"] = steps
         datum = 0.
         if getattr(case, "uzf_packages", ()):
-            from .shared_uzf import center_elevations
+            from .shared_uzf import center_elevations, seed
+            if series is None or series.get("resident_soil"):
+                steps[0]["soil_waves"] = seed(case.uzf_packages[0])
             datum = center_elevations(inputs, case)
         gaps = getattr(case, "pass_through", None) is not None and bool(np.any(case.pass_through))
         if gaps and lines is False:
