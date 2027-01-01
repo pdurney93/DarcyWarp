@@ -2976,7 +2976,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                                inputs=[workspace.storage_previous, workspace.prescribed, workspace.free, workspace.fixed],
                                outputs=[workspace.trial])
                 for column in workspace.columns:
-                    wp.launch(seed_saturated,dim=column.data.cell.size,
+                    _launch_kernel(seed_saturated, dim=column.data.cell.size,
                               inputs=[column.data,workspace.trial],device=workspace.device)
                 proposal = workspace.evaluate(trial=True)
                 if proposal["finite"]:
