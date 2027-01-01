@@ -1128,20 +1128,21 @@ def test_packed_picks_shifted_inverse_for_drain_island(solver_device):
         np.testing.assert_allclose(head[active != 0], [5., 5.], rtol=0., atol=1.e-6)
 
 
-def test_masked_drain_plane_reuses_only_uncommitted_faces(solver_device):
+@pytest.mark.parametrize("rows", [1, 2, 3])
+def test_masked_drain_plane_reuses_only_uncommitted_faces(solver_device, rows):
     """A packed trial overwrites padding without expanding the active residual rows."""
     from DARCY_WARP_PACKAGE.solvers.npf662_newton import NPF662NewtonControls
 
-    shape = (1, 3, 17)
+    shape = (1, rows, 17)
     active = np.zeros(shape, dtype=np.int32)
-    active[0, 1, 3:14] = 1
+    active[0, 0, 3:14] = 1
     initial = np.full(shape, 3.)
-    wells = [((0, 1, i), 2.) for i in range(3, 14)]
-    drains = [((0, 1, i), 2., 4.) for i in range(3, 14)]
+    wells = [((0, 0, i), 2.) for i in range(3, 14)]
+    drains = [((0, 0, i), 2., 4.) for i in range(3, 14)]
     controls = NPF662NewtonControls(steady_initial_shift=.2, reuse_trial_state=True)
     with groundwater_model(solver_device, shape=shape, active=active, spacing=(1., 1., 10.),
                            initial_head=initial, wel_entries=wells, drn_entries=drains) as model:
-        options = dict(unconfined=True, npf_cell_type=1, top_elevation=10.,
+        options = dict(unconfined=True, npf_cell_type=1, top_elevation=10., krylov_restart=24,
                        npf_layout="packed", npf_krylov_method="fgmres", npf_newton_controls=controls)
         for start in (3., 7.):
             model.update_initial_head(initial*0 + start)
@@ -1150,6 +1151,8 @@ def test_masked_drain_plane_reuses_only_uncommitted_faces(solver_device):
             assert info["krylov_iterations"] > 0
             if str(solver_device).startswith("cuda"):
                 assert info["fgmres_borrowed_face_bytes"] > 0
+                assert bool(info["fgmres_borrowed_correction_bytes"]) == (rows > 1)
+                assert bool(info["fgmres_borrowed_row_bytes"]) == (rows < 3)
             else:
                 assert info["fgmres_borrowed_face_bytes"] == 0
             np.testing.assert_allclose(head[active != 0], 5., rtol=0., atol=1.e-6)

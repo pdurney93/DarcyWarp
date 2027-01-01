@@ -132,7 +132,9 @@ class NPF662Workspace:
         self.predictor_increment = self.predictor_older_increment = None
         self.confined = None
         self.cpu = wp.get_device(ident=self.device).is_cpu
-        for name in ('c0', 'q', 'trial_q', 'dr'):
+        self.trial_q = self._trial_faces = None
+        self._borrowed_trial_rows = ()
+        for name in ('c0', 'q', 'dr'):
             setattr(self,name,wp.zeros(shape=(self.n,3),dtype=wp.float64,device=self.device))
         for name in ('free','fixed','types'):
             setattr(self,name,wp.zeros(shape=self.n,dtype=wp.int32,device=self.device))
@@ -256,7 +258,6 @@ class NPF662Workspace:
             self.riv_entry_bottom = wp.zeros(shape=0, dtype=wp.float64, device=self.device)
             self.drn_entry_rate = wp.zeros(shape=0, dtype=wp.float64, device=self.device)
             self.riv_entry_rate = wp.zeros(shape=0, dtype=wp.float64, device=self.device)
-        self.component_anchor = None
         component_links = {}
         if self.has_vertical_links:
             component_links = dict(left=np.broadcast_to(np.arange(self.n)[:, None], right.shape).ravel(),
@@ -279,7 +280,6 @@ class NPF662Workspace:
         self.connectivity_scalar_readbacks = 0
         self.connectivity_full_grid_readbacks = 0
         self.connectivity_label_rebuilds = 0
-        self.anchor_revision = None
         self.roundoff_acceptance = False
         self.experiment = getattr(model, "_stage_experiment", None)
         self.physical_tolerance = 1.0e-12
@@ -305,14 +305,30 @@ class NPF662Workspace:
         if self.flexible is not None:
             self.flexible.invalidate_graphs()
         self.confined = confined
+        if self.trial_q is None:
+            if (not self.cpu and not confined and self.shape[0] == 1 and self.has_drn_riv
+                    and not self.has_sfr and not self.has_surface):
+                # The correction kernel consumes a contiguous FP64 matrix.
+                # Give the four face outputs a common allocation on planes.
+                self._trial_faces = wp.zeros(12 * self.n, dtype=wp.float64, device=self.device)
+                self.trial_q = self._trial_faces[:3*self.n].reshape((self.n, 3))
+            else:
+                self.trial_q = wp.zeros_like(self.q)
         if confined:
             # Only q changes with head. Both endpoints share the same C
             # and dQ/dh_left. Never write into these bindings during a trial.
             self.c = self.trial_c = self.dl = self.trial_dl = self.c0
             self.trial_dr = self.dr
         else:
-            for name in ('c', 'trial_c', 'dl', 'trial_dl', 'trial_dr'):
-                setattr(self, name, wp.zeros_like(self.c0))
+            self.c = wp.zeros_like(self.c0)
+            self.dl = wp.zeros_like(self.c0)
+            for index, name in enumerate(('trial_c', 'trial_dl', 'trial_dr'), 1):
+                if self._trial_faces is None:
+                    field = wp.zeros_like(self.c0)
+                else:
+                    begin = index * 3 * self.n
+                    field = self._trial_faces[begin:begin+3*self.n].reshape((self.n, 3))
+                setattr(self, name, field)
 
     def _configure_components(self, *, case, coefficients):
         # The production proof uses the actual solver links, including
@@ -355,28 +371,39 @@ class NPF662Workspace:
             labels=self.component_labels, weights=self.component_weight)
         self.connectivity_label_rebuilds += int(rebuilt)
 
-    def borrow_trial_faces(self, size, count):
-        """Bind packed CUDA Arnoldi vectors to unused trial face storage.
+    def borrow_trial_vectors(self, size, count):
+        """Place disjoint packed Krylov bases in unused trial outputs.
 
-        Forward steady drain planes consume the correction before the next
-        line search. Trial faces are outputs of that search. All accepted
-        fields and the preconditioned correction basis stay separate.
+        The linear correction consumes both bases before forming a trial.
+        Keep the trial heads separate. Any borrowed row padding is cleared
+        before evaluation to preserve the sparse physical reduction order.
         """
-        if (self.confined or self.transient or self.shape[0] != 1 or not self.has_drn_riv
-                or self.has_sfr or self.has_surface or not self.reuse_trial_state):
-            return []
-        # Refresh even the padding of sparse masks before any graph commit
-        # copies the trial arrays back. A zero-length index selects all rows.
+        if (self._trial_faces is None or self.confined or self.transient
+                or not self.reuse_trial_state):
+            return [], None, 0
         if self.active_rows.size:
             self._trial_face_rows = wp.empty(0, dtype=wp.int32, device=self.device)
+        faces = self._trial_faces
+        corrections = None
+        extent = size * count
+        if faces.size >= extent:
+            corrections = faces[:extent].reshape((count, size))
+            faces = faces[extent:] if faces.size > extent else None
         vectors = []
-        for field in (self.trial_q, self.trial_c, self.trial_dl, self.trial_dr):
-            buffer = field.flatten()
-            for offset in range(0, buffer.size-size+1, size):
-                vectors.append(buffer[offset:offset+size])
-                if len(vectors) == count:
-                    return vectors
-        return vectors
+        if faces is not None:
+            for index in range(min(count, faces.size // size)):
+                vectors.append(faces[index*size:(index+1)*size])
+        face_columns = len(vectors)
+        rows = []
+        for field in (self.trial_rhs, self.trial_residual, self.trial_boundary_operator,
+                      self.trial_boundary_throughput, self.trial_boundary_tangent):
+            if len(vectors) == count:
+                break
+            rows.append(field)
+            for index in range(min(count-len(vectors), field.size // size)):
+                vectors.append(field[index*size:(index+1)*size])
+        self._borrowed_trial_rows = tuple(rows)
+        return vectors, corrections, face_columns
 
     def select_krylov(self,*,method,krylov_budget):
         """Own only the selected basis; share all hydraulic/operator buffers."""
@@ -465,15 +492,14 @@ class NPF662Workspace:
                     from ..physics.mvr_device import StreamLakeMover
                     self.mover = StreamLakeMover(case, self.sfr_routers, self.lakes, self.columns,
                                                  self.drn_entry_c, self.device, previous_mover)
-        anchor_revision = (resident, session.ghb_revision if resident else session.operator_revision)
-        if self.anchor_revision != anchor_revision:
-            anchors = npf_ghb_component_anchor(conductance=conductance, active=case.active, fixed=case.fixed)
-            self.component_anchor = (None if anchors is None else
-                wp.array(data=anchors.ravel(), dtype=wp.float64, device=self.device))
-            self.anchor_revision = anchor_revision
+        # The live wet-component reduction owns the restraint estimate.
+        # With nonlinear boundaries the combined operator includes GHB.
         if conductance is not None and self.ghb_conductance is None:
-            for name in ('ghb_conductance', 'ghb_head', 'ghb_operator', 'trial_ghb_operator'):
-                setattr(self, name, wp.zeros(shape=self.n, dtype=wp.float64, device=self.device))
+            self.ghb_conductance = wp.zeros_like(self.head)
+            self.ghb_head = wp.zeros_like(self.head)
+            if not self.has_head_dependent_boundary:
+                self.ghb_operator = wp.zeros_like(self.head)
+                self.trial_ghb_operator = wp.zeros_like(self.head)
             # Existing captured matvec/commit graphs reference the old diagonal.
             self.krylov = None
             if self.flexible is not None:self.flexible.close()
@@ -1143,6 +1169,9 @@ class NPF662Workspace:
         :param ordered: Require an ordered physical stream sweep for endpoint certification.
         :return: Physical and scaled residual metrics.
         """
+        if trial:
+            for field in self._borrowed_trial_rows:
+                field.zero_()
         head=self.trial if trial else self.head
         low=self.trial_low if trial else self.low
         q=self.trial_q if trial else self.q;c=self.trial_c if trial else self.c
@@ -1671,7 +1700,8 @@ class NPF662Workspace:
         self.commit_graph=None
         self._native_state = self._faces_snapshot = self._types_snapshot = self._right_host = None
         self._resident_session = None
-        self._trial_face_rows = None
+        self._trial_face_rows = self._trial_faces = None
+        self._borrowed_trial_rows = ()
         self.boundary_budget_rows = None
         self.principal = self.previous_storage_tangent = None
         self._accepted_static_fields = None
@@ -1701,7 +1731,7 @@ class NPF662Workspace:
         self.predictor_increment = self.predictor_older_increment = self.predictor_checkpoint = None
         self.roundoff_partials = self.roundoff_zero = None
         self.linear_diagonal = None
-        self.component_anchor = self.ghb_balance = None
+        self.ghb_balance = None
         self.component_face_mask = None
         for name in ('head','prescribed','trial','source','bottom','thickness','scale','rhs','trial_rhs','residual','trial_residual','delta',
             'c0','q','c','trial_q','trial_c','dl','dr','trial_dl','trial_dr','free','fixed','types','left','right','metrics','maximum','mode','jv_counter','preconditioner_counter',
@@ -3618,6 +3648,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         result.update(linear_history=linear_history,krylov_restarts=sum(row['restarts'] for row in linear_history),
             krylov_restart_blocks=sum(row['blocks'] for row in linear_history),
             fgmres_borrowed_face_bytes=getattr(workspace.flexible, 'borrowed_face_bytes', 0),
+            fgmres_borrowed_row_bytes=getattr(workspace.flexible, 'borrowed_row_bytes', 0),
+            fgmres_borrowed_correction_bytes=getattr(workspace.flexible, 'borrowed_correction_bytes', 0),
             fgmres_graph_solves=sum(bool(row.get('device_restart')) for row in linear_history),
             compact_krylov_solves=sum(bool(row.get('compact_krylov')) for row in linear_history),
             preconditioner_applications=flex_preconditioner.applications-applications_start,

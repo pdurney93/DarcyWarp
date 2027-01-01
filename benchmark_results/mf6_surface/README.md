@@ -1150,3 +1150,25 @@ used 11 and 23 graph solves. The 0104 repeat retained 12 Newton and
 strategies was 3.56e-15 m. See
 [regional results](https://github.com/pdurney93/GroundwaterBenchmarks/tree/main/results/gpu27)
 for thermal qualifications and reference availability.
+
+### Larger single-layer CUDA drain and river solves
+
+Packed FGMRES can also place full-precision preconditioned corrections
+in a disjoint prefix of contiguous idle trial-face storage when the whole
+correction basis fits. Remaining face space and five temporary row buffers
+hold Arnoldi vectors. The next trial clears borrowed rows and refreshes the
+faces. Add `fgmres_borrowed_face_bytes` and `fgmres_borrowed_row_bytes`
+for total reuse. The correction counter is a subset of the face counter.
+This allocation policy excludes multilayer and coupled surface solves.
+
+On the GTX 1050, 1404 completed with 24 graph solves and 924 Krylov
+iterations. Peak board use fell from 4002 MiB at the memory guard to
+3756 MiB. Cooling took 166.17 s of 184.08 s numerical. A stock head field
+was unavailable for 1404. The 1606 case passed its previous allocation
+failure but reached the 94 °C guard. On 0104 the peak fell from 1900 to
+1804 MiB, retaining 12 graph solves, 132 iterations and heads within
+3.56e-15 m. Numerical and prepared times rose from 3.39 and 11.56 s to
+4.35 and 17.64 s with increased host thermal throttling. These trials
+qualify memory use and numerical behaviour only. Targeted CUDA and Warp
+CPU tests each passed 10 tests and 13 subtests including sparse padding,
+repeated starts and disconnected components.

@@ -747,7 +747,9 @@ class RestartedFGMRES3D:
         self.shape = workspace.shape
         self.n = workspace.n
         self.compact = None
-        self.borrowed_face_bytes = 0
+        self._borrowed_corrections = None
+        self._borrowed_face_columns = 0
+        self.borrowed_row_bytes = self.borrowed_correction_bytes = 0
         self.rows = self.slots = self.grid_rhs = self.grid_solution = None
         self.scalar = wp.zeros(shape=1, dtype=wp.float64, device=self.device)
         self.eager_columns = wp.empty(shape=1, dtype=wp.int32, device=self.device)
@@ -824,9 +826,10 @@ class RestartedFGMRES3D:
         else:
             self.V = []
             if (compact and self.packed_forward and not self.cpu and self.vector_size
-                    and hasattr(self.owner, "borrow_trial_faces")):
-                self.V = self.owner.borrow_trial_faces(self.vector_size, self.restart)
-            self.borrowed_face_bytes = len(self.V) * self.vector_size * 8
+                    and hasattr(self.owner, "borrow_trial_vectors")):
+                self.V, self._borrowed_corrections, self._borrowed_face_columns = (
+                    self.owner.borrow_trial_vectors(self.vector_size, self.restart))
+                self.borrowed_row_bytes = (len(self.V) - self._borrowed_face_columns) * self.vector_size * 8
             for _ in range(len(self.V), self.restart):
                 self.V.append(wp.empty(shape=self.vector_size, dtype=wp.float64, device=self.device))
             self.r = wp.zeros(shape=self.vector_size, dtype=wp.float64, device=self.device)
@@ -849,6 +852,10 @@ class RestartedFGMRES3D:
         else:
             self.partials = wp.zeros(shape=partial_count, dtype=wp.float64, device=self.device)
 
+    @property
+    def borrowed_face_bytes(self):
+        return self._borrowed_face_columns * self.vector_size * 8 + self.borrowed_correction_bytes
+
     def _set_corrections(self, preconditioner):
         # A mixed K-cycle produces FP32 corrections. Store their original
         # bits, widening to FP64 before every product. Arnoldi stays FP64.
@@ -860,8 +867,13 @@ class RestartedFGMRES3D:
             return
         self.restart_graphs.clear()
         self.Z = []
-        self.correction_basis = wp.empty(shape=(self.restart, self.vector_size), dtype=dtype,
-                                         device=self.device)
+        if self._borrowed_corrections is not None and dtype == wp.float64:
+            self.correction_basis = self._borrowed_corrections
+            self.borrowed_correction_bytes = self.correction_basis.size * 8
+        else:
+            self.correction_basis = wp.empty(shape=(self.restart, self.vector_size), dtype=dtype,
+                                             device=self.device)
+            self.borrowed_correction_bytes = 0
         self.Z = [self.correction_basis[index] for index in range(self.restart)]
         self.corrections4 = self.delta4 = None
         if self.grouped and not self.mixed_corrections and self.vector_size % 4 == 0:
@@ -1491,6 +1503,7 @@ class RestartedFGMRES3D:
             self.V = self.Z = []
             self.V8 = self.w8 = self.V4 = self.w4 = self.r4 = None
             self.corrections4 = self.delta4 = None
+            self._borrowed_corrections = None
             self.correction_basis = self.state = self.host_settings = self.host_report = None
             self.rows = self.slots = self.grid_rhs = self.grid_solution = self.mask = self.delta = None
             self.warp_sums = None

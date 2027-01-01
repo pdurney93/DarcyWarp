@@ -3466,7 +3466,9 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                     if 'krylov_scalar_readbacks' in info:
                         timing['krylov_scalar_readbacks'] = info['krylov_scalar_readbacks']
                         timing['fgmres_graph_solves'] = info['fgmres_graph_solves']
-                        timing['fgmres_borrowed_face_bytes'] = info.get('fgmres_borrowed_face_bytes', 0)
+                        for field in ('fgmres_borrowed_face_bytes', 'fgmres_borrowed_row_bytes',
+                                      'fgmres_borrowed_correction_bytes'):
+                            timing[field] = info.get(field, 0)
                         timing['compact_krylov_solves'] = info['compact_krylov_solves']
                     if 'nonlinear_residual_evaluations' in info:
                         timing['nonlinear_residual_evaluations'] = info['nonlinear_residual_evaluations']
