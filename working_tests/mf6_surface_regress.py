@@ -47,6 +47,17 @@ def run(base, name, target):
         "head_sha256": digest(r["head_file"]),
         "steps": len(r["steps"]),
         "backend": r["backend"],
+        "profile": r["convergence_mode"],
+        "loop_seconds": sum(x["solve_seconds"] for x in r["steps"]),
+        "setup_seconds": sum(x.get("numerical_setup_seconds", 0.0) for x in r["steps"]),
+        "retrieval_seconds": sum(
+            x.get("solution_retrieval_seconds", 0.0) for x in r["steps"]
+        ),
+        "retries": sum(
+            bool(x.get("compensated_retry") or x.get("physical_krylov_retry"))
+            for x in r["steps"]
+        ),
+        "first_step_controls": r["steps"][0]["effective_solver_settings"],
         "numerical_seconds": sum(x["numerical_solution_seconds"] for x in r["steps"]),
         "outer": sum(x["outer_iterations"] for x in r["steps"]),
         "krylov": sum(x["krylov_iterations"] for x in r["steps"]),
@@ -68,6 +79,8 @@ def run(base, name, target):
         x = flopy.utils.HeadFile(r["head_file"]).get_data()
         y = flopy.utils.HeadFile(stock).get_data()
         valid = (abs(x) < 1e20) & (abs(y) < 1e20)
+        if not np.array_equal(abs(x) < 1e20, abs(y) < 1e20):
+            raise ValueError("USGS active masks differ")
         error = x[valid] - y[valid]
         metrics.update(
             head_rms=float(np.sqrt(np.mean(error**2))),

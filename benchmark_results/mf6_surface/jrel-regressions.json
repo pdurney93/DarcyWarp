@@ -1,0 +1,100 @@
+{
+  "hawea": {
+    "elapsed": 80.12654512899462,
+    "setup": "adece99237f6375b8638872eeb0befdc21c8c3be2f92987cc7b8b28877975500",
+    "head_sha256": "a65a0c3820d748990321b4bb83a90f994477d4ce44591f82ee34f99661cab02e",
+    "steps": 1807,
+    "backend": "direct_vulkan",
+    "profile": "jrel",
+    "loop_seconds": 37.435340531,
+    "setup_seconds": 11.764708753225257,
+    "retrieval_seconds": 2.312498444543195,
+    "retries": 0,
+    "first_step_controls": {
+      "backend": "shared_rust_vulkan",
+      "npf_profile": "prescribed_stage",
+      "restart": 40,
+      "lines": true,
+      "reduction": "lanes",
+      "z_bits": 64,
+      "max_outer": 2000,
+      "convergence": {
+        "physical_rms_m3_day": 0.004,
+        "relative_cell_imbalance": 2e-05,
+        "head_equivalent_rms_m": 6e-05,
+        "prescribed_head_error_m": 1e-10
+      },
+      "krylov_budget_per_outer": 2000
+    },
+    "numerical_seconds": 51.51254772876845,
+    "outer": 7518,
+    "krylov": 34428,
+    "jrel": {
+      "linear": 0.01,
+      "head": 6e-05,
+      "relative": 2e-05,
+      "absolute": 0.004,
+      "local": 0.004,
+      "polish": 0.9,
+      "adaptive": false,
+      "steady_linear": 0.0003
+    },
+    "match": {
+      "steps": true,
+      "head_sha256": true,
+      "outer": true,
+      "krylov": true
+    },
+    "monitor": {
+      "gpu": "NVIDIA GeForce GTX 1050",
+      "samples": 466,
+      "elapsed_s": 87.74910512601491,
+      "peak_process_mib": 87,
+      "peak_board_mib": 499,
+      "max_gpu_c": 88,
+      "peak_tree_rss_kib": 886872,
+      "thermal_slowdown_samples": 0
+    }
+  },
+  "usgs": {
+    "elapsed": 24.77809109899681,
+    "setup": "0c88e9e2b2e21ce1ca2233e5c715fd9eb183423c4527a5500dcad2da252a9733",
+    "head_sha256": "e8460a74b5bbc343c8847064ba3a957bc9154ddd17286940761e29844c84622d",
+    "steps": 1,
+    "backend": "rust",
+    "profile": "jrel",
+    "loop_seconds": 17.378964953008108,
+    "setup_seconds": 2.213358954002615,
+    "retrieval_seconds": 0.4407793990103528,
+    "retries": 0,
+    "first_step_controls": {
+      "npf_profile": "jrel",
+      "npf_krylov_method": "fgmres",
+      "linear_tolerance": 0.0003,
+      "krylov_restart": 24,
+      "max_cycles": 400,
+      "max_outer": 80,
+      "polish_fraction": 0.9,
+      "npf_final_relative_tolerance": 2e-05,
+      "npf_final_physical_tolerance": 0.004,
+      "npf_final_head_tolerance_m": 6e-05,
+      "sensitivity_linear_tolerance": 1e-10
+    },
+    "numerical_seconds": 20.033103306021076,
+    "outer": 16,
+    "krylov": 69,
+    "head_rms": 1.1690607214531435e-09,
+    "head_max": 4.772718398271536e-07,
+    "count": 708994,
+    "monitor": {
+      "gpu": "NVIDIA GeForce GTX 1050",
+      "samples": 150,
+      "elapsed_s": 27.029765590035822,
+      "peak_process_mib": null,
+      "peak_board_mib": 412,
+      "max_gpu_c": 83,
+      "peak_tree_rss_kib": 1612716,
+      "thermal_slowdown_samples": 0
+    }
+  }
+}

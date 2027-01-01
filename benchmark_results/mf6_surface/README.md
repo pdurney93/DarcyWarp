@@ -806,3 +806,32 @@ results directory, leaving `DW_SURFACE_RELATIVE` unset. For each backend
 set `id=./regional/100000-vulkan` or the matching output stem, then run
 `python working_tests/mf6_surface_profile.py "$id" --profile jrel --timing
 "$id.log" --memory "$id-mem.json" --stock "$id.json"`.
+
+### Regression checks after moving wave history
+
+The [new receipts](jrel-regressions.json) use the same prepared inputs as
+the [Hāwea](hawea-regression.json) and [USGS](usgs-regression.json) checks
+above. Each run used four physical CPU cores. Times exclude translation
+and the final independent file comparisons. The monitor's longer wall
+time includes process startup and checks.
+
+| Run | Loop s | Numerical s | Prepared s | Newton / Krylov |
+|---|---:|---:|---:|---:|
+| Archived Hāwea Vulkan | 37.55 | 54.06 | 87.75 | 7,518 / 34,428 |
+| Hāwea Vulkan replay | 37.44 | 51.51 | 80.13 | 7,518 / 34,428 |
+| Archived USGS 0104 Rust strict | 32.94 | 36.93 | 42.30 | 17 / 127 |
+| USGS 0104 Rust default jrel | 17.38 | 20.03 | 24.78 | 16 / 69 |
+
+Hāwea retained the archived jrel screen and its prescribed-stage plan,
+including restart 40. All 1,807 steps reproduced the original head file
+checksum and work counts. Peak sampled GPU memory was 87 MiB at 88 °C
+with zero thermal slowdown samples. USGS used the production restart of
+24. Against the saved tight reference the maximum error stayed at
+4.77e-7 m across 708,994 heads and RMS changed from 1.14e-9 to 1.17e-9 m.
+The two USGS runs used different profiles and work counts.
+Neither new run reported a compensated or physical Krylov retry.
+
+Run `working_tests/mf6_surface_regress.py BASE hawea OUT` and repeat with
+`usgs`. Prefix the Python invocation with the monitor and CPU affinity
+as in the regional driver. The retained screen is used only for the
+explicit Hāwea regression.
