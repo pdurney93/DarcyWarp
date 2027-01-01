@@ -134,6 +134,37 @@ def _iarr(x):
     return np.ascontiguousarray(x, dtype=np.int64).ravel()
 
 
+def _wave_capacity(static, nwav):
+    # One falling water table wave, one surface front (or NTRAILWAVES
+    # trailing fronts), and at most one ET split can be added in a trial.
+    # Reserve space for all three and the strict upper bound in trailwav.
+    return min(static.capacity, int(nwav) + static.ntrail + 4)
+
+
+def _initial_waves(static, head):
+    small = replace(static, capacity=_wave_capacity(static, 1))
+    return initial_uzf6_state(small, head)
+
+
+def _trial_waves(static, state):
+    """Grow committed rows only when the next front can exceed their capacity."""
+    used = int(state.nwav.max())
+    available = state.dp.shape[1] - 8
+    required = _wave_capacity(static, used)
+    if required > available:
+        available = min(static.capacity, max(required, 2*available))
+        arrays = {}
+        for name in ("dp", "th", "fl", "sp"):
+            old = getattr(state, name)
+            new = np.zeros((static.n, available+8))
+            new[:, :old.shape[1]] = old
+            if name == "th":
+                new[:, old.shape[1]:] = static.thtr[:, None]
+            arrays[name] = new
+        state = replace(state, **arrays)
+    return replace(static, capacity=available), state
+
+
 def _uzf_native_dicts(packages, states):
     records = []
     for pkg, st in zip(packages, states, strict=True):
@@ -483,7 +514,7 @@ class RustDarcySolver3D:
         self._history = ()
         self.update_mover(mvr, drn_depths)
         self._uzf_states = tuple(
-            p.state if p.state is not None else initial_uzf6_state(p.static, case.initial.ravel())
+            p.state if p.state is not None else _initial_waves(p.static, case.initial.ravel())
             for p in case.uzf_packages
         )
         self._lak_states = tuple(
@@ -573,12 +604,19 @@ class RustDarcySolver3D:
         uzf_states, lak_states = tuple(uzf_states), tuple(lak_states)
         if len(uzf_states) != len(self._case.uzf_packages) or len(lak_states) != len(self._case.lak_packages):
             raise ValueError("UZF/LAK state package counts")
-        for old, new in zip(self._uzf_states + self._lak_states, uzf_states + lak_states, strict=True):
+        previous = self._uzf_states + self._lak_states
+        for index, (old, new) in enumerate(zip(previous, uzf_states + lak_states, strict=True)):
             if type(old) is not type(new):
                 raise ValueError("Incorrect surface state type")
             for name, expected in vars(old).items():
                 value = getattr(new, name)
-                if value.shape != expected.shape or value.dtype != expected.dtype or not np.isfinite(value).all():
+                shape = expected.shape
+                if isinstance(new, Uzf6State) and expected.ndim == 2:
+                    static = self._case.uzf_packages[index].static
+                    if new.dp.ndim != 2 or not 9 <= new.dp.shape[1] <= static.capacity+8:
+                        raise ValueError("Invalid UZF checkpoint wave capacity")
+                    shape = (static.n, new.dp.shape[1])
+                if value.shape != shape or value.dtype != expected.dtype or not np.isfinite(value).all():
                     raise ValueError(f"Invalid surface state field {name}")
             if isinstance(new, Uzf6State) and np.any((new.nwav < 1) | (new.nwav > new.dp.shape[1] - 8)):
                 raise ValueError("Invalid UZF wave count")
@@ -698,7 +736,8 @@ class RustDarcySolver3D:
                 f = replace(f, dt=float(surface_dt))
             if not surface_first_step and f.reset_waves:
                 f = replace(f, reset_waves=False)
-            uzf_eff.append(Uzf6Package(p.static, f, st))
+            static, st = _trial_waves(p.static, st)
+            uzf_eff.append(Uzf6Package(static, f, st))
             uzf_states_in.append(st)
         for p, st in zip(base.lak_packages, self._lak_states, strict=True):
             f = p.forcing

@@ -159,6 +159,16 @@ def _budget(solver, info):
     for pkg in ("evt", "reducing_wel", "drn", "riv"):
         info[pkg + "_budget"] = budgets[pkg]
     metrics = info["physical_acceptance"].copy()
+    if solver._case.uzf_packages or solver._case.lak_packages or solver._mvr:
+        free = solver._case.active.astype(bool) & ~solver._case.fixed.astype(bool)
+        local = np.abs(ledger["residual"][free])
+        if local.size:
+            p95, p99 = np.percentile(local, (95, 99))
+            metrics.update(cell_residual_p95=float(p95), cell_residual_p99=float(p99))
+        if "mvr_rates" in info:
+            # The transfer ledger is internal. Groundwater stress totals above
+            # include the actual withdrawal and each package exchange once.
+            metrics["internal_mvr_rate"] = float(np.sum(info["mvr_rates"]))
     metrics["head_residual_rms"] = info["head_rms"]
     for name, totals in budgets.items():
         for key, value in totals.items():

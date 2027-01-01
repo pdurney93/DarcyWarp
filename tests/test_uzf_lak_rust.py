@@ -1070,3 +1070,21 @@ def test_mvr_order_and_restart(native_module, tmp_path, monkeypatch):
         np.testing.assert_array_equal(step["mvr_rates"], expected)
         assert sum(step["mvr_rates"]) <= 10.
     test_surface_prepared_resume(native_module, {"mvr": source}, tmp_path, monkeypatch, "mvr")
+
+
+def test_wave_storage_grows_without_losing_state(uzf_only_ws):
+    from DARCY_WARP_PACKAGE.solvers.rust_cpu import _initial_waves, _trial_waves
+
+    imp, forcing, _ = _load_step_forcing(uzf_only_ws)
+    static = replace(forcing["uzf_packages"][0].static, capacity=2250)
+    state = _initial_waves(static, imp.initial.ravel())
+    state.nwav[:] = state.dp.shape[1] - 8
+    state.dp[:, 2] = 0.1234
+    cfg, grown = _trial_waves(static, state)
+    assert state.dp.shape[1] < grown.dp.shape[1] == cfg.capacity + 8
+    assert cfg.capacity >= state.nwav.max() + static.ntrail + 4
+    assert cfg.capacity < static.capacity
+    for name in ("dp", "th", "fl", "sp"):
+        x, y = getattr(state, name), getattr(grown, name)
+        np.testing.assert_array_equal(x, y[:, :x.shape[1]])
+        assert not np.shares_memory(x, y)
