@@ -56,6 +56,11 @@ dw run model.dw results/cuda --device cuda
 dw run model.dw results/vulkan --device vulkan
 ```
 
+MF6 runs use `jrel` by default across Rust, Warp and Vulkan. Pass
+`--profile strict` for the tighter [shared forward settings](docs/3D_CARTESIAN_NPF.md#shared-mf6-forward-profiles).
+For UZF, LAK and MVR see the [device and restart requirements](docs/MF6_IMPORT.md)
+and [measured Sagehen results](benchmark_results/mf6_surface/README.md#default-jrel-and-resident-uzf-waves).
+
 You can also pass the workspace directly to `dw run`. Use a separate output
 directory for each run. The CLI prints the head and JSON report paths.
 The summary separates model preparation, numerical setup, solve,

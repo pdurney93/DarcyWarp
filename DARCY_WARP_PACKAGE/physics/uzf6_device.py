@@ -648,13 +648,15 @@ class ResidentWaves:
         source = self.waves.numpy()
         width = self.wave_capacity + 8
         result_width = width if capacity is None else capacity + 8
-        live = np.arange(width)[None, :] <= self.nwav[:, None] + 1
+        # Waves are one-based. Preserve the trailing work slot for the
+        # next front and initialise slot zero like initial_uzf6_state.
+        live = np.arange(1, width)[None, :] <= self.nwav[:, None] + 1
         arrays = []
         for j in range(4):
             values = np.zeros((len(self.nwav), result_width))
             if j == 1:
                 values[:] = self.residual[:, None]
-            np.copyto(values[:, :width], source[:, :, j], where=live)
+            np.copyto(values[:, 1:width], source[:, 1:, j], where=live)
             arrays.append(values)
         return Uzf6State(
             *arrays,

@@ -164,7 +164,9 @@ head is written to the accepted output.
   stage-exchange couplings between connections of the same lake enter the
   native Krylov operator and the independent reference Jacobian.
 - MF6 row/layer ordering and original model length/time units are retained.
-  DarcyWarp uses its own solver and acceptance controls rather than IMS.
+  Both input forms use [shared forward controls](3D_CARTESIAN_NPF.md#shared-mf6-forward-profiles).
+  The default is `jrel`. Use `convergence_mode="strict"` for higher accuracy.
+  Python also accepts `convergence_mode="mf6"` to reproduce imported IMS stopping.
 - All accepted timesteps are written to darcywarp.hds (double-precision MF6
   binary HEAD format). darcywarp_report.json records timings, scalar budgets
   and optional head comparisons at matching time-step records. Original OC
@@ -173,9 +175,15 @@ head is written to the accepted output.
 
 For combined UZF6 and LAK6 use qualified FP64 closure. Native Rust CPU,
 Warp CPU, Warp CUDA and native Vulkan can run UZF alone or with lakes and streams.
-On Warp each column runs on the selected device and its wave state
-is transferred at timestep boundaries. The same history is reused
-for every Newton trial. A failed step leaves committed state intact.
+With CUDA resident history and device acceptance, the previous UZF
+waves stay on the GPU. Trials write to separate storage. The endpoint
+kernel checks finite live waves and returns counts with the diagnostic
+fields. The importer reads full wave arrays at requested checkpoints.
+Explicit state reads and independent verification can also transfer waves.
+Warp CPU uses host memory. The two paths share the UZF kernels.
+Both reuse unchanged soil geometry and compiled MVR provider groups.
+The host still binds forcing, checks input changes, schedules transfers
+and writes diagnostic records. Rejected trials preserve committed state.
 Compile with `prepare_mf6_setup` and pass the resulting `.dw` file to
 `run_mf6_model`. Set `resume=True` to continue from an accepted checkpoint.
 The wave fronts, moisture history and lake stages are required for restart.
@@ -204,8 +212,12 @@ external lake releases to streams. Mixed routing currently requires
 rectangular SFR chains without stream storage or evaporation. Lake
 calibration and embedded contacts remain excluded.
 
-For UZF use Gpu-execution main at cbd357d or later with DWVK000K.
-This version keeps the ET retry buffer on the GPU and supports
+For UZF use the locked hydrology worker from Gpu-execution main at
+`73c1aab` or later. DWVK000L uses two alternating wave buffers, an
+immutable seed and shared trial storage. Compatible device steps return
+terminal history and per-step fluxes. DWVK000K retains intermediate
+wave histories for independent verification. Both keep ET retry
+storage on the GPU and support
 boundary-to-lake and boundary-to-soil rights without an SFR package.
 One invocation evaluates a complete IVERTCON chain. Accepted histories
 stay on the device within compatible batches. The client retrieves them

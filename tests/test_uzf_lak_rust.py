@@ -1595,6 +1595,7 @@ def test_device_wave_planes_and_snapshot(lake_device):
         ref = evaluate_uzf(st, forcing, start, head.numpy())
         state, fields = column.endpoint(head, cells, resident=True)
         snapshot = state.snapshot()
+        np.testing.assert_array_equal(snapshot.th[:, 0], st.thtr)
         np.testing.assert_array_equal(snapshot.nwav, ref.next_state.nwav)
         for key in ("recharge", "storage_volume", "qsto", "uzet"):
             np.testing.assert_allclose(

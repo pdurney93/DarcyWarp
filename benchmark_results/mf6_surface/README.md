@@ -706,6 +706,7 @@ development checks overlapped those runs.
 | [Rust](sagehen-rust-jrel.json) | 192.89 | .23 | .99 | 194.10 | 316.52 | 1,370 | 1,775 | 1,536,336 | – | – | – |
 | [Warp CPU](sagehen-warp-cpu-jrel.json) | 213.67 | 115.43 | .02 | 329.13 | 506.75 | 1,493 | 4,178 | 1,572,180 | – | – | – |
 | [Warp CUDA before resident waves](sagehen-cuda-jrel.json) | 104.40 | 66.75 | .009 | 171.16 | 295.13 | 1,493 | 4,178 | 1,557,844 | 550 | 94 | 54 |
+| [Warp CUDA resident](sagehen-cuda-resident.json) | 92.62 | 19.30 | .006 | 111.93 | 188.02 | 1,493 | 4,178 | 1,489,468 | 390 | 93 | 0 |
 | [Vulkan before resident waves](sagehen-vulkan-jrel.json) | 110.23 | 158.02 | 84.73 | 352.98 | 404.21 | 1,475 | 4,102 | 1,847,320 | 345 | 92 | 0 |
 | [Vulkan resident](sagehen-vulkan-resident.json) | 108.63 | 68.19 | 29.22 | 206.04 | 294.85 | 1,475 | 4,102 | 1,476,268 | 296 | 94 | 8 |
 
@@ -719,7 +720,7 @@ self RSS. Sampling can miss short peaks.
 |---|---|---|---:|---:|---:|---:|---|---:|
 | Rust | 1.28e-6 / 1.61e-4 | .012704 / 3.43848 | .02532 | .01852 | .001882 | .01596 | .01139 / .01946 | .08894 |
 | Warp CPU | 2.50e-7 / 4.83e-5 | .012704 / 3.43848 | .03415 | .03305 | .000824 | .008847 | .001952 / .01161 | .07212 |
-| CUDA before resident waves | 2.50e-7 / 4.82e-5 | .012704 / 3.43848 | .03409 | .03299 | .000824 | .008848 | .001952 / .01161 | .07212 |
+| CUDA before and after | 2.50e-7 / 4.82e-5 | .012704 / 3.43848 | .03409 | .03299 | .000824 | .008848 | .001952 / .01161 | .07212 |
 | Vulkan resident | 2.74e-7 / 9.66e-5 | .012704 / 3.43858 | .07259 | .06986 | .000849 | .01401 | .002024 / .01750 | .07135 |
 
 Package errors in this table use tight MF6. Local statistics are percentiles
@@ -744,3 +745,32 @@ was 6.29e-10 m. All 2,614,248 individual mover rates agreed within
 8.5e-11 m. Inactive capacity beyond each row's wave count is workspace.
 Run `python working_tests/mf6_surface_replay.py BEFORE AFTER` to compare
 both output schedules, heads, package diagnostics and live checkpoint rows.
+
+### Warp CUDA with resident UZF
+
+The [warm 399-period run](sagehen-cuda-resident.json) at `062900f`
+used the same model and checkpoint interval as the CUDA baseline.
+The loop took 92.62 s, setup 19.30 s and retrieval .006 s. Numerical
+time was 111.93 s and prepared time was 188.02 s. Acceptance outside
+the numerical timer fell from 60.13 to 26.97 s. Both runs used 1,493
+Newton steps, 4,178 Krylov iterations and 1,493 FGMRES graph solves.
+Peak tree RSS was 1,489,468 KiB. Process GPU memory fell from 550 to
+390 MiB. Peak temperature was 93 °C with zero thermal slowdown samples,
+compared with 54 active samples before. These are single observations.
+The measured loop difference includes changes in thermal conditions.
+
+Both CUDA head files were byte-identical. The [endpoint replay](sagehen-cuda-replay.json)
+found identical live waves, UZF fluxes, storage and individual mover rates.
+The maximum SFR outflow change was 8.74e-11 m³/day. The device validates
+live history during endpoint acceptance. The client still reads requested
+diagnostics and checkpoint snapshots, packs changing forcing and checks
+the inputs to cached geometry and ordered mover groups. Normalising the
+unused zero slot of the one-based moisture arrays after this run restored
+the initial checkpoint convention. The GPU restart tests passed after
+normalisation.
+
+To exercise rejected proposals, capacity growth, mutable soil properties,
+resumed TS6 forcing and changed rights, use `DW_LAKE_DEVICE=cuda:0` or
+`DW_LAKE_DEVICE=vulkan:0` with
+`pytest tests/test_uzf_lak_rust.py -k 'device_wave_planes or device_resident_restart'`.
+The wave-plane test targets Warp. The two restart cases run on both GPUs.
