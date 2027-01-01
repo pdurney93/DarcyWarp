@@ -148,16 +148,27 @@ def _drain(
     cell: wp.array(dtype=int),
     source: wp.array(dtype=wp.vec3d),
     conductance: wp.array(dtype=wp.float64),
+    extra: wp.array(dtype=wp.vec4d),
 ):
+    """Return C(h) for the flow and add (h-z) C'(h) to the Newton row."""
     i = wp.tid()
     c = source[i][0]
     z = source[i][1]
     depth = source[i][2]
-    if depth != wp.float64(0):
-        t = wp.clamp((head[cell[i]] - z) / wp.abs(depth), wp.float64(0), wp.float64(1))
-        if depth > wp.float64(0):
-            t = t * t * (wp.float64(2) - t)
-        c *= t
+    zero = wp.float64(0)
+    one = wp.float64(1)
+    if depth != zero:
+        x = wp.clamp((head[cell[i]] - z) / wp.abs(depth), zero, one)
+        multiplier = x
+        derivative = one
+        if depth > zero:
+            multiplier = x * x * (wp.float64(2) - x)
+            derivative = x * (wp.float64(4) - wp.float64(3) * x)
+        if x > zero and x < one:
+            # The ordinary DRN operator already contributes C(h).
+            # Keep its rate available for the ordered MVR allocation.
+            wp.atomic_add(extra, cell[i], wp.vec4d(zero, c * x * derivative, zero, zero))
+        c *= multiplier
     conductance[i] = c
 
 
@@ -357,6 +368,7 @@ class StreamLakeMover:
         self.runoff = Deliveries(case, True, device)
         if self.uzf:
             self.forcing = wp.clone(self.uzf.data.forcing)
+        if self.uzf or self.depths:
             self.cells = wp.zeros(case.active.size, dtype=wp.vec4d, device=device)
 
     def begin(self, head, trial):
@@ -365,22 +377,23 @@ class StreamLakeMover:
             wp.copy(self.base_lake, self.water)
         if self.uzf:
             wp.copy(self.uzf.data.forcing, self.forcing)
+        if self.uzf or self.depths:
+            self.cells.zero_()
         if self.depths:
             _launch_kernel(
                 _drain,
                 dim=len(self.depths),
                 device=self.device,
-                inputs=[head, self.drain_cell, self.drain_data, self.drains],
+                inputs=[head, self.drain_cell, self.drain_data, self.drains, self.cells],
             )
         self.boundary.apply(self, head)
         if self.uzf:
-            self.cells.zero_()
             self.uzf.evaluate(head, self.cells, trial)
             self.runoff.apply(self, head)
         self.reset()
 
     def accumulate(self, cells):
-        if self.uzf:
+        if self.uzf or self.depths:
             _launch_kernel(
                 _add_packages,
                 dim=cells.size,

@@ -260,6 +260,46 @@ impl Reach {
         let df = self.section_terms(c(h), n).0;
         D(h, from_fn(|i| (q.1[i] - df.1[i]) / f.1[8]))
     }
+    /// MF6 sfr_calc_steady bisects the depth bracket whenever bed loss
+    /// consumes the entire supply. In that regime continuity alone does
+    /// not determine a stage. Follow the exhausted branch with dual
+    /// numbers so that reported depth and depth sensitivities agree.
+    fn depleted_depth(&self, mid: D, total: D, bed: D, h: D, n: D, hydraulic: D) -> D {
+        let top = c(self.geometry[2]);
+        let conductance = bed * c(self.geometry[1]);
+        let initial = self.depth(mid, n);
+        let mut upper = if h.0 < top.0 {
+            c(0.9) * initial
+        } else {
+            c(1.1) * initial + (h - top)
+        };
+        let limited = self.depth(mid - total * c(0.5), n);
+        upper = upper.max(limited);
+        let mut depth = upper * c(0.5);
+        let mut lower = c(0.);
+        loop {
+            let loss = smooth(depth) * conductance * (top + depth - h);
+            if loss.0 < total.0 {
+                // The bracket re-entered the ordinary Manning branch.
+                return hydraulic;
+            }
+            upper = depth;
+            depth = c(0.5) * (lower + upper);
+            let next_loss = smooth(depth) * conductance * (top + depth - h);
+            if next_loss.0 < total.0 {
+                return hydraulic;
+            }
+            let residual = depth.0 - limited.0;
+            if residual <= 0. {
+                lower = depth;
+            } else {
+                upper = depth;
+            }
+            if residual.abs().min(upper.0 - lower.0) < self.depth_tolerance {
+                return depth;
+            }
+        }
+    }
     fn solve(&self, up: f64, head: f64) -> Result<Endpoint> {
         let [len, _, top, thick, k, _, rough] = self.geometry;
         let u = var(up, 1);
@@ -388,7 +428,10 @@ impl Reach {
         } else {
             c(root)
         };
-        let (_, d, out, g, release) = balance(z);
+        let (_, mut d, out, g, release) = balance(z);
+        if self.dt == 0. && self.section.len() < 2 && out.0 == 0. && total.0 > 0. {
+            d = self.depleted_depth(u + lateral * half, total, bed, h, n, d);
+        }
         ensure!(out.0 >= 0. && out.0.is_finite(), "invalid routed flow");
         Ok(Endpoint {
             cell: self.cell,
@@ -432,5 +475,43 @@ impl Route {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn depleted_rectangular_depth_and_tangent() {
+        // Sagehen reach 2 at period 366. The MF6 bed loss is limited by
+        // inflow at both the first and second bisection points.
+        let reach = Reach {
+            fixed_stage: None,
+            cell: Some(0),
+            geometry: [90., 3., 2449., 1., 0.6, 0.12, 0.04],
+            parents: vec![],
+            forcing: [0.; 3],
+            conversion: 86400.,
+            old: [0.; 2],
+            dt: 0.,
+            weight: 1.,
+            depth_tolerance: 1e-5,
+            section: vec![],
+        };
+        let u = 162.02840582523675;
+        let r = reach.solve(u, 2400.).unwrap();
+        assert_eq!(r.out, 0.);
+        assert_eq!(r.gain, -u);
+        assert!((r.depth - 0.0007366103829770968).abs() < 1e-14);
+        let plus = reach.solve(u + 0.001, 2400.).unwrap();
+        let minus = reach.solve(u - 0.001, 2400.).unwrap();
+        let fd = (plus.depth - minus.depth) / 0.002;
+        assert!((r.ddepth[1] - fd).abs() < 1e-13);
+        assert_eq!(r.dgain[1], -1.);
+        assert_eq!(r.dout[1], 0.);
+        let wet = reach.solve(500., 2400.).unwrap();
+        assert!(wet.out > 0.);
+        assert!((500. + wet.gain - wet.out).abs() < 1e-12);
     }
 }

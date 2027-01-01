@@ -1453,3 +1453,36 @@ def test_high_elevation_seepage_residual_uses_signed_budget():
     result = evaluate_uzf(static, forcing, initial_uzf6_state(static, h), h)
     assert result.gwd[0] > 0.
     np.testing.assert_array_equal(result.outflow_gw, result.gwet + result.gwd - result.recharge)
+
+
+def test_warp_mvr_drain_tangent(lake_device):
+    """The DRN flow and mover supply use the rate, only the Jacobian uses its derivative."""
+    import warp as wp
+    from DARCY_WARP_PACKAGE.physics.mvr_device import _drain
+    from DARCY_WARP_PACKAGE._rust.dispatch import launch
+
+    if lake_device.startswith("vulkan"):
+        pytest.skip("Warp kernel test")
+    rises = np.array([-.1, .02, .11, .24, .26, .4])
+    cells = np.repeat(np.arange(rises.size, dtype=np.int32), 3)
+    depths = np.tile([-.25, .25, 0.], rises.size)
+    values = np.column_stack((np.full(len(cells), 4.), np.zeros(len(cells)), depths))
+    rows = wp.array(cells, dtype=int, device=lake_device)
+    data = wp.array(values, dtype=wp.vec3d, device=lake_device)
+    conductance = wp.empty(len(cells), dtype=wp.float64, device=lake_device)
+    extra = wp.zeros(rises.size, dtype=wp.vec4d, device=lake_device)
+    head = wp.array(rises, dtype=wp.float64, device=lake_device)
+    launch(_drain, dim=len(cells), device=lake_device, inputs=[head, rows, data, conductance, extra])
+
+    def rates(h):
+        wet = np.maximum(h, 0.)
+        x = np.minimum(wet / .25, 1.)
+        return 4. * np.column_stack((wet * x, wet * x**2 * (2. - x), wet))
+
+    actual = conductance.numpy().reshape(-1, 3)
+    np.testing.assert_allclose(actual * np.maximum(rises[:, None], 0.), rates(rises))
+    eps = 1.e-6
+    fd = (rates(rises + eps) - rates(rises - eps)).sum(axis=1) / (2 * eps)
+    correction = extra.numpy()
+    np.testing.assert_equal(correction[:, [0, 2, 3]], 0.)
+    np.testing.assert_allclose(actual.sum(axis=1) * (rises > 0.) + correction[:, 1], fd, atol=1.e-8)
