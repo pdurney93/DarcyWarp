@@ -18,6 +18,7 @@ pub mod kcycle;
 pub mod lake;
 pub mod land;
 mod linear;
+pub mod mover;
 pub mod projection;
 pub mod routing;
 pub mod sequence;

@@ -28,6 +28,7 @@ fn system(status: Vec<i32>, threads: usize) -> (Model, Step) {
         streams: Network::default(),
         uzf: Vec::new(),
         lak: Vec::new(),
+        mvr: Vec::new(),
     };
     (model, step)
 }
@@ -456,6 +457,7 @@ fn parallel_jacobian_and_transpose_match_serial_scatter() {
             streams: Network::default(),
             uzf: Vec::new(),
             lak: Vec::new(),
+            mvr: Vec::new(),
         };
         let report = model.solve(step, Controls::default()).unwrap();
         assert!(!report.pcg);

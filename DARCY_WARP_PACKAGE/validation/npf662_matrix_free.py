@@ -60,6 +60,8 @@ class NPF662MatrixFreeReference:
             tr = np.asarray(thickness[upper][mask], dtype=np.longdouble)
             dl, dr, width = face_metrics(case.dx, case.dy, axis, self.shape, lower, upper, mask)
             resistance = (.5*dl/kl/tl+.5*dr/kr/tr) if axis else (.5*tl/kl+.5*tr/kr)
+            if axis and getattr(case, "amt_hmk", False):
+                resistance = (dl/kl + dr/kr)/(tl + tr)
             coefficient = np.asarray(width/resistance, dtype=float)
             if np.any(~np.isfinite(coefficient)) or np.any(coefficient <= 0.):
                 raise ValueError('Unrepresentable physical full-thickness conductance')

@@ -29,9 +29,6 @@ def _stream_limit(schedules, prepared):
     for package, periods, controls in schedules:
         if package.package_type != "sfr":
             continue
-        network = controls["network"]
-        if network.diversions:
-            return "SFR diversions"
         if periods is None:
             continue
         for records in periods:
@@ -49,10 +46,8 @@ def _stream_limit(schedules, prepared):
                     if str(value).upper() == "INACTIVE":
                         return "inactive SFR reaches"
                     simple += str(value).upper() == "SIMPLE"
-            if simple and (
-                simple != len(network.reaches) or controls["storage_weight"] is not None
-            ):
-                return "mixed or stored SIMPLE reaches"
+            if simple and controls["storage_weight"] is not None:
+                return "stored SIMPLE reaches"
     if prepared is not None and prepared.schedules and not prepared.native_streams():
         return "the stored SFR status or evaporation schedule"
     return None
@@ -93,7 +88,12 @@ def _stream_report(case, head, info, previous, transient):
         working = pkg.reach_status != 0
         rainfall = np.where(working, pkg.rainfall, 0.)
         runoff = np.where(working, np.maximum(pkg.lateral, -up - rainfall), 0.)
-        diverted, edges = pkg.connection_rates(out)
+        outlet = None
+        if "sfr_to_mvr" in info:
+            from .mf6_mover import stream_split
+            diverted, edges, outlet = stream_split(pkg, out, info["sfr_to_mvr"][offset-count:offset])
+        else:
+            diverted, edges = pkg.connection_rates(out)
         flow = out - up
         if transient and pkg.storage_weight is not None:
             # For Courant <= 1 the kinematic equation weights the new
@@ -117,6 +117,7 @@ def _stream_report(case, head, info, previous, transient):
             depth=depth,
             upstream=up,
             outflow=out,
+            outlet=outlet,
             exchange=gain,
             rainfall=rainfall,
             runoff=runoff,

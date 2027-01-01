@@ -676,7 +676,7 @@ impl Model {
                     [p.section_offsets[i] as usize..p.section_offsets[i + 1] as usize]
                     .to_vec();
                 network.reaches.push(Reach {
-                    fixed_stage: p.fixed_stage.as_ref().map(|v| v[i]),
+                    fixed_stage: p.fixed_stage.as_ref().map(|v| v[i]).filter(|v| !v.is_nan()),
                     cell: cells[i],
                     geometry: geometry[i],
                     parents,
@@ -788,6 +788,7 @@ impl Model {
             streams,
             uzf: Vec::new(),
             lak: Vec::new(),
+            mvr: Vec::new(),
         };
         Ok(Prepared {
             step,

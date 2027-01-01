@@ -243,7 +243,7 @@ def _physical_header(*, model, schedules, values, ignore_inactive_boundaries):
                     dx=np.asarray(model.dx).tolist(), dy=np.asarray(model.dy).tolist(),
                     xorigin=model.xorigin, yorigin=model.yorigin, angrot=model.angrot,
                     length_units=model.length_units, time_units=model.time_units,
-                    newton_under_relaxation=model.newton_under_relaxation,
+                    newton_under_relaxation=model.newton_under_relaxation, amt_hmk=model.amt_hmk,
                     periods=[(transient, lengths.tolist()) for transient, lengths in model.periods],
                     arrays=static, packages=packages, channels=channels,
                     ignore_inactive_boundaries=ignore_inactive_boundaries)
@@ -434,7 +434,7 @@ class PreparedSetup:
             xorigin=metadata.get('xorigin', 0.), yorigin=metadata.get('yorigin', 0.), angrot=metadata.get('angrot', 0.),
             dx=spacing(metadata['dx'], metadata['shape'][2], 'dx'),
             dy=spacing(metadata['dy'], metadata['shape'][1], 'dy'), length_units=metadata['length_units'], time_units=metadata['time_units'],
-            newton_under_relaxation=metadata['newton_under_relaxation'],
+            newton_under_relaxation=metadata['newton_under_relaxation'], amt_hmk=metadata.get('amt_hmk', False),
             periods=tuple((transient, np.asarray(lengths, dtype=float)) for transient, lengths in metadata['periods']),
             packages=tuple(SimpleNamespace(**package) for package in metadata['packages']), **arrays)
         channels = iter(metadata['channels'])
@@ -487,7 +487,7 @@ class PreparedSetup:
                     if "reach_status" in channel:
                         status = np.asarray(values.read(digest=channel["reach_status"]))
                         if not (np.all(status == 1) or
-                                (np.all(status == -1) and settings["storage_weight"] is None)):
+                                (np.all(np.abs(status) == 1) and settings["storage_weight"] is None)):
                             return False
         return True
 

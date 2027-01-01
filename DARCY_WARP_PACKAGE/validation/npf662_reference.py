@@ -320,6 +320,7 @@ class NPF662LayeredCase:
     pass_through: np.ndarray | None = None
     uzf_packages: tuple = ()
     lak_packages: tuple = ()
+    amt_hmk: bool = False
 
     validate_active_heads = NPF662Case.validate_active_heads
 

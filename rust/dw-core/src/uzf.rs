@@ -1428,13 +1428,14 @@ fn solve_chains(job: &mut Job) -> Result<()> {
 pub(crate) fn evaluate_on_pool(
     pool: &crate::ThreadPool,
     u: &UzfInput,
+    forcing: &UzfForcing,
     h: &[f64],
     active: &[f64],
 ) -> Result<UzfOutput> {
     if active.len() <= 256 {
-        return evaluate_uzf(&u.config, &u.forcing, &u.state, h, active);
+        return evaluate_uzf(&u.config, forcing, &u.state, h, active);
     }
-    pool.install(|| evaluate_uzf(&u.config, &u.forcing, &u.state, h, active))
+    pool.install(|| evaluate_uzf(&u.config, forcing, &u.state, h, active))
 }
 
 pub fn evaluate_uzf(

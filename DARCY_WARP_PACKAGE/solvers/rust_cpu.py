@@ -232,12 +232,12 @@ def _channels(packages, history, dt, independent):
     records, physical = [], []
     for p, pkg in enumerate(packages):
         net = pkg.network
-        prescribed = np.all(pkg.reach_status == -1) and pkg.storage_weight is None
-        if (net.diversions or np.any(pkg.evaporation)
+        prescribed = np.any(pkg.reach_status == -1) and pkg.storage_weight is None
+        if (np.any(pkg.reach_status == 0) or np.any(pkg.evaporation)
                 or (not prescribed and np.any(pkg.reach_status != 1))):
             raise NotImplementedError(
                 "Rust routing requires active reaches or a fixed-stage package "
-                "without storage, diversions or in-channel evaporation"
+                "without storage or in-channel evaporation"
             )
         stored = bool(dt and pkg.storage_weight is not None)
         prev = history[p] if history else None
@@ -266,18 +266,18 @@ def _channels(packages, history, dt, independent):
         fields = [
             pkg.hydraulic_geometry(),
             points,
-            net.connection_fractions,
+            pkg.connection_weights() if net.diversions else net.connection_fractions,
             pkg.inflow,
             pkg.lateral,
             pkg.rainfall,
         ]
         if prescribed:
-            fields.append(pkg.constant_stage)
+            fields.append(np.where(pkg.reach_status == -1, pkg.constant_stage, np.nan))
         records.append(
             (
                 [_indices(v) for v in integer],
                 [np.ascontiguousarray(v, dtype=float).ravel() for v in fields],
-                pkg.upstream_fraction,
+                None if net.diversions else pkg.upstream_fraction,
                 [prev.upstream, prev.downstream] if stored else None,
                 [
                     pkg.unit_conversion,
@@ -410,6 +410,9 @@ class RustDarcySolver3D:
         sfr_packages=(),
         uzf_packages=(),
         lak_packages=(),
+        mvr=(),
+        drn_depths=(),
+        amt_hmk=False,
     ):
         shape = self.shape
         nz, ny, nx = shape
@@ -432,6 +435,7 @@ class RustDarcySolver3D:
             [a.ravel() for a in k],
             list(barriers or ()),
             self.threads,
+            amt_hmk,
         )
         gc, gh = _dense(native, "ghb", shape, ghb_mask, ghb_conductance, ghb_head)
         dc, de = _dense(native, "drn", shape, drn_mask, drn_conductance, drn_elevation)
@@ -465,6 +469,7 @@ class RustDarcySolver3D:
             sfr_packages=tuple(sfr_packages),
             uzf_packages=tuple(uzf_packages),
             lak_packages=tuple(lak_packages),
+            amt_hmk=amt_hmk,
         )
         for name in ("initial", "values", "source"):
             native.check_field(name, getattr(case, name).ravel())
@@ -476,6 +481,7 @@ class RustDarcySolver3D:
         self._native, self._case = native, case
         self._wells, self._recharge = wells, recharge
         self._history = ()
+        self.update_mover(mvr, drn_depths)
         self._uzf_states = tuple(
             p.state if p.state is not None else initial_uzf6_state(p.static, case.initial.ravel())
             for p in case.uzf_packages
@@ -540,6 +546,11 @@ class RustDarcySolver3D:
 
     def update_sfr_packages(self, *, packages):
         self._change(sfr_packages=tuple(packages))
+
+    def update_mover(self, transfers, depths):
+        self._mvr = tuple(map(tuple, transfers))
+        self._drn_depths = tuple(depths)
+        self._invalidate()
 
     def update_uzf_packages(self, *, packages):
         packages = tuple(packages)
@@ -756,6 +767,13 @@ class RustDarcySolver3D:
         old = self._native.checkpoint() if self._valid and independent else None
         clock = perf_counter()
         extra = {"compensated": True} if npf_compensated_head else {}
+        from ..mf6_mover import bind_wells, diversions
+        rights = diversions(base.sfr_packages)
+        transfers = bind_wells(self._mvr, wells)
+        if rights or transfers:
+            extra["mvr"] = rights + transfers
+        if self._drn_depths:
+            extra["drn_depths"] = self._drn_depths
         if has_uzf:
             extra["uzf"] = uzf_dicts
         if has_lak:
@@ -804,8 +822,17 @@ class RustDarcySolver3D:
             periods = result["periods"]
             result = periods[-1]
             _, duration, wells = _schedule
+        if rights:
+            result["sfr_diversion"] = result["mvr_rates"][:len(rights)]
+            result["mvr_rates"] = result["mvr_rates"][len(rights):]
         streams = np.empty((len(order), 6))
         streams[order] = result.pop("streams").reshape(-1, 6)
+        if self._mvr:
+            sent = np.zeros(len(streams))
+            for row, q in zip(self._mvr, result["mvr_rates"], strict=True):
+                if row[0] == 0:
+                    sent[row[2]] += q
+            result["sfr_to_mvr"] = sent
         checks = None
         try:
             if independent:
@@ -830,6 +857,9 @@ class RustDarcySolver3D:
                     uzf_packages=tuple(uzf_eff),
                     lak_packages=tuple(lak_eff),
                 )
+                if self._mvr or self._drn_depths:
+                    from ..mf6_mover import audit_case
+                    case = audit_case(case, head, transfers, self._drn_depths, result, streams)
                 ref = (
                     NPF662TransientReference(
                         case=case, previous=prev, dt=dt, ss=ss, sy=sy

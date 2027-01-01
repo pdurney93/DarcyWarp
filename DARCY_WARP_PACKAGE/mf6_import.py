@@ -363,6 +363,7 @@ class ImportedModel:
     length_units: str
     time_units: str
     newton_under_relaxation: bool = False
+    amt_hmk: bool = False
     time_series: dict | None = None
     pass_through: np.ndarray | None = None
     xorigin: float = 0.
@@ -392,7 +393,7 @@ def import_simulation(simulation):
         raise UnsupportedMF6Model("Only groundwater flow (GWF) is supported")
     supported = {"nam", "dis", "ic", "npf", "sto", "chd", "ghb", "wel", "hfb",
                  "rch", "rcha", "drn", "riv", "evt", "evta", "sfr", "sfrtab", "oc", "obs", "ts",
-                 "uzf", "lak", "laktab"}
+                 "uzf", "lak", "laktab", "mvr"}
     packages = tuple(gwf.packagelist)
     unsupported = sorted({p.package_type.lower() for p in packages} - supported)
     if unsupported:
@@ -402,7 +403,10 @@ def import_simulation(simulation):
         raise UnsupportedMF6Model("DIS, IC and NPF are required")
     tdis = simulation.get_package("tdis")
     _reject_options(tdis, "_ats_filerecord")
-    _reject_options(npf, "alternative_cell_averaging", "thickstrt", "cvoptions",
+    averaging = str(_data(npf, "alternative_cell_averaging", "")).upper()
+    if averaging not in ("", "AMT-HMK"):
+        raise UnsupportedMF6Model(f"NPF alternative_cell_averaging {averaging}")
+    _reject_options(npf, "thickstrt", "cvoptions",
                     "perched", "rewet_record", "xt3doptions", "highest_cell_saturation",
                     "dev_no_newton", "dev_omega", "_tvk_filerecord")
     shape = tuple(int(_data(dis, field)) for field in ("nlay", "nrow", "ncol"))
@@ -492,22 +496,21 @@ def import_simulation(simulation):
         raise UnsupportedMF6Model("TDIS contains no stress periods")
 
     boundaries = tuple(p for p in packages if p.package_type.lower() in
-                       {"chd", "ghb", "wel", "rch", "rcha", "drn", "riv", "evt", "evta", "sfr", "hfb", "uzf", "lak"})
+                       {"chd", "ghb", "wel", "rch", "rcha", "drn", "riv", "evt", "evta", "sfr", "hfb", "uzf", "lak", "mvr"})
     from DARCY_WARP_PACKAGE.mf6_timeseries import scalar_series
     time_series = {}
     for package in boundaries:
         kind_u = package.package_type.lower()
+        if kind_u == 'mvr':
+            _reject_options(package, "modelnames")
+            continue
         if kind_u == 'uzf':
-            _reject_options(package, "mover", "auxiliary", "auxmultname")
-        elif kind_u == 'lak':
-            _reject_options(package, "mover", "auxiliary")
-        elif package.package_type == 'sfr':
+            _reject_options(package, "auxiliary", "auxmultname")
+        elif kind_u in ('lak', 'sfr'):
             _reject_options(package, "auxiliary")
-            # MOVER only enables registration. An actual MVR package was
-            # already rejected above, so no transfers can be requested here.
-        else:
+        elif kind_u not in ('wel', 'drn', 'riv', 'ghb'):
             _reject_options(package, "mover")
-        _reject_options(package, "auxdepthname",
+        _reject_options(package,
                         "auto_flow_reduce_auxname",
                         "flow_reduction_length", "dev_cubic_scaling",
                         "_tas_filerecord")
@@ -521,7 +524,7 @@ def import_simulation(simulation):
                          kx, ky, kz, cell_type, ss, sy, tuple(periods), boundaries,
                          str(_data(dis, "length_units", "UNSPECIFIED")),
                          str(_data(tdis, "time_units", "UNSPECIFIED")),
-                         newton_under_relaxation=newton_under_relaxation,
+                         newton_under_relaxation=newton_under_relaxation, amt_hmk=averaging == "AMT-HMK",
                          xorigin=float(_data(dis, 'xorigin', 0.)), yorigin=float(_data(dis, 'yorigin', 0.)),
                          angrot=float(_data(dis, 'angrot', 0.)),
                          time_series=time_series or None,
@@ -1291,12 +1294,23 @@ def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
     recharge_gross = np.zeros(2)
     wel, reducing_wel, drn, riv, evt, sfr = [], [], [], [], [], []
     uzf_packages, lak_packages = [], []
+    providers, movers, depths = {}, [], []
+    stream_count = 0
     hfb = []
     hfb_present = False
     for package, rows, layers in schedules:
         kind = package.package_type
+        if kind == "mvr":
+            movers.extend(rows[kper])
+            continue
         if kind == "chd":
             continue
+        registered = bool(_data(package, 'mover', False))
+        depth_name = _data(package, "auxdepthname") if kind == "drn" else None
+        if registered:
+            group = {"uzf": len(uzf_packages), "lak": len(lak_packages), "sfr": len(sfr)}.get(kind, 0)
+            mapping = []
+            providers[package.package_name.lower()] = (kind, group, stream_count, mapping)
         if kind == 'hfb':
             hfb_present = True
             records = rows[kper]
@@ -1308,6 +1322,7 @@ def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
                 hfb.append((first, second, _number(record['hydchr'], 'HFB HYDCHR')))
             continue
         if kind == 'sfr':
+            stream_count += len(layers["network"].reaches)
             sfr.append(_sfr_forcing(records=rows[kper], controls=layers,
                                     series_values=time_values.get(package.package_name)))
             continue
@@ -1401,7 +1416,7 @@ def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
         multiplier_name = _data(package, 'auxmultname')
         series_values = time_values.get(package.package_name)
         reduction = _data(package, "auto_flow_reduce") if kind == "wel" else None
-        if (layers is None and kind in ('wel', 'drn', 'riv') and reduction is None and multiplier_name is None
+        if (not registered and depth_name is None and layers is None and kind in ('wel', 'drn', 'riv') and reduction is None and multiplier_name is None
                 and series_values is None):
             entries = _numeric_list_entries(records=rows[kper], kind=kind, active=model.active, fixed=fixed)
             if entries is not None:
@@ -1411,12 +1426,16 @@ def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
             reduction = _number(reduction, "WEL AUTO_FLOW_REDUCE")
             # MF6 6.6.2 wel_source_options defaults/clamps an explicit fraction.
             reduction = 0.1 if reduction <= 0. else min(reduction, 1.)
-        if isinstance(layers, _ListRateSchedule) and layers.apply(
+        if registered and reduction is not None:
+            raise UnsupportedMF6Model("MVR with reducing wells")
+        if not registered and depth_name is None and isinstance(layers, _ListRateSchedule) and layers.apply(
                 records=rows[kper], kind=kind, model=model, fixed=fixed, multiplier_name=multiplier_name,
                 series_values=series_values, reduction=reduction, wells=wel, reducing_wells=reducing_wel,
                 drains=drn, rhs=rhs, recharge_gross=recharge_gross):
             continue
         for record in rows[kper]:
+            if registered:
+                mapping.append(None)
             cell = _cell(record["cellid"], model.shape)
             if not model.active[cell]:
                 if not ignore_inactive_boundaries:
@@ -1442,6 +1461,8 @@ def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
                 volume = rate * areas_at(model.dx, model.dy, *cell[1:])
                 recharge_gross += (max(volume, 0.), max(-volume, 0.))
                 continue
+            if registered and kind in ("drn", "wel", "riv"):
+                mapping[-1] = len({"drn": drn, "wel": wel, "riv": riv}[kind])
             if kind == "wel":
                 rate = _number(record["q"], "WEL rate", series_values=series_values) * multiplier
                 if reduction is not None and rate < 0. and model.cell_type[cell] != 0:
@@ -1474,10 +1495,18 @@ def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
                     if cell not in overlapping_ghb:
                         overlapping_ghb[cell] = [(ghb_cond[cell], ghb_weighted[cell] / ghb_cond[cell])]
                     overlapping_ghb[cell].append((cond, boundary_head))
+                if registered:
+                    mapping[-1] = (int(np.ravel_multi_index(cell, model.shape)), cond, boundary_head)
                 ghb_cond[cell] += cond
                 ghb_weighted[cell] += cond * boundary_head
             elif kind == "drn":
-                drn.append((cell, cond, _number(record["elev"], "DRN elevation", series_values=series_values)))
+                elev = _number(record["elev"], "DRN elevation", series_values=series_values)
+                if depth_name is not None:
+                    depth = _number(record[str(depth_name).lower()], "DRN depth", series_values=series_values)
+                    elev += min(0., depth)
+                    newton = _present(_data(package.parent.name_file, "newtonoptions", default=()))
+                    depths.append((len(drn), abs(depth) if newton else -abs(depth)))
+                drn.append((cell, cond, elev))
             elif kind == "riv":
                 riv.append((cell, cond, _number(record["stage"], "RIV stage", series_values=series_values),
                             _number(record["rbot"], "RIV bottom", series_values=series_values)))
@@ -1502,6 +1531,17 @@ def _stress_period(model, schedules, kper, *, ignore_inactive_boundaries=False,
                 riv_entries=riv or None, reducing_wel_entries=reducing_wel or None,
                 evt_entries=evt or None, sfr_packages=tuple(sfr),
                 uzf_packages=tuple(uzf_packages), lak_packages=tuple(lak_packages))
+    if model.amt_hmk:
+        forcing["amt_hmk"] = True
+    if depths:
+        values = np.zeros(len(drn))
+        for index, depth in depths:
+            values[index] = depth
+        forcing["drn_depths"] = [float(values[pos]) for _, pos in sorted(
+            (cell, pos) for pos, (cell, *_) in enumerate(drn))]
+    if movers:
+        from .mf6_mover import resolve
+        forcing["mvr"] = resolve(movers, providers, forcing)
     if overlapping_ghb:
         forcing["gross_ghb_entries"] = [(int(np.ravel_multi_index(cell, model.shape)), cond, stage)
                                         for cell, group in overlapping_ghb.items() for cond, stage in group]
@@ -1852,7 +1892,10 @@ def _schedules(model):
     result = []
     nper = len(model.periods)
     for package in model.packages:
-        if package.package_type == 'sfr':
+        if package.package_type == 'mvr':
+            from .mf6_mover import schedule
+            result.append((package, schedule(package, nper), None))
+        elif package.package_type == 'sfr':
             rows, controls = _sfr_schedule(package=package, shape=model.shape, nper=nper)
             result.append((package, rows, controls))
         elif package.package_type == 'uzf':
@@ -1911,6 +1954,8 @@ def _update_forcing(*, solver, forcing, previous, previous_ghb, packed_wells=Non
         solver.update_evt_entries(entries=forcing['evt_entries'])
     if 'hfb_entries' in forcing and forcing['hfb_entries'] != previous.get('hfb_entries'):
         solver.update_hfb_entries(entries=forcing['hfb_entries'])
+    if any(key in data for key in ("mvr", "drn_depths") for data in (forcing, previous)):
+        solver.update_mover(forcing.get("mvr", ()), forcing.get("drn_depths", ()))
     solver.update_sfr_packages(packages=forcing['sfr_packages'])
     if forcing.get('uzf_packages') or previous.get('uzf_packages'):
         solver.update_uzf_packages(packages=forcing.get('uzf_packages', ()))
@@ -2796,7 +2841,9 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
         backtracking = _mf6_backtracking(simulation=simulation)
         outer_dvclose = _mf6_outer_dvclose(simulation=simulation) if closure == "mf6" else None
         ignore_inactive_boundaries = bool(ignore_inactive_boundaries)
-    has_uzf_lak = any(p.package_type in ('uzf', 'lak') for p in model.packages)
+    has_uzf_lak = any(p.package_type in ('uzf', 'lak', 'mvr') for p in model.packages)
+    if model.amt_hmk and backend != "rust":
+        raise UnsupportedMF6Model("AMT-HMK requires native Rust")
     if has_uzf_lak:
         if backend != "rust" or direct or str(device).startswith('cuda') or str(device).startswith('vulkan'):
             raise ValueError("UZF and LAK packages require the native Rust CPU backend; run with backend='rust' and device='cpu'.")
@@ -3387,7 +3434,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                                       riv=_numeric_summary(info.get("riv_budget")), **timing, **recovery))
                     _report_gross_inputs(row=steps[-1], forcing=forcing, head=head)
                     if has_uzf_lak and detailed_diagnostics:
-                        for key in ("lak_next_stage", "lak_volume", "lak_qsto", "lak_simoutrate",
+                        for key in ("mvr_rates", "lak_next_stage", "lak_volume", "lak_qsto", "lak_simoutrate",
                                     "lak_outflow_gw", "lak_chterm", "lak_ext_outlet", "lak_precip",
                                     "lak_evap", "lak_withr", "uzf_next_wcold", "uzf_applied",
                                     "uzf_infiltration", "uzf_rejected", "uzf_percolation",

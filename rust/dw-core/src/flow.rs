@@ -47,6 +47,7 @@ pub struct Step {
     pub streams: Network,
     pub uzf: Vec<crate::uzf::UzfInput>,
     pub lak: Vec<crate::lake::LakInput>,
+    pub mvr: Vec<crate::mover::Transfer>,
 }
 #[derive(Clone)]
 pub struct Stress {
@@ -61,6 +62,18 @@ impl Stress {
         let [c, a, b, f] = self.values;
         let mut p = [0.; 4];
         let slope = match self.kind {
+            0 if b != 0. && h > a && h - a < b.abs() => {
+                let t = (h - a) / b.abs();
+                let (factor, deriv) = if b > 0. {
+                    (t * t * (2. - t), t * (4. - 3. * t))
+                } else {
+                    (t, 1.)
+                };
+                p[0] = (h - a) * factor;
+                p[1] = -c * (factor + t * deriv);
+                p[2] = -c * (h - a) * deriv * t / b;
+                -p[1]
+            }
             0 => {
                 p[0] = (h - a).max(0.);
                 p[1] = if h > a { -c } else { 0. };
@@ -205,6 +218,7 @@ pub struct Model {
     pub(crate) opts: Controls,
     pub(crate) symmetric: bool,
     pub(crate) uzf_lak_active: bool,
+    amt_hmk: bool,
     pub(crate) k: Arc<Field>,
     pub(crate) reference_k: Arc<Field>,
     pub(crate) pool: Arc<crate::ThreadPool>,
@@ -261,6 +275,7 @@ pub struct State {
     pub route: Route,
     pub uzf: Vec<crate::uzf::UzfOutput>,
     pub lak: Vec<crate::lake::LakOutput>,
+    pub moved: Field,
     pub stress: Field,
     pub physical: f64,
     pub relative: f64,
@@ -352,6 +367,9 @@ impl Model {
     }
 
     pub fn new(grid: Grid, k: Field, threads: usize) -> Result<Self> {
+        Self::with_averaging(grid, k, threads, false)
+    }
+    pub fn with_averaging(grid: Grid, k: Field, threads: usize, amt_hmk: bool) -> Result<Self> {
         let [nz, ny, nx] = grid.shape;
         let n = nx
             .checked_mul(ny)
@@ -468,6 +486,7 @@ impl Model {
             opts: Controls::default(),
             symmetric: false,
             uzf_lak_active: false,
+            amt_hmk,
             k: Arc::default(),
             reference_k: Arc::default(),
             pool: Arc::new(pool),
@@ -510,7 +529,11 @@ impl Model {
                     d,
                     self.grid.dx[p % nx],
                     self.grid.dy[p / nx % ny],
-                    self.height[p],
+                    if self.amt_hmk && d < 2 {
+                        0.5 * (self.height[i] + self.height[j])
+                    } else {
+                        self.height[p]
+                    },
                     k[3 * p + d],
                 )
             };
@@ -729,6 +752,7 @@ impl Model {
             route: Route::default(),
             uzf: Vec::new(),
             lak: Vec::new(),
+            moved: Vec::new(),
             stress: vec![],
             physical: 0.,
             relative: 0.,
@@ -796,21 +820,14 @@ impl Model {
             a.diag[i] += d;
             throughput += q.abs();
         }
-        a.route = s.streams.route(&a.head)?;
+        crate::mover::evaluate(&self.pool, &self.grid.status, s, &mut a)?;
         for r in &a.route.reaches {
             if let Some(i) = r.cell {
                 a.residual[i] += r.gain;
                 throughput += r.gain.abs();
             }
         }
-        for u in &s.uzf {
-            let active: Vec<f64> = u
-                .config
-                .cell
-                .iter()
-                .map(|&c| f64::from(self.grid.status[c] == 1))
-                .collect();
-            let out = crate::uzf::evaluate_on_pool(&self.pool, u, &a.head, &active)?;
+        for (u, out) in s.uzf.iter().zip(&a.uzf) {
             for k in 0..u.config.cell.len() {
                 let c = u.config.cell[k];
                 if self.grid.status[c] == 1 {
@@ -819,31 +836,19 @@ impl Model {
                     throughput += out.outflow_gw[k].abs();
                 }
             }
-            a.uzf.push(out);
         }
-        if !s.lak.is_empty() {
-            let mut ibound = vec![0i32; self.size()];
-            for i in 0..self.size() {
-                if self.grid.status[i] == 1 {
-                    ibound[i] = 1;
+        for out in &a.lak {
+            for j in 0..out.outflow_gw.len() {
+                let c = out.conn_cell[j];
+                if self.grid.status[c] == 1 {
+                    a.residual[c] += out.outflow_gw[j];
+                    throughput += out.outflow_gw[j].abs();
                 }
             }
-            for l in &s.lak {
-                let out =
-                    crate::lake::evaluate_lak(&l.config, &l.forcing, &l.stage, &a.head, &ibound)?;
-                for j in 0..out.outflow_gw.len() {
-                    let c = out.conn_cell[j];
-                    if self.grid.status[c] == 1 {
-                        a.residual[c] += out.outflow_gw[j];
-                        throughput += out.outflow_gw[j].abs();
-                    }
+            for (k, &c) in out.conn_cell.iter().enumerate() {
+                if self.grid.status[c] == 1 {
+                    a.diag[c] += out.tangent_diag[k];
                 }
-                for (k, &c) in out.conn_cell.iter().enumerate() {
-                    if self.grid.status[c] == 1 {
-                        a.diag[c] += out.tangent_diag[k];
-                    }
-                }
-                a.lak.push(out);
             }
         }
         let mut scale = a.diag.clone();
@@ -1584,12 +1589,10 @@ impl Model {
     fn solve_parts(&mut self, s: Step, opts: Controls, paired: bool) -> Result<Report> {
         self.validate(&s, opts)?;
         ensure!(
-            !(paired && (!s.uzf.is_empty() || !s.lak.is_empty())),
-            "compensated heads do not support UZF or LAK"
+            !(paired && (!s.uzf.is_empty() || !s.lak.is_empty() || !s.mvr.is_empty())),
+            "compensated heads do not support UZF, LAK or MVR"
         );
-        if !s.uzf.is_empty() || !s.lak.is_empty() {
-            self.uzf_lak_active = true;
-        }
+        let surface = !s.uzf.is_empty() || !s.lak.is_empty() || !s.mvr.is_empty();
         let old = (self.opts, self.symmetric);
         self.opts = opts;
         self.symmetric = !opts.force_gmres
@@ -1601,15 +1604,17 @@ impl Model {
             && s.stresses.is_empty();
         match self.trial(&s, paired) {
             Ok((a, report)) => {
+                self.uzf_lak_active = surface;
                 self.accepted = Some(a);
                 self.step = Some(Arc::new(s));
                 self.revision = report.revision;
                 Ok(report)
             }
             Err(e) => {
-                if !paired && (!s.uzf.is_empty() || !s.lak.is_empty()) {
+                if !paired && surface {
                     if let Some((a, report, s_ok)) = self.retry_surface_guesses(&s) {
                         self.accepted = Some(a);
+                        self.uzf_lak_active = true;
                         self.step = Some(Arc::new(s_ok));
                         self.revision = report.revision;
                         return Ok(report);
@@ -1736,6 +1741,8 @@ impl Model {
         );
         self.prepare(&a, true, current_plane)?;
         self.accepted = Some(a);
+        self.uzf_lak_active =
+            !s.step.uzf.is_empty() || !s.step.lak.is_empty() || !s.step.mvr.is_empty();
         self.step = Some(s.step.clone());
         self.opts = s.opts;
         self.symmetric = s.symmetric;
@@ -1818,6 +1825,7 @@ impl Model {
             opts: Controls::default(),
             symmetric: false,
             uzf_lak_active: false,
+            amt_hmk: self.amt_hmk,
             k: Arc::clone(&self.k),
             reference_k: Arc::clone(&self.k),
             pool: Arc::clone(&self.pool),
@@ -1977,6 +1985,7 @@ mod row_derivatives {
             streams: Network::default(),
             uzf: Vec::new(),
             lak: Vec::new(),
+            mvr: Vec::new(),
         };
         // Isolate the merit comparison with synthetic reduction values.
         let mut open = m.evaluate(&s, vec![3., 3.]).unwrap();
@@ -2021,6 +2030,7 @@ mod row_derivatives {
             streams: Network::default(),
             uzf: Vec::new(),
             lak: Vec::new(),
+            mvr: Vec::new(),
         };
         for h in [1.9, 2.1, 3.1, 4.1] {
             let d = 1e-6;

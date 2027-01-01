@@ -322,6 +322,7 @@ fn lak_input(d: &Bound<'_, PyDict>) -> PyResult<LakInput> {
 #[pymethods]
 impl Engine {
     #[new]
+    #[pyo3(signature=(shape,dx,dy,interfaces,masks,k,barriers,threads,amt_hmk=false))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -333,6 +334,7 @@ impl Engine {
         k: Vec<Array<'_>>,
         barriers: Vec<Barrier>,
         threads: usize,
+        amt_hmk: bool,
     ) -> PyResult<Self> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static ID: AtomicU64 = AtomicU64::new(1);
@@ -357,7 +359,14 @@ impl Engine {
         };
         let k = arrays::<3>(k)?;
         let model = py
-            .detach(move || Model::from_layers(layers, k.each_ref().map(Vec::as_slice), threads))
+            .detach(move || {
+                let grid = layers.grid()?;
+                let values = dw_core::setup::conductivity(
+                    grid.status.len(),
+                    k.each_ref().map(Vec::as_slice),
+                )?;
+                Model::with_averaging(grid, values, threads, amt_hmk)
+            })
             .map_err(value)?;
         Ok(Self {
             model,
@@ -522,7 +531,7 @@ impl Engine {
             .map_err(runtime)
     }
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature=(raw,types,dt,forcing,channels,limits,tolerances,gmres,audit,schedule,compensated=false,forward_tol=None,ims=None,uzf=None,lak=None))]
+    #[pyo3(signature=(raw,types,dt,forcing,channels,limits,tolerances,gmres,audit,schedule,compensated=false,forward_tol=None,ims=None,uzf=None,lak=None,mvr=None,drn_depths=None))]
     fn solve<'py>(
         &mut self,
         py: Python<'py>,
@@ -541,8 +550,12 @@ impl Engine {
         ims: Option<[f64; 4]>,
         uzf: Option<Vec<Bound<'py, PyDict>>>,
         lak: Option<Vec<Bound<'py, PyDict>>>,
+        mvr: Option<Vec<dw_core::mover::Record>>,
+        drn_depths: Option<Vec<f64>>,
     ) -> PyResult<Bound<'py, PyDict>> {
-        if (uzf.as_ref().is_some_and(|v| !v.is_empty())
+        if (mvr.is_some()
+            || drn_depths.is_some()
+            || uzf.as_ref().is_some_and(|v| !v.is_empty())
             || lak.as_ref().is_some_and(|v| !v.is_empty()))
             && (compensated || schedule.is_some())
         {
@@ -629,6 +642,17 @@ impl Engine {
             s.lak = l.iter().map(lak_input).collect::<PyResult<_>>()?;
         }
         let order = prepared.order;
+        if let Some(rows) = mvr {
+            s.mvr = dw_core::mover::compile(rows, &order, &s).map_err(value)?;
+        }
+        if let Some(depths) = drn_depths {
+            if s.stresses.iter().take_while(|t| t.kind == 0).count() != depths.len() {
+                return Err(value("incorrect drain depth count".into()));
+            }
+            for (t, b) in s.stresses.iter_mut().zip(depths) {
+                t.values[2] = b;
+            }
+        }
         let checked = audit.then(|| s.source.clone());
         let result = py
             .detach(|| {
@@ -646,6 +670,9 @@ impl Engine {
             dict.set_item("head_low", a.head_low.clone().into_pyarray(py))?;
         }
         dict.set_item("recharge", prepared.recharge.into_pyarray(py))?;
+        if !a.moved.is_empty() {
+            dict.set_item("mvr_rates", a.moved.clone().into_pyarray(py))?;
+        }
         if !a.uzf.is_empty() {
             let mut dp = Vec::new();
             let mut th = Vec::new();

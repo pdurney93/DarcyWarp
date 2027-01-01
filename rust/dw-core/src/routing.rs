@@ -151,6 +151,27 @@ impl Network {
         );
         Ok(())
     }
+    pub(crate) fn route_transfers(
+        &self,
+        h: &[f64],
+        receipts: &[f64],
+        sent: &[f64],
+    ) -> Result<Route> {
+        let mut reaches: Vec<Endpoint> = Vec::with_capacity(self.reaches.len());
+        for (j, r) in self.reaches.iter().enumerate() {
+            let mut up = r.forcing[0] + receipts[j];
+            for &(i, w) in &r.parents {
+                up += w * (reaches[i].out - sent[i]).max(0.);
+            }
+            let head = match r.cell {
+                Some(i) => h[i],
+                None => 0.,
+            };
+            reaches.push(r.solve(up, head)?);
+        }
+        Ok(Route { reaches })
+    }
+
     pub fn route(&self, h: &[f64]) -> Result<Route> {
         let mut reaches: Vec<Endpoint> = Vec::with_capacity(self.reaches.len());
         for r in &self.reaches {

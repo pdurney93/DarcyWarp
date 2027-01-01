@@ -97,6 +97,7 @@ fn main() -> Result<()> {
             streams: Default::default(),
             uzf: Vec::new(),
             lak: Vec::new(),
+            mvr: Vec::new(),
         };
         let start = Instant::now();
         let report = model.solve(

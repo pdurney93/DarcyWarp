@@ -1030,3 +1030,43 @@ def test_surface_physical_identity(uzf_lak_ts6_ws):
         records[-1][0][field] = .123 if field == "finf" else "inactive"
         assert identity() != original
         records[-1][0][field] = old
+
+
+def _mover_workspace(path):
+    """All four rights compete for one pumped supply, then change allocation."""
+    import flopy.mf6 as mf6
+
+    _build_uzf_lak_sfr_ws(path)
+    sim = mf6.MFSimulation.load(sim_ws=path, verbosity_level=0)
+    gwf = sim.get_model()
+    for package in (gwf.uzf, gwf.lak, gwf.sfr):
+        package.mover = True
+    mf6.ModflowGwfwel(gwf, mover=True, pname="wel",
+                      stress_period_data={0: [((1, 1, 3), -10.)]})
+    rights = [
+        ("wel", 0, "uzf", 0, "factor", .25),
+        ("wel", 0, "sfr", 1, "factor", .25),
+        ("wel", 0, "lak", 0, "threshold", 6.),
+        ("wel", 0, "lak", 0, "excess", 3.),
+        ("wel", 0, "uzf", 1, "threshold", 1.),
+        ("wel", 0, "sfr", 0, "upto", 4.),
+    ]
+    mf6.ModflowGwfmvr(gwf, maxmvr=len(rights), maxpackages=4,
+                      packages=[("wel",), ("uzf",), ("lak",), ("sfr",)],
+                      perioddata={0: rights, 1: [("wel", 0, "lak", 0, "upto", 1.)]},
+                      budget_filerecord="mvr.bud")
+    sim.write_simulation(silent=True)
+    return path
+
+
+def test_mvr_order_and_restart(native_module, tmp_path, monkeypatch):
+    from DARCY_WARP_PACKAGE.mf6_import import run_mf6_model
+
+    source = _mover_workspace(tmp_path / "input")
+    run = run_mf6_model(source, tmp_path / "run", backend="rust", threads=4,
+                        device="cpu", verbose=False, acceptance_mode="independent")
+    for i, step in enumerate(run["steps"]):
+        expected = [2.5, 2.5, 0., 2., 1., 2.] if i < 4 else [1.]
+        np.testing.assert_array_equal(step["mvr_rates"], expected)
+        assert sum(step["mvr_rates"]) <= 10.
+    test_surface_prepared_resume(native_module, {"mvr": source}, tmp_path, monkeypatch, "mvr")
