@@ -446,10 +446,11 @@ Set BASE to the GroundwaterBenchmarks checkout containing the stock
 executable and XMI library. Select the locked release hydrology binary
 using FINITE_VOLUME_BIN. Use a fresh output root for each tolerance
 or code revision. The driver checks cached MF6 outputs before reuse.
-It uses the first four physical cores on this machine. With the current
-driver all four DarcyWarp calls request 1e-11 relative closure. Omit
-the `--relative` option in the prepared invocation to reproduce the
-default profiles above.
+It uses the first four physical cores on this machine. The current driver
+uses the shared surface controls. Set DW_SURFACE_RELATIVE=1e-11 to request
+the earlier relative limit explicitly. Historical default and forced-limit
+receipts also used different solver paths. Neither is a matched timing
+of the current production solvers.
 
 ```sh
 for size in 1000 10000 100000
@@ -551,3 +552,95 @@ loop had the shortest measured time, while setup and retrieval cost
 another 5.52 seconds. The JSON files include memory samples, integrated
 exchange volumes, soil closure and iteration counts. These measurements
 used worker cbd357d before the additional peak residual diagnostic.
+
+
+## Sagehen initial steady step with shared forward controls
+
+[All eight runs and package comparisons](sagehen-steady.json) use the
+same prepared input, original heads and period 1 forcing. The model
+retains active SFR routing, UZF, drains, CHD and 6,552 mover records.
+`initial_steady_only=True` stops at the first period boundary without
+editing the .dw file. No transient period was solved in this comparison.
+The MF6 controls are the saved stock and tightened outputs.
+
+The former Vulkan point V-cycle froze the groundwater boundary diagonal
+at assembly. Restoring the work limits alone exhausted the 400-iteration
+budget on both profiles. Refreshing diagonal restraints at the physical
+evaluation allowed both runs to converge on the original initial heads.
+Saturated point weights are retained. The old traced steady record had
+167 Newton iterations, 130,126 Krylov iterations, 1,931 restarts, 96.58 s
+inside the solve and 123.27 s numerical, including unsuccessful guesses.
+Both new Vulkan runs had zero restarts and no retries. The comparison
+also changed restart, linear forcing and outer acceptance. The timings
+do not isolate the effect of a single change.
+
+All runs used packed FP64 FGMRES with a point V-cycle on this single
+layer. The common profile is in `solvers/flow_profiles.py`. Explicit
+controls override defaults. The active-set line search, evaluation order
+and Krylov scaling still differ between implementations. In particular,
+Rust checks a scaled true residual with an unscaled Arnoldi basis on
+this problem. Vulkan uses a scaled basis and checks the recomputed
+residual. Both count Arnoldi steps. The requested relative linear
+tolerance on this nonsymmetric forward solve differs from the Rust
+sensitivity tolerance of 1e-10.
+
+| Profile | Steady linear | Head RMS m | Relative | Absolute RMS and local m³/day | Restart | Inner limit | Outer limit |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Strict | 1e-6 | 1e-8 | 1e-10 | 1e-12 | 24 | 400 | 80 |
+| Hāwea jrel settings | 3e-4 | 6e-5 | 2e-5 | .004 | 24 | 400 | 80 |
+
+The jrel experiment applies the saved numerical settings to Sagehen.
+It preserves the model's stream statuses. The strict default and
+Hāwea prescribed-stage comparison remain separate. The regional
+script no longer forces a 1e-11 target. Previous surface timings with
+dense Warp CUDA K-cycles are historical observations. The packed path
+now also applies with explicit FP64 and relative-tolerance options.
+
+### Single untraced observations on GTX 1050 and i7-8750H
+
+| Profile | Backend | Newton | Krylov | Solve s | Numerical s | Prepared s | Relative imbalance | Head RMS vs tight m | Maximum vs tight m |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Strict | Vulkan | 49 | 430 | 1.484 | 1.957 | 2.698 | 2.01e-12 | 3.70e-10 | 7.28e-9 |
+| Strict | Rust | 50 | 739 | 1.959 | 1.989 | 2.273 | 1.95e-12 | 3.70e-10 | 7.28e-9 |
+| Strict | Warp CPU | 69 | 571 | 2.717 | 3.260 | 4.351 | 3.59e-12 | 3.70e-10 | 7.28e-9 |
+| Strict | Warp CUDA | 69 | 571 | .842 | 1.298 | 3.245 | 3.59e-12 | 3.70e-10 | 7.28e-9 |
+| jrel | Vulkan | 46 | 158 | 1.267 | 1.571 | 2.363 | 1.06e-9 | 5.13e-9 | 5.25e-8 |
+| jrel | Rust | 47 | 440 | 1.544 | 1.572 | 1.823 | 4.12e-7 | 1.18e-6 | 4.43e-5 |
+| jrel | Warp CPU | 51 | 186 | 1.155 | 1.571 | 2.428 | 5.87e-7 | 1.60e-7 | 4.83e-6 |
+| jrel | Warp CUDA | 51 | 186 | .596 | 1.043 | 2.174 | 5.87e-7 | 1.60e-7 | 4.83e-6 |
+
+All 3,387 comparable heads were jointly wet. No wet-mask mismatches
+occurred. Strict Vulkan had head RMS 3.66e-6 m against stock MF6, with
+maximum 9.10e-5 m. Relative to native Rust its largest head difference
+was 9.10e-13 m. Maximum absolute local residuals were 1.15e-9 m³/day
+on strict Vulkan and 2.04e-6 on Vulkan jrel. The signed imbalances
+were −2.25e-9 and −5.05e-5 m³/day. All individual MVR flows were
+compared by provider and receiver. Strict Vulkan's maximum transfer
+difference against tightened MF6 was 7.51e-8 m³/day. The initial
+MF6 steady volume field is zero while DarcyWarp reports mobile
+inventory calculated from moisture. Both report zero storage rate.
+See the JSON for all measured quantities, including that volume
+difference, stream exchange, residuals and recharge.
+
+Each run started a fresh process, used four physical cores, cached
+Warp kernels or the locked release worker at Gpu-execution b1a3ee5,
+and produced detailed diagnostics, binary heads and a 3,214,022-byte
+checkpoint. CUDA recorded 69 and 51 hierarchy graph replays. Numerical
+time includes numerical setup and retrieval. Prepared time starts at
+the model API call and includes .dw loading and output. Translation,
+process startup and offline comparison are excluded. Peak memory and
+temperature are sampled. No thermal slowdown samples were recorded.
+The timings are single observations, with no cold compilation included.
+
+### Reproduction from existing controls
+
+Set FINITE_VOLUME_BIN to the locked release hydrology worker and
+BASE to GroundwaterBenchmarks. Supply the compiled model and saved
+control directories used by the other surface comparisons. The driver
+runs sequentially and performs both comparisons after timing.
+
+```sh
+python working_tests/mf6_surface_steady.py sagehen.dw \
+  control/ex-gwf-sagehen tight/ex-gwf-sagehen \
+  "$BASE/runs/dry27/screens/dw-vulkan-long-jrel.json" steady-results
+```

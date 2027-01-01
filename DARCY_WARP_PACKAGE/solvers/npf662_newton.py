@@ -269,6 +269,7 @@ class NPF662Workspace:
         self.roundoff_acceptance = False
         self.experiment = getattr(model, "_stage_experiment", None)
         self.physical_tolerance = 1.0e-12
+        self.head_tolerance = 1.e-6
         self.relative_tolerance = 1.0e-8
         self.roundoff_partials = self.roundoff_zero = None
         self.linear_diagonal = None
@@ -1178,6 +1179,8 @@ class NPF662Workspace:
             scaled_l2=float(np.sqrt(m[7])),finite=bool(m[6]==0 and np.all(np.isfinite(m[[0,1,3,4,5,7,8]]))))
         if self.experiment is not None:
             result["experimental_head_tolerance"] = self.experiment.head
+        elif self.has_surface:
+            result["head_tolerance_m"] = self.head_tolerance
         parallel_trial = not ordered and any(not router.last_route_ordered for router in self.sfr_routers)
         if parallel_trial:
             result['parallel_stream_trial'] = True
@@ -1324,6 +1327,34 @@ class NPF662Workspace:
             inputs=[self.head,self.delta,self.free,self.trial,self.metrics,self.bottom,self.types,
                     int(self.damp_drying),self.right,self.left,self.c0,self.source])
         return self.evaluate(trial=True,search_current=current)
+
+    def wetting_direction(self, current, trials):
+        """Bracket adverse soil rows after ordinary backtracking stalls."""
+        from ..physics.uzf6_device import wetting_upper, wetting_midpoint
+
+        self._prepare_transition_buffers()
+        lower, upper = self.transition_original, self.transition_head
+        wp.copy(dest=lower, src=self.head)
+        wp.copy(dest=upper, src=self.head)
+        for column in self.columns:
+            _launch_kernel(wetting_upper, dim=column.data.cell.size, device=self.device,
+                      inputs=[column.data, column.terms, column.adverse_start,
+                              self.head, self.residual, self.delta, self.operator_tangent,
+                              self.left, self.right, self.c, upper])
+        wp.copy(dest=self.trial, src=upper)
+        for iteration in range(10):
+            if iteration:
+                _launch_kernel(wetting_midpoint, dim=self.n, device=self.device,
+                          inputs=[lower, upper, self.trial_residual, self.trial])
+            proposal = self.evaluate(trial=True)
+            trials.append(dict(alpha=0., merit=None, metrics=proposal, wetting_trial=iteration+1))
+            if not proposal["finite"]:
+                break
+            if proposal["physical_rms"] < current["physical_rms"] * (1. - 1.e-12):
+                return proposal
+            if iteration == 0 and proposal["physical_rms"] == current["physical_rms"]:
+                break
+        return None
 
     def _adverse_transition_trial(self, *, current, trial, physical_tolerance, relative_tolerance):
         return (not self.transient and trial['finite'] and trial['physical_rms'] > current['physical_rms']
@@ -1575,7 +1606,7 @@ def device_accepted(*,metrics,physical_tolerance=1e-12,relative_tolerance=1e-8):
     if metrics.get('roundoff_mode',False):
         return bool(metrics['finite'] and valid and metrics['acceptance_head_residual_rms']<=1e-12 and
             (metrics['physical_rms']<=1e-12 or metrics['relative_cell_imbalance']<=1e-8) and metrics['roundoff_accepted'])
-    return metrics['finite'] and valid and metrics['acceptance_head_residual_rms']<=metrics.get('experimental_head_tolerance', 1e-6) and (
+    return metrics['finite'] and valid and metrics['acceptance_head_residual_rms']<=metrics.get('experimental_head_tolerance', metrics.get('head_tolerance_m', 1e-6)) and (
         metrics['physical_rms']<=physical_tolerance or metrics['relative_cell_imbalance']<=relative_tolerance)
 
 
@@ -1730,6 +1761,12 @@ def search_direction(*,workspace,current,controls,physical_tolerance=1e-12,relat
     flow_scale = max(best_flow_rms, physical_tolerance)
     rows=[];best=None;best_value=np.inf
     for attempt in range(controls.line_search_steps):
+        if (attempt == 4 and not polishing and isinstance(workspace, NPF662Workspace)
+                and workspace.columns and workspace.transient):
+            wet = workspace.wetting_direction(current, rows)
+            if wet is not None:
+                return dict(accepted=True, alpha=0., mode="uzf_wetting",
+                            metrics=wet, trials=rows, raw_max=maximum)
         alpha=first*2.**(-attempt)
         trial = first_trial if attempt == 0 and first_trial is not None else workspace.candidate(alpha=alpha)
         trial_corrected = False
@@ -2155,7 +2192,7 @@ def correct_rejected_recovery(*, workspace, reference, current, controls,
 
 
 def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,controls,
-                        physical_tolerance=1e-12,relative_tolerance=1e-8,
+                        physical_tolerance=1e-12,relative_tolerance=1e-8,head_tolerance=1e-6,
                         npf_preconditioner='diagonal',npf_kcycle_controls=None,npf_krylov_method=None,npf_layout='dense',
                         device_native=False,prepared_workspace=None,device_sequence=False,roundoff_acceptance=False,
                         retain_accepted_state=True,progress_callback=None,acceptance_mode='device',
@@ -2225,6 +2262,9 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     if getattr(model, "_stage_experiment", None) is not None:
         workspace.experiment = model._stage_experiment
         workspace.anchored_head_tolerance_m = workspace.experiment.head
+    workspace.head_tolerance = head_tolerance
+    if workspace.has_surface:
+        workspace.anchored_head_tolerance_m = head_tolerance
     workspace.physical_tolerance = physical_tolerance
     workspace.relative_tolerance = relative_tolerance
     workspace.relaxation = None
@@ -2247,6 +2287,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             mg_values_refreshed = mg_reused
             mg_start = (mg.applications, mg.cycles, mg.graph_replays)
     packed = dense_reason is None
+    if not packed and workspace.has_surface and npf_layout == "packed":
+        raise ValueError(f"Packed surface solve unavailable: {dense_reason}")
     if not packed and getattr(workspace.multigrid, 'packed', False):
         if workspace.flexible is not None:
             workspace.flexible.invalidate_graphs()
@@ -2420,7 +2462,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     ims_stream_changes = None
     ims_stream_check = controls.ims_outer_dvclose is not None and workspace.has_sfr and not roundoff_acceptance
     unshifted_trial_limit = getattr(model, "_mf6_unshifted_trial_limit", None) or controls.ims_outer_dvclose
-    saturated_uzf_retry = False
+    soil_retries = 0
     for outer in range(len(history),max_outer):
         polishing = device_accepted(metrics=current, physical_tolerance=physical_tolerance,
                                     relative_tolerance=relative_tolerance)
@@ -2779,7 +2821,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                         search.update(accepted=False, replaced_by_dbd=True)
                     attempts.append(dbd_attempt)
                     search = relaxed_search
-            if (workspace.has_sfr and not workspace.transient and outer == 0 and mode == 1
+            if (workspace.has_sfr and not workspace.has_surface and not workspace.transient and outer == 0 and mode == 1
                     and not stream_stage_tried and not polishing
                     and (not search['accepted'] or search['mode'] == 'bounded_recovery')):
                 stream_stage_tried = True
@@ -2964,19 +3006,22 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                               history=history, linear_history=linear_history,
                               initial_physical_rms=initial_physical_rms, forcing_previous=forcing_previous,
                               physical_balance_unscaled=physical_balance_unscaled, dry_projection_used=dry_projection_used)
-        if workspace.columns and workspace.transient and not saturated_uzf_retry and remaining > 0:
-            stalled = (len(history) >= 5 and current['relative_cell_imbalance'] > 0.01
+        if workspace.columns and soil_retries < 2 and krylov_budget > 0 and not polishing:
+            stalled = (len(history) >= 5 and not any('uzf_retry' in h for h in history[-5:])
+                       and current['relative_cell_imbalance'] > relative_tolerance
                        and current['physical_rms'] >= 0.999 * history[-5]['metrics']['physical_rms'])
             if not accepted or stalled:
-                # A receding wet front can trap the search at a discontinuity.
-                # Try the saturated starting guess without changing storage.
-                from ..physics.uzf6_device import seed_saturated
-                saturated_uzf_retry = True
+                # A front can trap a search at either end of the depression
+                # interval. Keep the original storage and wave histories
+                # and charge the next solve to the next outer iteration.
+                from ..physics.uzf6_device import seed_saturated, seed_unsaturated
+                kernel = seed_saturated if soil_retries == 0 else seed_unsaturated
+                soil_retries += 1
                 _launch_kernel(kernel=kernels.load_resident_heads, dim=workspace.n, device=workspace.device,
                                inputs=[workspace.storage_previous, workspace.prescribed, workspace.free, workspace.fixed],
                                outputs=[workspace.trial])
                 for column in workspace.columns:
-                    _launch_kernel(seed_saturated, dim=column.data.cell.size,
+                    _launch_kernel(kernel, dim=column.data.cell.size,
                               inputs=[column.data,workspace.trial],device=workspace.device)
                 proposal = workspace.evaluate(trial=True)
                 if proposal["finite"]:
@@ -2984,10 +3029,10 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                     if workspace.relaxation is not None:
                         workspace.relaxation.reset()
                     forcing_previous = current["scaled_l2"]
-                    history[-1]["uzf_saturated_retry"] = True
+                    history[-1]["uzf_retry"] = "saturated" if soil_retries == 1 else "unsaturated"
                     continue
         if not accepted:
-            if hasattr(reference, 'seed_unanchored_boundary_components'):
+            if not workspace.has_surface and hasattr(reference, 'seed_unanchored_boundary_components'):
                 numerical_head = workspace.head.numpy().reshape(case.active.shape)
                 try:
                     seeded, recovery_seeds = reference.seed_unanchored_boundary_components(head=numerical_head)
@@ -3252,7 +3297,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     checks['production_accepted'] = production_accepted
     checks['accepted'] = accepted
     converged=bool(accepted and device_passed)
-    requested_met=bool(current['finite'] and current['acceptance_head_residual_rms']<=1e-6 and
+    requested_met=bool(current['finite'] and current['acceptance_head_residual_rms']<=head_tolerance and
         (current['physical_rms']<=physical_tolerance or current['relative_cell_imbalance']<=relative_tolerance))
     if roundoff_acceptance:
         if independent_performed:requested_met=bool(requested_met and checks['requested_thresholds_met'])

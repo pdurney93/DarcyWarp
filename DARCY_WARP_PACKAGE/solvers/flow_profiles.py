@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Shared physical profile selection for the native flow engines."""
+from dataclasses import dataclass
+
 import numpy as np
 
 
@@ -22,6 +24,39 @@ _PROFILES = {
         "npf_final_head_tolerance_m": 1e-6,
     },
 }
+
+
+@dataclass(frozen=True)
+class SurfaceFlowControls:
+    """Common forward controls for coupled soil, lake and mover solves."""
+
+    head: float
+    relative: float
+    absolute: float
+    local: float
+    steady_linear: float
+    linear: float
+    max_outer: int
+    max_cycles: int
+    restart: int
+
+    def worker_values(self):
+        return (self.head, self.relative, self.absolute, self.local, self.steady_linear,
+                self.linear, self.max_outer, self.max_cycles)
+
+
+def surface_flow_controls(trial=None):
+    """Keep the forward forcing distinct from the stricter sensitivity solve."""
+    profile = _PROFILES["strict"]
+    if trial is None:
+        # dw-core Flow::trial uses this floor for nonsymmetric forward problems.
+        linear = max(profile["linear_tolerance"], 1.e-6)
+        return SurfaceFlowControls(
+            profile["npf_final_head_tolerance_m"], profile["npf_final_relative_tolerance"],
+            _STRICT_RMS, _STRICT_RMS, linear, linear, 80, profile["max_cycles"], profile["krylov_restart"])
+    return SurfaceFlowControls(
+        trial.head, trial.relative, trial.absolute, trial.local, trial.steady_linear or trial.linear,
+        trial.linear, 80, profile["max_cycles"], profile["krylov_restart"])
 
 
 def _default_flow_profile(case, cell_type, packages):

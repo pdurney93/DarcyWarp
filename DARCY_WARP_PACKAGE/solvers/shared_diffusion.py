@@ -324,7 +324,7 @@ def grid(model, case, free, initial, directed):
     return inputs
 
 
-def _prepare(model, inputs, restart, lines, pair, gradient_only=False, linearize=False, prescribed=False):
+def _prepare(model, inputs, restart, lines, pair, gradient_only=False, linearize=False, prescribed=False, routed_flow=None):
     from gpu_execution.finite_volume import Session, executable
 
     if str(model.device) != "vulkan:0":
@@ -338,12 +338,14 @@ def _prepare(model, inputs, restart, lines, pair, gradient_only=False, linearize
         from ..ims import vector
         kwargs["ims"] = (*vector(settings), settings["outer_maximum"], settings["inner_maximum"])
     trial = getattr(model, "_stage_experiment", None)
-    if trial is not None:
+    if routed_flow is not None:
+        kwargs["routed_flow"] = routed_flow
+    elif trial is not None:
         if not prescribed or linearize or settings is not None:
             raise ValueError("Stage experiment requires prescribed-stage forward solve")
         kwargs.update(stage_linear_tolerance=trial.linear,
                       stage_closure=(trial.head, trial.relative, trial.absolute, trial.local, trial.steady_linear or trial.linear))
-    key = (binary, restart, lines, pair, gradient_only, linearize, prescribed, "calibration" in inputs, kwargs.get("ims"), trial)
+    key = (binary, restart, lines, pair, gradient_only, linearize, prescribed, "calibration" in inputs, kwargs.get("ims"), trial, routed_flow)
     holder = model._session._npf662_workspace_holder
     cached = holder.get("diffusion")
     if cached is not None and cached[0] == key:
@@ -382,6 +384,11 @@ def _device_budgets(reference, head, report, limits):
     checks = dict(head_residual_rms=equivalent, physical_rms=rms, relative_cell_imbalance=relative,
                   signed_imbalance=signed, local_balance_valid=report["failed_local_rows"] == 0, physical_metrics_valid=True,
                   free_cells=int(free.sum()), final_acceptance_thresholds=final_tolerances(**limits))
+    if "max_cell_residual" in report:
+        peak = report["max_cell_residual"]
+        if not np.isfinite(peak) or peak < 0.:
+            raise RuntimeError("Invalid Vulkan local groundwater residual")
+        checks["max_cell_residual"] = peak
     fields = {}
 
     def record(name, rates):
@@ -617,12 +624,15 @@ def _endpoint(plan, i, report, reference, order, tolerances, verify, bulk=None):
                 production_acceptance_seconds=0. if independent else elapsed, device_final_metrics=dict(
                     head_residual_rms=report["head_rms"], physical_rms=report["physical_rms"],
                     relative_cell_imbalance=report["relative"]))
+    if "max_cell_residual" in checks:
+        data["device_final_metrics"].update(max_cell_residual=checks["max_cell_residual"],
+                                            signed_imbalance=checks["signed_imbalance"])
     if "internal_mvr_rate" in checks:
         data["device_final_metrics"]["internal_mvr_rate"] = checks["internal_mvr_rate"]
     return head, data
 
 
-def solve(model, case, reference, restart, acceptance_mode, directed, pair, lines, relative, calibration=None, series=None, prescribed=False, verify=False):
+def solve(model, case, reference, restart, acceptance_mode, directed, pair, lines, relative, calibration=None, series=None, prescribed=False, verify=False, surface=None):
     """Run one step. The worker always restores the supplied initial field."""
     start = perf_counter()
     if pair and not directed:
@@ -633,11 +643,18 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
     linearize = calibration is True
     if linearize:
         calibration = None
-    limits = dict(physical_tolerance=1.e-12, relative_tolerance=relative if prescribed else min(relative, 1.e-10 if directed else 1.e-11),
-                  head_tolerance_m=1.e-8 if directed else 1.e-6)
     trial = getattr(model, "_stage_experiment", None)
-    if trial is not None:
-        limits.update(physical_tolerance=trial.absolute, relative_tolerance=trial.relative, head_tolerance_m=trial.head)
+    routed_flow = None
+    if surface:
+        limits = dict(physical_tolerance=surface.absolute, relative_tolerance=surface.relative,
+                      head_tolerance_m=surface.head)
+        routed_flow = surface.worker_values()
+    elif trial is not None:
+        limits = dict(physical_tolerance=trial.absolute, relative_tolerance=trial.relative,
+                      head_tolerance_m=trial.head)
+    else:
+        limits = dict(physical_tolerance=1.e-12, relative_tolerance=relative if prescribed else min(relative, 1.e-10 if directed else 1.e-11),
+                      head_tolerance_m=1.e-8 if directed else 1.e-6)
     retry = None
     index = 0 if series is None else series["index"]
     if index:
@@ -692,7 +709,7 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
                 raise ValueError("Use npf_vulkan_calibration=True and NPFLinearization for directed drain planes")
             inputs["calibration"] = _calibration(case, reference.free, calibration)
             rolling = calibration.get("gradient_only", False)
-        plan, reused = _prepare(model, inputs, restart, lines, bool(pair), rolling, linearize, prescribed)
+        plan, reused = _prepare(model, inputs, restart, lines, bool(pair), rolling, linearize, prescribed, routed_flow)
         setup = perf_counter() - start
     download = 0.
     bulk = None
@@ -721,7 +738,7 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
                     if np.array_equal(guess, initial):
                         continue
                     inputs["initial"] = guess
-                    plan, reused = _prepare(model, inputs, restart, lines, bool(pair), rolling, linearize, prescribed)
+                    plan, reused = _prepare(model, inputs, restart, lines, bool(pair), rolling, linearize, prescribed, routed_flow)
                     setup = perf_counter() - start
                     try:
                         reports = plan.run()
@@ -820,6 +837,11 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
             restart=restart, lines=lines, reduction=settings["reduction"],
             z_bits=settings["z_bits"], max_outer=80 if directed else 2000, convergence=thresholds,
             krylov_budget_per_outer=400 if directed and not settings["head_pair"] else 2000))
+    if surface:
+        info["effective_solver_settings"].update(
+            max_outer=surface.max_outer, krylov_budget_per_outer=surface.max_cycles,
+            npf_profile="routed_experiment" if trial else "strict",
+            routed_flow=settings["routed_flow"], linear_tolerance=settings["routed_flow"][5 if hasattr(reference, "dt") else 4])
     return head, info
 
 

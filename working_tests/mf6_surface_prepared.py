@@ -17,6 +17,12 @@ def main():
     mode.add_argument("--compile", type=Path, metavar="WORKSPACE")
     mode.add_argument("--execute", type=Path, metavar="OUTPUT")
     parser.add_argument("--audit", action="store_true")
+    parser.add_argument("--initial-steady-only", action="store_true")
+    parser.add_argument(
+        "--stage-settings",
+        type=Path,
+        help="JSON receipt with stage experiment settings",
+    )
     parser.add_argument(
         "--relative", type=float, help="Set the final local relative flow tolerance"
     )
@@ -27,11 +33,19 @@ def main():
         result = prepare_mf6_setup(model_directory=args.compile, setup_file=args.setup)
         result.pop("setup_file")
     else:
+        trial = None
+        if args.stage_settings:
+            from DARCY_WARP_PACKAGE.solvers.stage_experiment import StageExperiment
+
+            settings = json.loads(args.stage_settings.read_text())
+            trial = StageExperiment(**settings["settings"])
         started = perf_counter()
         info = run_mf6_model(
             args.setup,
             args.execute,
             device=args.device,
+            initial_steady_only=args.initial_steady_only,
+            stage_experiment=trial,
             backend=args.backend,
             threads=4 if args.backend == "rust" else None,
             precision="float64",
@@ -43,8 +57,10 @@ def main():
             verbose=False,
             detailed_diagnostics=True,
         )
+        prepared = perf_counter() - started
         result = {
-            "prepared_seconds": perf_counter() - started,
+            "prepared_seconds": prepared,
+            "solve_seconds": sum(s["solve_seconds"] for s in info["steps"]),
             "backend": info["backend"],
             "requested_relative_tolerance": args.relative,
             "steps": len(info["steps"]),

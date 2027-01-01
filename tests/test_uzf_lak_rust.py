@@ -707,11 +707,50 @@ def test_warp_uzf_transition(lake_device, et):
         state, fields = u.endpoint(head, cells)
         for key in ('recharge', 'gwd', 'gwet', 'uzet', 'storage_volume', 'outflow_gw', 'qsto'):
             np.testing.assert_allclose(fields['uzf_'+key], getattr(ref, key), atol=1.e-9, err_msg=key)
-        np.testing.assert_allclose(cells.numpy()[:, 1][s.cell], ref.local_slope, atol=2.e-5, rtol=1.e-5)
+        positive = cells.numpy()[:, 1][s.cell]
+        assert np.all(positive >= 0.)
+        actual = positive + terms[u.adverse_start:]
+        np.testing.assert_allclose(actual, ref.local_slope, atol=2.e-5, rtol=1.e-5)
         np.testing.assert_array_equal(state.nwav, ref.next_state.nwav)
         off_diagonal = sum(value for row, col, value in ref.cross_tangent if (row, col) == (1, 0))
-        np.testing.assert_allclose(terms, off_diagonal, atol=2.e-5, rtol=1.e-5)
+        np.testing.assert_allclose(terms[:u.adverse_start], off_diagonal, atol=2.e-5, rtol=1.e-5)
         previous = u
+
+
+def test_warp_uzf_wetting_bracket(lake_device):
+    """Only net inflow, adverse slope and a descending update trigger wetting."""
+    from types import SimpleNamespace
+    import warp as wp
+    from DARCY_WARP_PACKAGE.physics.uzf6_device import DeviceUzf, wetting_upper, wetting_midpoint
+    from DARCY_WARP_PACKAGE.physics.uzf6 import Uzf6Forcing, Uzf6Static
+
+    dev = lake_device
+    def vector(values):
+        return wp.array(np.asarray(values, dtype=np.float64), dtype=wp.float64, device=dev)
+
+    n = 5
+    s = Uzf6Static.create(cell=np.arange(n), landflag=np.ones(n, dtype=int),
+                          below=np.full(n, -1), surfdep=.4, vks=.8, thtr=.08,
+                          thts=.35, thti=.24, eps=5., area=400., top=np.full(n, 14.2),
+                          bot=np.full(n, 2.), ntrailwaves=7, nwavesets=40)
+    h = np.full(n, 8.)
+    f = Uzf6Forcing.create(n=n, finf=.01, pet=0., extdp=1., extwc=.1, dt=1.)
+    case = SimpleNamespace(active=np.ones(n), fixed=np.zeros(n))
+    u = DeviceUzf(Uzf6Package(s, f, initial_uzf6_state(s, h)), case, dev)
+    left = wp.array(np.full((n, 3), -1, dtype=np.int32), dtype=int, device=dev)
+    conductance = vector(np.zeros((n, 3)))
+    lower, upper = vector(h), vector(h)
+    wp.launch(wetting_upper, dim=n, device=dev,
+              inputs=[u.data, vector([-2, -2, -2, -2, -.5]), u.adverse_start,
+                      lower, vector([1, 1, -1, 1, 1]), vector([-1, -1, -1, 1, -1]),
+                      vector(np.ones(n)), left, left, conductance, upper])
+    np.testing.assert_equal(upper.numpy(), [14, 14, 8, 8, 8])
+    trial = wp.clone(upper)
+    wp.launch(wetting_midpoint, dim=n, device=dev,
+              inputs=[lower, upper, vector([-1, -1, 0, 0, 0]), trial])
+    wp.launch(wetting_midpoint, dim=n, device=dev,
+              inputs=[lower, upper, vector([1, -1, 0, 0, 0]), trial])
+    np.testing.assert_equal(trial.numpy(), [12.5, 9.5, 8, 8, 8])
 
 
 def _head_map(path):
@@ -1178,6 +1217,19 @@ def test_warp_lake_prepared_resume(lake_device, native_module, surface_workspace
     assert resumed["physical_model_id"] == rust["physical_model_id"]
     for x, y in zip(resumed["steps"], rust["steps"], strict=True):
         assert x["converged"]
+        assert x["npf_layout"] == "packed"
+        assert x["multigrid_cycle"] == "v"
+        settings = x["effective_solver_settings"]
+        assert settings["restart"] == 24
+        assert settings["max_outer"] == 80
+        assert settings["krylov_budget_per_outer"] == 400
+        target = 1.e-10 if kind == "tab" else 1.e-9
+        assert settings["convergence"]["relative_cell_imbalance"] == target
+        assert settings["convergence"]["head_equivalent_rms_m"] == 1.e-8
+        if lake_device.startswith("vulkan"):
+            assert settings["linear_tolerance"] == 1.e-6
+        else:
+            assert settings["nonlinear"]["inner_forcing"] == 1.e-6
         for name in ("mvr_rates", "lak_next_stage", "lak_volume", "lak_outflow_gw", "lak_qsto", "lak_simoutrate",
                      "uzf_next_wcold", "uzf_storage_volume", "uzf_recharge", "uzf_uzet", "uzf_qsto"):
             if name not in y:

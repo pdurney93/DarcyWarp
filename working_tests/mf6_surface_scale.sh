@@ -24,6 +24,10 @@ fi
 if [ ! -s "$dir.dw" ]; then
     taskset -c 0-3 python working_tests/mf6_surface_prepared.py "$dir.dw" --compile "$dir" > "$root/$n-compile.json"
 fi
+relative=()
+if [ -n "${DW_SURFACE_RELATIVE:-}" ]; then
+    relative=(--relative "$DW_SURFACE_RELATIVE")
+fi
 for backend; do
     id="$root/$n-$backend"
     device=cpu
@@ -38,7 +42,7 @@ for backend; do
     if [ ! -s "$id.json" ]; then
         python working_tests/mf6_surface_monitor.py "$id-mem.json" taskset -c 0-3 \
             python working_tests/mf6_surface_prepared.py "$dir.dw" --execute "$id" \
-            --backend "$name" --device "$device" --relative 1.e-11 > "$id.log" 2>&1
+            --backend "$name" --device "$device" "${relative[@]}" > "$id.log" 2>&1
         python working_tests/mf6_surface_compare.py "$dir" "$id" > "$id.json"
     fi
 done

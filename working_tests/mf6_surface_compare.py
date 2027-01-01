@@ -3,6 +3,7 @@
 import argparse
 import json
 from collections import defaultdict
+from io import StringIO
 from pathlib import Path
 
 import flopy
@@ -136,10 +137,15 @@ def soil_budget(errors, s, b, groundwater, dt):
     return dw_net, mf_net
 
 
-def compare(control, run):
+def compare(control, run, *, initial_steady_only=False):
     stock = flopy.utils.HeadFile(control / "stock.hds")
     dw = flopy.utils.HeadFile(run / "darcywarp.hds")
-    if stock.get_kstpkper() != dw.get_kstpkper():
+    expected = stock.get_kstpkper()
+    if initial_steady_only:
+        if dw.get_kstpkper() != [(0, 0)] or stock.get_times()[0] != dw.get_times()[0]:
+            raise ValueError("Expected the original first timestep")
+        expected = expected[:1]
+    if expected != dw.get_kstpkper():
         raise ValueError("Inconsistent head schedules")
     grid = flopy.mf6.utils.MfGrdFile(next(control.glob("*.dis.grb")))
     bottom = grid.bot.reshape(stock.nlay, stock.nrow, stock.ncol)
@@ -168,9 +174,22 @@ def compare(control, run):
     soil = defaultdict(list)
     previous = None
     order = []
-    with (run / "darcywarp_steps.jsonl").open() as records:
+    journal = run / "darcywarp_steps.jsonl"
+    if initial_steady_only and journal.stat().st_size == 0:
+        # A resident single step need not write a checkpoint journal.
+        report = json.loads((run / "darcywarp_report.json").read_text())
+        if not report.get("initial_steady_only") or len(report["steps"]) != 1:
+            raise ValueError("Missing single steady endpoint")
+        records_file = StringIO(json.dumps(report["steps"][0]))
+    else:
+        records_file = journal.open()
+    with records_file as records:
         for key, line in zip(dw.get_kstpkper(), records, strict=True):
             s = json.loads(line)
+            if initial_steady_only and (
+                s["transient"] or s["kper"] != 1 or s["kstp"] != 1
+            ):
+                raise ValueError("Expected the initial steady step")
             dt = s["dt"]
             x, y = dw.get_data(kstpkper=key), stock.get_data(kstpkper=key)
             live = (abs(x) < 1e20) & (abs(y) < 1e20)
@@ -290,5 +309,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("control", type=Path)
     parser.add_argument("run", type=Path)
+    parser.add_argument("--initial-steady-only", action="store_true")
     args = parser.parse_args()
-    print(json.dumps(compare(args.control, args.run), indent=2, allow_nan=False))
+    print(
+        json.dumps(
+            compare(
+                args.control, args.run, initial_steady_only=args.initial_steady_only
+            ),
+            indent=2,
+            allow_nan=False,
+        )
+    )

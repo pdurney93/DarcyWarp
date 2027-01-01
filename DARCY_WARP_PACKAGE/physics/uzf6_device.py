@@ -500,10 +500,21 @@ def _column(
                         back_pet = back[2]
                         slope = (forward[0] - back[0]) / (F(2) * step)
                     if k == m:
+                        # The smoother needs a positive diagonal even when
+                        # water released by a rising front exceeds storage.
+                        # Keep the negative part in the exact Krylov action.
+                        cross[cross.shape[0] - d.cell.shape[0] + i] = wp.min(
+                            F(0), slope
+                        )
                         wp.atomic_add(
                             cells,
                             cell,
-                            Wave(q, slope, wp.max(F(0), -q), wp.max(F(0), q)),
+                            Wave(
+                                q,
+                                wp.max(F(0), slope),
+                                wp.max(F(0), -q),
+                                wp.max(F(0), q),
+                            ),
                         )
                     else:
                         cross[cross_offsets[k] + m - k - 1] = slope
@@ -533,10 +544,65 @@ def _product(
 
 
 @wp.kernel
+def wetting_upper(
+    d: Columns,
+    response: wp.array(dtype=F),
+    offset: int,
+    head: wp.array(dtype=F),
+    residual: wp.array(dtype=F),
+    delta: wp.array(dtype=F),
+    tangent: wp.array(dtype=F),
+    left: wp.array2d(dtype=int),
+    right: wp.array2d(dtype=int),
+    conductance: wp.array2d(dtype=F),
+    upper: wp.array(dtype=F),
+):
+    k = wp.tid()
+    if d.active[k] == 0:
+        return
+    i = d.cell[k]
+    if residual[i] <= F(0) or delta[i] >= F(0) or head[i] >= d.geometry[k, 0]:
+        return
+    diag = tangent[i] + response[offset + k]
+    for axis in range(3):
+        j = left[i, axis]
+        if j >= 0:
+            diag += conductance[j, axis]
+        if right[i, axis] >= 0:
+            diag += conductance[i, axis]
+    if diag < F(0):
+        wp.atomic_max(upper, i, d.geometry[k, 0])
+
+
+@wp.kernel
+def wetting_midpoint(
+    lower: wp.array(dtype=F),
+    upper: wp.array(dtype=F),
+    residual: wp.array(dtype=F),
+    trial: wp.array(dtype=F),
+):
+    i = wp.tid()
+    if upper[i] > lower[i]:
+        if residual[i] < F(0):
+            upper[i] = trial[i]
+        else:
+            lower[i] = trial[i]
+        trial[i] = F(0.5) * (lower[i] + upper[i])
+
+
+@wp.kernel
 def seed_saturated(d: Columns, guess: wp.array(dtype=F)):
     i = wp.tid()
     if d.active[i] != 0:
         wp.atomic_max(guess, d.cell[i], d.geometry[i, 0])
+
+
+@wp.kernel
+def seed_unsaturated(d: Columns, guess: wp.array(dtype=F)):
+    i = wp.tid()
+    if d.active[i] != 0:
+        depth = wp.max(d.geometry[i, 3], d.forcing[i, 2])
+        wp.atomic_min(guess, d.cell[i], d.geometry[i, 0] - depth)
 
 
 class DeviceUzf:
@@ -544,30 +610,49 @@ class DeviceUzf:
         st, f, state = pkg.static, pkg.forcing, pkg.state
         self.device = device
         self.state = state
-        chains = _chains(st.below, st.landflag, st.area)
-        self.chains = len(chains)
         self.landtop = state.landtop.copy()
         self.petmax = state.petmax.copy()
         active = (case.active.ravel()[st.cell] != 0) & (
             case.fixed.ravel()[st.cell] == 0
         )
-        pairs = []
-        offsets = []
-        for path in chains:
-            root = path[0]
-            if st.landflag[root]:
-                self.landtop[root] = st.celtop[root]
-                self.petmax[root] = f.pet[root]
-            for k, i in enumerate(path):
-                self.landtop[i] = self.landtop[root]
-                self.petmax[i] = self.petmax[root]
-                offsets.append(len(pairs))
-                for j in path[k + 1 :]:
-                    pairs.append(
-                        (st.cell[j], st.cell[i])
-                        if active[i] and active[j]
-                        else (-1, -1)
-                    )
+        if not np.any(st.below >= 0):
+            # Flat regional layouts need no path lists or cross derivatives.
+            self.chains = st.n
+            order = np.arange(st.n, dtype=np.int32)
+            starts = np.arange(st.n + 1, dtype=np.int32)
+            offsets = np.zeros(st.n, dtype=np.int32)
+            land = st.landflag != 0
+            self.landtop[land] = st.celtop[land]
+            self.petmax[land] = f.pet[land]
+            pairs = []
+        else:
+            chains = _chains(st.below, st.landflag, st.area)
+            self.chains = len(chains)
+            order = np.concatenate(chains)
+            starts = np.cumsum([0] + list(map(len, chains)))
+            pairs = []
+            offsets = []
+            for path in chains:
+                root = path[0]
+                if st.landflag[root]:
+                    self.landtop[root] = st.celtop[root]
+                    self.petmax[root] = f.pet[root]
+                for k, i in enumerate(path):
+                    self.landtop[i] = self.landtop[root]
+                    self.petmax[i] = self.petmax[root]
+                    offsets.append(len(pairs))
+                    for j in path[k + 1 :]:
+                        pairs.append(
+                            (st.cell[j], st.cell[i])
+                            if active[i] and active[j]
+                            else (-1, -1)
+                        )
+
+        self.adverse_start = len(pairs)
+        indices = np.empty((self.adverse_start + st.n, 2), dtype=np.int32)
+        if pairs:
+            indices[: self.adverse_start] = pairs
+        indices[self.adverse_start :] = np.where(active, st.cell, -1)[:, None]
 
         def ints(values):
             return wp.array(
@@ -575,8 +660,8 @@ class DeviceUzf:
             )
 
         d = Columns()
-        d.offsets = ints(np.cumsum([0] + list(map(len, chains))))
-        d.order = ints(np.concatenate(chains))
+        d.offsets = ints(starts)
+        d.order = ints(order)
         d.cell = ints(st.cell)
         d.active = ints(active)
         d.land = ints(st.landflag)
@@ -634,16 +719,15 @@ class DeviceUzf:
         self.cross_offsets = ints(offsets)
         if previous is None:
             self.pairs = wp.array(
-                np.asarray(pairs, dtype=np.int32).reshape(-1, 2),
+                indices,
                 dtype=wp.vec2i,
                 device=device,
             )
-            self.terms = wp.zeros(len(pairs), dtype=F, device=device)
+            self.terms = wp.zeros(len(indices), dtype=F, device=device)
             self.trial = wp.zeros_like(self.terms)
         else:
             self.pairs = previous.pairs
-            if pairs:
-                self.pairs.assign(np.asarray(pairs, dtype=np.int32).reshape(-1, 2))
+            self.pairs.assign(indices)
             self.terms = previous.terms
             self.trial = previous.trial
 
