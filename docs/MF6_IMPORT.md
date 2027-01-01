@@ -146,7 +146,7 @@ head is written to the accepted output.
   Inherited periods and explicitly empty list stress periods are distinguished.
 - MF6 UZF6 (`UZF6`) and LAK6 (`LAK6`, including `TAB6` tables) run on the native
   Rust CPU solver and are implemented in `physics/uzf6.py` and `physics/lak6.py`
-  with bitwise-equivalent Rust ports in `dw-core` (`uzf.rs`, `lake.rs`,
+  with Rust ports in `dw-core` (`uzf.rs`, `lake.rs`,
   `smoothing.rs`). UZF6 supports `IVERTCON` chains, `LANDFLAG`, `SIMULATE_ET`
   (`UNSAT_ETWC` and `UNSAT_ETAE`), `LINEAR_GWET`/`SQUARE_GWET`, `SIMULATE_GWSEEP`,
   native surface-wave states carried between steps, and TS6 forcing on
@@ -171,12 +171,22 @@ head is written to the accepted output.
   selection, MF6 binary CBC, observations and listing-file output are not
   reproduced.
 
-UZF6 and LAK6 use native Rust CPU with qualified FP64 closure.
+For combined UZF6 and LAK6 use native Rust CPU with qualified FP64 closure.
 Compile with `prepare_mf6_setup` and pass the resulting `.dw` file to
 `run_mf6_model`. Set `resume=True` to continue from an accepted checkpoint.
 The wave fronts, moisture history and lake stages are required for restart.
 Head-only continuation, resident checkpoint intervals, compensated heads
-and auxiliary inputs to these packages remain unsupported.
+and auxiliary inputs to these packages remain unsupported on Rust.
+
+For LAK without SFR, MVR or UZF, Warp CPU and CUDA also support
+horizontal and vertical connections, tables and acyclic lake outlets.
+Use FP64, device acceptance and detailed diagnostics for lake exchange
+records. CUDA resident history writes restart states when an explicit
+`checkpoint_interval` is supplied. The stage solution runs on the
+requested device, including each backtracking candidate. Endpoint
+diagnostics and checkpoints download lake budgets and stages.
+Embedded connections and negative withdrawals are excluded on Warp.
+See the [measured scope](../benchmark_results/mf6_surface/README.md).
 
 Within one GWF model the Rust MVR ledger supports SFR, UZF and LAK
 receivers. Providers include stream reaches, UZF rejected infiltration

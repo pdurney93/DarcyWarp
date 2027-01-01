@@ -33,6 +33,7 @@ def main():
             threads=4 if args.backend == "rust" else None,
             precision="float64",
             acceptance_mode="independent" if args.audit else "device",
+            checkpoint_interval=4 if args.device.startswith("cuda") else None,
             verbose=False,
             detailed_diagnostics=True,
         )
@@ -44,7 +45,9 @@ def main():
             "numerical_seconds": sum(
                 s["numerical_solution_seconds"] for s in info["steps"]
             ),
-            "checkpoint_bytes": Path(info["checkpoint_file"]).stat().st_size,
+            "checkpoint_bytes": Path(info["checkpoint_file"]).stat().st_size
+            if info["checkpoint_file"]
+            else 0,
         }
     result["peak_rss_kib"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     print(json.dumps(result, indent=2))

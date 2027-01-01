@@ -912,6 +912,8 @@ class RestartedFGMRES3D:
                     and self.owner.confined)
         plane = (not self.cpu and self.packed_forward and self.mixed_corrections
                  and self.shape[0] == 1 and (self.compact or self.owner.device_tiled))
+        if getattr(self.owner, "has_lak", False):
+            confined = plane = False
         tiled = (cached and not self.cpu) or confined or plane
         if not fused:
             self._normalize(column)
@@ -1269,7 +1271,7 @@ class RestartedFGMRES3D:
         self.arnoldi_action = None
         if packed:
             self.rows, self.slots = preconditioner.rows, preconditioner.slots
-            if self.packed_forward and preconditioner.cache_arnoldi:
+            if self.packed_forward and preconditioner.cache_arnoldi and not getattr(self.owner, "has_lak", False):
                 if not arnoldi_prepared:
                     preconditioner.prepare_arnoldi(self.owner)
                 self.arnoldi_action = preconditioner.arnoldi_action

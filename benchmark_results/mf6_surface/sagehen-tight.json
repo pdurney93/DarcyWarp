@@ -1,0 +1,85 @@
+{
+  "steps": 399,
+  "errors": {
+    "heads": {
+      "count": 1351413,
+      "rms": 9.616192506555408e-10,
+      "maximum": 8.484084901283495e-08
+    },
+    "jointly_wet": {
+      "count": 1351413,
+      "rms": 9.616192506555408e-10,
+      "maximum": 8.484084901283495e-08
+    },
+    "water_content": {
+      "count": 1346625,
+      "rms": 4.646186830922016e-12,
+      "maximum": 1.0636588138046577e-09
+    },
+    "uzf_recharge": {
+      "count": 1346625,
+      "rms": 6.984963136434666e-08,
+      "maximum": 5.738716919267972e-05,
+      "integrated_dw": 14274836.726448843,
+      "integrated_stock": 14274836.72652373
+    },
+    "uzf_storage_rate": {
+      "count": 1346625,
+      "rms": 6.981474993388775e-08,
+      "maximum": 5.738717021586126e-05,
+      "integrated_dw": 2734064.7132980875,
+      "integrated_stock": 2734064.7132068933
+    },
+    "steady_uzf_volume": {
+      "count": 3375,
+      "rms": 745.5603563952276,
+      "maximum": 8099.608200282838
+    },
+    "stream_stage": {
+      "count": 84987,
+      "rms": 5.381678571448764e-05,
+      "maximum": 0.0014233078973120428
+    },
+    "stream_exchange": {
+      "count": 84987,
+      "rms": 2.138277288133925e-07,
+      "maximum": 8.433629119508623e-06,
+      "integrated_dw": 5585863.659829028,
+      "integrated_stock": 5585863.659363014
+    },
+    "stream_outflow": {
+      "count": 84987,
+      "rms": 1.5897948215877263e-06,
+      "maximum": 1.7542828572914004e-05,
+      "integrated_dw": 853347310.0761546,
+      "integrated_stock": 853347310.0670363
+    },
+    "mvr": {
+      "count": 2614248,
+      "rms": 3.2773782583679973e-09,
+      "maximum": 1.127746418916331e-06,
+      "integrated_dw": 10921590.40431123,
+      "integrated_stock": 10921590.40469795
+    },
+    "uzf_volume": {
+      "count": 1343250,
+      "rms": 3.3173138346062473e-07,
+      "maximum": 5.743085102949408e-05
+    }
+  },
+  "totals": {
+    "sentinel_disagreements": 0.0,
+    "wet_disagreements": 0.0,
+    "outer_iterations": 1716.0,
+    "krylov_iterations": 5591.0,
+    "numerical_solution_seconds": 223.342223433021,
+    "dry_stream_disagreements": 0.0,
+    "dw_rewet": 0.0,
+    "dw_dry": 0.0,
+    "stock_rewet": 0.0,
+    "stock_dry": 0.0
+  },
+  "max_abs_global_imbalance": 1.0559860996765466e-06,
+  "max_cell_residual": 6.864016199870093e-08,
+  "p95_step_max_cell_residual": 1.342266600090624e-08
+}

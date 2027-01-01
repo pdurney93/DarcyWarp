@@ -411,8 +411,8 @@ class WarpDarcySolver3D(NativeTransportMethods):
             rhs=rhs, R_field=R_field, wel_entries=wel_entries, active=active, bc_mask=bc_mask,
         )
         initial=np.zeros(self.shape) if initial_head is None else np.asarray(initial_head,dtype=self._np_dtype)
-        if uzf_packages or lak_packages:
-            raise ValueError("MF6 UZF6 and LAK6 packages require backend='rust' (native Rust CPU solver)")
+        if uzf_packages or (lak_packages and (sfr_packages or str(self.device).startswith("vulkan"))):
+            raise ValueError("Coupled MF6 UZF6 and LAK6 packages require the native Rust CPU solver")
         case=NPF662LayeredCase(kx=np.asarray(kx_field,dtype=self._np_dtype),ky=np.asarray(ky_field,dtype=self._np_dtype),
             kz=np.asarray(kz_field,dtype=self._np_dtype),active=np.asarray(active),fixed=np.asarray(bc_mask),
             values=np.asarray(bc_values,dtype=self._np_dtype),source=source,initial=initial,
@@ -443,6 +443,10 @@ class WarpDarcySolver3D(NativeTransportMethods):
         if case.hfb_entries is not None:
             session.hfb_base_faces = base_faces
         session.sfr_packages = self._validate_sfr_packages(packages=sfr_packages, session=session)
+        session.lak_packages = tuple(lak_packages)
+        if lak_packages:
+            from .physics.lak6 import initial_lak6_state
+            session.lak_states = tuple(pkg.state or initial_lak6_state(pkg.static) for pkg in lak_packages)
         self._retain_sfr_states(packages=session.sfr_packages)
         # The layered contract already enforces positive active K; finite
         # inactive conductivity markers remain compatible with that schema.
@@ -459,6 +463,26 @@ class WarpDarcySolver3D(NativeTransportMethods):
         if previous is not None:
             previous.close()
         return self
+
+    def update_lak_packages(self, *, packages):
+        previous = self._session.lak_packages
+        if len(previous) != len(packages) or any(old.static.nlakes != new.static.nlakes
+                for old, new in zip(previous, packages, strict=True)):
+            raise ValueError("Lake count changed. Rebuild the model.")
+        self._session.lak_packages = tuple(packages)
+
+    def uzf_lak_state(self):
+        return (), self._session.lak_states
+
+    def restore_uzf_lak_state(self, *, uzf_states, lak_states):
+        previous = self._session.lak_states
+        if uzf_states or len(lak_states) != len(previous):
+            raise ValueError("Invalid surface package checkpoint")
+        for old, new in zip(previous, lak_states, strict=True):
+            if (type(old) is not type(new) or old.stage.shape != new.stage.shape
+                    or old.stage.dtype != new.stage.dtype or not np.isfinite(new.stage).all()):
+                raise ValueError("Invalid lake stage checkpoint")
+        self._session.lak_states = tuple(lak_states)
 
     def update_ghb(self, *, ghb_conductance, ghb_head, ghb_mask=None):
         """Update integrated cell conductance [L²/T] and external head [L].

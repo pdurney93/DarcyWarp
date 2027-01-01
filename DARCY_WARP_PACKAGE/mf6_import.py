@@ -2853,8 +2853,12 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
     if model.amt_hmk and backend != "rust":
         raise UnsupportedMF6Model("AMT-HMK requires native Rust")
     if has_uzf_lak:
-        if backend != "rust" or direct or str(device).startswith('cuda') or str(device).startswith('vulkan'):
-            raise ValueError("UZF and LAK packages require the native Rust CPU backend; run with backend='rust' and device='cpu'.")
+        warp_lake = (backend == "warp" and not direct and not has_mover
+                     and not any(p.package_type in ("sfr", "uzf") for p in model.packages))
+        if warp_lake and automatic_precision:
+            precision = "float64"
+        if not warp_lake and (backend != "rust" or direct or str(device).startswith(("cuda", "vulkan"))):
+            raise ValueError("This UZF and LAK combination requires the native Rust CPU backend.")
         if options.get('npf_compensated_head'):
             raise ValueError("UZF and LAK packages do not support compensated heads")
         if existing_heads is not None:
@@ -3132,7 +3136,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                 progress("Building layered operator" if rebuild else "Updating boundary/source fields")
                 if rebuild:
                     restored_uzf_lak = checkpoint.surface_states
-                    if native and previous_forcing is not None:
+                    if (native or has_uzf_lak) and previous_forcing is not None:
                         restored_states = solver.sfr_state()
                         if has_uzf_lak:
                             restored_uzf_lak = solver.uzf_lak_state()
@@ -3448,7 +3452,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                     _report_gross_inputs(row=steps[-1], forcing=forcing, head=head)
                     if (has_uzf_lak or has_mover) and detailed_diagnostics:
                         for key in ("mvr_rates", "lak_next_stage", "lak_volume", "lak_qsto", "lak_simoutrate",
-                                    "lak_outflow_gw", "lak_chterm", "lak_ext_outlet", "lak_precip",
+                                    "lak_outflow_gw", "lak_residual", "lak_chterm", "lak_ext_outlet", "lak_precip",
                                     "lak_evap", "lak_withr", "uzf_next_wcold", "uzf_applied",
                                     "uzf_infiltration", "uzf_rejected", "uzf_percolation",
                                     "uzf_recharge", "uzf_uzet", "uzf_gwet", "uzf_gwd",
@@ -3481,6 +3485,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                             history.flush()
                             if stream_history is not None:
                                 stream_history.publish(steps=steps)
+                            if has_uzf_lak:
+                                checkpoint.surface_states = solver.uzf_lak_state()
                             checkpoint.save_batch(
                                 stream=stream, journal=journal,
                                 records=steps[checkpointed_steps:],

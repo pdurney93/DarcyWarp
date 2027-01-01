@@ -93,6 +93,12 @@ class NPF662NewtonControls:
             raise ValueError('Linear stagnation and minimum progress fractions must lie in [0,1)')
 
 
+def _lake_layout(case):
+    """Changing outlet dependencies invalidates the captured stage product."""
+    return tuple((p.static.nlakes, p.static.nconn, tuple(p.static.lakein), tuple(p.static.lakeout))
+                 for p in getattr(case, "lak_packages", ()))
+
+
 class NPF662Workspace:
     def __init__(self,*,model,case,restart,krylov_budget,reference=None,initial_head_device=None,
                  evaluate_initial=True):
@@ -163,6 +169,9 @@ class NPF662Workspace:
         self.has_reducing_wel = case.reducing_wel_entries is not None
         self.has_evt = case.evt_entries is not None
         self.has_sfr = bool(case.sfr_packages)
+        self.has_lak = bool(getattr(case, "lak_packages", ()))
+        self.lakes = ()
+        self.lake_sizes = _lake_layout(case)
         self._sfr_networks = self._sfr_mappings = self._sfr_audit_mappings = ()
         self.sfr_slots = wp.empty(shape=0, dtype=wp.int32, device=self.device)
         self.sfr_cells = wp.empty(shape=0, dtype=wp.vec4d, device=self.device)
@@ -174,7 +183,7 @@ class NPF662Workspace:
         self.sfr_activation_routed = False
         self.sfr_routers = ()
         self._entry_offset_cells = {}
-        self.has_head_dependent_boundary = self.has_drn_riv or self.has_reducing_wel or self.has_evt or self.has_sfr
+        self.has_head_dependent_boundary = self.has_drn_riv or self.has_reducing_wel or self.has_evt or self.has_sfr or self.has_lak
         self.evt = kernels.EvtData()
         self.evt.cell_offsets = wp.zeros(shape=0, dtype=wp.int32, device=self.device)
         self.evt.parameters = wp.zeros(shape=0, dtype=wp.vec4d, device=self.device)
@@ -359,6 +368,7 @@ class NPF662Workspace:
             and self.has_drn == has_drn and self.has_riv == has_riv \
             and self.has_reducing_wel == (case.reducing_wel_entries is not None) \
             and self.has_evt == (case.evt_entries is not None) and self.has_sfr == bool(case.sfr_packages) \
+            and self.lake_sizes == _lake_layout(case) \
             and (same_resident or (np.array_equal(self.active_snapshot,case.active)
                                   and np.array_equal(self.fixed_snapshot,case.fixed)))
 
@@ -386,6 +396,15 @@ class NPF662Workspace:
             self._load_evt_entries(entries=case.evt_entries, revision=model._session.evt_revision)
         if self.has_sfr:
             self._load_sfr_packages(case=case)
+        if self.has_lak:
+            from ..physics.lak6_device import DeviceLake
+            previous = self.lakes or (None,) * len(case.lak_packages)
+            self.lakes = tuple(DeviceLake(pkg,case,self.device,old)
+                               for pkg,old in zip(case.lak_packages,previous,strict=True))
+            if not self.sfr_cells.size:
+                self.sfr_cells = wp.zeros(self.n,dtype=wp.vec4d,device=self.device)
+                self.trial_sfr_cells = wp.empty_like(self.sfr_cells)
+            self.sfr_cells.zero_()
         anchor_revision = (resident, session.ghb_revision if resident else session.operator_revision)
         if self.anchor_revision != anchor_revision:
             anchors = npf_ghb_component_anchor(conductance=conductance, active=case.active, fixed=case.fixed)
@@ -1056,6 +1075,11 @@ class NPF662Workspace:
             if trial or ordered or not self._matches_sfr_activation(head=head):
                 self._route_sfr(head=head, trial=trial, parallel=not ordered)
             self.sfr_activation_routed = False
+        if self.has_lak:
+            cells = self.trial_sfr_cells if trial else self.sfr_cells
+            cells.zero_()
+            for lake in getattr(self, "lakes", ()):
+                lake.evaluate(head,cells,trial)
         row_count = self.n
         if self.has_head_dependent_boundary:
             row_kernel = kernels.physical_rows_drn_riv_tiled if tiled else kernels.physical_rows_drn_riv
@@ -1090,6 +1114,8 @@ class NPF662Workspace:
             inputs=[self.metric_partials,self.metrics,(row_count+block_size-1)//block_size],device=self.device,block_dim=256)
         if self.has_sfr:
             _launch_kernel(kernel=kernels.mark_sfr_failure, dim=1, inputs=[self.sfr_failed, self.metrics], device=self.device)
+        for lake in getattr(self, "lakes", ()):
+            _launch_kernel(kernel=kernels.mark_sfr_failure, dim=1, inputs=[lake.failed,self.metrics], device=self.device)
         if search_current is not None:
             _launch_kernel(kernel=kernels.initial_trial_merit, dim=1, device=self.device,
                       inputs=[self.metrics, max(self.free_count, 1), search_current['physical_rms'],
@@ -1199,6 +1225,9 @@ class NPF662Workspace:
             self.dl,self.dr,self.c,self.c0,self.scale,self.mode,self.jv_counter,alpha,beta,
             self.linear_operator_tangent,self.active_rows,self.active_rows,False],device=self.device)
 
+        for lake in getattr(self, "lakes", ()):
+            lake.action(x,z,self.active_rows,self.scale,False,alpha)
+
     def compact_matvec(self, *, vector, out, rows, slots):
         """Apply the same Jacobian in free-cell order.
 
@@ -1208,7 +1237,7 @@ class NPF662Workspace:
         :param slots: Compact index for each free full grid row.
         :return: None.
         """
-        if getattr(self, 'confined', False) and not self.cpu:
+        if getattr(self, 'confined', False) and not self.cpu and not self.has_lak:
             # _bind_faces guarantees dl == c == c0 and dr == -c0 for
             # all three directions here, including long pass-through links.
             from .npf662_packed import confined_action
@@ -1221,6 +1250,8 @@ class NPF662Workspace:
             inputs=[vector,out,out,self.free,self.left,self.right,self.dl,self.dr,self.c,self.c0,
                     self.scale,self.mode,self.jv_counter,1.,0.,self.linear_operator_tangent,
                     rows,slots,True], device=self.device)
+        for lake in getattr(self, "lakes", ()):
+            lake.action(vector,out,slots,self.scale,True,1.)
 
     def precondition(self,x,y,z,alpha,beta):
         _launch_kernel(kernel=increment_work, dim=1, inputs=[self.preconditioner_counter, 0], device=self.device)
@@ -1359,6 +1390,10 @@ class NPF662Workspace:
         return self.evaluate(trial=True)
 
     def _enqueue_commit(self):
+        for lake in getattr(self, "lakes", ()):
+            wp.copy(dest=lake.terms,src=lake.trial)
+            if lake.transfer.size:
+                wp.copy(dest=lake.transfer,src=lake.transfer_trial)
         for current,trial in (('head','trial'),('q','trial_q'),('c','trial_c'),('dl','trial_dl'),
                 ('dr','trial_dr'),('rhs','trial_rhs'),('residual','trial_residual'),
                 ('storage_rate','trial_storage_rate'),('storage_tangent','trial_storage_tangent')):
@@ -1397,7 +1432,7 @@ class NPF662Workspace:
                 _replay_graph(graph=self.commit_graph)
             else:self._enqueue_commit()
         else:self._enqueue_commit()
-        if self.has_sfr:
+        if self.has_sfr or self.has_lak:
             self.sfr_cells, self.trial_sfr_cells = self.trial_sfr_cells, self.sfr_cells
         return metrics
 
@@ -2517,7 +2552,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             # The packed forward action gathers these exact derivatives.
             # Count zero rows during that pass, before refreshing the inverse.
             arnoldi_prepared = (packed and method == 'fgmres' and pc_choice != 'diagonal_retry'
-                                and workspace.flexible.packed_forward and flex_preconditioner.cache_arnoldi
+                                and workspace.flexible.packed_forward and flex_preconditioner.cache_arnoldi and not workspace.has_lak
                                 and not flex_preconditioner.use_cg)
             if arnoldi_prepared:
                 flex_preconditioner.prepare_arnoldi(workspace, impossible=workspace.maximum)
@@ -3045,16 +3080,34 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         head = workspace.head.numpy().reshape(case.active.shape).copy()
     solution_finished = perf_counter()
     ghb_budget = workspace.boundary_budget(sfr_endpoint_ready=sfr_endpoint_ready)
+    lake_info = {}
+    if workspace.has_lak and device_passed:
+        # Re-evaluate the accepted head, independent of the last line-search scratch.
+        workspace.maximum.zero_()
+        _launch_kernel(kernel=kernels.correction_max,dim=workspace.n,
+                       inputs=[workspace.residual,workspace.maximum],device=workspace.device)
+        workspace.sfr_cells.zero_()
+        for lake in workspace.lakes:
+            lake.evaluate(workspace.head,workspace.sfr_cells)
+        states, records = zip(*(lake.endpoint() for lake in workspace.lakes))
+        lake_info = {key: np.concatenate([r[key] for r in records]) for key in records[0]}
+        lake_info["_accepted_lakes"] = states
+        ghb_budget["max_cell_residual"] = float(workspace.maximum.numpy()[0])
+        flux = lake_info["lak_outflow_gw"]
+        gain = float(np.maximum(-flux,0.).sum())
+        loss = float(np.maximum(flux,0.).sum())
+        ghb_budget.update(lak_inflow=gain,lak_outflow=loss,lak_net=gain-loss)
+        lake_info["lak_budget"] = dict(inflow=gain,outflow=loss,net=gain-loss)
     chd_budget = workspace.chd_budget()
     current = dict(current, **chd_budget, **ghb_budget,
                    free_boundary_inflow=current['boundary_inflow'], free_boundary_outflow=current['boundary_outflow'],
                    boundary_inflow=chd_budget['chd_inflow'] + ghb_budget['ghb_inflow'] +
                        ghb_budget['drn_inflow'] + ghb_budget['riv_inflow'] + ghb_budget.get('evt_inflow', 0.) +
-                       ghb_budget.get('sfr_inflow', 0.),
+                       ghb_budget.get('sfr_inflow', 0.) + ghb_budget.get('lak_inflow', 0.),
                    boundary_outflow=chd_budget['chd_outflow'] + ghb_budget['ghb_outflow'] +
                        ghb_budget['drn_outflow'] + ghb_budget['riv_outflow'] +
                        ghb_budget.get('reducing_wel_outflow', 0.) + ghb_budget.get('evt_outflow', 0.) +
-                       ghb_budget.get('sfr_outflow', 0.))
+                       ghb_budget.get('sfr_outflow', 0.) + ghb_budget.get('lak_outflow', 0.))
     production_accepted = bool(device_passed and sfr_restraint_verified and certificate['derivatives_and_storage_finite']
         and certificate['invalid_active_heads'] == 0 and certificate['prescribed_head_error_max_m'] <= 1e-10)
     streams = ()
@@ -3208,6 +3261,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         result['evt_budget'] = dict(inflow=inflow, outflow=outflow, net=inflow-outflow)
         if not resident_outputs:
             result['evt_entry_rates'] = workspace.evt_entry_rate.numpy().copy()
+    if converged and workspace.has_lak:
+        result.update(lake_info)
     if converged and workspace.has_sfr:
         if defer_sfr_output:
             result['sfr_output_resident'] = True

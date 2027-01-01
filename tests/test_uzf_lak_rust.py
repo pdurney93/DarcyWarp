@@ -1113,3 +1113,104 @@ def test_wave_storage_grows_without_losing_state(uzf_only_ws):
         x, y = getattr(state, name), getattr(grown, name)
         np.testing.assert_array_equal(x, y[:, :x.shape[1]])
         assert not np.shares_memory(x, y)
+
+
+@pytest.fixture
+def lake_device():
+    import os
+    return os.getenv("DW_LAKE_DEVICE", "cpu")
+
+
+def test_warp_lake_prepared_resume(lake_device, native_module, lak_table_ws, tmp_path, monkeypatch):
+    from DARCY_WARP_PACKAGE.mf6_checkpoint import RunCheckpoint
+    from DARCY_WARP_PACKAGE.mf6_import import run_mf6_model
+    from DARCY_WARP_PACKAGE.mf6_setup import prepare_mf6_setup
+
+    setup = tmp_path / "test.dw"
+    prepare_mf6_setup(model_directory=lak_table_ws, setup_file=setup)
+    rust = run_mf6_model(lak_table_ws, tmp_path / "rust", backend="rust", threads=4,
+                         acceptance_mode="independent", verbose=False)
+    options = dict(backend="warp", device=lake_device, verbose=False, detailed_diagnostics=True,
+                   checkpoint_interval=2 if lake_device.startswith("cuda") else None,
+                   precision="float64", acceptance_mode="independent")
+    original = RunCheckpoint.save_batch
+    def interrupt(self, **kwargs):
+        if kwargs["records"][-1]["kper"] > 1:
+            raise InterruptedError("Uncommitted timestep")
+        original(self, **kwargs)
+
+    dest = tmp_path / "resume"
+    with monkeypatch.context() as patch:
+        patch.setattr(RunCheckpoint, "save_batch", interrupt)
+        with pytest.raises(InterruptedError):
+            run_mf6_model(setup, dest, **options)
+    resumed = run_mf6_model(setup, dest, resume=True, **options)
+    assert resumed["physical_model_id"] == rust["physical_model_id"]
+    for x, y in zip(resumed["steps"], rust["steps"], strict=True):
+        assert x["converged"]
+        for name in ("lak_next_stage", "lak_volume", "lak_outflow_gw", "lak_qsto", "lak_simoutrate"):
+            np.testing.assert_allclose(x[name], y[name], atol=1e-7, rtol=1e-7)
+    for x, y in zip(_head_map(resumed["head_file"]).values(), _head_map(rust["head_file"]).values(), strict=True):
+        np.testing.assert_allclose(x, y, rtol=0., atol=1.e-7)
+
+
+@pytest.mark.parametrize("status", [-1, 0, 1])
+@pytest.mark.parametrize("kind", [0, 1, 2])
+def test_warp_lake_routing(lake_device, uzf_lak_ts6_ws, status, kind):
+    from types import SimpleNamespace
+    import warp as wp
+    from DARCY_WARP_PACKAGE.physics.lak6_device import DeviceLake
+
+    model, data, dt = _load_step_forcing(uzf_lak_ts6_ws)
+    pkg, = data["lak_packages"]
+    st = replace(pkg.static, lakeout=np.array([1]), iouttype=np.array([kind]))
+    f = replace(pkg.forcing, iboundpak=np.array([-1, status]), stage_spec=st.strt,
+                outrate=np.array([-0.125]), dt=dt)
+    case = SimpleNamespace(active=model.active, fixed=data["bc_mask"])
+    h = model.initial.ravel()
+    state = initial_lak6_state(st)
+    ref = evaluate_lak(st, f, state, h, tangent_eps=0.)
+    lake = DeviceLake(replace(pkg, static=st, forcing=f, state=state), case, lake_device)
+    cells = wp.zeros(h.size, dtype=wp.vec4d, device=lake_device)
+    lake.evaluate(wp.array(h, dtype=wp.float64, device=lake_device), cells)
+    new, metrics = lake.endpoint()
+    np.testing.assert_allclose(new.stage, ref.stage, rtol=0., atol=1e-9)
+    np.testing.assert_allclose(metrics["lak_simoutrate"], ref.simoutrate, rtol=1.e-10, atol=1.e-10)
+    np.testing.assert_allclose(metrics["lak_chterm"], ref.chterm, rtol=1.e-10, atol=1.e-10)
+    np.testing.assert_array_equal(metrics["lak_ext_outlet"], 0.)
+    np.testing.assert_allclose(metrics["lak_residual"], 0., rtol=0., atol=1e-9)
+    np.testing.assert_array_equal(state.stage, st.strt)
+
+
+def test_warp_lake_stage_action(lake_device, uzf_lak_ts6_ws):
+    """Test a shared-stage response and a downstream lake without a dense Jacobian."""
+    from types import SimpleNamespace
+    import warp as wp
+    from DARCY_WARP_PACKAGE.physics.lak6_device import DeviceLake
+
+    model, data, dt = _load_step_forcing(uzf_lak_ts6_ws)
+    pkg, = data["lak_packages"]
+    st = replace(pkg.static, lakeout=np.array([1]), iouttype=np.array([2]))
+    f = replace(pkg.forcing, iboundpak=np.array([1, 1]), dt=dt,
+                outinvert=np.array([9.]), outwidth=np.array([0.01]))
+    case = SimpleNamespace(active=model.active, fixed=data["bc_mask"])
+    h = np.full(model.initial.size, 11.)
+    state = initial_lak6_state(st)
+    lake = DeviceLake(replace(pkg, static=st, forcing=f, state=state), case, lake_device)
+    cells = wp.zeros(h.size, dtype=wp.vec4d, device=lake_device)
+    lake.evaluate(wp.array(h, dtype=wp.float64, device=lake_device), cells)
+    reference = evaluate_lak(st, f, state, h, tangent_eps=0.)
+    np.testing.assert_allclose(lake.endpoint()[0].stage, reference.stage, rtol=0., atol=1.e-9)
+    direction = np.zeros_like(h)
+    direction[st.conn_cell[0]] = 1.
+    eps = 1.e-5
+    plus = evaluate_lak(st, f, state, h + eps * direction, tangent_eps=0.)
+    minus = evaluate_lak(st, f, state, h - eps * direction, tangent_eps=0.)
+    fd = (plus.outflow_gw - minus.outflow_gw) / (2 * eps)
+    assert min(abs(fd)) > 1.e-6
+    action = wp.array(cells.numpy()[:, 1] * direction, dtype=wp.float64, device=lake_device)
+    vector = wp.array(direction, dtype=wp.float64, device=lake_device)
+    scale = wp.ones_like(vector)
+    slots = wp.empty(0, dtype=wp.int32, device=lake_device)
+    lake.action(vector, action, slots, scale, False, 1.)
+    np.testing.assert_allclose(action.numpy()[st.conn_cell], fd, rtol=1.e-5, atol=1.e-7)

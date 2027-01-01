@@ -55,7 +55,7 @@ def _physical_reference(*, model, case, storage, prepared):
     face_revision = model._session.face_revision if prepared else None
     package_values = ('drn_conductance', 'drn_elevation', 'drn_mask', 'riv_conductance',
                       'riv_stage', 'riv_bottom', 'riv_mask', 'drn_entries', 'riv_entries',
-                      'reducing_wel_entries', 'evt_entries', 'hfb_entries', 'sfr_packages')
+                      'reducing_wel_entries', 'evt_entries', 'hfb_entries', 'sfr_packages', 'lak_packages', 'uzf_packages')
     names = tuple(name for name in case.__dataclass_fields__
         if name not in ('source', 'source_gross', 'values', 'initial', *package_values))
     values = tuple(np.asarray(getattr(case, name)) for name in names)
@@ -178,7 +178,7 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     npf_device_native=None,npf_roundoff_acceptance=False,progress_callback=None,
     acceptance_mode='device',acceptance_interval=None,acceptance_step=1,
     npf_vulkan="auto", npf_compensated_head=None, npf_vulkan_lines=None, npf_vulkan_calibration=None, _vulkan_series=None,
-    _resident_head=False, _initial_head_device=None, **unsupported):
+    _resident_head=False, _initial_head_device=None, surface_dt=None, surface_first_step=True, **unsupported):
     """Solve the pinned 3D NPF and optional STO equations.
 
     :param model: Built 3D NPF groundwater model.
@@ -311,12 +311,24 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     if _resident_head and importer_owned:
         case._resident_session = model._session
     case.sfr_packages = prepare_sfr_step(model=model, packages=case.sfr_packages, timestep=dt if transient else None)
+    if getattr(model._session, 'lak_packages', ()):
+        if case.sfr_packages or str(model.device).startswith("vulkan"):
+            raise ValueError("Warp LAK requires CPU or CUDA without SFR")
+        lakes = []
+        for pkg, state in zip(model._session.lak_packages, model._session.lak_states, strict=True):
+            duration = surface_dt if surface_dt is not None else dt if transient else pkg.forcing.dt
+            if not np.isfinite(duration) or duration <= 0:
+                raise ValueError("Invalid lake timestep")
+            forcing = replace(pkg.forcing, dt=duration, gwfiss=int(not transient))
+            lakes.append(replace(pkg, static=pkg.static.with_conductivity(case.kx,case.kz),
+                                 forcing=forcing, state=state))
+        case.lak_packages = tuple(lakes)
     anchored_head_tolerance = getattr(case, '_anchored_cell_head_tolerance_m', None)
     if anchored_head_tolerance is not None:
         thresholds['anchored_cell_head_error_m'] = anchored_head_tolerance
     has_head_dependent_boundary = (case.drn_conductance is not None or case.riv_conductance is not None
         or case.drn_entries is not None or case.riv_entries is not None
-        or case.reducing_wel_entries is not None or case.evt_entries is not None or bool(case.sfr_packages))
+        or case.reducing_wel_entries is not None or case.evt_entries is not None or bool(case.sfr_packages) or bool(getattr(case, "lak_packages", ())))
     if (choose_layout and layered and str(model.device).startswith("cuda")
             and npf_preconditioner == "kcycle" and npf_kcycle_controls is None
             and npf_krylov_method is None and npf_newton_controls is None):
@@ -545,6 +557,8 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
         if defer_activation:
             active_set_seeds = [seed for row in info['outer_history']
                                 for seed in row.get('active_set_recovery', ())]
+        if info['converged'] and getattr(case, "lak_packages", ()):
+            model._session.lak_states = info.pop("_accepted_lakes")
         info['active_set_seeds'] = active_set_seeds
         info['source_budgets'] = model.physical_source_budgets()
         info['physical_acceptance'].setdefault('final_acceptance_thresholds', thresholds)
