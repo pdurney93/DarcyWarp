@@ -589,9 +589,8 @@ sensitivity tolerance of 1e-10.
 | Strict | 1e-6 | 1e-8 | 1e-10 | 1e-12 | 24 | 400 | 80 |
 | Hāwea jrel settings | 3e-4 | 6e-5 | 2e-5 | .004 | 24 | 400 | 80 |
 
-The jrel experiment applies the saved numerical settings to Sagehen.
-It preserves the model's stream statuses. The strict default and
-Hāwea prescribed-stage comparison remain separate. The regional
+This historical jrel experiment applied the saved numerical settings to Sagehen.
+It preserved the model's stream statuses. The current default is jrel. The regional
 script no longer forces a 1e-11 target. Previous surface timings with
 dense Warp CUDA K-cycles are historical observations. The packed path
 now also applies with explicit FP64 and relative-tolerance options.
@@ -644,3 +643,49 @@ python working_tests/mf6_surface_steady.py sagehen.dw \
   control/ex-gwf-sagehen tight/ex-gwf-sagehen \
   "$BASE/runs/dry27/screens/dw-vulkan-long-jrel.json" steady-results
 ```
+
+## Full Sagehen with shared settings
+
+These 399-step runs used the prepared model with 3,384 unknown heads,
+3,375 UZF columns, 213 reaches and 6,552 transfers per step. The
+GTX 1050 worker was b1a3ee5, locked release with tracing off. The strict
+run used the production profile at 7737344. The jrel run supplied the
+saved Hāwea settings explicitly, before making that profile the default.
+Both use the same physical model and checkpoint every four periods.
+The profiler verified all 399 settings records for each run. Each entry
+is a single observation on the same desktop. Model translation is excluded.
+
+| Profile | Loop s | Setup s | Retrieval s | Numerical s | Prepared s | Newton | Krylov | Peak GPU MiB | Peak tree KiB | Peak °C |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| [Strict](sagehen-vulkan-strict.json) | 141.07 | 130.57 | 70.22 | 341.86 | 380.64 | 1,988 | 13,245 | 345 | 1,848,964 | 88 |
+| [jrel](sagehen-vulkan-jrel.json) | 110.23 | 158.02 | 84.73 | 352.98 | 404.21 | 1,475 | 4,102 | 345 | 1,847,320 | 92 |
+
+Numerical time includes loop, setup and retrieval. Prepared time also
+includes checkpoints, output and diagnostics. The stock MF6 receipt
+records 114.80 s numerical and 210.52 s process time. MF6 used different
+output controls. Both Vulkan runs had a saturated retry at period 206,
+zero Krylov restarts and zero sampled thermal slowdowns. They transferred
+the same 41.15 GB up and 20.56 GB down. Of 390 batches, 383 contained
+a single period. The setup and retrieval variation exceeds the loop saving.
+The trace-enabled 625.04 s numerical run is a historical comparator.
+
+| Profile | Head RMS vs tight m | Max m | RMS vs stock m | Max m | Max MVR vs tight m³/day | Max local residual m³/day |
+|---|---:|---:|---:|---:|---:|---:|
+| Strict | 9.62e-10 | 8.48e-8 | .012704 | 3.43848 | 1.13e-6 | 6.03e-8 |
+| jrel | 2.74e-7 | 9.66e-5 | .012704 | 3.43858 | .01401 | .01750 |
+
+Neither comparison had wet mask discrepancies. Each receipt includes
+1,351,413 comparable heads, 2,614,248 individual transfer comparisons,
+stream stage and flow, soil water content, exchange, volume, signed
+closure and the most expensive periods. Both runs retained the tightened
+wetting solution at period 180. Some small tests require accuracy finer
+than the jrel targets. Before explicitly selecting the precision profile
+for such tests, three generated cases exceeded the 1e-5 m head bound
+by up to 2.58e-5 m. The thresholds remain unchanged.
+
+To reproduce use the monitor and prepared driver above with
+`--convergence-mode jrel` or `--convergence-mode strict`. Run
+`working_tests/mf6_surface_compare.py` separately with the saved stock
+and tight directories. Pass the two JSON outputs to
+`working_tests/mf6_surface_profile.py RUN --profile jrel --timing RUN.log
+--memory RUN-memory.json --stock STOCK.json --tight TIGHT.json`.

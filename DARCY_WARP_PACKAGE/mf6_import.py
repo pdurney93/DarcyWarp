@@ -2729,7 +2729,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                   resume=False, existing_heads=None, resident_history=None,
                   head_output_interval=1, output_buffer_steps=4,
                   checkpoint_interval=None, detailed_diagnostics=None, closure="qualified",
-                  outer_head_change_limit=None, use_cuda_graphs=True, convergence_mode="strict", stage_experiment=None,
+                  outer_head_change_limit=None, use_cuda_graphs=True, convergence_mode=None, stage_experiment=None,
                   initial_steady_only=False):
     """Run an existing MF6 workspace without invoking or modifying MF6.
 
@@ -2750,7 +2750,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
     :param initial_steady_only: Run just the first steady step of a fresh
         single-step initial period. Keep the original schedule and identity.
     :param stage_experiment: Optional numerical settings for fresh prescribed-stage
-        benchmarks or the initial steady step with coupled UZF or LAK and SFR.
+        benchmarks or coupled UZF and lake schedules.
         Stream status and physical forcing remain as supplied in the model.
     :param solver_options: Optional native NPF solver controls. Set
         ``sfr_cudss_first=True`` to try the checked routed SFR sparse direction
@@ -2772,7 +2772,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
         False requests individual Vulkan plans.
     :param head_output_interval: Write every Nth accepted head and the final head.
     :param output_buffer_steps: Selected heads per resident staging buffer.
-    :param convergence_mode: Strict production closure by default. Use "mf6" for
+    :param convergence_mode: Shared forward profile ("jrel" by default or "strict"). Use "mf6" for
         imported outer change and inner change and residual criteria.
     :param outer_head_change_limit: Optional override of the outer stopping threshold
         in the model's length units when closure is mf6.
@@ -2816,13 +2816,16 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
     if not use_setup and not (source / "mfsim.nam").is_file():
         raise FileNotFoundError(source / "mfsim.nam")
     from . import ims
+    from .solvers.flow_profiles import DEFAULT_FLOW_PROFILE, forward_controls
+    if convergence_mode is None:
+        convergence_mode = DEFAULT_FLOW_PROFILE
     if stage_experiment is not None:
         from .solvers.stage_experiment import StageExperiment
-        if (not isinstance(stage_experiment, StageExperiment) or convergence_mode != "strict"
+        if (not isinstance(stage_experiment, StageExperiment) or convergence_mode == "mf6"
                 or closure != "qualified" or solver_options or resume or acceptance_mode != "device"):
             raise ValueError("Stage experiments require fresh device solves with automatic profiles")
-    if convergence_mode not in ("strict", "mf6"):
-        raise ValueError("convergence_mode must be strict or mf6")
+    if convergence_mode not in ("jrel", "strict", "mf6"):
+        raise ValueError("convergence_mode must be jrel, strict or mf6")
     if convergence_mode == "mf6" and (closure != "qualified" or outer_head_change_limit is not None):
         raise ValueError("Do not combine imported IMS settings and legacy closure overrides")
     if closure not in ("qualified", "mf6"):
@@ -2968,24 +2971,33 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
             raise ValueError("Compensated heads require a fresh, single steady Rust or direct Vulkan solve")
         if acceptance_mode != "independent":
             raise ValueError("Compensated heads require independent acceptance")
-    surface_profile = None
-    if has_uzf_lak and closure == "qualified" and stopping is None:
-        from .solvers.flow_profiles import surface_flow_controls
-
-        surface_profile = surface_flow_controls(stage_experiment)
-        if not direct and precision == "float64":
-            options.setdefault("max_outer", surface_profile.max_outer)
-            options.setdefault("max_cycles", surface_profile.max_cycles)
-            options.setdefault("krylov_restart", surface_profile.restart)
-            if "final_budget_relative_tol" not in options:
-                options.setdefault("npf_final_relative_tolerance", surface_profile.relative)
+    forward = None
+    # Explicit historical prescribed-stage screens retain their own solver
+    # path. Ordinary MF6 runs, including restarts, share one forward profile.
+    if (closure == "qualified" and stopping is None and (stage_experiment is None or has_uzf_lak)
+            and not options.get("npf_compensated_head") and options.get("npf_vulkan_calibration") is None
+            and options.get("npf_profile") != "prescribed_stage"):
+        requested_profile = options.pop("npf_profile", "auto")
+        if requested_profile != "auto":
+            convergence_mode = requested_profile
+        forward = forward_controls(convergence_mode, experiment=stage_experiment, overrides=options)
+        if automatic_precision:
+            precision = "float64"
         if native:
-            options.setdefault("npf_final_physical_tolerance", surface_profile.absolute)
-            options.setdefault("npf_final_head_tolerance_m", surface_profile.head)
-        elif not direct and precision == "float64":
-            if options.get("npf_layout") in (None, "auto") and not options.keys() & {
+            options.setdefault("npf_krylov_method", "fgmres")
+        else:
+            # Translate the common controls before processing engine-specific
+            # options, so explicit values are effective on each backend.
+            for key in ("npf_final_head_tolerance_m", "npf_final_physical_tolerance", "linear_tolerance"):
+                options.pop(key, None)
+            if precision == "float64" and options.get("npf_layout") in (None, "auto") and not options.keys() & {
                     "npf_kcycle_controls", "npf_cycle_kind"}:
                 options["npf_layout"] = "packed"
+        options.setdefault("max_outer", forward.max_outer)
+        options.setdefault("max_cycles", forward.max_cycles)
+        options.setdefault("krylov_restart", forward.restart)
+        if "final_budget_relative_tol" not in options:
+            options.setdefault("npf_final_relative_tolerance", forward.relative)
     if direct:
         if precision != "float64" or closure != "qualified" or sfr_routing_backend != "device":
             raise ValueError("Direct Vulkan requires float64, qualified closure and device routing")
@@ -2995,7 +3007,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
     elif native:
         options.pop("npf_cycle_kind", None)
         options["npf_layout"] = "packed"
-        profile = "rust_" + str(options.get("npf_profile", "auto"))
+        profile = "rust_" + (forward.name if forward else str(options.get("npf_profile", "auto")))
         leading_steady = 0
     else:
         explicit_newton = options.get("npf_newton_controls") is not None
@@ -3017,16 +3029,14 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                 raise ValueError("This prepared model has no IMS head-change limit. Recompile it for MF6 closure.")
             options["npf_newton_controls"] = replace(options["npf_newton_controls"], ims_outer_dvclose=outer_dvclose)
         steady_newton = options["npf_newton_controls"]
-        if (not explicit_newton and (str(device) == "cpu" or options.get("npf_layout") == "packed")
+        if (not forward and not explicit_newton and (str(device) == "cpu" or options.get("npf_layout") == "packed")
                 and options.get("npf_layout") in ("auto", "packed")
                 and any(p.package_type == "sfr" for p in model.packages)):
             steady_newton = replace(steady_newton, inner_forcing=1e-5)
-        if surface_profile and not explicit_newton:
-            # Extrapolation can cross the wetting front. Start at the committed state.
-            options["npf_newton_controls"] = replace(options["npf_newton_controls"],
-                inner_forcing=surface_profile.linear, steady_initial_shift=0., timestep_predictor=False,
-                reuse_trial_state=True)
-            steady_newton = replace(options["npf_newton_controls"], inner_forcing=surface_profile.steady_linear)
+        if forward and not explicit_newton:
+            base_newton = options["npf_newton_controls"]
+            options["npf_newton_controls"] = forward.warp_newton(base_newton, True)
+            steady_newton = forward.warp_newton(base_newton, False)
         elif leading_steady and convertible.any() and not explicit_newton:
             shift, _ = _steady_continuation_scale(model=model)
             # A leading steady period poses the same unconfined equilibrium
@@ -3043,10 +3053,12 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
     resolved = _serialisable_controls({k: v for k, v in options.items() if k != "npf_vulkan_calibration"})
     if calibration is not None:
         resolved["npf_vulkan_calibration"] = dict(steps=total_steps, gradient_only=calibration.get("gradient_only", False))
-    if automatic_streams:
+    if forward:
+        resolved["forward_profile"] = vars(forward)
+    elif automatic_streams:
         resolved["stream_profile"] = "automatic_per_step"
     if stage_experiment is not None:
-        if not (native or direct or (initial_steady_only and has_uzf_lak) or (automatic_streams and str(device).startswith("cuda"))):
+        if not (native or direct or forward or (automatic_streams and str(device).startswith("cuda"))):
             raise ValueError("Stage experiments require native flow or packed CUDA streams")
         resolved["stage_experiment"] = vars(stage_experiment)
     resolved["closure"] = closure
@@ -3141,14 +3153,16 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
         with create_solver(dim=3, backend=backend, threads=threads, nx=nx, ny=ny, nz=nz,
                            dx=model.dx, dy=model.dy, dz=1., device=device,
                            formulation="mf6_6_6_2_npf", implementation="fast") as solver:
-            if stage_experiment is not None and not native:
+            if forward:
+                solver._forward_controls = forward
+            elif stage_experiment is not None and not native:
                 solver._stage_experiment = stage_experiment
             if stopping:
                 solver._ims_stopping = stopping
             if not native:
                 solver._use_cuda_graphs = use_cuda_graphs
                 solver._mf6_newton_under_relaxation = model.newton_under_relaxation
-                solver._anchored_cell_head_tolerance_m = (surface_profile.head if surface_profile
+                solver._anchored_cell_head_tolerance_m = (forward.head if forward
                     else _regional_anchored_cell_head_tolerance(model=model))
                 if closure == "mf6":
                     solver._mf6_unshifted_trial_limit = authored_outer_dvclose
@@ -3271,20 +3285,18 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                         resident_storage_steps += int(previous_device is not None)
                     else:
                         controls.update(transient=False)
-                        if kper < leading_steady:
+                        if not (native or direct) and (forward or kper < leading_steady):
                             controls["npf_newton_controls"] = steady_newton
                         controls.pop("npf_device_native", None)
                     if has_uzf_lak:
                         controls['surface_dt'] = float(dt)
                         controls['surface_first_step'] = (kstp == 0)
-                    if automatic_streams and not surface_profile:
+                    if automatic_streams and not forward:
                         stream_profile = _cuda_stream_controls(model, forcing, controls)
-                    if stage_experiment is not None:
-                        if not automatic_streams or surface_profile:
+                    if stage_experiment is not None and not forward:
+                        if not automatic_streams:
                             stream_profile = _stream_profile(model, forcing)
-                        routed_trial = (initial_steady_only and has_uzf_lak
-                                        and bool(forcing["sfr_packages"]))
-                        if stream_profile != "prescribed_stage" and not routed_trial:
+                        if stream_profile != "prescribed_stage":
                             raise ValueError("Stage experiments require prescribed-stage streams")
                         trial = stage_experiment
                         linear = trial.linear if transient else trial.steady_linear or trial.linear
@@ -3292,7 +3304,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                             controls.update(trial.rust_options())
                             controls["linear_tolerance"] = linear
                         elif not direct:
-                            if not routed_trial and not controls["npf_newton_controls"].timestep_predictor:
+                            if not controls["npf_newton_controls"].timestep_predictor:
                                 raise ValueError("Expected prescribed-stage CUDA")
                             controls.update(npf_final_relative_tolerance=trial.relative,
                                 npf_newton_controls=replace(controls["npf_newton_controls"], inner_forcing=linear,

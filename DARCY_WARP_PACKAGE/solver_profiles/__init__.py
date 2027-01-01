@@ -15,6 +15,7 @@ def load_controls(*, name):
         "npf_ghb_five_level_controls.json",
         "npf_confined_runtime_controls.json",
         "npf_runtime_controls.json",
+        "npf_forward.json",
     }
     if name not in available:
         raise ValueError(f"Unknown DarcyWarp solver profile: {name}")

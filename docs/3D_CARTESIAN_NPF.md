@@ -1,5 +1,34 @@
 # Structured 3D groundwater flow
 
+## Shared MF6 forward profiles
+
+`run_mf6_model` selects `jrel` by default for ordinary forward runs on
+Rust CPU, Warp CPU, Warp CUDA and direct Vulkan. Raw workspaces, prepared
+models and restarts use the same [packaged settings](../DARCY_WARP_PACKAGE/solver_profiles/npf_forward.json).
+Choose `convergence_mode="strict"` for precision studies or
+`convergence_mode="mf6"` to use the imported IMS controls. The public
+`solver_options` argument overrides individual settings. For example,
+`solver_options={"npf_final_relative_tolerance": 1e-9}` replaces the
+relative tolerance alone. The result includes the selected controls in
+`resolved_solver_controls` and actual per-step settings in
+`steps[i]["effective_solver_settings"]`.
+
+| Profile | Linear steady | Linear transient | Head RMS | Relative imbalance | Flow RMS and local absolute |
+|---|---:|---:|---:|---:|---:|
+| jrel | 0.0003 | 0.01 | 0.00006 | 0.00002 | 0.004 |
+| strict | 1e-6 | 1e-6 | 1e-8 | 1e-10 | 1e-12 |
+
+Both profiles request packed FP64 FGMRES, V-cycle multigrid, restart
+24, 400 Krylov iterations per outer iteration and 80 outer iterations.
+Head and flow limits are in model units. Local control-volume checks
+and the head criterion remain mandatory. Global flow closure can pass
+by absolute RMS or relative imbalance. Achieved relative imbalance can
+therefore exceed the requested relative value on small low-flow models.
+Explicit historical prescribed-stage screens, derivative and compensated
+head plans have their own numerical controls. The Krylov basis scaling,
+line search and numerical recovery algorithms also vary by backend.
+
+
 [Refine rows and columns around wells and streams](grid_refinement.md) using layered NPF.
 
 Use `WarpDarcySolver3D` or `create_solver(dim=3, ...)` from
@@ -169,7 +198,7 @@ The MF6 6.6.2 contract covers default NPF connections and default Ss/Sy
 storage with Newton saturation smoothing. XT3D, variable CV, rewetting,
 perched flow and alternative STO options are outside this contract. The
 layered formulation supports MF6 EVT/EVTA, convertible-cell WEL
-`AUTO_FLOW_REDUCE` and coupled MF6 SFR. Legacy SFR2, UZF, transport and
+`AUTO_FLOW_REDUCE` and coupled MF6 SFR. See [surface package qualification](../benchmark_results/mf6_surface/README.md) for UZF, LAK and MVR. Legacy SFR2, transport and
 comprehensive drying and rewetting parity remain unsupported. The original 3D
 promotion was qualified on CPU FP64, and
 subsequent GPU qualification and device-native history optimisations are

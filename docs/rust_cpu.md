@@ -768,7 +768,11 @@ selected separately. Read `info["preconditioner"]` and
 `history["periods"]`. Rust callers can inspect `Report.vertical_lines`
 and `Report.pcg`. Rebuild the Python extension after updating the checkout.
 
-The standalone Rust solver resolves `npf_profile="auto"` before Newton
+Imported MF6 forward runs use the [shared forward profiles](3D_CARTESIAN_NPF.md#shared-mf6-forward-profiles).
+Standalone UZF and LAK runs also default to `jrel`. Select
+`npf_profile="strict"` when checking tightly converged sensitivities.
+
+For other standalone cases the Rust solver resolves `npf_profile="auto"` before Newton
 starts. It selects `prescribed_stage` for multilayer models with a free
 convertible cell, exclusively prescribed-stage SIMPLE reaches and a
 general-head boundary where FP64 rounding can dominate the absolute

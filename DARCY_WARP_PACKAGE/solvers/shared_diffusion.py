@@ -632,7 +632,7 @@ def _endpoint(plan, i, report, reference, order, tolerances, verify, bulk=None):
     return head, data
 
 
-def solve(model, case, reference, restart, acceptance_mode, directed, pair, lines, relative, calibration=None, series=None, prescribed=False, verify=False, surface=None):
+def solve(model, case, reference, restart, acceptance_mode, directed, pair, lines, relative, calibration=None, series=None, prescribed=False, verify=False, forward=None):
     """Run one step. The worker always restores the supplied initial field."""
     start = perf_counter()
     if pair and not directed:
@@ -645,10 +645,10 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
         calibration = None
     trial = getattr(model, "_stage_experiment", None)
     routed_flow = None
-    if surface:
-        limits = dict(physical_tolerance=surface.absolute, relative_tolerance=surface.relative,
-                      head_tolerance_m=surface.head)
-        routed_flow = surface.worker_values()
+    if forward:
+        limits = dict(physical_tolerance=forward.absolute, relative_tolerance=forward.relative,
+                      head_tolerance_m=forward.head)
+        routed_flow = forward.worker_values()
     elif trial is not None:
         limits = dict(physical_tolerance=trial.absolute, relative_tolerance=trial.relative,
                       head_tolerance_m=trial.head)
@@ -837,10 +837,10 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
             restart=restart, lines=lines, reduction=settings["reduction"],
             z_bits=settings["z_bits"], max_outer=80 if directed else 2000, convergence=thresholds,
             krylov_budget_per_outer=400 if directed and not settings["head_pair"] else 2000))
-    if surface:
+    if forward:
         info["effective_solver_settings"].update(
-            max_outer=surface.max_outer, krylov_budget_per_outer=surface.max_cycles,
-            npf_profile="routed_experiment" if trial else "strict",
+            max_outer=forward.max_outer, krylov_budget_per_outer=forward.max_cycles,
+            npf_profile=forward.name,
             routed_flow=settings["routed_flow"], linear_tolerance=settings["routed_flow"][5 if hasattr(reference, "dt") else 4])
     return head, info
 

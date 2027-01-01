@@ -24,7 +24,7 @@ from ..validation.npf662_matrix_free import NPF662MatrixFreeReference
 from ..validation.npf662_reference import NPF662LayeredCase
 from ..validation.npf662_transient_reference import NPF662TransientReference
 
-from .flow_profiles import _default_flow_profile, _PROFILES, _STRICT_RMS
+from .flow_profiles import _default_flow_profile, _PROFILES, _STRICT_RMS, forward_controls
 
 
 def _array(x, shape, dtype=float):
@@ -638,7 +638,7 @@ class RustDarcySolver3D:
         npf_profile="auto",
         npf_compensated_head=False,
         npf_final_relative_tolerance=None,
-        npf_final_physical_tolerance=_STRICT_RMS,
+        npf_final_physical_tolerance=None,
         npf_final_head_tolerance_m=None,
         linear_tolerance=None,
         polish_fraction=0.9,
@@ -731,14 +731,33 @@ class RustDarcySolver3D:
         )
         if types.any() and not unconfined:
             raise ValueError("Convertible cells require unconfined=True")
+        forward = getattr(self, "_forward_controls", None)
+        if forward is None and not getattr(self, "_ims_stopping", None):
+            if npf_profile == "jrel" or ((has_uzf or has_lak) and npf_profile == "auto"):
+                forward = forward_controls()
+            elif npf_profile == "strict" and (has_uzf or has_lak):
+                forward = forward_controls("strict")
+        if forward:
+            # The native sensitivity operator retains its own tolerance.
+            npf_profile = "strict"
+            if npf_final_physical_tolerance is None:
+                npf_final_physical_tolerance = forward.absolute
+            if npf_final_relative_tolerance is None:
+                npf_final_relative_tolerance = forward.relative
+            if npf_final_head_tolerance_m is None:
+                npf_final_head_tolerance_m = forward.head
+            if npf_krylov_method is None:
+                npf_krylov_method = "fgmres"
+        if npf_final_physical_tolerance is None:
+            npf_final_physical_tolerance = _STRICT_RMS
         if npf_profile == "auto":
             npf_profile = _default_flow_profile(base, types, packages)
         if npf_profile not in _PROFILES:
             raise ValueError("npf_profile must be auto, strict or prescribed_stage")
         settings = {
-            "npf_profile": npf_profile,
+            "npf_profile": forward.name if forward else npf_profile,
             "npf_krylov_method": npf_krylov_method,
-            "linear_tolerance": linear_tolerance,
+            "linear_tolerance": None if forward else linear_tolerance,
             "krylov_restart": krylov_restart,
             "max_cycles": max_cycles,
             "max_outer": max_outer,
@@ -780,6 +799,8 @@ class RustDarcySolver3D:
             extra["lak"] = lak_dicts
         if linear_tolerance is not None:
             extra["forward_tol"] = linear_tolerance
+        elif forward:
+            extra["forward_tol"] = forward.forcing(transient)
         stopping = getattr(self, "_ims_stopping", None)
         if stopping:
             from ..ims import vector

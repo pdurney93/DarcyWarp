@@ -6,7 +6,7 @@ from DARCY_WARP_PACKAGE.validation.npf662_reference import NPF662Case,NPF662Laye
 from DARCY_WARP_PACKAGE.validation.npf662_metrics import final_tolerances
 from DARCY_WARP_PACKAGE.validation.npf662_transient_reference import NPF662TransientReference
 from DARCY_WARP_PACKAGE.physics.inputs_3d import positive_integer
-from .flow_profiles import directed_plane, packed_drain_plane, surface_flow_controls
+from .flow_profiles import directed_plane, packed_drain_plane, forward_controls
 
 
 def case_from_model(*,model,top,cell_type=0):
@@ -235,23 +235,24 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     legacy_overrides = any(value is not None for value in (rel_tol, max_levels, min_coarse_n))
     iteration_overrides = max_outer is not None or krylov_restart is not None
     default_restart = krylov_restart is None
-    surface = None
-    if ((getattr(model._session, "uzf_packages", ()) or getattr(model._session, "lak_packages", ()))
+    forward = getattr(model, "_forward_controls", None)
+    if (forward is None and (getattr(model._session, "uzf_packages", ()) or getattr(model._session, "lak_packages", ()))
             and getattr(model, "_ims_stopping", None) is None):
-        surface = surface_flow_controls(getattr(model, "_stage_experiment", None))
+        forward = forward_controls(experiment=getattr(model, "_stage_experiment", None))
+    if forward:
         if max_cycles is None:
-            max_cycles = surface.max_cycles
+            max_cycles = forward.max_cycles
         if max_outer is None:
-            max_outer = surface.max_outer
+            max_outer = forward.max_outer
         if default_restart:
-            krylov_restart = surface.restart
+            krylov_restart = forward.restart
     if max_cycles is None:
         max_cycles = 2000
     if npf_vulkan not in ("auto", "shared", "importer"):
         raise ValueError("npf_vulkan must be auto, shared or importer")
     choose_layout = npf_layout in (None, "auto")
     shared_layout = choose_layout or npf_layout == "packed"
-    if surface and choose_layout and npf_kcycle_controls is None and npf_preconditioner in (None, "kcycle"):
+    if forward and choose_layout and npf_kcycle_controls is None and npf_preconditioner in (None, "kcycle"):
         npf_layout = "packed"
     if npf_layout is None:
         # Preserve explicit line and Krylov controls, imports with saved
@@ -311,10 +312,10 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     if isinstance(npf_final_relative_tolerance, (bool, np.bool_)):
         raise ValueError('npf_final_relative_tolerance must be a numerical scalar, not Boolean')
     relative_tolerance = final_budget_relative_tol if npf_final_relative_tolerance is None else npf_final_relative_tolerance
-    if surface and default_relative:
-        relative_tolerance = surface.relative
+    if forward and default_relative:
+        relative_tolerance = forward.relative
     thresholds=final_tolerances(physical_tolerance=abs_tol_min,relative_tolerance=relative_tolerance,
-                                head_tolerance_m=surface.head if surface else 1.e-6)
+                                head_tolerance_m=forward.head if forward else 1.e-6)
     if npf_roundoff_acceptance:thresholds['roundoff_acceptance']=True
     if np.ndim(rel_tol)!=0 or not np.isfinite(rel_tol) or rel_tol<0.:
         raise ValueError('Krylov relative tolerance must be a finite nonnegative scalar')
@@ -381,11 +382,11 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
         if (not shared_layout or legacy_overrides or model.implementation != "fast" or model.solver != "kcycle"
                 or npf_preconditioner != "kcycle" or npf_krylov_method not in (None, "fgmres")
                 or npf_kcycle_controls is not None or npf_newton_controls is not None
-                or npf_roundoff_acceptance or npf_device_native or (not surface and (max_cycles != 2000 or max_outer != 2000))
+                or npf_roundoff_acceptance or npf_device_native or (not forward and (max_cycles != 2000 or max_outer != 2000))
                 or abs_tol_min != 1.e-12):
             raise ValueError("Shared Vulkan requires packed FP64 FGMRES with the direct solver controls")
         prescribed = False
-        if case.sfr_packages and not surface:
+        if case.sfr_packages and not forward:
             from .flow_profiles import _default_flow_profile, _PROFILES
             prescribed = (default_relative and _default_flow_profile(case, case.cell_types, case.sfr_packages)
                           == "prescribed_stage")
@@ -398,8 +399,8 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
                 relative_tolerance = _PROFILES["prescribed_stage"]["npf_final_relative_tolerance"]
             if default_restart:
                 krylov_restart = _PROFILES["prescribed_stage"]["krylov_restart"] if prescribed else 8
-        if surface:
-            surface = replace(surface, relative=relative_tolerance, max_outer=max_outer,
+        if forward:
+            forward = replace(forward, relative=relative_tolerance, max_outer=max_outer,
                               max_cycles=max_cycles, restart=krylov_restart)
         directed = directed_plane(case, transient)
         native_history = transient and _vulkan_series is not None and "durations" in _vulkan_series
@@ -447,7 +448,7 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
         try:
             head, info = shared_diffusion.solve(model, case, reference, krylov_restart, acceptance_mode,
                                                directed, npf_compensated_head, npf_vulkan_lines, relative_tolerance,
-                                               npf_vulkan_calibration, _vulkan_series, prescribed, verify, surface)
+                                               npf_vulkan_calibration, _vulkan_series, prescribed, verify, forward)
         except Exception:
             shared_diffusion.release_plan(model._session)
             raise
@@ -488,7 +489,8 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     # direction cannot advance. Build the independent dry-grid audit only
     # when that recovery is needed, after trying the resident equation.
     defer_activation = npf_device_native and str(model.device).startswith('cuda')
-    if (not defer_activation and not steady_continuation and not surface
+    if (not defer_activation and not steady_continuation
+            and not (getattr(case, "uzf_packages", ()) or getattr(case, "lak_packages", ()))
             and hasattr(reference, 'seed_unanchored_boundary_components')):
         if progress_callback is not None:
             progress_callback("Preparing active-set initial guess")
@@ -524,9 +526,8 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
             raise ValueError('NPF Newton/GMRES uses npf_newton_controls.inner_forcing and npf_kcycle_controls.levels/min_coarse_n; rel_tol/max_levels/min_coarse_n overrides are unsupported')
         from DARCY_WARP_PACKAGE.solvers.npf662_newton import solve_newton_device,NPF662NewtonControls
         controls = npf_newton_controls
-        if controls is None and surface:
-            controls = NPF662NewtonControls(inner_forcing=surface.linear if transient else surface.steady_linear,
-                reuse_trial_state=True, tiled_reductions=True, timestep_predictor=False)
+        if controls is None and forward:
+            controls = forward.warp_newton(NPF662NewtonControls(tiled_reductions=True), transient)
         if controls is None:
             # Routed exchanges can amplify a loose correction at the next
             # Newton step even when the estimated linear residual is small.
@@ -545,7 +546,7 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
                 controls = NPF662NewtonControls()
         if not isinstance(controls,NPF662NewtonControls):raise ValueError('npf_newton_controls must be NPF662NewtonControls')
         preparation_seconds = perf_counter() - started
-        experiment = getattr(model, "_stage_experiment", None)
+        experiment = forward or getattr(model, "_stage_experiment", None)
         if experiment is not None:
             abs_tol_min = experiment.absolute
             thresholds = final_tolerances(physical_tolerance=abs_tol_min, relative_tolerance=relative_tolerance,

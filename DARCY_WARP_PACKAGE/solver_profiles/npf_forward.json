@@ -1,0 +1,24 @@
+{
+  "default": "jrel",
+  "max_outer": 80,
+  "max_cycles": 400,
+  "restart": 24,
+  "profiles": {
+    "jrel": {
+      "head": 0.00006,
+      "relative": 0.00002,
+      "absolute": 0.004,
+      "local": 0.004,
+      "steady_linear": 0.0003,
+      "linear": 0.01
+    },
+    "strict": {
+      "head": 1e-8,
+      "relative": 1e-10,
+      "absolute": 1e-12,
+      "local": 1e-12,
+      "steady_linear": 1e-6,
+      "linear": 1e-6
+    }
+  }
+}

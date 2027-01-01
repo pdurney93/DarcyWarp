@@ -774,7 +774,8 @@ def test_run_mf6_model_acceptance_modes_and_budget(native_module, surface_worksp
     results = {}
     for name, kwargs in runs.items():
         out = tmp_path / name
-        report = run_mf6_model(ws, out, device="cpu", threads=4, verbose=False, overwrite=True, **kwargs)
+        report = run_mf6_model(ws, out, device="cpu", threads=4, verbose=False, overwrite=True,
+                               convergence_mode="strict", **kwargs)
         assert report["accepted_steps"] == len(report["steps"])
         assert len(report["steps"]) > 0
         results[name] = (report, _head_map(out / "darcywarp.hds"))
@@ -834,7 +835,7 @@ def test_mf6_662_tight_head_and_budget_parity(native_module, mf6_binary, surface
     out = tmp_path / f"{kind}_dw"
     report = run_mf6_model(
         ws, out, device="cpu", backend="rust", threads=4, acceptance_mode="independent",
-        verbose=False, overwrite=True,
+        convergence_mode="strict", verbose=False, overwrite=True,
     )
     mf_heads = _head_map(ref_dir / "g.hds")
     dw_heads = _head_map(out / "darcywarp.hds")
@@ -1195,9 +1196,9 @@ def test_warp_lake_prepared_resume(lake_device, native_module, surface_workspace
 
     setup = tmp_path / "test.dw"
     prepare_mf6_setup(model_directory=surface_workspaces[kind], setup_file=setup)
-    rust = run_mf6_model(surface_workspaces[kind], tmp_path / "rust", backend="rust", threads=4,
+    rust = run_mf6_model(surface_workspaces[kind], tmp_path / "rust", backend="rust", threads=4, convergence_mode="strict",
                          acceptance_mode="independent", verbose=False)
-    options = dict(backend="warp", device=lake_device, verbose=False, detailed_diagnostics=True,
+    options = dict(backend="warp", convergence_mode="strict", device=lake_device, verbose=False, detailed_diagnostics=True,
                    checkpoint_interval=2 if lake_device.startswith(("cuda", "vulkan")) else None,
                    precision="float64", acceptance_mode="independent")
     if kind != "tab":
@@ -1328,9 +1329,9 @@ def test_warp_lake_stream_mover(lake_device, native_module, tmp_path, monkeypatc
     sim.write_simulation(silent=True)
     setup = tmp_path / "mixed.dw"
     prepare_mf6_setup(model_directory=source, setup_file=setup)
-    rust = run_mf6_model(source, tmp_path / "rust", backend="rust", threads=4,
+    rust = run_mf6_model(source, tmp_path / "rust", backend="rust", threads=4, convergence_mode="strict",
                          acceptance_mode="independent", verbose=False, detailed_diagnostics=True)
-    options = dict(backend="warp", device=lake_device, verbose=False, detailed_diagnostics=True,
+    options = dict(backend="warp", convergence_mode="strict", device=lake_device, verbose=False, detailed_diagnostics=True,
                    checkpoint_interval=2 if lake_device.startswith(("cuda", "vulkan")) else None,
                    precision="float64", acceptance_mode="independent")
     original = RunCheckpoint.save_batch
@@ -1418,7 +1419,7 @@ def test_surface_source_action(native_module, surface_workspaces, name):
         head, _ = engine.solve(
             transient=True, dt=dt, head_prev=imp.initial, ss=imp.ss, sy=imp.sy,
             unconfined=False, npf_cell_type=imp.cell_type, acceptance_mode="independent",
-            return_info=True, surface_dt=dt, surface_first_step=True,
+            return_info=True, surface_dt=dt, surface_first_step=True, npf_profile="strict",
         )
         return engine, head
 
@@ -1486,3 +1487,44 @@ def test_warp_mvr_drain_tangent(lake_device):
     correction = extra.numpy()
     np.testing.assert_equal(correction[:, [0, 2, 3]], 0.)
     np.testing.assert_allclose(actual.sum(axis=1) * (rises > 0.) + correction[:, 1], fd, atol=1.e-8)
+
+
+@pytest.mark.parametrize("relative", [None, 1.e-9])
+def test_default_profile_on_prepared_forward_run(lake_device, native_module, uzf_lak_ts6_ws, tmp_path, relative):
+    from DARCY_WARP_PACKAGE.mf6_import import run_mf6_model
+    from DARCY_WARP_PACKAGE.mf6_setup import prepare_mf6_setup
+    from DARCY_WARP_PACKAGE.solvers.flow_profiles import forward_controls
+
+    setup = tmp_path / "forward.dw"
+    prepare_mf6_setup(model_directory=uzf_lak_ts6_ws, setup_file=setup)
+    overrides = {} if relative is None else {"npf_final_relative_tolerance": relative}
+    expected = forward_controls(overrides=overrides)
+    assert expected.name == "jrel"
+    for backend, device in (("rust", "cpu"), ("warp", lake_device)):
+        run = run_mf6_model(setup, tmp_path / backend, backend=backend, device=device, verbose=False,
+                            acceptance_mode="independent", detailed_diagnostics=True, solver_options=overrides)
+        assert run["convergence_mode"] == "jrel"
+        assert run["resolved_solver_controls"]["forward_profile"] == vars(expected)
+        assert len(run["steps"]) > 1
+        for step in run["steps"]:
+            assert step["converged"]
+            assert step["npf_layout"] == "packed"
+            assert step["multigrid_cycle"] == "v"
+            settings = step["effective_solver_settings"]
+            target = expected.forcing(step["transient"])
+            if backend == "rust":
+                assert settings["npf_final_relative_tolerance"] == expected.relative
+                assert settings["npf_final_head_tolerance_m"] == expected.head
+                assert settings["npf_final_physical_tolerance"] == expected.absolute
+                assert settings["linear_tolerance"] == target
+                assert settings["sensitivity_linear_tolerance"] == 1.e-10
+            else:
+                limits = settings["convergence"]
+                assert limits["relative_cell_imbalance"] == expected.relative
+                assert limits["head_equivalent_rms_m"] == expected.head
+                assert limits["physical_rms_m3_day"] == expected.absolute
+                if device.startswith("vulkan"):
+                    assert settings["routed_flow"] == list(expected.worker_values())
+                    assert settings["linear_tolerance"] == target
+                else:
+                    assert settings["nonlinear"]["inner_forcing"] == target

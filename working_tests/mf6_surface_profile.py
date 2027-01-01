@@ -29,6 +29,8 @@ FIELDS = (
     "rejected_updates",
     "sparse_recovery_solves",
     "uzf_rejected_seconds",
+    "hierarchy_graph_replays",
+    "fgmres_graph_solves",
 )
 
 
@@ -51,7 +53,47 @@ def cost(row):
     return row["numerical_solution_seconds"]
 
 
-def summarize(path):
+def check_forward(row, expected):
+    """Check actual endpoint settings, including per-step linear forcing."""
+    settings = row["effective_solver_settings"]
+    limits = settings.get("convergence", {})
+    actual = {
+        "head": limits.get(
+            "head_equivalent_rms_m", settings.get("npf_final_head_tolerance_m")
+        ),
+        "absolute": limits.get(
+            "physical_rms_m3_day", settings.get("npf_final_physical_tolerance")
+        ),
+        "relative": limits.get(
+            "relative_cell_imbalance", settings.get("npf_final_relative_tolerance")
+        ),
+        "max_outer": settings["max_outer"],
+        "max_cycles": settings.get(
+            "krylov_budget_per_outer", settings.get("max_cycles")
+        ),
+        "restart": settings.get("restart", settings.get("krylov_restart")),
+        "linear" if row["transient"] else "steady_linear": settings.get(
+            "linear_tolerance", settings.get("nonlinear", {}).get("inner_forcing")
+        ),
+    }
+    for key, value in actual.items():
+        if value != getattr(expected, key):
+            raise ValueError(
+                f"Period {row['kper']} step {row['kstp']} used {key}={value}"
+            )
+    if "routed_flow" in settings and settings["routed_flow"] != list(
+        expected.worker_values()
+    ):
+        raise ValueError("Worker used different flow controls")
+    if (row["npf_layout"], row["multigrid_cycle"], row["krylov_method"].lower()) != (
+        "packed",
+        "v",
+        "fgmres",
+    ):
+        raise ValueError("Expected packed V-cycle FGMRES")
+
+
+def summarize(path, expected=None):
     rows = []
     groups = Counter()
     retries = []
@@ -60,6 +102,8 @@ def summarize(path):
         r = json.loads(line)
         if not r["converged"]:
             raise ValueError("Rejected endpoint in accepted journal")
+        if expected is not None:
+            check_forward(r, expected)
         if r.get("resident_index") == 0:
             groups[r["resident_steps"]] += 1
         if r.get("uzf_retry") or r.get("uzf_batch_retry"):
@@ -90,6 +134,8 @@ def summarize(path):
         "resident_batches": dict(groups),
         "retries": retries,
     }
+    if expected is not None:
+        result["verified_controls"] = vars(expected)
     for label, transient in [("steady", False), ("transient", True)]:
         sample = [r for r in rows if r["transient"] == transient]
         if sample:
@@ -120,8 +166,41 @@ def summarize(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
+    parser.add_argument("--profile", choices=("jrel", "strict"))
+    parser.add_argument("--timing", type=Path, help="Log from mf6_surface_prepared.py")
+    parser.add_argument("--memory", type=Path, help="JSON from mf6_surface_monitor.py")
+    parser.add_argument("--stock", type=Path, help="Saved stock comparison JSON")
+    parser.add_argument("--tight", type=Path, help="Saved tight comparison JSON")
     args = parser.parse_args()
-    print(json.dumps(summarize(args.directory), indent=2, allow_nan=False))
+    expected = None
+    if args.profile:
+        from DARCY_WARP_PACKAGE.solvers.flow_profiles import forward_controls
+
+        expected = forward_controls(args.profile)
+    report = summarize(args.directory, expected)
+    if args.timing:
+        raw = args.timing.read_text()
+        timing = json.loads(raw[raw.rfind("\n{") + 1 :])
+        if timing["steps"] != report["steps"] or not np.isclose(
+            timing["numerical_seconds"], report["all"]["numerical_solution_seconds"]
+        ):
+            raise ValueError("Journal does not match timing log")
+        report["timing"] = timing
+        report["outside_numerical_seconds"] = (
+            timing["prepared_seconds"] - timing["numerical_seconds"]
+        )
+    if args.memory:
+        report["memory"] = json.loads(args.memory.read_text())
+    for label, path in (("stock", args.stock), ("tight", args.tight)):
+        if path:
+            comparison = json.loads(path.read_text())
+            if comparison["steps"] != report["steps"] or not np.isclose(
+                comparison["totals"]["numerical_solution_seconds"],
+                report["all"]["numerical_solution_seconds"],
+            ):
+                raise ValueError("Comparison does not match journal")
+            report[label] = comparison
+    print(json.dumps(report, indent=2, allow_nan=False))
 
 
 if __name__ == "__main__":

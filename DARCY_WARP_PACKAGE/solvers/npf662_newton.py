@@ -2259,8 +2259,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     workspace.device_native=device_native
     workspace.reuse_trial_state=controls.reuse_trial_state
     workspace.roundoff_acceptance=roundoff_acceptance
-    if getattr(model, "_stage_experiment", None) is not None:
-        workspace.experiment = model._stage_experiment
+    workspace.experiment = getattr(model, "_forward_controls", None) or getattr(model, "_stage_experiment", None)
+    if workspace.experiment is not None:
         workspace.anchored_head_tolerance_m = workspace.experiment.head
     workspace.head_tolerance = head_tolerance
     if workspace.has_surface:
@@ -2500,14 +2500,14 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                     and current['relative_cell_imbalance'] > relative_tolerance):
                 shift = initial_shift * min(ratio, 1.)
             if not polishing and shift == 0. and current['relative_cell_imbalance'] <= relative_tolerance:
-                projected = workspace.dry_projection(head_tolerance=1e-6)
+                projected = workspace.dry_projection(head_tolerance=head_tolerance)
                 if device_accepted(metrics=projected,physical_tolerance=physical_tolerance,relative_tolerance=relative_tolerance):
                     # A dry projection changes a numerical head guess, not
                     # the physical equation. Require the same independent
                     # acceptance before committing the candidate.
                     projected_head = workspace.trial.numpy().reshape(case.active.shape)
                     projected_checks, unused = reference.evaluate(
-                        head=projected_head, physical_tolerance=physical_tolerance,
+                        head=projected_head, physical_tolerance=physical_tolerance, head_tolerance_m=head_tolerance,
                         relative_tolerance=relative_tolerance,
                         roundoff_acceptance=roundoff_acceptance)
                     if projected_checks['independent_accepted']:
@@ -3161,7 +3161,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             # the normal device gates and any requested endpoint audit.
             if steady_ghb:
                 checked_at = perf_counter()
-                refined_checks, unused = reference.evaluate(head=corrected,
+                refined_checks, unused = reference.evaluate(head=corrected, head_tolerance_m=head_tolerance,
                     physical_tolerance=physical_tolerance, relative_tolerance=relative_tolerance)
                 datum_check_seconds = perf_counter() - checked_at
             if ((refined_checks is None or refined_checks['independent_accepted']) and device_accepted(metrics=refined_metrics,
@@ -3257,7 +3257,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                 checks = refined_checks
             else:
                 checks, unused = reference.evaluate(head=head,physical_tolerance=physical_tolerance,
-                    relative_tolerance=relative_tolerance,
+                    relative_tolerance=relative_tolerance, head_tolerance_m=head_tolerance,
                     **(dict(roundoff_acceptance=True) if roundoff_acceptance else {}))
         except SFRConvergenceError as error:
             checks = dict(independent_accepted=False, ungrounded_current_components=0,

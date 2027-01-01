@@ -35,6 +35,8 @@ def execute(args, run, name, profile):
         "--execute",
         run,
         "--initial-steady-only",
+        "--convergence-mode",
+        profile,
         "--backend",
         backend,
         "--device",

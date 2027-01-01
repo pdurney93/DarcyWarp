@@ -1,19 +1,24 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Shared physical profile selection for the native flow engines."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
+from ..solver_profiles import load_controls
+from .stage_experiment import StageExperiment
 
-_STRICT_RMS = 1e-12
+_FORWARD = load_controls(name="npf_forward.json")
+DEFAULT_FLOW_PROFILE = _FORWARD["default"]
+_STRICT = _FORWARD["profiles"]["strict"]
+_STRICT_RMS = _STRICT["absolute"]
 _PROFILES = {
     "strict": {
         "npf_krylov_method": "auto",
         "linear_tolerance": 1e-10,
-        "krylov_restart": 24,
-        "max_cycles": 400,
-        "npf_final_relative_tolerance": 1e-10,
-        "npf_final_head_tolerance_m": 1e-8,
+        "krylov_restart": _FORWARD["restart"],
+        "max_cycles": _FORWARD["max_cycles"],
+        "npf_final_relative_tolerance": _STRICT["relative"],
+        "npf_final_head_tolerance_m": _STRICT["head"],
     },
     "prescribed_stage": {
         "npf_krylov_method": "fgmres",
@@ -27,36 +32,52 @@ _PROFILES = {
 
 
 @dataclass(frozen=True)
-class SurfaceFlowControls:
-    """Common forward controls for coupled soil, lake and mover solves."""
+class ForwardControls(StageExperiment):
+    """One immutable set of forward targets for all time steps and engines."""
 
-    head: float
-    relative: float
-    absolute: float
-    local: float
-    steady_linear: float
-    linear: float
-    max_outer: int
-    max_cycles: int
-    restart: int
+    name: str = DEFAULT_FLOW_PROFILE
+    max_outer: int = _FORWARD["max_outer"]
+    max_cycles: int = _FORWARD["max_cycles"]
+    restart: int = _FORWARD["restart"]
+
+    def forcing(self, transient):
+        return self.linear if transient else self.steady_linear or self.linear
 
     def worker_values(self):
-        return (self.head, self.relative, self.absolute, self.local, self.steady_linear,
-                self.linear, self.max_outer, self.max_cycles)
+        return (self.head, self.relative, self.absolute, self.local, self.forcing(False),
+                self.linear, self.max_outer, self.max_cycles,)
+
+    def warp_newton(self, controls, transient):
+        return replace(controls, inner_forcing=self.forcing(transient),
+                       adaptive_forcing=self.adaptive and transient, steady_initial_shift=0.,
+                       timestep_predictor=False, reuse_trial_state=True)
 
 
-def surface_flow_controls(trial=None):
-    """Keep the forward forcing distinct from the stricter sensitivity solve."""
-    profile = _PROFILES["strict"]
-    if trial is None:
-        # dw-core Flow::trial uses this floor for nonsymmetric forward problems.
-        linear = max(profile["linear_tolerance"], 1.e-6)
-        return SurfaceFlowControls(
-            profile["npf_final_head_tolerance_m"], profile["npf_final_relative_tolerance"],
-            _STRICT_RMS, _STRICT_RMS, linear, linear, 80, profile["max_cycles"], profile["krylov_restart"])
-    return SurfaceFlowControls(
-        trial.head, trial.relative, trial.absolute, trial.local, trial.steady_linear or trial.linear,
-        trial.linear, 80, profile["max_cycles"], profile["krylov_restart"])
+def forward_controls(name=DEFAULT_FLOW_PROFILE, *, experiment=None, overrides=None):
+    """Resolve user overrides once, before constructing any backend options."""
+    if name not in _FORWARD["profiles"]:
+        raise ValueError(f"Unknown forward profile {name!r}")
+    if experiment is None:
+        result = ForwardControls(name=name, **_FORWARD["profiles"][name])
+    else:
+        result = ForwardControls(name="custom", **vars(experiment))
+    options = overrides or {}
+    changed = {}
+    for option, field in (("npf_final_relative_tolerance", "relative"),
+                          ("final_budget_relative_tol", "relative"),
+                          ("npf_final_head_tolerance_m", "head"),
+                          ("npf_final_physical_tolerance", "absolute"),
+                          ("linear_tolerance", "linear"), ("krylov_restart", "restart"),
+                          ("max_cycles", "max_cycles"), ("max_outer", "max_outer")):
+        if options.get(option) is not None:
+            if field in changed:
+                raise ValueError("Choose one relative flow tolerance")
+            changed[field] = options[option]
+    if "absolute" in changed:
+        changed["local"] = changed["absolute"]
+    if "linear" in changed:
+        changed["steady_linear"] = changed["linear"]
+    return replace(result, **changed) if changed else result
 
 
 def _default_flow_profile(case, cell_type, packages):

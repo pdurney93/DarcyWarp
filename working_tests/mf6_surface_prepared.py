@@ -26,6 +26,7 @@ def main():
     parser.add_argument(
         "--relative", type=float, help="Set the final local relative flow tolerance"
     )
+    parser.add_argument("--convergence-mode", choices=("jrel", "strict", "mf6"))
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--backend", default="rust")
     args = parser.parse_args()
@@ -46,6 +47,7 @@ def main():
             device=args.device,
             initial_steady_only=args.initial_steady_only,
             stage_experiment=trial,
+            convergence_mode=args.convergence_mode,
             backend=args.backend,
             threads=4 if args.backend == "rust" else None,
             precision="float64",
@@ -62,6 +64,7 @@ def main():
             "prepared_seconds": prepared,
             "solve_seconds": sum(s["solve_seconds"] for s in info["steps"]),
             "backend": info["backend"],
+            "convergence_mode": info["convergence_mode"],
             "requested_relative_tolerance": args.relative,
             "steps": len(info["steps"]),
             "physical_model_id": info["physical_model_id"],
