@@ -526,3 +526,28 @@ Both simulations have a maximum absolute local soil imbalance of
 for Vulkan and 6.025743 for tightened MF6 on 22,758,757 applied.
 The absolute local groundwater residual series was not recorded in
 this device run. Every accepted step passed the worker local gate.
+
+### Matched closure on regional cases
+
+The four application paths request 1e-11 relative closure with the same
+compiled files and forcing. Stock MF6 uses the saved executable and XMI
+controls verified by the driver. Each entry lists seconds for the solve
+loop, the numerical call including setup and retrieval, and the prepared
+application. For stock MF6 only the XMI solve and process wall are shown.
+Translation times appear above and are excluded throughout.
+
+| Cells | Stock MF6 | Rust 4 cores | Warp CPU | Warp CUDA | Vulkan |
+|---:|---:|---:|---:|---:|---:|
+| [1,000](matched-1000.json) | .22 / .41 | .029 / .038 / 1.23 | 6.76 / 7.40 / 10.22 | 10.53 / 11.04 / 13.85 | .054 / 1.12 / 3.60 |
+| [10,000](matched-10000.json) | 3.90 / 6.09 | .169 / .214 / 1.67 | .614 / 1.20 / 4.16 | .466 / .856 / 3.28 | .135 / 1.24 / 3.92 |
+| [100,000](matched-100000.json) | 24.50 / 31.57 | 1.90 / 2.54 / 8.71 | 4.31 / 6.43 / 12.57 | 1.98 / 3.94 / 11.47 | .809 / 6.33 / 11.02 |
+
+The first Warp calls included cold kernel compilation after UZF
+changes. The larger two sizes used the resulting cache. These are single
+observations on the GTX 1050 laptop. Each size took 67, 57, 57 and 120
+Krylov iterations for Rust, Warp CPU, Warp CUDA and Vulkan respectively.
+All head differences were below 1.38e-10. At 100,000 cells, the Vulkan
+loop had the shortest measured time, while setup and retrieval cost
+another 5.52 seconds. The JSON files include memory samples, integrated
+exchange volumes, soil closure and iteration counts. These measurements
+used worker cbd357d before the additional peak residual diagnostic.
