@@ -1216,3 +1216,37 @@ def test_cuda_confined_contrast_preserves_requested_profile(mode):
                 assert hierarchy["smoother"] == "vertical_line_red_black"
             else:
                 assert hierarchy["controls"]["cycle_kind"] == "v"
+
+
+@pytest.mark.skipif(not wp.is_cuda_available(), reason="CUDA unavailable")
+def test_supervised_cuda_restart_history(monkeypatch):
+    """Cooling boundaries preserve the true residual and restart decisions."""
+    from working_tests.validate_npf662_confined import make_gpu_model
+
+    if not wp.is_conditional_graph_supported():
+        pytest.skip("Requires CUDA conditional graphs")
+    case = _case("masked")
+    results = []
+    for enabled in ("0", "1"):
+        monkeypatch.setenv("DARCY_CUDA_SUPERVISED_RESTARTS", enabled)
+        with make_gpu_model(case=case, device="cuda:0") as model:
+            h, info = model.solve(
+                npf_layout="packed", npf_krylov_method="fgmres", krylov_restart=4,
+                npf_kcycle_controls=NPF662KCycleControls(use_cuda_graph=True),
+                acceptance_mode="independent",
+            )
+            rows = info["linear_history"]
+            assert info["converged"] and info["fgmres_graph_solves"] == len(rows) > 0
+            assert any(row["restarts"] for row in rows)
+            for row in rows:
+                checks = row.get("supervised_restart_checks", 0)
+                assert checks == (row["blocks"] + 1 if enabled == "1" else 0)
+                assert row["scalar_readbacks"] == 1 + checks
+            results.append((h.copy(), [row["history"] for row in rows]))
+    np.testing.assert_array_equal(results[0][0], results[1][0])
+    for first, second in zip(results[0][1], results[1][1], strict=True):
+        for a, b in zip(first, second, strict=True):
+            assert a["iterations"] == b["iterations"]
+            # Parallel reductions can change the last bits of a norm.
+            scale = max(1.0, first[0]["true_residual"])
+            assert abs(a["true_residual"] - b["true_residual"]) <= 32 * np.finfo(float).eps * scale

@@ -392,3 +392,20 @@ at the validated revision.
 
 - [Steady NPF comparison](https://github.com/Lincoln-Environmental/DarcyWarp/blob/bbb0e4b594730a8e4e8359b911b342124e2083e2/docs/NPF662_CPU_PARITY_2026-11-05.md)
 - [Twenty-step NPF/STO comparison](https://github.com/Lincoln-Environmental/DarcyWarp/blob/bbb0e4b594730a8e4e8359b911b342124e2083e2/docs/NPF662_TRANSIENT_CPU_PARITY_2026-11-05.md)
+
+### Supervised CUDA qualification
+
+For a thermally constrained qualification worker, set
+`DARCY_CUDA_SUPERVISED_RESTARTS=1` before constructing the workspace.
+The conditional FGMRES graph then yields to the host between complete
+restart cycles. Each check copies one device continuation flag into
+pinned memory and synchronizes the stream. The device still computes
+the stopping criterion, true residual, iteration budget and update.
+The diagnostic `supervised_restart_checks` counts these reads in each
+linear history. All Arnoldi columns and multigrid work stay on device.
+Capture failures in this mode propagate to the caller.
+
+This option adds synchronizations. Keep supervised receipts separate
+from production timings. Ordinary runs keep the device while-loop and
+one final report readback. Run `test_supervised_cuda_restart_history`
+to compare the heads, true residuals and iteration counts on CUDA.

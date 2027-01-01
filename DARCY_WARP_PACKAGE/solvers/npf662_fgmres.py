@@ -4,6 +4,7 @@ from DARCY_WARP_PACKAGE._rust.dispatch import preload as _preload_kernels
 from DARCY_WARP_PACKAGE._rust.dispatch import launch as _launch_kernel
 from DARCY_WARP_PACKAGE._rust.dispatch import using_warp_cpu
 from time import perf_counter
+import os
 import numpy as np
 import warp as wp
 
@@ -770,6 +771,10 @@ class RestartedFGMRES3D:
         self.state = None
         self.host_report = None
         self.host_settings = None
+        # Explicit qualification mode for boards requiring cooperative holds.
+        # Normal production solves retain the single device-side while graph.
+        self.supervised_restarts = not self.cpu and os.getenv("DARCY_CUDA_SUPERVISED_RESTARTS") == "1"
+        self.host_pending = None
 
     def _set_layout(self, *, compact):
         if self.compact == compact:
@@ -1084,17 +1089,47 @@ class RestartedFGMRES3D:
                     self._enqueue_residual(initial=True)
                     _launch_kernel(kernel=start_flexible_solve, dim=1,
                               inputs=[self.scalar, self.state], device=self.device)
-                    wp.capture_while(condition=self.state.restart_pending,
-                                     while_body=self._enqueue_restart, preconditioner=preconditioner)
-                    if self.compact:
-                        _launch_kernel(kernel=scatter_vector, dim=self.vector_size, device=self.device,
-                                  inputs=[self.delta, self.owner.delta, self.rows])
+                    if not self.supervised_restarts:
+                        wp.capture_while(condition=self.state.restart_pending,
+                                         while_body=self._enqueue_restart, preconditioner=preconditioner)
+                        self._scatter_solution()
                 if capture.graph is None:
                     raise RuntimeError('Empty FGMRES graph')
-                self.restart_graphs[key] = capture.graph
+                graph = capture.graph
+                if self.supervised_restarts:
+                    self.host_pending = wp.empty_like(self.state.restart_pending, device='cpu', pinned=True)
+                    with wp.ScopedCapture(device=self.device) as cycle:
+                        self._enqueue_restart(preconditioner=preconditioner)
+                    if cycle.graph is None:
+                        raise RuntimeError('Empty supervised FGMRES restart')
+                    graph = (graph, cycle.graph)
+                self.restart_graphs[key] = graph
             except RuntimeError as error:
+                if self.supervised_restarts:
+                    raise
                 self.failed_restart_graphs[preconditioner] = str(error)
         return self.restart_graphs.get(key)
+
+    def _scatter_solution(self):
+        if self.compact:
+            _launch_kernel(kernel=scatter_vector, dim=self.vector_size, device=self.device,
+                           inputs=[self.delta, self.owner.delta, self.rows])
+
+    def _supervised_replay(self, graphs):
+        """Yield between full restart graphs without modifying the stop decision."""
+        initial, restart = graphs
+        _replay_graph(graph=initial)
+        pending = self.host_pending.numpy()
+        while True:
+            start = perf_counter()
+            wp.copy(dest=self.host_pending, src=self.state.restart_pending)
+            wp.synchronize_stream(stream_or_device=self.device)
+            self.synchronization_seconds += perf_counter() - start
+            self.readbacks += 1
+            if not pending[0]:
+                break
+            _replay_graph(graph=restart)
+        self._scatter_solution()
 
     def _solve_graph(self, *, graph, preconditioner, max_iterations, absolute_tolerance,
                      progress_callback, stagnation_restarts, stagnation_min_reduction):
@@ -1102,13 +1137,16 @@ class RestartedFGMRES3D:
                                          stagnation_min_reduction)
         if not self.cpu:
             wp.copy(dest=self.state.settings, src=self.host_settings)
-        _replay_graph(graph=graph)
+        if self.supervised_restarts:
+            self._supervised_replay(graph)
+        else:
+            _replay_graph(graph=graph)
         start = perf_counter()
         if not self.cpu:
             wp.copy(dest=self.host_report, src=self.state.report)
             wp.synchronize_stream(stream_or_device=self.device)
-        self.synchronization_seconds = perf_counter() - start
-        self.readbacks = 1
+        self.synchronization_seconds += perf_counter() - start
+        self.readbacks += 1
         report = self.host_report.numpy()
         used, blocks, reason = (int(value) for value in report[:3])
         beta, initial_residual = (float(value) for value in report[3:5])
@@ -1131,6 +1169,8 @@ class RestartedFGMRES3D:
                      device_restart=True)
         if self.ims and blocks:
             self.ims_result = (float(report[-3]), float(np.sqrt(report[-2]) if self.ims[3] >= 2 else report[-2]))
+        if self.supervised_restarts:
+            self.last_info['supervised_restart_checks'] = self.readbacks - 1
         self.last_info['reorthogonalizations_skipped'] = int(report[-1])
         return used, beta, absolute_tolerance
 
@@ -1544,6 +1584,7 @@ class RestartedFGMRES3D:
             self.V8 = self.w8 = self.V4 = self.w4 = self.r4 = None
             self.corrections4 = self.delta4 = None
             self._borrowed_corrections = None
+            self.host_pending = None
             self.replay_mg = self.correction_basis = self.state = self.host_settings = self.host_report = None
             self.rows = self.slots = self.grid_rhs = self.grid_solution = self.mask = self.delta = None
             self.warp_sums = None
