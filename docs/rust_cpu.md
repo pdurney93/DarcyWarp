@@ -980,14 +980,17 @@ the reference for the Rust ports in `dw-core/src/uzf.rs`, `lake.rs` and
   (`status == 1`, i.e. `ibound > 0`, excluding CHD), matching MF6 `uzf_solve`
   and `uzf_cq`. `outflow_gw` is the outward GWF residual `(rhs - hcof*h)*active`;
   `local_slope` is its local partial derivative with respect to that object's
-  GWF head. Cross-cell UZF chain coupling through percolation is not placed in
-  the linear operator; Newton still converges to the exact discrete residual.
-- LAK solves lake stage internally per evaluation (`solve(update=True)` then
-  `solve(update=False)` as in `lak_fc`/`lak_cq`), scatters per-connection
-  `outflow_gw` and diagonal `tangent_diag` to free GWF cells, and applies
-  `cross_tangent` triplets `(ca, cb, d(outflow_gw[ca])/d(h[cb]))` in the
-  FGMRES operator and in `NPF662Reference.jacobian` (all lakes' connections
-  within a package are differentiated together via finite perturbation).
+  GWF head. Independent IVERTCON chains are evaluated on the bounded
+  worker pool. Perturbations propagate only through affected descendants.
+  Both orientations of the Krylov action include those off-diagonal terms.
+  The allocated wave width can grow between accepted steps up to the
+  authored limit. Restart saves the active counts and complete allocated rows.
+- LAK solves for stages and checks the final per-lake balance on every
+  trial. Exhaustion fails the trial. Fixed-stage exchange slopes enter
+  the diagonal. An implicit stage response propagates through connected
+  outlets in topological order, avoiding a dense groundwater matrix.
+  The independent NumPy Jacobian retains a finite difference comparison.
+  Contact derivatives at supply limits use the active branch.
 - UZF and LAK disable PCG (`symmetric` is forced false so FGMRES is used).
   Committed moisture/wave and stage states advance only after the step passes
   acceptance (including the independent NumPy audit when requested). A failed
@@ -995,18 +998,15 @@ the reference for the Rust ports in `dw-core/src/uzf.rs`, `lake.rs` and
   bitwise reproducible. On Newton stalls with UZF/LAK the native solver retries
   a bounded set of initial-guess blends toward UZF `celtop` and LAK stage.
 
-Scope and exclusions: `device="cpu"`, `backend="rust"`, float64 and
-`closure="qualified"` only. Excluded options (`UnsupportedMF6Model` at import or
-`ValueError` at run/solver guards): `MOVER`/`MVR`, `AUXILIARY` (`AUXMULTNAME` on
-UZF), `npf_compensated_head`, fixed native `_schedule` solves, adjoint gradients
-and `log_k_gradient`, `.dw` compiled setups (`prepare_mf6_setup`), `resume`,
-`existing_heads`, `checkpoint_interval`, and non-positive step durations.
-Supported SFR alongside UZF/LAK is limited to native Rust SFR scope (no
-diversions, SFR evaporation or inactive reaches; mixed/stored `SIMPLE` reach
-combinations follow the native stream contract); incompatible SFR settings
-raise `ValueError` instead of falling back to Warp. LAK connection cells must
-have GWF cell top at the lakebed bottom (stage above cell top for vertical
-connections) as in native MF6.
+The native importer supports compiled `.dw` setups, checkpoint resume,
+ordered MVR transfers and SFR diversions. Mixed SIMPLE and active reaches
+can run without channel storage. See the [qualification record](../benchmark_results/mf6_surface/README.md)
+for measurement scope. The coupled path requires positive timesteps and
+qualified FP64 CPU execution. Compensated heads, fixed native schedules,
+head-only continuation, UZF or LAK auxiliary inputs, inactive SFR reaches,
+stream evaporation and gradients through the coupled surface ledger
+remain unsupported. MVR receipts are held fixed during a Krylov action
+and resolved again at each nonlinear trial, including line search.
 
 UZF6's `addrech` S-curve switch (`DEM5 = 1e-5` m) and unsaturated wave
 nonlinearity can produce multiple exact discrete roots. The independent

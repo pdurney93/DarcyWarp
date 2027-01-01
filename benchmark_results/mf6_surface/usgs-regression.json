@@ -1,0 +1,13 @@
+{
+  "elapsed": 42.2971830489696,
+  "setup": "0c88e9e2b2e21ce1ca2233e5c715fd9eb183423c4527a5500dcad2da252a9733",
+  "head_sha256": "b244bdd97b4a3ec19e3f5c87d3adc6555cb77164fc9d57c12bfa33d73186f6ae",
+  "steps": 1,
+  "backend": "rust",
+  "numerical_seconds": 36.93172398302704,
+  "outer": 17,
+  "krylov": 127,
+  "head_rms": 1.1407047922224455e-09,
+  "head_max": 4.772718398271536e-07,
+  "count": 708994
+}

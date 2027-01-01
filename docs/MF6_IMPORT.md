@@ -171,15 +171,25 @@ head is written to the accepted output.
   selection, MF6 binary CBC, observations and listing-file output are not
   reproduced.
 
-UZF6 and LAK6 require native Rust on CPU (`device='cpu'` with `backend='rust'`
-or compatible default `backend=None` resolution, `closure='qualified'` and
-float64). Other backends (`backend='warp'`, `device='cuda'`, `device='vulkan'`)
-and incompatible controls never silently substitute a solver: they raise
-`ValueError`. In particular, UZF/LAK reject `npf_compensated_head=True`,
-checkpoint resume/`existing_heads`/`checkpoint_interval`, `.dw` compiled
-setups (`prepare_mf6_setup`), `MOVER` (and `MVR` packages) and `AUXILIARY`
-settings (`AUXMULTNAME` on UZF). SFR options outside native Rust stream scope
-raise `ValueError` rather than switching to Warp when UZF/LAK are present.
+UZF6 and LAK6 use native Rust CPU with qualified FP64 closure.
+Compile with `prepare_mf6_setup` and pass the resulting `.dw` file to
+`run_mf6_model`. Set `resume=True` to continue from an accepted checkpoint.
+The wave fronts, moisture history and lake stages are required for restart.
+Head-only continuation, resident checkpoint intervals, compensated heads
+and auxiliary inputs to these packages remain unsupported.
+
+Within one GWF model the Rust MVR ledger supports SFR, UZF and LAK
+receivers. Providers include stream reaches, UZF rejected infiltration
+and seepage, lake outlet numbers, depth-dependent drains, pumping wells,
+rivers and general head boundaries. Reducing wells and intermodel movers
+remain excluded. FACTOR requests a fraction of initial availability.
+EXCESS leaves the specified reserve. THRESHOLD delivers the requested
+rate only when fully available. UPTO takes the smaller of the requested
+rate and remaining supply. Diversions precede MVR and ordinary stream
+splits follow it. Detailed step records include `mvr_rates` in file order.
+These internal volumes must be excluded from external water sources.
+See the [device coverage and results](../benchmark_results/mf6_surface/README.md).
+
 Fixed native schedules, adjoint gradients and `log_k_gradient` are not
 supported with UZF/LAK. Timesteps must have positive duration (`dt > 0`).
 `independent` and `periodic` acceptance verify local and global discrete mass

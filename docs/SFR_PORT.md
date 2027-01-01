@@ -19,9 +19,9 @@ for comparison runs only.
 | Stress data | Inflow, rainfall, wetted-area evaporation, signed runoff, `STATUS`, `STAGE`, diversions, `UPSTREAM_FRACTION`, `MANNING`, `BEDK`, period-selected TAB6 cross sections, initial stages, Manning unit conversions and eligible scalar TS6 values. Settings inherit by reach and keyword. |
 | Groundwater EVT | EVT list and EVTA array input, linear and segmented extinction, specified surface-rate fractions, eligible scalar TS6 and mapped volumetric rates. |
 
-SFR auxiliary input columns and actual MVR transfers remain unsupported. The
-SFR `MOVER` registration flag is accepted when the simulation has no MVR
-package. Additional model
+SFR auxiliary input columns remain unsupported.
+[MF6 mover coverage](../benchmark_results/mf6_surface/README.md)
+includes scheduled rights on acyclic stream networks. Additional model
 dependencies such as LAK, UZF, HFB and transport are subject to the MF6
 importer's package checks. For MODFLOW-2005 and MODFLOW-NWT, use the separate
 [legacy SFR2 driver](SFR2.md).
@@ -271,7 +271,8 @@ A separate native run with tighter IMS convergence controls and the same
 physical inputs gives maximum/RMS head differences of `1.85e-8`/`3.63e-10`
 on CPU and `1.84e-8`/`3.63e-10` on CUDA in model length units.
 
-The upstream example inventory also includes the following exclusions.
+The following dependencies were excluded from that historical comparison.
+See the [new Rust runs](../benchmark_results/mf6_surface/README.md) for the mover examples.
 
 | Example | Dependency |
 | --- | --- |

@@ -1,0 +1,54 @@
+"""Compile or execute one official example and keep translation outside timings."""
+
+import argparse
+import json
+import resource
+from pathlib import Path
+from time import perf_counter
+
+from DARCY_WARP_PACKAGE.mf6_import import run_mf6_model
+from DARCY_WARP_PACKAGE.mf6_setup import prepare_mf6_setup
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("setup", type=Path)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--compile", type=Path, metavar="WORKSPACE")
+    mode.add_argument("--execute", type=Path, metavar="OUTPUT")
+    parser.add_argument("--audit", action="store_true")
+    parser.add_argument("--device", default="cpu")
+    parser.add_argument("--backend", default="rust")
+    args = parser.parse_args()
+    if args.compile:
+        result = prepare_mf6_setup(model_directory=args.compile, setup_file=args.setup)
+        result.pop("setup_file")
+    else:
+        started = perf_counter()
+        info = run_mf6_model(
+            args.setup,
+            args.execute,
+            device=args.device,
+            backend=args.backend,
+            threads=4 if args.backend == "rust" else None,
+            precision="float64",
+            acceptance_mode="independent" if args.audit else "device",
+            verbose=False,
+            detailed_diagnostics=True,
+        )
+        result = {
+            "prepared_seconds": perf_counter() - started,
+            "backend": info["backend"],
+            "steps": len(info["steps"]),
+            "physical_model_id": info["physical_model_id"],
+            "numerical_seconds": sum(
+                s["numerical_solution_seconds"] for s in info["steps"]
+            ),
+            "checkpoint_bytes": Path(info["checkpoint_file"]).stat().st_size,
+        }
+    result["peak_rss_kib"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    print(json.dumps(result, indent=2))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,26 @@
+{
+  "elapsed": 87.74705094099045,
+  "setup": "adece99237f6375b8638872eeb0befdc21c8c3be2f92987cc7b8b28877975500",
+  "head_sha256": "a65a0c3820d748990321b4bb83a90f994477d4ce44591f82ee34f99661cab02e",
+  "steps": 1807,
+  "backend": "direct_vulkan",
+  "numerical_seconds": 54.06323049546753,
+  "outer": 7518,
+  "krylov": 34428,
+  "jrel": {
+    "linear": 0.01,
+    "head": 6e-05,
+    "relative": 2e-05,
+    "absolute": 0.004,
+    "local": 0.004,
+    "polish": 0.9,
+    "adaptive": false,
+    "steady_linear": 0.0003
+  },
+  "match": {
+    "steps": true,
+    "head_sha256": true,
+    "outer": true,
+    "krylov": true
+  }
+}
