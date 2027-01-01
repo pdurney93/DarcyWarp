@@ -333,7 +333,7 @@ def _check_dry_face_cannot_share_a_strong_boundary_restraint(solver_device):
             ky_field=k, kz_field=k, rhs=source, initial_head=start, ghb_conductance=boundary_c,
             ghb_head=boundary_h) as model:
         head, info = model.solve(unconfined=True, npf_cell_type=np.array([[[0, 0, 1]]]),
-            top_elevation=41., npf_preconditioner="kcycle")
+            top_elevation=41., npf_profile="strict", npf_preconditioner="kcycle")
         # Cell 2 is dry (30 < 31) and upstream of cell 1 at the initial and final
         # heads. Its connecting face is closed; only the weak GHB sets heads in cells 0/1.
         left = 10. + source[0, 0, :2].sum()/8e-7

@@ -29,9 +29,9 @@ from DARCY_WARP_PACKAGE.kernels_3d import (
 )
 from DARCY_WARP_PACKAGE.validation.head_checks import invalid_head_values
 from DARCY_WARP_PACKAGE.config import NP_FLOAT, WP_FLOAT
-from DARCY_WARP_PACKAGE.warped_darcy import (
-    _chebyshev_relaxation_sequence,
-    _chebyshev_update_weights,
+from DARCY_WARP_PACKAGE.solvers.convergence import (
+    chebyshev_relaxation_sequence as _chebyshev_relaxation_sequence,
+    chebyshev_update_weights as _chebyshev_update_weights,
 )
 
 

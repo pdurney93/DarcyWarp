@@ -10,7 +10,18 @@ from .context import (
 from .resources import SolverResourceOwner
 from .capabilities import CAPABILITIES, SolverCapabilities
 from .regression import assert_diagnostic_schema_and_values, compare_heads, normalize_diagnostics
-from .registry import available_backends, canonical_solver_name, select_backend, solve_selected
+
+
+def __getattr__(name):
+    """Keep 2D kernels out of 3D and native-only processes."""
+    if name in ("available_backends", "canonical_solver_name", "select_backend", "solve_selected"):
+        from . import registry
+
+        value = getattr(registry, name)
+        globals()[name] = value
+        return value
+    raise AttributeError(name)
+
 
 __all__ = [
     "SolverContext",

@@ -929,9 +929,9 @@ class WarpDarcySolver3D(NativeTransportMethods):
         :raises GroundwaterConvergenceError: If a head-only solution fails physical acceptance.
         """
         started = perf_counter()
-        from DARCY_WARP_PACKAGE.transport_receipts import prepare_water_receipt_3d, attach_water_receipt
         receipt_context = None
-        if not getattr(self, '_npf_history_running', False):
+        if getattr(self, '_record_water_receipts', False) and not getattr(self, '_npf_history_running', False):
+            from DARCY_WARP_PACKAGE.transport_receipts import prepare_water_receipt_3d
             receipt_context = prepare_water_receipt_3d(model=self, options=kwargs)
         head_only_legacy = not kwargs.get('return_info', True) and self.formulation != 'mf6_6_6_2_npf'
         if head_only_legacy:
@@ -963,7 +963,9 @@ class WarpDarcySolver3D(NativeTransportMethods):
                 attach_accepted_source_state(model=self, head=result[0], info=result[1],
                     dt=kwargs.get('dt') if kwargs.get('transient', False) else None,
                     entries=self._wel_entries, budgets=self.physical_source_budgets())
-            attach_water_receipt(model=self, context=receipt_context, head=result[0], info=result[1])
+            if receipt_context is not None:
+                from DARCY_WARP_PACKAGE.transport_receipts import attach_water_receipt
+                attach_water_receipt(model=self, context=receipt_context, head=result[0], info=result[1])
             result[1]['public_total_seconds'] = perf_counter()-started
             result[1]['public_timing_scope'] = 'dispatch, setup, iterations, readback and final physical acceptance'
             if self.formulation == "mf6_6_6_2_npf" and not result[1]["converged"]:

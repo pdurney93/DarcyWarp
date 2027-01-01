@@ -734,6 +734,44 @@ def rebalance_wetting_trial(head: wp.array(dtype=wp.float64), trial: wp.array(dt
 
 
 @wp.kernel
+def accumulate_ghb_balance(labels: wp.array(dtype=wp.int32), weights: wp.array(dtype=wp.float64),
+                           source: wp.array(dtype=wp.float64), head: wp.array(dtype=wp.float64),
+                           conductance: wp.array(dtype=wp.float64), stage: wp.array(dtype=wp.float64),
+                           balance: wp.array2d(dtype=wp.float64)):
+    """Accumulate external terms separately. Opposing face flows cancel exactly."""
+    i = wp.tid()
+    # A prescribed head or a single row needs only the existing local gate.
+    if weights[i] <= wp.float64(0.) or weights[i] >= wp.float64(1.):
+        return
+    label = labels[i]
+    q = ghb_flow_at(i, head, conductance, stage)
+    wp.atomic_add(balance, label, 0, source[i])
+    wp.atomic_add(balance, label, 1, q)
+    wp.atomic_add(balance, label, 2, wp.abs(source[i]) + wp.abs(q))
+    wp.atomic_add(balance, label, 3, wp.abs(q) + conductance[i]*wp.abs(head[i]))
+
+
+@wp.kernel
+def check_ghb_balance(labels: wp.array(dtype=wp.int32), weights: wp.array(dtype=wp.float64),
+                      anchor: wp.array(dtype=wp.float64), balance: wp.array2d(dtype=wp.float64),
+                      head_limit: wp.float64, failed: wp.array(dtype=wp.float64)):
+    """Check common head displacement independently of face subtraction errors."""
+    i = wp.tid()
+    w = weights[i]
+    if w <= wp.float64(0.) or w >= wp.float64(1.) or anchor[i] <= wp.float64(0.):
+        return
+    label = labels[i]
+    imbalance = wp.abs(balance[label, 0] - balance[label, 1])
+    # Bound summation error for each external sum and two operations per
+    # GHB flux. Internal face magnitudes never enter this allowance.
+    u = wp.float64(1.1102230246251565e-16)
+    nu = (wp.float64(1.)/w - wp.float64(1.))*u
+    rounding = nu/(wp.float64(1.) - nu)*balance[label, 2] + wp.float64(2.)*u*balance[label, 3]
+    if not wp.isfinite(imbalance) or (imbalance - rounding)*w > head_limit*anchor[i]:
+        wp.atomic_max(failed, 0, wp.float64(1.))
+
+
+@wp.kernel
 def check_local_balance(head: wp.array(dtype=wp.float64), free: wp.array(dtype=wp.int32),
                         fixed: wp.array(dtype=wp.int32), source: wp.array(dtype=wp.float64),
                         left: wp.array2d(dtype=wp.int32), right: wp.array2d(dtype=wp.int32),

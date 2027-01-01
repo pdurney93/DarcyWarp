@@ -261,6 +261,7 @@ class NPF662Workspace:
         self.component_weight = wp.array(weights.ravel(), dtype=wp.float64, device=self.device)
         self.component_sums = None
         self.active_component_anchor = None
+        self.ghb_balance = None
         self.component_face_mask = None
         self.device_components = None
         self._component_layout_static = self._wet_partition_fixed = None
@@ -1240,6 +1241,20 @@ class NPF662Workspace:
                             self.ghb_conductance, self.ghb_head, anchor, 1,
                             (self.experiment.local if self.experiment else self.physical_tolerance), self.relative_tolerance,
                             self.anchored_head_tolerance_m, self.maximum], device=self.device)
+                if self.ghb_conductance is not None and not self.transient:
+                    # Local face roundoff can dwarf the entire restoring
+                    # flux of a weak GHB. The steady component balance has
+                    # just two external terms on this branch.
+                    if self.ghb_balance is None or self.ghb_balance.shape[0] < self.component_sums.size:
+                        self.ghb_balance = wp.empty((self.component_sums.size, 4),
+                                                    dtype=wp.float64, device=self.device)
+                    self.ghb_balance.zero_()
+                    _launch_kernel(kernel=kernels.accumulate_ghb_balance, dim=self.n,
+                        inputs=[self.component_labels, self.component_weight, self.source, head,
+                                self.ghb_conductance, self.ghb_head, self.ghb_balance], device=self.device)
+                    _launch_kernel(kernel=kernels.check_ghb_balance, dim=self.n,
+                        inputs=[self.component_labels, self.component_weight, anchor, self.ghb_balance,
+                                self.anchored_head_tolerance_m, self.maximum], device=self.device)
             result['local_balance_valid'] = bool(self.maximum.numpy()[0] == 0.0)
         if self.roundoff_acceptance:
             result.update(roundoff_mode=True, roundoff_accepted=False, roundoff_bound_ratio_max=None)
@@ -1607,7 +1622,7 @@ class NPF662Workspace:
         self.predictor_increment = self.predictor_older_increment = self.predictor_checkpoint = None
         self.roundoff_partials = self.roundoff_zero = None
         self.linear_diagonal = None
-        self.component_anchor = None
+        self.component_anchor = self.ghb_balance = None
         self.component_face_mask = None
         for name in ('head','prescribed','trial','source','bottom','thickness','scale','rhs','trial_rhs','residual','trial_residual','delta',
             'c0','q','c','trial_q','trial_c','dl','dr','trial_dl','trial_dr','free','fixed','types','left','right','metrics','maximum','mode','jv_counter','preconditioner_counter',
