@@ -107,5 +107,116 @@
     "bulk_upload_seconds": 0.147941861,
     "bulk_download_seconds": 0.289970958,
     "peak_device_bytes": 36228272
+  },
+  "independent": {
+    "prepared_seconds": 53.740481377986725,
+    "backend": "direct_vulkan",
+    "steps": 166,
+    "physical_model_id": "sha256-v1:a638281e0abeff1c12701635e8c386fc907d789f5e3ca9506c0ed9d54db0f790",
+    "numerical_seconds": 17.428614212270855,
+    "checkpoint_bytes": 934142,
+    "peak_rss_kib": 391908,
+    "monitor": {
+      "gpu": "NVIDIA GeForce GTX 1050",
+      "samples": 281,
+      "elapsed_s": 54.399183418019675,
+      "peak_process_mib": 31,
+      "peak_board_mib": 423,
+      "max_gpu_c": 89,
+      "peak_tree_rss_kib": 442200,
+      "thermal_slowdown_samples": 0
+    },
+    "comparison": {
+      "steps": 166,
+      "errors": {
+        "heads": {
+          "count": 19256,
+          "rms": 1.1986008821185685e-07,
+          "maximum": 4.579379265123862e-06
+        },
+        "jointly_wet": {
+          "count": 19256,
+          "rms": 1.1986008821185685e-07,
+          "maximum": 4.579379265123862e-06
+        },
+        "water_content": {
+          "count": 19256,
+          "rms": 4.880667667971221e-10,
+          "maximum": 5.035198030745036e-08
+        },
+        "uzf_recharge": {
+          "count": 19256,
+          "rms": 3.978479987701049e-07,
+          "maximum": 3.078168576919893e-05,
+          "integrated_dw": 81921155.83731812,
+          "integrated_stock": 81921159.49562845
+        },
+        "uzf_storage_rate": {
+          "count": 19256,
+          "rms": 3.6791835948441127e-07,
+          "maximum": 3.0543015085982006e-05,
+          "integrated_dw": 147291101.098448,
+          "integrated_stock": 147291101.00024852
+        },
+        "steady_uzf_volume": {
+          "count": 116,
+          "rms": 0.0,
+          "maximum": 0.0
+        },
+        "stream_stage": {
+          "count": 4213,
+          "rms": 3.9862128666683835e-09,
+          "maximum": 1.598718881723471e-07
+        },
+        "stream_exchange": {
+          "count": 5976,
+          "rms": 2.2563883443676574e-07,
+          "maximum": 1.4064523001344753e-05,
+          "integrated_dw": -2741317585.3256593,
+          "integrated_stock": -2741317580.0861607
+        },
+        "stream_outflow": {
+          "count": 5976,
+          "rms": 4.0142022217068446e-07,
+          "maximum": 1.4064523001344753e-05,
+          "integrated_dw": 45100888340.30651,
+          "integrated_stock": 45100888305.21484
+        },
+        "mvr": {
+          "count": 38512,
+          "rms": 6.88626334158949e-08,
+          "maximum": 1.1503169977167271e-05,
+          "integrated_dw": 1688026441.4619083,
+          "integrated_stock": 1688026430.523256
+        },
+        "uzf_volume": {
+          "count": 19140,
+          "rms": 0.14438424733464797,
+          "maximum": 6.701709199231118
+        }
+      },
+      "totals": {
+        "sentinel_disagreements": 0.0,
+        "wet_disagreements": 0.0,
+        "outer_iterations": 987.0,
+        "krylov_iterations": 5756.0,
+        "numerical_solution_seconds": 17.428614212270865,
+        "dry_stream_disagreements": 0.0,
+        "dw_rewet": 0.0,
+        "dw_dry": 0.0,
+        "stock_rewet": 0.0,
+        "stock_dry": 0.0
+      },
+      "max_abs_global_imbalance": 4.303202133466426e-10,
+      "max_cell_residual": 1.483148275577638e-10,
+      "p95_step_max_cell_residual": 1.1046705264009894e-10
+    },
+    "solution_retrieval_seconds": 0.5663227703029643,
+    "independent_acceptance_seconds": 32.814839597267564,
+    "production_acceptance_seconds": 0,
+    "numerical_setup_seconds": 10.35889480496789,
+    "bulk_upload_seconds": 0.109550243,
+    "bulk_download_seconds": 0.10236257800000001,
+    "peak_device_bytes": 23487296
   }
 }

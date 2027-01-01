@@ -525,7 +525,8 @@ def _endpoint(plan, i, report, reference, order, tolerances, verify, bulk=None):
             from ..mf6_mover import audit_case
             from ..validation.npf662_reference import NPF662Reference
             from ..validation.npf662_transient_reference import NPF662TransientReference
-            audited = audit_case(case, head, case.mvr, case.drn_depths, data, data["streams"][:, [3, 1]])
+            streams = data["streams"][:, [3, 1]] if "streams" in data else np.empty((0, 2))
+            audited = audit_case(case, head, case.mvr, case.drn_depths, data, streams)
             if hasattr(reference, "previous"):
                 reference = NPF662TransientReference(case=audited, previous=reference.previous,
                     dt=reference.dt, ss=reference.ss, sy=reference.sy)

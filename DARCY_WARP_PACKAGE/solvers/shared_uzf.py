@@ -14,7 +14,8 @@ def layout(pkg):
     end = lengths.cumsum()
     starts = end - lengths
     cross = (np.repeat(end, lengths) - 1 - np.arange(st.n) + 4) // 5
-    stride = (st.capacity + 3) * (1 + int(pkg.forcing.ietflag > 0))
+    # ET retry scratch is allocated once in the device workspace.
+    stride = st.capacity + 3
     return order, starts, end, cross, stride
 
 

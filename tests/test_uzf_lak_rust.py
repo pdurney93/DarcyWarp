@@ -1325,3 +1325,28 @@ def test_vulkan_lake_resume(native_module, surface_workspaces, tmp_path, monkeyp
 @pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a direct Vulkan worker")
 def test_vulkan_lake_stream_resume(native_module, tmp_path, monkeypatch):
     test_warp_lake_stream_mover("vulkan:0", native_module, tmp_path, monkeypatch)
+
+
+@pytest.mark.skipif(not os.getenv("FINITE_VOLUME_BIN"), reason="requires a direct Vulkan worker")
+@pytest.mark.parametrize("receiver", ["lak", "uzf"])
+def test_vulkan_boundary_mover_without_stream(native_module, tmp_path, monkeypatch, receiver):
+    import flopy.mf6 as mf6
+
+    source = tmp_path / "input"
+    if receiver == "lak":
+        _build_lak_table_ws(source)
+    else:
+        _build_uzf_only_ws(source)
+    sim = mf6.MFSimulation.load(sim_ws=source, verbosity_level=0)
+    gwf = sim.get_model()
+    getattr(gwf, receiver).mover = True
+    mf6.ModflowGwfwel(gwf, mover=True, pname="wel",
+                      stress_period_data={0: [((1, 1, 2), -0.25)]})
+    mf6.ModflowGwfmvr(gwf, maxmvr=2, maxpackages=2,
+                      packages=[("wel",), (receiver,)],
+                      perioddata={0: [("wel", 0, receiver, 0, "factor", 0.5),
+                                      ("wel", 0, receiver, 0, "upto", 0.2)],
+                                  1: [("wel", 0, receiver, 0, "excess", 0.1)]},
+                      budget_filerecord="mvr.bud")
+    sim.write_simulation(silent=True)
+    test_warp_lake_prepared_resume("vulkan:0", native_module, {"mvr": source}, tmp_path, monkeypatch, "mvr")

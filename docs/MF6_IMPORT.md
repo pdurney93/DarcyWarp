@@ -191,7 +191,9 @@ external lake releases to streams. Mixed routing currently requires
 rectangular SFR chains without stream storage or evaporation. Lake
 calibration and embedded contacts remain excluded.
 
-For UZF use Gpu-execution main at ed2d55a or later with DWVK000K.
+For UZF use Gpu-execution main at cbd357d or later with DWVK000K.
+This version keeps the ET retry buffer on the GPU and supports
+boundary-to-lake and boundary-to-soil rights without an SFR package.
 One invocation evaluates a complete IVERTCON chain. Accepted histories
 stay on the device within compatible batches. The client retrieves them
 for checkpoints and outputs and rebinds them between batches. At high

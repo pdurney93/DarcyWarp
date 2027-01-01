@@ -384,3 +384,17 @@ retains the initial profile. The stock head discrepancy at period 206
 and multiple roots at period 180 are separate effects. At period 180
 the selected Vulkan head agreed to within 1e-9 with the lower MF6 root.
 The maximum absolute signed groundwater imbalance was 7.77e-8.
+
+### Compact Vulkan wave buffers and independent drain audits
+
+With worker cbd357d the ET scratch arrays stay on the device. In
+addition to the original timings, the two Vulkan drain receipts include
+independent runs with compact uptake buffers. All stock error statistics
+were identical to the earlier layout. The largest independently
+reconstructed local flow residuals were 1.49e-10 or less in both models.
+The 95th percentiles of the step maxima were 1.11e-10 or less.
+Independent audit costs are reported separately in the receipts. These
+reruns are correctness controls and include competing CPU activity.
+The Linux monitor now includes the worker process and uses the NVIDIA
+XML graphics process list. The RSS estimate sums process samples and
+can count shared pages twice. Short-lived peaks can fall between samples.

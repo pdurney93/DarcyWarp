@@ -326,7 +326,7 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
         case.uzf_packages = tuple(columns)
         case.drn_depths = model._session.drn_depths
         case.mvr = model._session.mvr
-        if case.mvr and not case.sfr_packages:
+        if case.mvr and not case.sfr_packages and not str(model.device).startswith("vulkan"):
             raise ValueError("Warp MVR requires SFR")
         if str(model.device).startswith("vulkan") and (npf_vulkan=="importer" or npf_vulkan_calibration is not None):
             raise ValueError("Native Vulkan supports forward lakes")
