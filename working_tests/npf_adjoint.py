@@ -160,7 +160,7 @@ def run(nx=8, ny=4, *, convertible=True, transient=True, perturb=0., device="cpu
                         rhs=(src+perturb*d["source"])*active*~fixed,
                         ghb_conductance=.3*boundary+perturb*d["ghb_conductance"],
                         ghb_head=6.9+perturb*d["ghb_head"], **stresses)
-    options = dict(npf_layout=layout, unconfined=convertible, npf_cell_type=(layer == 0).astype(int)*int(convertible),
+    options = dict(npf_profile="strict", npf_layout=layout, unconfined=convertible, npf_cell_type=(layer == 0).astype(int)*int(convertible),
                    npf_final_relative_tolerance=1.e-11, acceptance_mode="independent", return_info=True)
     if storage:
         from DARCY_WARP_PACKAGE.physics.sfr import ChannelState

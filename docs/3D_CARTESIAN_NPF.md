@@ -33,6 +33,13 @@ relative tolerance alone. The result includes the selected controls in
 `resolved_solver_controls` and actual per-step settings in
 `steps[i]["effective_solver_settings"]`.
 
+Water receipts on the Warp NPF solver select strict by default for transport
+and conservative particle tracking. An explicit `npf_profile` takes precedence.
+Rust integrated water and gradient solves and the log-conductivity objective
+also default to strict. When differentiating an existing forward state,
+request strict on the original solve. Linearisation cannot improve a
+previously accepted forward state.
+
 | Profile | Linear steady | Linear transient | Head RMS | Relative imbalance | Flow RMS and local absolute |
 |---|---:|---:|---:|---:|---:|
 | jrel | 0.0003 | 0.01 | 0.00006 | 0.00002 | 0.004 |

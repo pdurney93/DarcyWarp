@@ -172,7 +172,7 @@ def accept_sfr_step(*, model, packages, info):
 
 
 def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,max_cycles=None,rel_tol=None,
-    abs_tol_min=1e-12,final_budget_relative_tol=None,max_levels=None,min_coarse_n=None,
+    abs_tol_min=None,final_budget_relative_tol=None,max_levels=None,min_coarse_n=None,
     return_info=True,max_outer=None,krylov_restart=None,npf_newton_controls=None,
     npf_preconditioner=None,npf_kcycle_controls=None,npf_krylov_method=None,npf_layout=None,npf_profile=None,
     transient=False,dt=None,head_prev=None,ss=None,sy=None,npf_final_relative_tolerance=None,
@@ -236,12 +236,21 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
     legacy_overrides = any(value is not None for value in (rel_tol, max_levels, min_coarse_n))
     iteration_overrides = max_outer is not None or krylov_restart is not None
     default_restart = krylov_restart is None
+    # Transport advances the accepted water fluxes, including weak sources.
+    # A profile supplied by the caller still takes precedence.
+    if npf_profile is None and getattr(model, "_record_water_receipts", False):
+        npf_profile = "strict"
+    requested_absolute = abs_tol_min
+    if abs_tol_min is None:
+        abs_tol_min = 1.e-12
     forward = getattr(model, "_forward_controls", None)
     if (forward is None and getattr(model, "_ims_stopping", None) is None
             and getattr(model, "_stage_experiment", None) is None
             and not npf_compensated_head and npf_vulkan_calibration is None
             and not getattr(model, "_mf6_unshifted_trial_limit", None)):
-        forward = forward_controls(npf_profile)
+        forward = forward_controls(npf_profile, overrides={
+            "npf_final_physical_tolerance": requested_absolute,
+        })
     if forward:
         if max_cycles is None:
             max_cycles = forward.max_cycles
@@ -551,8 +560,8 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
         experiment = forward or getattr(model, "_stage_experiment", None)
         if experiment is not None:
             abs_tol_min = experiment.absolute
-            thresholds = final_tolerances(physical_tolerance=abs_tol_min, relative_tolerance=relative_tolerance,
-                                          head_tolerance_m=experiment.head)
+            thresholds.update(final_tolerances(physical_tolerance=abs_tol_min, relative_tolerance=relative_tolerance,
+                                               head_tolerance_m=experiment.head))
             thresholds["local_absolute_m3_day"] = experiment.local
         head,info=solve_newton_device(model=model,case=case,reference=reference,max_outer=max_outer,
             krylov_budget=max_cycles,restart=krylov_restart,controls=controls,

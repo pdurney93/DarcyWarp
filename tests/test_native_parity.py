@@ -213,7 +213,7 @@ def layered_history(pinned_mf6, solver_device, tmp_path_factory, request):
         build(**geometry, kx_field=np.full(shape, 5.), ky_field=np.full(shape, 5.),
             kz_field=np.full(shape, .7), active=active, bc_mask=fixed, bc_values=np.full(shape, 8.),
             initial_head=np.full(shape, 8.), rhs=np.zeros(shape, order="F"))
-        heads, info = solver.solve_transient_npf(dt=dt, head_prev=np.full(shape, 8.),
+        heads, info = solver.solve_transient_npf(npf_profile="strict", dt=dt, head_prev=np.full(shape, 8.),
             ss=.01, sy=0., wel_rates=schedule, recharge_rates=recharge, **({} if request.param else dict(top_elevation=10.)),
             npf_preconditioner="kcycle")
         assert info["accepted_steps"] == len(dt)

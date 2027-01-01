@@ -2261,11 +2261,10 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     workspace.reuse_trial_state=controls.reuse_trial_state
     workspace.roundoff_acceptance=roundoff_acceptance
     workspace.experiment = getattr(model, "_forward_controls", None) or getattr(model, "_stage_experiment", None)
-    if workspace.experiment is not None:
-        workspace.anchored_head_tolerance_m = workspace.experiment.head
+    # Rebind the local head gate with the equation, including on a reused
+    # workspace. The independent check uses this same case-specific bound.
+    workspace.anchored_head_tolerance_m = getattr(case, "_anchored_cell_head_tolerance_m", None) or head_tolerance
     workspace.head_tolerance = head_tolerance
-    if workspace.has_surface:
-        workspace.anchored_head_tolerance_m = head_tolerance
     workspace.physical_tolerance = physical_tolerance
     workspace.relative_tolerance = relative_tolerance
     workspace.relaxation = None

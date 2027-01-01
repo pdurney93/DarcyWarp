@@ -82,6 +82,8 @@ def _check_3d_steady_and_transient_receipts_follow_the_actual_equation(formulati
     ) as model:
         head, info = model.solve()
         receipt = model.accepted_water_receipt(head=head, info=info)
+        if formulation == NPF:
+            assert info["effective_solver_settings"]["npf_profile"] == "strict"
         np.testing.assert_allclose(
             receipt.qx_rate[:, :, 1:-1], 1.5, atol=1e-11, rtol=0.0
         )
@@ -306,3 +308,12 @@ def _check_rejected_history_candidate_does_not_get_a_water_receipt():
         assert "water_receipt_id" not in info["periods"][1]
         with pytest.raises(RuntimeError, match="accepted"):
             model.accepted_water_receipt(head=heads[1], info=info["periods"][1])
+
+
+def test_receipt_precision_override_is_scoped_to_one_solve():
+    shape = (1, 1, 3)
+    with model_3d(shape=shape, bc_mask=np.array([[[1, 0, 1]]])) as model:
+        for requested, expected in (("jrel", "jrel"), (None, "strict")):
+            _, info = model.solve(npf_profile=requested)
+            assert info["converged"]
+            assert info["effective_solver_settings"]["npf_profile"] == expected

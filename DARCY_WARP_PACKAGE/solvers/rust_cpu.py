@@ -1257,6 +1257,7 @@ class RustDarcySolver3D:
         kx, ky, kz = (v.reshape(self.shape) for v in scaled)
         self._case = replace(self._case, kx=kx, ky=ky, kz=kz)
         self._invalidate()
+        options.setdefault("npf_profile", "strict")
         head, info = self.solve(**options)
         loss, g = self._native.log_k_gradient(
             [tuple(row) for row in observations], prior

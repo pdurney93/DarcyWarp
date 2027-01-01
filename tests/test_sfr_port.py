@@ -196,10 +196,10 @@ def _check_coupled_sfr_recovers_after_unusable_linear_directions(*, solver_devic
         model.build_from_layers(z_interfaces=np.array([[[14.] * 6], [[0.] * 6]]),
             kx_field=conduit, ky_field=conduit, kz_field=conduit, active=np.ones(shape, dtype=bool),
             bc_mask=fixed, bc_values=initial, initial_head=initial, sfr_packages=(package,))
-        ordinary, expected = model.solve(return_info=True, npf_preconditioner='diagonal')
+        ordinary, expected = model.solve(npf_profile="strict", return_info=True, npf_preconditioner='diagonal')
         assert expected['converged']
         model.update_initial_head(initial_head=initial)
-        constrained, actual = model.solve(return_info=True, npf_preconditioner='diagonal',
+        constrained, actual = model.solve(npf_profile="strict", return_info=True, npf_preconditioner='diagonal',
             max_cycles=1, max_outer=25, npf_krylov_method='fgmres',
             npf_newton_controls=NPF662NewtonControls(linear_minimum_reduction=.9999))
     assert actual['converged']
@@ -520,7 +520,7 @@ def _check_coupled_mf6_sfr_import(*, pinned_mf6, tmp_path, device, storage, tabu
     assert success, '\n'.join(stdout)
 
     output = tmp_path / 'darcywarp'
-    report = run_mf6_model(native, output, device=device, verbose=False, detailed_diagnostics=True)
+    report = run_mf6_model(native, output, device=device, convergence_mode="strict", verbose=False, detailed_diagnostics=True)
     if not storage and not tabular:
         limit = 0.01
         comparison = run_mf6_model(model_directory=native, output_directory=tmp_path / 'authored',

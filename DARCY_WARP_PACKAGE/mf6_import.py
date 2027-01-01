@@ -3051,7 +3051,9 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
             base_newton = options["npf_newton_controls"]
             options["npf_newton_controls"] = forward.warp_newton(base_newton, True)
             steady_newton = forward.warp_newton(base_newton, False)
-        elif leading_steady and convertible.any() and not explicit_newton:
+            if not has_transient:
+                options["npf_newton_controls"] = steady_newton
+        if leading_steady and convertible.any() and not explicit_newton and not has_uzf_lak:
             shift, _ = _steady_continuation_scale(model=model)
             # A leading steady period poses the same unconfined equilibrium
             # problem as a standalone steady run. The subsequent STO solve
@@ -3177,8 +3179,10 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
             if not native:
                 solver._use_cuda_graphs = use_cuda_graphs
                 solver._mf6_newton_under_relaxation = model.newton_under_relaxation
-                solver._anchored_cell_head_tolerance_m = (forward.head if forward
-                    else _regional_anchored_cell_head_tolerance(model=model))
+                anchor_limit = _regional_anchored_cell_head_tolerance(model=model)
+                if forward:
+                    anchor_limit = min(anchor_limit, forward.head) if anchor_limit else forward.head
+                solver._anchored_cell_head_tolerance_m = anchor_limit
                 if closure == "mf6":
                     solver._mf6_unshifted_trial_limit = authored_outer_dvclose
                 if backtracking is not None:

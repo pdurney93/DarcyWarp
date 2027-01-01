@@ -170,7 +170,7 @@ def _case(variant, nz=3, ny=9, nx=17):
 def _solve(case, **kwargs):
     from working_tests.validate_npf662_confined import make_gpu_model
     with make_gpu_model(case=case, device="cpu") as model:
-        return model.solve(acceptance_mode="independent", npf_preconditioner="kcycle",
+        return model.solve(npf_profile="strict", acceptance_mode="independent", npf_preconditioner="kcycle",
                            npf_final_relative_tolerance=1.e-11, **kwargs)
 
 
@@ -243,12 +243,12 @@ def _check_history_refresh_and_rebinding():
     case = _case("masked")
     with make_gpu_model(case=case, device="cpu") as model:
         opts = dict(npf_layout="packed", acceptance_mode="independent", npf_preconditioner="kcycle")
-        steady, info = model.solve(**opts)
+        steady, info = model.solve(npf_profile="strict", **opts)
         assert info["converged"]
         op = NPFLinearization(model)
         previous = op.checkpoint()
         response = op.jvp(dict(source=case.source))
-        h, history = model.solve_transient_npf(dt=[.2, 2., .5], head_prev=steady,
+        h, history = model.solve_transient_npf(npf_profile="strict", dt=[.2, 2., .5], head_prev=steady,
             ss=.001, sy=0., source_factors=[.5, 2., 1.], **opts)
         for step in history["periods"]:
             assert step["converged"] and step["npf_layout"] == "packed"
@@ -258,14 +258,14 @@ def _check_history_refresh_and_rebinding():
         np.testing.assert_allclose(response, op.jvp(dict(source=case.source)), atol=1.e-9, rtol=1.e-9)
         op.close()
         model.update_K_fields(kx_field=case.kx*1.2, ky_field=case.ky, kz_field=case.kz*.9)
-        new, info = model.solve(**opts)
+        new, info = model.solve(npf_profile="strict", **opts)
         assert info["multigrid"]["hierarchy_reused"] and info["converged"]
-        dense, check = model.solve(npf_preconditioner="kcycle", npf_layout="dense",
+        dense, check = model.solve(npf_profile="strict", npf_preconditioner="kcycle", npf_layout="dense",
                                    acceptance_mode="independent")
         assert check["converged"] and check["npf_layout"] == "dense"
         np.testing.assert_allclose(new, dense, atol=1.e-7, rtol=0.)
     with make_gpu_model(case=case, device="cpu") as model:
-        baseline, history = model.solve_transient_npf(dt=[.2, 2., .5], head_prev=steady,
+        baseline, history = model.solve_transient_npf(npf_profile="strict", dt=[.2, 2., .5], head_prev=steady,
             ss=.001, sy=0., source_factors=[.5, 2., 1.], acceptance_mode="independent", npf_layout="dense")
         assert history["converged"]
         np.testing.assert_allclose(h, baseline, atol=1.e-7, rtol=0.)
@@ -405,10 +405,10 @@ def test_default_cpu_layout_and_explicit_direct_solver(nz):
 
     case = _case("x", nz=nz)
     with make_gpu_model(case=case, device="cpu") as model:
-        head, info = model.solve(acceptance_mode="independent")
+        head, info = model.solve(npf_profile="strict", acceptance_mode="independent")
         assert info["converged"] and info["independent_acceptance"]["independent_accepted"]
         assert info["npf_layout"] == "packed" and info["multigrid"]["cycle_kind"] == "v"
-        reference, dense = model.solve(npf_layout="dense", acceptance_mode="independent")
+        reference, dense = model.solve(npf_profile="strict", npf_layout="dense", acceptance_mode="independent")
         assert dense["converged"] and dense["npf_layout"] == "dense"
         np.testing.assert_allclose(head, reference, atol=1.e-7, rtol=0.)
 
@@ -742,7 +742,7 @@ def test_packed_mixed_boundaries(device, stage, masked, nz):
             riv_entries=[((1, 1, 3), .2, 7.3, 5.8)],
             evt_entries=[((0, 1, 2), .09, 8.8, 2., [.6], [.45], .85)],
             hfb_entries=[((0, 1, 2), (0, 1, 3), .15)], sfr_packages=streams)
-        opts = dict(unconfined=True, npf_cell_type=(z == 0).astype(int),
+        opts = dict(npf_profile="strict", unconfined=True, npf_cell_type=(z == 0).astype(int),
                     transient=True, head_prev=head, dt=.5, ss=.0009, sy=.15,
                     acceptance_mode="independent", npf_final_relative_tolerance=1.e-8)
         layout = {} if device == "cpu" else {"npf_layout": "packed"}
@@ -757,7 +757,8 @@ def test_packed_mixed_boundaries(device, stage, masked, nz):
         assert mg["packed_jacobian"] == bool(masked)
         assert len(mg["dimensions"]) > 1 and all(d[0] == nz for d in mg["dimensions"])
         if streams:
-            assert info["controls"]["inner_forcing"] == 1.e-8
+            from DARCY_WARP_PACKAGE.solvers.flow_profiles import forward_controls
+            assert info["controls"]["inner_forcing"] == forward_controls("strict").forcing(True)
             assert info["controls"]["reuse_trial_state"]
             assert info["independent_acceptance"]["sfr_independent_verification"][0]["accepted"]
         if masked == "sparse":

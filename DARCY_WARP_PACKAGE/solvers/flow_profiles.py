@@ -52,7 +52,7 @@ class ForwardControls(StageExperiment):
             controls,
             inner_forcing=self.forcing(transient),
             adaptive_forcing=self.adaptive and transient,
-            steady_initial_shift=0.0,
+            steady_initial_shift=0.0 if transient else controls.steady_initial_shift,
             timestep_predictor=False,
             reuse_trial_state=True,
         )

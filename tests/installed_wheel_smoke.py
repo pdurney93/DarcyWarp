@@ -28,8 +28,10 @@ def verify_installation(fixtures, output):
         output,
         device="cpu",
         threads=2,
+        convergence_mode="strict",
         verbose=False,
     )
+    assert report["convergence_mode"] == "strict"
     assert report["backend"] == "rust" and report["threads"] == 2
     assert report["accepted_steps"] == len(report["steps"]) == 4
     for row in report["steps"]:

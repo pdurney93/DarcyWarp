@@ -34,7 +34,12 @@ def test_packed_default_and_adjoint(monkeypatch, layered, convertible):
     )
     with inputs.build_solver(threads=2) as model:
         assert isinstance(model, RustDarcySolver3D)
-        head, info = model.solve(unconfined=convertible, acceptance_mode="independent")
+        default_head, default = model.solve(unconfined=convertible)
+        assert default["effective_solver_settings"]["npf_profile"] == "jrel"
+        assert default["krylov_method"] == "FGMRES"
+        np.testing.assert_allclose(default_head.ravel(), [3.0, 2.0, 1.0])
+        head, info = model.solve(unconfined=convertible, acceptance_mode="independent",
+                                 npf_profile="strict", npf_krylov_method="auto")
         assert info["backend"] == "rust" and info["threads"] == 2
         assert info["preconditioner"] == "packed vertical-line V-cycle"
         assert info["multigrid"]["cycle_kind"] == "v"

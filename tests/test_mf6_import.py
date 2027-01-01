@@ -189,7 +189,7 @@ def _check_transient_reducing_well_matches_mf6(tmp_path, solver_device, pinned_m
     forcing = _stress_period(model=model, schedules=_schedules(model=model), kper=1)
     assert forcing['wel_entries'] == [(cells[1], -1.), (cells[2], 0.5)]
     assert forcing['reducing_wel_entries'] == [(cells[0], 10., 5., 0.), (cells[0], 5., 7.5, 0.)]
-    report = run_mf6_model(archive, tmp_path / 'dw', device=solver_device,
+    report = run_mf6_model(archive, tmp_path / 'dw', convergence_mode="strict", device=solver_device,
         solver_options={'npf_device_native': True}, verbose=False)
     assert report['accepted_steps'] == 5
     with flopy.utils.HeadFile(archive / 'aquifer.hds') as native:
@@ -307,7 +307,7 @@ def _check_native_array_aux_multiplier_period_reset(*, tmp_path, solver_device, 
     simulation.write_simulation(silent=True)
     success, messages = simulation.run_simulation(silent=True, report=True)
     assert success, '\n'.join(messages)
-    report = run_mf6_model(archive, tmp_path / 'computed', device=solver_device, verbose=False)
+    report = run_mf6_model(archive, tmp_path / 'computed', convergence_mode="strict", device=solver_device, verbose=False)
     assert report['accepted_steps'] == 5
     with (flopy.utils.HeadFile(archive / 'auxiliary.hds', precision='double') as native,
           flopy.utils.HeadFile(report['head_file'], precision='double') as computed):
@@ -385,7 +385,7 @@ def _check_native_hfb_conductance_and_replacement(*, tmp_path, solver_device, pi
     simulation.write_simulation(silent=True)
     success, messages = simulation.run_simulation(silent=True, report=True)
     assert success, '\n'.join(messages)
-    report = run_mf6_model(archive, tmp_path / 'computed', device=solver_device,
+    report = run_mf6_model(archive, tmp_path / 'computed', convergence_mode="strict", device=solver_device,
                            acceptance_mode='independent', verbose=False)
     assert report['accepted_steps'] == 4
     with (flopy.utils.HeadFile(archive / 'barrier.hds', precision='double') as native,
@@ -429,7 +429,7 @@ def _check_native_vertical_pass_through_between_owning_layers(*, tmp_path, solve
     simulation.write_simulation(silent=True)
     success, messages = simulation.run_simulation(silent=True, report=True)
     assert success, '\n'.join(messages)
-    report = run_mf6_model(archive, tmp_path / 'computed', device=solver_device,
+    report = run_mf6_model(archive, tmp_path / 'computed', convergence_mode="strict", device=solver_device,
                            acceptance_mode='independent', verbose=False)
     assert report['accepted_steps'] == 3
     if str(solver_device) == "cpu":
@@ -1062,7 +1062,7 @@ def _check_native_parity(tmp_path, solver_device, pinned_mf6, options):
     sim.exe_name = str(pinned_mf6)
     success, output = sim.run_simulation(silent=True, report=True)
     assert success, output
-    report = run_mf6_model(workspace, tmp_path / "dw", device=solver_device,
+    report = run_mf6_model(workspace, tmp_path / "dw", convergence_mode="strict", device=solver_device,
                            reference_head_file=workspace / "aquifer.hds")
     assert len(report["head_comparison"]) == 4
     for comparison in report["head_comparison"]:
@@ -1262,8 +1262,8 @@ def _check_mf6_import_full_precision_override(tmp_path, solver_device):
     """An explicit full-FP64 profile retains the same accepted physical solution."""
     workspace = tmp_path / "mf6"
     make_simulation(workspace)
-    mixed = run_mf6_model(workspace, tmp_path / "mixed", device=solver_device, precision="mixed_fast")
-    full = run_mf6_model(workspace, tmp_path / "full", device=solver_device,
+    mixed = run_mf6_model(workspace, tmp_path / "mixed", convergence_mode="strict", device=solver_device, precision="mixed_fast")
+    full = run_mf6_model(workspace, tmp_path / "full", convergence_mode="strict", device=solver_device,
                          precision="float64", reference_head_file=mixed["head_file"])
     assert full["precision_profile"] == "float64"
     assert all(step["preconditioner_precision"] == "float64" for step in full["steps"])
@@ -1288,7 +1288,7 @@ def _check_uniform_fast_npf_in_fp32_process():
         "    model.build_from_K_fields(kx_field=ones, ky_field=ones, kz_field=ones, "
         "active=ones, bc_mask=fixed, bc_values=expected, initial_head=ones*8.)\n"
         "    assert all(face.dtype == np.float64 for face in model._session.faces)\n"
-        "    head, info = model.solve()\n"
+        "    head, info = model.solve(npf_profile='strict')\n"
         "    assert info['converged'], info\n"
         "    assert head.dtype == np.float64\n"
         "    np.testing.assert_allclose(head, expected, atol=1e-6, rtol=0)\n"
@@ -1326,7 +1326,7 @@ def _check_chd_overlaps_native_parity(tmp_path, solver_device, pinned_mf6):
     sim.exe_name = str(pinned_mf6)
     success, output = sim.run_simulation(silent=True, report=True)
     assert success, output
-    report = run_mf6_model(workspace, tmp_path / "dw", device=solver_device,
+    report = run_mf6_model(workspace, tmp_path / "dw", convergence_mode="strict", device=solver_device,
                            reference_head_file=workspace / "aquifer.hds")
     assert len(report["head_comparison"]) == 4
     assert all(row["max_abs"] < 1e-6 for row in report["head_comparison"])
@@ -1438,18 +1438,20 @@ def _check_import_progress_and_effective_controls(tmp_path, solver_device, capsy
     output = capsys.readouterr().out
     for phrase in ("Reading MF6 workspace", "Imported model", "Benchmark profile",
                    "Operator ready", "Solving step", "Preparing Newton workspace",
-                   "Preparing packed V-cycle hierarchy" if str(solver_device) == "cpu"
-                   else "Preparing K-cycle hierarchy", "Solver setup complete",
+                   "Preparing packed V-cycle hierarchy", "Solver setup complete",
                    "Final physical acceptance", "Step accepted", "Run complete"):
         assert phrase in output
     assert report["benchmark_profile"] == "npf_ghb_five_level_controls.json"
-    assert report["resolved_solver_controls"]["max_outer"] == 240
+    from DARCY_WARP_PACKAGE.solvers.flow_profiles import forward_controls
+    controls = forward_controls("jrel")
+    assert report["convergence_mode"] == controls.name
+    assert report["resolved_solver_controls"]["max_outer"] == controls.max_outer
     for step in report["steps"]:
         effective = step["effective_solver_settings"]
-        assert effective["restart"] == 8
-        assert effective["krylov_budget_per_outer"] == 4000
-        assert effective["max_outer"] == 240
-        assert effective["convergence"]["relative_cell_imbalance"] == 1e-7
+        assert effective["restart"] == controls.restart
+        assert effective["krylov_budget_per_outer"] == controls.max_cycles
+        assert effective["max_outer"] == controls.max_outer
+        assert effective["convergence"]["relative_cell_imbalance"] == controls.relative
         assert 0. <= step["operator_assembly_seconds"] <= step["numerical_setup_seconds"]
         assert step["numerical_solution_seconds"] == pytest.approx(
             step["numerical_setup_seconds"] + step["solve_seconds"] +
@@ -1574,7 +1576,7 @@ def _check_newton_only_import_reaches_supported_below_bottom_head(tmp_path, solv
     flopy.mf6.ModflowGwfwel(gwf, stress_period_data=[((0, 0, 0), -2.)])
     simulation.write_simulation(silent=True)
 
-    report = run_mf6_model(model_directory=directory, output_directory=tmp_path / "darcywarp",
+    report = run_mf6_model(convergence_mode="strict", model_directory=directory, output_directory=tmp_path / "darcywarp",
                            device=solver_device, backend="warp", verbose=False)
     controls = report["resolved_solver_controls"]
     assert controls["npf_newton_controls"]["steady_initial_shift"] > 0.
@@ -1584,9 +1586,9 @@ def _check_newton_only_import_reaches_supported_below_bottom_head(tmp_path, solv
     assert acceptance["production_accepted"]
     for thresholds in (step["effective_solver_settings"]["convergence"],
                        acceptance["final_acceptance_thresholds"]):
-        assert thresholds["anchored_cell_head_error_m"] == 10e-6
-        assert thresholds["head_equivalent_rms_m"] == 1e-6
-        assert thresholds["relative_cell_imbalance"] == 1e-7
+        assert thresholds["anchored_cell_head_error_m"] == 1e-8
+        assert thresholds["head_equivalent_rms_m"] == 1e-8
+        assert thresholds["relative_cell_imbalance"] == 1e-10
     with flopy.utils.HeadFile(report["head_file"], precision="double") as reader:
         assert reader.get_data().item() == pytest.approx(-1., abs=1e-8)
 
@@ -1862,7 +1864,7 @@ def _check_multilayer_convertible_newton_matches_native_mf6(tmp_path, solver_dev
                       saturation_head_gate=1e-6, flow_atol=1e-6, write_maps=False)
     audit(archive=directory, directory=directory, output=output,
           device=solver_device, **tolerances)
-    report = run_mf6_model(directory, output, device=solver_device,
+    report = run_mf6_model(directory, output, convergence_mode="strict", device=solver_device,
                            reference_head_file=directory / "aquifer.hds", verbose=False)
     assert report["accepted_steps"] == 1
     assert report["head_comparison"][0]["max_abs"] < 1e-6
@@ -2063,7 +2065,7 @@ def test_open_drain_smaller_than_half_a_head_increment(tmp_path, exponent):
     flopy.mf6.ModflowGwfrcha(gwf, recharge=2.**-28)
     sim.write_simulation(silent=True)
     out = tmp_path / 'result'
-    report = run_mf6_model(folder, out, threads=1, verbose=False)
+    report = run_mf6_model(folder, out, convergence_mode="strict", threads=1, verbose=False)
     assert report['steps'][0]['compensated_retry']['seconds'] > 0.
     assert report['steps'][0]['independent_audit_performed']
     receipt = report['steps'][0]['compensated_head']

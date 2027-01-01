@@ -959,7 +959,7 @@ def _check_stalled_current_preconditioner_retries_same_jacobian(solver_device, m
     controls = NPF662KCycleControls(levels=4, cached_line_factors=True,
         coefficient_state="current", preconditioner_precision="float32")
     with groundwater_model(solver_device, shape, **fields) as model:
-        head, info = model.solve(npf_kcycle_controls=controls,
+        head, info = model.solve(npf_profile="strict", npf_kcycle_controls=controls,
             npf_newton_controls=NPF662NewtonControls(), krylov_restart=8)
         assert info["converged"]
         assert info["stalled_linear_solves"] >= 1
@@ -997,7 +997,7 @@ def _check_continuation_retry_preserves_physical_endpoint(solver_device, monkeyp
     hierarchy = NPF662KCycleControls(levels=3, coefficient_state="current", cached_line_factors=True)
     with groundwater_model(solver_device, shape, **fields) as model:
         model._mf6_backtracking = (2, 1.05, .1, .1)
-        head, info = model.solve(unconfined=True, npf_cell_type=1, top_elevation=2.,
+        head, info = model.solve(npf_profile="strict", unconfined=True, npf_cell_type=1, top_elevation=2.,
             npf_kcycle_controls=hierarchy, npf_newton_controls=nonlinear, krylov_restart=8, max_outer=100)
         assert info["converged"] and info["physical_acceptance"]["production_accepted"]
         assert info["ptc_recovery_attempts"] == info["ptc_recovery_updates"] == 1

@@ -102,7 +102,7 @@ def test_anisotropic_transient_gradients():
         }
         s.build_from_layers(**args)
         h, info = s.solve(
-            unconfined=True,
+            npf_profile="strict", unconfined=True,
             npf_cell_type=(np.indices(shape)[0] == 0),
             transient=True,
             dt=0.3,
@@ -144,7 +144,7 @@ def test_anisotropic_transient_gradients():
 def test_isolated_linearization_and_retries():
     s = model()
     s.build_from_layers(**setup(s.shape))
-    h, info = s.solve()
+    h, info = s.solve(npf_profile="strict", npf_krylov_method="auto")
     assert info["krylov_method"] == "PCG"
     op = s.linearize()
     snap = op.checkpoint()
@@ -153,7 +153,7 @@ def test_isolated_linearization_and_retries():
     s.update_rhs(rhs=np.full(s.shape, 0.1))
     with pytest.raises(RuntimeError):
         op.jvp({"source": seed})
-    next_h, _ = s.solve()
+    next_h, _ = s.solve(npf_profile="strict", npf_krylov_method="auto")
     assert not np.array_equal(next_h, h)
     flux = s.budget()["flux"].copy()
     op.refresh()
@@ -161,13 +161,13 @@ def test_isolated_linearization_and_retries():
     np.testing.assert_array_equal(g["conductivity"], op.vjp(seed)["conductivity"])
     np.testing.assert_array_equal(s.budget()["flux"], flux)
     with pytest.raises(RuntimeError):
-        s.solve(max_cycles=1)
+        s.solve(npf_profile="strict", npf_krylov_method="auto", max_cycles=1)
     np.testing.assert_array_equal(s.budget()["flux"], flux)
     for k in (0.0, np.nan, -np.inf):
         with pytest.raises(ValueError):
             s.update_K_fields(kx_field=k, ky_field=1.0, kz_field=1.0)
     s.update_K_fields(kx_field=2.0, ky_field=1.0, kz_field=1.0)
-    s.solve()
+    s.solve(npf_profile="strict", npf_krylov_method="auto")
     op.refresh(conductivity_changed=True)
     with pytest.raises(ValueError):
         op.restore(snap)
@@ -196,7 +196,7 @@ def test_channel_jvp_vjp():
         )
         s = model()
         s.build_from_layers(**setup(s.shape), sfr_packages=(pkg,))
-        h, i = s.solve()
+        h, i = s.solve(npf_profile="strict")
         return s, h, i["streams"][:, :4]
 
     s, h, f = run(0.0)
@@ -512,14 +512,14 @@ def dry_outlet(initial, rate=1.0):
 @pytest.mark.parametrize("initial", [-0.1, 0.0, 1.0e-12, 1.0])
 def test_rewet(initial):
     s, previous = dry_outlet(initial)
-    h, info = s.solve(unconfined=True, acceptance_mode="independent")
+    h, info = s.solve(npf_profile="strict", unconfined=True, acceptance_mode="independent")
     assert info["independent_acceptance"]["independent_accepted"]
     assert h.flat[0] > 0
     np.testing.assert_allclose(s.budget()["flux"].flat[0], 1.0, atol=1.0e-10)
 
     # With no storage, the lateral outlet must open even on a transient step.
     transient, info = s.solve(
-        unconfined=True,
+        npf_profile="strict", unconfined=True,
         transient=True,
         dt=1.0,
         head_prev=previous,
@@ -542,7 +542,7 @@ def test_weak_dry_outlet_across_inflows(subtests):
                     solver, previous = dry_outlet(initial, rate)
                     with solver:
                         head, info = solver.solve(
-                            unconfined=True,
+                            npf_profile="strict", unconfined=True,
                             transient=True,
                             dt=1.0,
                             head_prev=previous,
@@ -1072,7 +1072,7 @@ def test_fixed_stage_stream_tangent_and_adjoint():
         )
         s = model((2, 2, 5))
         s.build_from_layers(**setup(s.shape), sfr_packages=(pkg,))
-        h, info = s.solve()
+        h, info = s.solve(npf_profile="strict")
         return s, h, info["streams"][:, :4]
 
     s, h, streams = solve(0.0)

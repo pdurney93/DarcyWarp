@@ -245,6 +245,7 @@ class Groundwater:
                 sy=aq.sy,
                 unconfined=bool(aq.convertible.any()),
                 npf_cell_type=aq.convertible,
+                npf_profile="strict",
                 _forcing=(
                     m._case.source,
                     recharge / self.area / dt,

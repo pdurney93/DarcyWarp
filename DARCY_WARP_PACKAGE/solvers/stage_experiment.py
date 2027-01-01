@@ -18,7 +18,10 @@ class StageExperiment:
     def __post_init__(self):
         if self.steady_linear is not None and not 0 < self.steady_linear < 1:
             raise ValueError("Invalid steady forcing")
-        for value in (self.linear, self.head, self.relative, self.absolute, self.local, self.polish):
+        for value in (self.absolute, self.local):
+            if isinstance(value, bool) or not isfinite(value) or value < 0.:
+                raise ValueError("Expected nonnegative finite absolute flow controls")
+        for value in (self.linear, self.head, self.relative, self.polish):
             if isinstance(value, bool) or not isfinite(value) or value <= 0.:
                 raise ValueError("Expected positive finite stage controls")
         if self.linear >= 1 or self.relative >= 1 or self.polish > 1 or type(self.adaptive) is not bool:

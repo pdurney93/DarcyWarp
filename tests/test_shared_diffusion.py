@@ -34,6 +34,7 @@ def test_shared_rejects_bad_heads_and_unsupported_controls(monkeypatch):
             assert len(inputs["periods"]) == 1
             self.closed = False
             self.settings = dict(head_pair=False)
+            self.flow = settings["routed_flow"]
             created.append(self)
 
         def run(self):
@@ -61,8 +62,11 @@ def test_shared_rejects_bad_heads_and_unsupported_controls(monkeypatch):
         with pytest.raises(ValueError, match="Shared Vulkan"):
             model.solve(npf_layout="dense")
         with pytest.raises(ValueError, match="Shared Vulkan"):
-            model.solve(max_cycles=5)
+            model.solve(max_levels=5)
         assert len(created) == 1
+        with pytest.raises(RuntimeError, match="independent physical"):
+            model.solve(max_cycles=5, acceptance_mode="independent")
+        assert created[-1].flow[-1] == 5 and created[-1].closed
 
 
 @requires_worker

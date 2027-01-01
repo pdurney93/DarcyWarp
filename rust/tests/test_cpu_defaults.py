@@ -44,6 +44,7 @@ def test_mixed_layers_default_packed_and_explicit_dense():
         "unconfined": True,
         "npf_cell_type": (z == 0).astype(int),
         "acceptance_mode": "independent",
+        "npf_profile": "strict",
         "npf_final_relative_tolerance": 1.0e-10,
         "npf_newton_controls": NPF662NewtonControls(inner_forcing=0.01),
     }
@@ -105,6 +106,7 @@ def test_packed_history_keeps_layout_when_storage_changes(convertible):
         "unconfined": convertible,
         "npf_cell_type": (z == 0) * int(convertible),
         "acceptance_mode": "independent",
+        "npf_profile": "strict",
         "npf_final_relative_tolerance": 1.0e-10,
         "npf_newton_controls": NPF662NewtonControls(
             inner_forcing=0.01 if convertible else 1.0e-7
@@ -137,6 +139,7 @@ def test_multilayer_confined_default_and_overrides():
     model, _, free, _, _, _, _ = build((4, 48, 64), 0.65, "cpu")
     options = {
         "acceptance_mode": "independent",
+        "npf_profile": "strict",
         "npf_final_relative_tolerance": 1.0e-10,
         "npf_newton_controls": NPF662NewtonControls(inner_forcing=1.0e-7),
     }
