@@ -80,9 +80,8 @@ pub struct LakOutput {
     pub simoutrate: Field,
     pub conn_flow: Field,
     pub outflow_gw: Field,
-    pub tangent_cells: Vec<usize>,
     pub tangent_diag: Field,
-    pub cross_tangent: Vec<(usize, usize, f64)>,
+    pub stage_action: StageAction,
     pub precip: Field,
     pub evap: Field,
     pub withr: Field,
@@ -214,8 +213,10 @@ fn lin_interp(x: &[f64], y: &[f64], z: f64) -> f64 {
 struct LakSolver<'a> {
     c: &'a LakConfig,
     f: &'a LakForcing,
-    h: Vec<f64>,
-    ibound: Vec<i32>,
+    h: &'a [f64],
+    ibound: &'a [i32],
+    outgoing: Vec<Vec<usize>>,
+    incoming: Vec<Vec<usize>>,
     cell_eff: Vec<usize>,
     xoldpak: Vec<f64>,
     xnewpak: Vec<f64>,
@@ -237,7 +238,13 @@ struct EstExchange {
 }
 
 impl<'a> LakSolver<'a> {
-    fn new(c: &'a LakConfig, f: &'a LakForcing, stage: &[f64], h: &[f64], ibound: &[i32]) -> Self {
+    fn new(
+        c: &'a LakConfig,
+        f: &'a LakForcing,
+        stage: &[f64],
+        h: &'a [f64],
+        ibound: &'a [i32],
+    ) -> Self {
         let mut cell_eff = Vec::with_capacity(c.conn_lake.len());
         for (j, &c0) in c.conn_cell.iter().enumerate() {
             let mut cell = c0;
@@ -265,11 +272,21 @@ impl<'a> LakSolver<'a> {
                 xnewpak[n] = f.stage_spec[n];
             }
         }
+        let mut outgoing = vec![Vec::new(); nl];
+        let mut incoming = vec![Vec::new(); nl];
+        for k in 0..c.noutlets {
+            outgoing[c.lakein[k]].push(k);
+            if c.lakeout[k] >= 0 {
+                incoming[c.lakeout[k] as usize].push(k);
+            }
+        }
         Self {
             c,
             f,
-            h: h.to_vec(),
-            ibound: ibound.to_vec(),
+            h,
+            ibound,
+            outgoing,
+            incoming,
             cell_eff,
             xoldpak: stage.to_vec(),
             xnewpak,
@@ -543,20 +560,15 @@ impl<'a> LakSolver<'a> {
 
     fn outlet_inflow(&self, n: usize) -> f64 {
         let mut outinf = 0.0;
-        for k in 0..self.c.noutlets {
-            if self.c.lakeout[k] == n as i64 {
-                outinf -= self.simoutrate[k];
-            }
+        for &k in &self.incoming[n] {
+            outinf -= self.simoutrate[k];
         }
         outinf
     }
 
     fn outlet_outflow(&mut self, n: usize, stage: f64, mut avail: f64) -> (f64, f64) {
         let mut outoutf = 0.0;
-        for k in 0..self.c.noutlets {
-            if self.c.lakein[k] != n {
-                continue;
-            }
+        for &k in &self.outgoing[n] {
             let dst = self.c.lakeout[k];
             if dst >= 0 && self.f.iboundpak[dst as usize] == 0 {
                 self.simoutrate[k] = 0.;
@@ -998,9 +1010,8 @@ impl<'a> LakSolver<'a> {
             simoutrate: self.simoutrate.clone(),
             conn_flow,
             outflow_gw: outflow,
-            tangent_cells: Vec::new(),
-            tangent_diag: Vec::new(),
-            cross_tangent: Vec::new(),
+            tangent_diag: vec![0.; nconn],
+            stage_action: StageAction::default(),
             precip,
             evap,
             withr,
@@ -1012,16 +1023,41 @@ impl<'a> LakSolver<'a> {
     }
 }
 
-fn solve_lak_once(
-    cfg: &LakConfig,
-    forcing: &LakForcing,
-    stage: &[f64],
-    h: &[f64],
-    ibound: &[i32],
-) -> Result<LakOutput> {
-    let mut solver = LakSolver::new(cfg, forcing, stage, h, ibound);
-    solver.solve()?;
-    solver.exchange_and_budget()
+// Eliminate the lake unknowns, never the groundwater contacts. For a lake
+// residual R and contact flow Q, ds = -R_s^-1 R_h dh. The fixed-stage
+// Q_h is already on the packed diagonal. This action contributes Q_s ds.
+#[derive(Clone, Default)]
+pub struct StageAction {
+    contacts: Vec<(usize, usize, f64, f64)>,
+    inverse: Field,
+    edges: Vec<Vec<(usize, f64)>>,
+    order: Vec<usize>,
+}
+impl StageAction {
+    pub fn apply(&self, slots: &[usize], x: &[f64], y: &mut [f64], transpose: bool) {
+        let mut rhs = vec![0.; self.inverse.len()];
+        for &(cell, lake, dh, ds) in &self.contacts {
+            rhs[lake] += x[slots[cell]] * if transpose { ds } else { dh };
+        }
+        if transpose {
+            for &i in self.order.iter().rev() {
+                for &(j, weight) in &self.edges[i] {
+                    rhs[i] += weight * rhs[j];
+                }
+                rhs[i] *= self.inverse[i];
+            }
+        } else {
+            for &i in &self.order {
+                rhs[i] *= self.inverse[i];
+                for &(j, weight) in &self.edges[i] {
+                    rhs[j] += weight * rhs[i];
+                }
+            }
+        }
+        for &(cell, lake, dh, ds) in &self.contacts {
+            y[slots[cell]] += rhs[lake] * if transpose { dh } else { ds };
+        }
+    }
 }
 
 pub fn evaluate_lak(
@@ -1031,43 +1067,76 @@ pub fn evaluate_lak(
     h: &[f64],
     ibound: &[i32],
 ) -> Result<LakOutput> {
-    let mut base = solve_lak_once(cfg, forcing, stage, h, ibound)?;
-    let mut free_cells: Vec<usize> = base
-        .conn_cell
-        .iter()
-        .copied()
-        .filter(|&c| ibound[c] != 0)
-        .collect();
-    free_cells.sort_unstable();
-    free_cells.dedup();
-    let m = free_cells.len();
-    let mut tangent_diag = vec![0.0; m];
-    let mut cross = Vec::new();
-    if m > 0 {
-        let mut cols = vec![vec![0.0; m]; m];
-        for (k, &c) in free_cells.iter().enumerate() {
-            let mut hp = h.to_vec();
-            hp[c] += 1.0e-5;
-            let pert = solve_lak_once(cfg, forcing, stage, &hp, ibound)?;
-            let mut d = vec![0.0; cfg.ncells];
-            for j in 0..base.conn_cell.len() {
-                d[base.conn_cell[j]] += pert.outflow_gw[j] - base.outflow_gw[j];
+    let mut solver = LakSolver::new(cfg, forcing, stage, h, ibound);
+    solver.solve()?;
+    let mut out = solver.exchange_and_budget()?;
+    let a = &mut out.stage_action;
+    let nl = cfg.nlakes;
+    a.inverse.resize(nl, 0.);
+    a.edges.resize_with(nl, Vec::new);
+    let mut indegree = vec![0; nl];
+    for n in 0..nl {
+        if forcing.iboundpak[n] == 0 {
+            continue;
+        }
+        let s = out.stage[n];
+        let eps = 1e-6_f64;
+        for j in cfg.conn_offsets[n]..cfg.conn_offsets[n + 1] {
+            let cell = solver.cell_eff[j];
+            if ibound[cell] <= 0 {
+                continue;
             }
-            for a in 0..m {
-                cols[k][a] = d[free_cells[a]] / 1.0e-5;
+            let head = h[cell];
+            let q = solver.conn_exchange(j, s, head).0;
+            // A supply-limited contact stays fixed in this Newton plane.
+            // The physical residual always re-evaluates the limiter.
+            if (out.conn_flow[j] - q).abs() > 1e-10 * (1. + q.abs()) {
+                continue;
+            }
+            let dh = (solver.conn_exchange(j, s, head + eps).0 - q) / eps;
+            out.tangent_diag[j] = dh;
+            if forcing.iboundpak[n] > 0 {
+                let ds = (solver.conn_exchange(j, s + eps, head).0 - q) / eps;
+                a.contacts.push((cell, n, dh, ds));
             }
         }
-        for a in 0..m {
-            tangent_diag[a] = cols[a][a];
-            for b in 0..m {
-                if a != b && cols[b][a] != 0.0 {
-                    cross.push((free_cells[a], free_cells[b], cols[b][a]));
-                }
+        if forcing.iboundpak[n] < 0 {
+            continue;
+        }
+        let base = solver.residual(n, s);
+        let high = solver.residual(n, s + eps);
+        let slope = (high - base) / eps;
+        if slope.abs() > DPREC {
+            a.inverse[n] = -1. / slope;
+        }
+        for &k in &solver.outgoing[n] {
+            let dst = cfg.lakeout[k];
+            let weight = (out.simoutrate[k] - solver.simoutrate[k]) / eps;
+            solver.simoutrate[k] = out.simoutrate[k];
+            if dst >= 0 && forcing.iboundpak[dst as usize] > 0 && weight != 0. {
+                a.edges[n].push((dst as usize, weight));
+                indegree[dst as usize] += 1;
             }
         }
     }
-    base.tangent_cells = free_cells;
-    base.tangent_diag = tangent_diag;
-    base.cross_tangent = cross;
-    Ok(base)
+    for i in 0..nl {
+        if indegree[i] == 0 {
+            a.order.push(i)
+        }
+    }
+    let mut pos = 0;
+    while pos < a.order.len() {
+        for &(j, _) in &a.edges[a.order[pos]] {
+            indegree[j] -= 1;
+            if indegree[j] == 0 {
+                a.order.push(j)
+            }
+        }
+        pos += 1;
+    }
+    ensure!(
+        pos == nl,
+        "cyclic stage-dependent LAK outlets require a coupled stage solve"
+    );
+    Ok(out)
 }

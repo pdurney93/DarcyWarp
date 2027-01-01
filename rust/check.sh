@@ -11,6 +11,7 @@ export DARCY_FLOAT=float64 DARCYWARP_TEST_CPU_ONLY=1 OPENBLAS_NUM_THREADS=1
     cargo clippy --workspace --locked --all-targets -- -D warnings
     cargo test --workspace --locked
     cargo run --locked --release -p dw-core --example five_cells
+    cargo test --locked --release -p dw-core --example package_scaling
 )
 python -m pip install --no-deps --force-reinstall .
 python -c 'from darcywarp_rust import PACKED_VERTICAL_LINES; assert PACKED_VERTICAL_LINES'

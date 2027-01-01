@@ -474,7 +474,7 @@ class SurfaceUzfLakTerms(NamedTuple):
     lak_results: list
 
 
-def surface_uzf_lak_terms(*, case, head):
+def surface_uzf_lak_terms(*, case, head, include_cross=False):
     """Evaluate UZF6/LAK6 outward exchange and local tangents on GWF cells.
 
     :param case: Layered case carrying uzf_packages and lak_packages.
@@ -511,7 +511,7 @@ def surface_uzf_lak_terms(*, case, head):
         for pkg in case.lak_packages:
             start = pkg.state if pkg.state is not None else initial_lak6_state(pkg.static)
             res = evaluate_lak(pkg.static, pkg.forcing, start, head_flat, ibound=ib,
-                               include_cross=True)
+                               include_cross=include_cross)
             lak_results.append(res)
             cells = res.conn_cell
             w = free_flat[cells]
@@ -762,7 +762,7 @@ class NPF662Reference:
             diagonal += tangent
         cross = ()
         if include_sfr and (getattr(self.case, 'uzf_packages', ()) or getattr(self.case, 'lak_packages', ())):
-            terms = surface_uzf_lak_terms(case=self.case, head=head)
+            terms = surface_uzf_lak_terms(case=self.case, head=head, include_cross=True)
             diagonal += terms.tangent
             cross = terms.cross
         op = (self.incidence@(self.select_left.multiply(dl[:,None])+self.select_right.multiply(dr[:,None]))

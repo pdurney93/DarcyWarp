@@ -333,14 +333,7 @@ fn sat(t: f64, b: f64, h: f64, convert: bool) -> (f64, f64) {
         )
     }
 }
-fn apply_surface_cross(
-    state: &State,
-    slots: &[usize],
-    nrows: usize,
-    x: &[f64],
-    y: &mut [f64],
-    transpose: bool,
-) {
+fn apply_surface_cross(state: &State, slots: &[usize], x: &[f64], y: &mut [f64], transpose: bool) {
     for u in &state.uzf {
         for &(ca, cb, v) in &u.cross_tangent {
             let (row, col) = if transpose { (cb, ca) } else { (ca, cb) };
@@ -348,20 +341,7 @@ fn apply_surface_cross(
         }
     }
     for l in &state.lak {
-        for &(ca, cb, v) in &l.cross_tangent {
-            if ca >= slots.len() || cb >= slots.len() {
-                continue;
-            }
-            let ra = slots[ca];
-            let rb = slots[cb];
-            if ra < nrows && rb < nrows && ra < y.len() && rb < x.len() {
-                if transpose {
-                    y[rb] += v * x[ra];
-                } else {
-                    y[ra] += v * x[rb];
-                }
-            }
-        }
+        l.stage_action.apply(slots, x, y, transpose);
     }
 }
 
@@ -858,7 +838,7 @@ impl Model {
                         throughput += out.outflow_gw[j].abs();
                     }
                 }
-                for (k, &c) in out.tangent_cells.iter().enumerate() {
+                for (k, &c) in out.conn_cell.iter().enumerate() {
                     if self.grid.status[c] == 1 {
                         a.diag[c] += out.tangent_diag[k];
                     }
@@ -1133,7 +1113,6 @@ impl Model {
         } else {
             &a.linear_faces
         };
-        let nrows_lak = self.rows();
         let mg = &mut self.mg;
         let (ids, slots) = (&self.ids, &self.slots);
         debug_assert_eq!(faces.len(), self.faces.len());
@@ -1147,7 +1126,7 @@ impl Model {
                             *out = rows[p].action(faces, x, x[p], a.diag[ids[p]] * x[p], transpose);
                         });
                     a.route.action(slots, x, y, transpose);
-                    apply_surface_cross(a, slots, nrows_lak, x, y, transpose);
+                    apply_surface_cross(a, slots, x, y, transpose);
                     return;
                 }
                 for (p, &i) in ids.iter().enumerate() {
@@ -1176,7 +1155,7 @@ impl Model {
                     }
                 }
                 a.route.action(slots, x, y, transpose);
-                apply_surface_cross(a, slots, nrows_lak, x, y, transpose);
+                apply_surface_cross(a, slots, x, y, transpose);
             })
         })
     }

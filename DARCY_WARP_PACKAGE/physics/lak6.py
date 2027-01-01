@@ -1073,23 +1073,55 @@ def evaluate_lak(static, forcing, state, h, ibound=None, tangent_eps=1.0e-5, inc
         if len(ib_arr) != ncells:
             raise ValueError("LAK ibound array must have length ncells")
     h_base = np.asarray(h, dtype=np.float64).ravel()
-    base = _solve_lak_once(static, forcing, state, h_base, ib_arr)
+    solver = _LakSolver(static, forcing, state, h_base, ib_arr)
+    solver.solve()
+    base = solver.exchange_and_budget()
     free_cells = np.unique(base.conn_cell[ib_arr[base.conn_cell] != 0])
     tangent_diag = np.zeros(len(free_cells), dtype=np.float64)
     cross = ()
     if tangent_eps and tangent_eps > 0.0 and len(free_cells):
-        mat = np.zeros((len(free_cells), len(free_cells)), dtype=np.float64)
-        for k, c in enumerate(free_cells):
+        if include_cross:
+            # Deliberately independent, slow check for small explicit Jacobians.
             hp = h_base.copy()
-            hp[c] += tangent_eps
-            pert = _solve_lak_once(static, forcing, state, hp, ib_arr)
-            delta = np.bincount(pert.conn_cell, weights=pert.outflow_gw, minlength=ncells) - \
-                    np.bincount(base.conn_cell, weights=base.outflow_gw, minlength=ncells)
-            mat[:, k] = delta[free_cells] / tangent_eps
-        tangent_diag = np.diag(mat).copy()
-        cross = tuple((int(free_cells[a]), int(free_cells[b]), float(mat[a, b]))
-                      for a in range(len(free_cells)) for b in range(len(free_cells))
-                      if include_cross and a != b and mat[a, b] != 0.0)
+            entries = []
+            for k, cell in enumerate(free_cells):
+                hp[cell] += tangent_eps
+                pert = _solve_lak_once(static, forcing, state, hp, ib_arr)
+                hp[cell] = h_base[cell]
+                delta = np.bincount(base.conn_cell, weights=pert.outflow_gw - base.outflow_gw)
+                tangent_diag[k] = delta[cell] / tangent_eps
+                for row in np.flatnonzero(delta):
+                    if row != cell:
+                        entries.append((int(row), int(cell), float(delta[row] / tangent_eps)))
+            cross = tuple(entries)
+        else:
+            # Differentiate the scalar lake balance once per lake. Sum repeated
+            # connections before applying the rank-one correction.
+            positions = {cell: k for k, cell in enumerate(free_cells)}
+            for n, stage in enumerate(base.stage):
+                if not forcing.iboundpak[n]:
+                    continue
+                ds = {}
+                dh = {}
+                for j in range(static.conn_offsets[n], static.conn_offsets[n + 1]):
+                    cell = base.conn_cell[j]
+                    if not ib_arr[cell]:
+                        continue
+                    head = h_base[cell]
+                    q = solver.conn_exchange(j, stage, head)[0]
+                    if abs(q - base.conn_flow[j]) > 1e-10 * (1 + abs(q)):
+                        continue
+                    dh[cell] = dh.get(cell, 0.) + (solver.conn_exchange(j, stage, head + tangent_eps)[0] - q) / tangent_eps
+                    ds[cell] = ds.get(cell, 0.) + (solver.conn_exchange(j, stage + tangent_eps, head)[0] - q) / tangent_eps
+                inverse = 0.
+                if forcing.iboundpak[n] > 0:
+                    r0 = solver.residual(n, stage)
+                    slope = (solver.residual(n, stage + tangent_eps) - r0) / tangent_eps
+                    solver.residual(n, stage)
+                    if abs(slope) > DPREC:
+                        inverse = -1. / slope
+                for cell, direct in dh.items():
+                    tangent_diag[positions[cell]] += direct * (1. + ds[cell] * inverse)
     base = replace(base, tangent_cells=free_cells, tangent_diag=tangent_diag, cross_tangent=cross)
     return base
 
