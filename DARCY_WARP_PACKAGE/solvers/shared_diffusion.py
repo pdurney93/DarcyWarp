@@ -8,6 +8,23 @@ from ..grid import cell_area
 from ..validation.npf662_metrics import final_tolerances
 
 
+def schedule_budget(solver):
+    """Limit expanded input to the shared frame and available device headroom."""
+    # The worker supports shared frames up to 128 MiB. On the first call
+    # there is no device context yet. Do not open another just to query it.
+    ceiling = 128 << 20
+    holder = solver._session._npf662_workspace_holder
+    if not holder or "diffusion" not in holder:
+        return ceiling
+    settings = holder["diffusion"][1].settings
+    if not settings.get("budget_ext"):
+        return ceiling
+    # Keep space for the existing hierarchy and a second set of fields
+    # during a layout change. The worker still checks every allocation.
+    remaining = settings["initial_local_bytes"] - settings["allocated_bytes"]
+    return min(ceiling, max(0, remaining // 2), settings["max_storage_range"] // 2)
+
+
 def release_plan(session, *, replacing=False):
     session._npf662_workspace_holder.pop("vulkan_calibration", None)
     session._npf662_workspace_holder.pop("vulkan_linearization", None)

@@ -351,8 +351,14 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
                 raise ValueError("Invalid UZF timestep")
             forcing = replace(pkg.forcing, dt=duration, steady=not transient,
                               reset_waves=bool(surface_first_step and pkg.forcing.reset_waves))
-            if _vulkan_series and "soil_capacity" in _vulkan_series:
-                static = replace(pkg.static, capacity=_vulkan_series["soil_capacity"])
+            capacity = _vulkan_series.get("soil_capacity") if _vulkan_series else None
+            if (_vulkan_series is None and transient and importer_owned
+                    and str(model.device).startswith("vulkan")):
+                from .shared_diffusion import schedule_budget
+                from .shared_uzf import initial_trial_capacity
+                capacity = initial_trial_capacity(pkg.static, state, schedule_budget(model))
+            if capacity is not None:
+                static = replace(pkg.static, capacity=capacity)
             else:
                 static, state = _trial_waves(pkg.static, state)
             columns.append(replace(pkg, static=static, forcing=forcing, state=state))

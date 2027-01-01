@@ -1966,23 +1966,6 @@ def _update_forcing(*, solver, forcing, previous, previous_ghb, packed_wells=Non
     return has_ghb
 
 
-def _vulkan_schedule_budget(solver):
-    """Limit expanded input to the shared frame and available device headroom."""
-    # The worker supports shared frames up to 128 MiB. On the first call
-    # there is no device context yet. Do not open another just to query it.
-    ceiling = 128 << 20
-    holder = solver._session._npf662_workspace_holder
-    if not holder or "diffusion" not in holder:
-        return ceiling
-    settings = holder["diffusion"][1].settings
-    if not settings.get("budget_ext"):
-        return ceiling
-    # Keep space for the existing hierarchy and a second set of fields
-    # during a layout change. The worker still checks every allocation.
-    remaining = settings["initial_local_bytes"] - settings["allocated_bytes"]
-    return min(ceiling, max(0, remaining // 2), settings["max_storage_range"] // 2)
-
-
 def _vulkan_period_cost(active, stresses):
     """Budget FP64 stresses, storage, returned heads and stream histories."""
     # Reserve host reporting space even for single-cell models. Keep
@@ -2007,7 +1990,7 @@ def _vulkan_periods(*, solver, model, schedules, prepared_steps, forcing, elapse
     """
     from .solvers.npf662_3d import case_from_model
     from .solvers.flow_profiles import directed_plane
-    from .solvers.shared_diffusion import _bind_storage, period
+    from .solvers.shared_diffusion import _bind_storage, period, schedule_budget
 
     started = perf_counter()
     series = dict(index=0, steps=[], orders=[], forcing={})
@@ -2018,7 +2001,7 @@ def _vulkan_periods(*, solver, model, schedules, prepared_steps, forcing, elapse
     storage_by_duration = {}
     layouts = {}
     active = int(np.count_nonzero(model.active))
-    budget = _vulkan_schedule_budget(solver)
+    budget = schedule_budget(solver)
     soil_steps=None
     if forcing.get("uzf_packages"):
         series["resident_soil"] = resident_limit is not None

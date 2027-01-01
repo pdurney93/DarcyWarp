@@ -930,3 +930,20 @@ Single-layer grids retain point smoothing. The explicit option
 Gpu-execution 2a8583e reports `shared_restraint` when a single connected
 confined component shares the instantaneous head allowance. This is
 independent of the permanent GHB check for prescribed-stage streams.
+
+### First advancing front and checkpoint size
+
+For transient single-step Vulkan schedules we reserve another front
+within the existing device memory budget. On the five-step 100k case
+this avoided a second pipeline build. In two untraced GTX 1050 runs
+setup changed from 1.261 to 0.858 s and numerical time from 2.124
+to 1.765 s. Prepared time stayed near 4.8 s. All 33 replay fields
+matched exactly, with 10 outer and 21 Krylov iterations. These are
+diagnostic single runs on a thermally constrained host.
+
+Checkpoint version 3 stores a repeated padding value per soil only
+when the unused tail of a wave plane is bitwise constant and saves at
+least 64 KiB. It restores the same capacity, sentinels and signed zeros.
+The 100k archive changed from 44,408,320 to 15,610,768 bytes. Readers
+still accept earlier checkpoints. Writers retain version 2 when no
+plane qualifies.

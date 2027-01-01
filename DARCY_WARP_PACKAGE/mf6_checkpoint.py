@@ -157,6 +157,40 @@ def read_accepted_head(*, stream, model, kstp, kper, pertim, totim):
     return head
 
 
+def _store_wave_plane(payload, key, plane, live):
+    """Store every live and sentinel value and coalesce only identical tails.
+
+    The fill can differ between soils. Test the bits, including signed zero.
+    Preserve a full plane for backends that use the unused slots as scratch.
+    """
+    payload[key] = plane
+    prefix = live + 2
+    rows, width = plane.shape
+    saved = rows * (width - prefix - 1) * plane.itemsize
+    if saved < 65536 or plane.dtype != np.float64:
+        return False
+    bits = plane.view(np.uint64)
+    for start in range(0, rows, 8192):
+        tail = bits[start:start + 8192, prefix:]
+        if not np.all(tail == tail[:, :1]):
+            return False
+    payload[key] = np.ascontiguousarray(plane[:, :prefix + 1])
+    payload["width_" + key] = np.array([width], dtype=np.int64)
+    return True
+
+
+def _restore_wave_plane(plane, width, live):
+    """Expand losslessly, including the original trial capacity on restart."""
+    if (width.shape != (1,) or width.dtype != np.int64 or plane.ndim != 2
+            or plane.dtype != np.float64 or plane.shape[1] != live + 3
+            or width[0] < live + 8 or width[0] <= plane.shape[1]):
+        raise ValueError("Invalid packed wave checkpoint")
+    result = np.empty((plane.shape[0], int(width[0])), dtype=plane.dtype)
+    result[:, :live + 2] = plane[:, :-1]
+    result[:, live + 2:] = plane[:, -1:]
+    return result
+
+
 class RunCheckpoint:
     """Store the latest accepted state and offsets into the two output files.
 
@@ -259,8 +293,15 @@ class RunCheckpoint:
         if self.surface_states is not None:
             for kind, states in zip(("uzf", "lak"), self.surface_states, strict=True):
                 for index, state in enumerate(states):
+                    live = int(state.nwav.max()) if kind == "uzf" else None
                     for field in fields(state):
-                        payload[f"{kind}_{index}_{field.name}"] = getattr(state, field.name)
+                        key = f"{kind}_{index}_{field.name}"
+                        value = getattr(state, field.name)
+                        if live is not None and field.name in ("dp", "th", "fl", "sp"):
+                            if _store_wave_plane(payload, key, value, live):
+                                metadata["version"] = 3
+                        else:
+                            payload[key] = value
         if head_low is not None:
             payload["head_low"] = head_low
         for index, state in enumerate(channel_states):
@@ -296,14 +337,22 @@ class RunCheckpoint:
         """
         with np.load(self.path, allow_pickle=False) as data:
             metadata = json.loads(data["metadata"].item())
-            if metadata["version"] != 2 or metadata["identity"] != self.identity:
+            if metadata["version"] not in (2, 3) or metadata["identity"] != self.identity:
                 raise ValueError("Checkpoint does not match the physical model or output policy; legacy checkpoints lack verifiable identity")
             if set(data.files) - {"metadata"} != set(metadata.get("state_sha256", {})):
                 raise ValueError("Incomplete committed checkpoint payload")
-            for key in set(data.files) - {"metadata"}:
-                if sha256(np.ascontiguousarray(data[key])).hexdigest() != metadata["state_sha256"].get(key):
+            # Read each member once. Repeated indexing of an NpzFile
+            # re-reads entire wave planes and repeats their CRC checks.
+            payload = {}
+            for key in metadata["state_sha256"]:
+                value = data[key]
+                if sha256(np.ascontiguousarray(value)).hexdigest() != metadata["state_sha256"][key]:
                     raise ValueError("Corrupt committed checkpoint state")
-            head = data["head"]
+                payload[key] = value
+            widths = {key for key in payload if key.startswith("width_")}
+            if bool(widths) != (metadata["version"] == 3):
+                raise ValueError("Missing or unexpected wave checkpoint widths")
+            head = payload["head"]
             if any(p.package_type in ("uzf", "lak") for p in self.model.packages):
                 from .physics.uzf6 import Uzf6State
                 from .physics.lak6 import Lak6State
@@ -315,15 +364,24 @@ class RunCheckpoint:
                         values = {}
                         for field in fields(cls):
                             key = f"{kind}_{index}_{field.name}"
-                            if key not in data or not np.all(np.isfinite(data[key])):
+                            if key not in payload or not np.all(np.isfinite(payload[key])):
                                 raise ValueError(f"Invalid checkpoint state {key}")
-                            values[field.name] = data[key]
+                            values[field.name] = payload.pop(key)
+                        if kind == "uzf" and widths:
+                            live = int(values["nwav"].max())
+                            for name in ("dp", "th", "fl", "sp"):
+                                key = f"width_uzf_{index}_{name}"
+                                if key in widths:
+                                    widths.remove(key)
+                                    values[name] = _restore_wave_plane(values[name], payload[key], live)
                         group.append(cls(**values))
                     restored.append(tuple(group))
                 self.surface_states = tuple(restored)
+            if widths:
+                raise ValueError("Unknown packed checkpoint field")
             states = tuple(
                 None if network is None else ChannelState(
-                    upstream=data[f"upstream_{index}"], downstream=data[f"downstream_{index}"],
+                    upstream=payload[f"upstream_{index}"], downstream=payload[f"downstream_{index}"],
                     network_id=network)
                 for index, network in enumerate(metadata["channels"]))
         if list(head.shape) != self.identity["shape"] or not np.all(np.isfinite(head)):

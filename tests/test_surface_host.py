@@ -32,6 +32,22 @@ def test_reservation_obeys_checkpoint_and_wave_budget():
     assert resident_capacity(static, state, 4) == 40
 
 
+def test_first_transient_reservation_does_not_repeatedly_double():
+    from DARCY_WARP_PACKAGE.solvers.shared_uzf import initial_trial_capacity
+
+    static = SimpleNamespace(n=50000, capacity=180, ntrail=4)
+    state = SimpleNamespace(dp=np.empty((1, 17)), nwav=np.array([1]))
+    budget = 128 << 20
+    assert initial_trial_capacity(static, state, budget) == 18
+    assert initial_trial_capacity(static, state, 1) is None
+    static.n = 500000
+    assert initial_trial_capacity(static, state, budget) is None
+    static.n = 50000
+    state.dp = np.empty((1, 26))
+    state.nwav[:] = 5
+    assert initial_trial_capacity(static, state, budget) is None
+
+
 def test_initial_wave_matches_scalar_storage():
     rng = np.random.default_rng(5)
     n = 128
@@ -85,3 +101,81 @@ def test_journal_roundtrip(monkeypatch):
     expected = [json.loads(mf6_checkpoint.encode_step(row)) for row in records]
     assert actual == expected
     assert np.signbit(actual[0]["history"][1])
+
+
+def test_lossless_wave_checkpoint_padding_and_signed_zero():
+    rows = 1200
+    data = np.zeros((rows, 48))
+    data[:, 7:] = np.arange(rows)[:, None]
+    data[:, 4] = -0.0
+    stored = {}
+    key = "uzf_0_th"
+    assert mf6_checkpoint._store_wave_plane(stored, key, data, 5)
+    assert stored[key].shape == (rows, 8)
+    restored = mf6_checkpoint._restore_wave_plane(
+        stored[key], stored["width_" + key], 5
+    )
+    np.testing.assert_array_equal(restored.view(np.uint64), data.view(np.uint64))
+    data[0, -1] = -0.0
+    fallback = {}
+    assert not mf6_checkpoint._store_wave_plane(fallback, key, data, 5)
+    assert fallback[key] is data
+    assert len(fallback) == 1
+
+
+def test_packed_checkpoint_recovers_full_capacity_and_discards_partial_trial(tmp_path):
+    from DARCY_WARP_PACKAGE.physics.uzf6 import Uzf6State
+
+    rows = 512
+    head = np.ones((1, 1, rows))
+    counts = np.full(rows, 5, dtype=np.int64)
+    plane = np.zeros((rows, 48))
+    plane[:, :7] = np.arange(7)
+    plane[0, 0] = -0.0
+    plane[:, 7:] = np.linspace(0.05, 0.15, rows)[:, None]
+    flux = plane.copy()
+    flux[0, -1] = 1.0
+    rates = np.zeros(rows)
+    state = Uzf6State(plane, plane, flux, plane, counts, rates, rates, rates, rates)
+    model = SimpleNamespace(
+        active=head > 0,
+        shape=head.shape,
+        initial=head,
+        packages=[SimpleNamespace(package_type="uzf")],
+        periods=[(True, [1.0, 2.0])],
+    )
+    checkpoint = mf6_checkpoint.RunCheckpoint(
+        output=tmp_path,
+        model=model,
+        physical_id="fixture",
+        stream_settings=[],
+        head_interval=2,
+    )
+    step = dict(converged=True, transient=True, kper=1, kstp=1, dt=1.0, totim=1.0)
+    checkpoint.surface_states = ((state,), ())
+    with (
+        (tmp_path / "heads").open("w+b") as stream,
+        checkpoint.journal.open("w+b") as journal,
+    ):
+        checkpoint.save(
+            stream=stream, journal=journal, record=step, head=head, channel_states=()
+        )
+        with np.load(checkpoint.path) as raw:
+            assert json.loads(raw["metadata"].item())["version"] == 3
+            assert raw["uzf_0_dp"].shape == (rows, 8)
+            assert raw["uzf_0_fl"].shape == flux.shape
+        end = journal.tell()
+        checkpoint.surface_states = None
+        stream.write(b"partial head")
+        journal.write(b"partial step")
+        records, result, _ = checkpoint.load(stream=stream, journal=journal)
+        assert stream.tell() == 0
+        assert journal.tell() == end
+        assert stream.read() == journal.read() == b""
+        assert records == [step]
+        np.testing.assert_array_equal(result, head)
+        restored = checkpoint.surface_states[0][0]
+        for name, expected in vars(state).items():
+            np.testing.assert_array_equal(
+                getattr(restored, name).view(np.uint64), expected.view(np.uint64)
+            )

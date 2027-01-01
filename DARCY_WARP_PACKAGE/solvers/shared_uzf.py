@@ -217,6 +217,25 @@ def resident_capacity(static, state, steps):
     return min(static.capacity, max(needed, 2 * available))
 
 
+def initial_trial_capacity(static, state, budget):
+    """Reserve one additional front when scheduling must use single steps.
+
+    The first advancing front commonly outgrows the seed capacity. Rebuilding
+    an entire Vulkan plan for that change is avoidable. Charge only the
+    extra slots to the speculative allocation, including the host endpoint.
+    Later growth uses the normal committed wave counts.
+    """
+    from ..physics.uzf6 import _wave_capacity
+
+    available = state.dp.shape[1] - 8
+    if available != _wave_capacity(static, 1) or available >= static.capacity:
+        return None
+    capacity = resident_capacity(static, state, 2)
+    if 4 * 32 * static.n * (capacity - available) > budget:
+        return None
+    return capacity
+
+
 def steps_available(session, budget, resident_limit=None):
     """Keep the wave stride fixed through the longest safe resident batch."""
     from ..physics.uzf6 import _trial_waves
