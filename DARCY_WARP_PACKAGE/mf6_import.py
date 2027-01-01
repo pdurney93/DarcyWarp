@@ -388,6 +388,12 @@ def import_simulation(simulation):
     """
     if len(simulation.model_names) != 1:
         raise UnsupportedMF6Model("Exactly one GWF model is supported")
+    # A GWF-GWF exchange may link opposite edges of the same grid.
+    # FloPy keeps these links on the simulation, outside gwf.packagelist.
+    exchanges = _data(getattr(simulation, "name_file", None), "exchanges", ())
+    if len(exchanges):
+        kinds = sorted({str(row[0]).upper() for row in exchanges})
+        raise UnsupportedMF6Model(f"Unsupported simulation exchanges: {', '.join(kinds)}")
     gwf = simulation.get_model(simulation.model_names[0])
     if not gwf.model_type.lower().startswith("gwf"):
         raise UnsupportedMF6Model("Only groundwater flow (GWF) is supported")
@@ -2405,8 +2411,18 @@ def _steady_continuation_scale(*, model):
     # scale uses thickness and both face width-to-distance ratios.
     ratio = np.asarray(model.dy).reshape(-1, 1) / model.dx
     ratio = np.broadcast_to(ratio, model.shape)[selected]
-    cx = model.kx[selected] * thickness * ratio
-    cy = model.ky[selected] * thickness / ratio
+    depth = thickness
+    kinds = {package.package_type for package in model.packages}
+    if (model.shape[0] == 1 and "chd" in kinds and kinds & {"rch", "rcha"}
+            and kinds <= {"chd", "rch", "rcha"}):
+        # A high model top can be far above the water table. Scale only
+        # the correction shift by initially mobile thickness on these
+        # planes. Keep the original geometric cap and dry-start policy.
+        wet = model.initial[selected] - model.interfaces[1:][selected]
+        if np.all(wet > 0.):
+            depth = np.minimum(thickness, wet)
+    cx = model.kx[selected] * depth * ratio
+    cy = model.ky[selected] * depth / ratio
     typical_conductance = float(np.median(0.5 * cx + 0.5 * cy))
     return 0.08 * typical_conductance, float(np.median(thickness))
 
@@ -3395,6 +3411,8 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                         "sparse_recovery_solves", "sparse_recovery_backends", "sparse_recovery_seconds",
                         "routed_sfr_recovery",
                         "uzf_retry", "uzf_batch_retry", "uzf_rejected_seconds",
+                        "surface_endpoint_reused", "worker_device_retries", "worker_rejected_outer",
+                        "worker_rejected_krylov", "worker_retry_s", "plane_recovery",
                         "local_regularised_updates",
                         "corrected_recovery_updates", "restored_recovery_checkpoint",
                         "physical_krylov_retry", "ptc_recovery_attempts", "ptc_recovery_updates",

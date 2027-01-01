@@ -125,6 +125,12 @@ Install `python -m pip install ".[mf6]"` in the checkout to read a supported
 structured GWF workspace with FloPy. Replace the example paths below.
 The resulting `.dw` file runs with the base installation.
 
+The supported single GWF grid excludes simulation-level exchanges.
+This includes periodic links between opposite faces of one grid in
+`ex-gwf-spbc`. Older imports could silently omit those links. Discard
+compiled setups and results derived from workspaces with GWF6-GWF6
+exchanges. An existing setup cannot recover omitted faces.
+
 ```python
 from DARCY_WARP_PACKAGE.mf6_setup import prepare_mf6_setup
 from DARCY_WARP_PACKAGE.mf6_import import run_mf6_model

@@ -1439,7 +1439,7 @@ class NPF662Reference:
             fields.update(storage_rate=storage, storage_tangent=tangent)
         return result, fields
 
-    def apply_nullspace_datum(self, *, head):
+    def apply_nullspace_datum(self, *, head, dry_bottom=False):
         """Retain the original mean head on eligible balanced components.
 
         Only balanced components with an exact constant-head Jacobian mode
@@ -1467,10 +1467,15 @@ class NPF662Reference:
         datum_heads = datum_heads.ravel()
         flat = candidate.ravel()
         records = []
+        # Keep the directed-plane bottom datum for exact dry zero rows.
+        # The original mean is still used for every other null space.
+        bottom = self.case.bottoms.ravel() if dry_bottom and storage is None else None
         zero_cells = np.flatnonzero(zero_rows.ravel())
         for cell in zero_cells:
             previous = float(flat[cell])
             datum = float(datum_heads[cell])
+            if bottom is not None and previous <= bottom[cell]:
+                datum = float(bottom[cell])
             shift = datum - previous
             if shift == 0.:
                 continue

@@ -331,7 +331,12 @@ def grid(model, case, free, initial, directed):
     if directed:
         principal = sum(faces)[free]
         ratio = np.asarray(case.dy).reshape(-1, 1) / np.asarray(case.dx)
-        sample = (.5 * case.kx * ratio + .5 * case.ky / ratio) * thickness
+        depth = thickness
+        if case.drn_entries is None and case.drn_conductance is None and np.any(case.source[free] > 0.):
+            wet = case.initial - case.bottoms
+            if np.all(wet[free] > 0.):
+                depth = np.minimum(thickness, wet)
+        sample = (.5 * case.kx * ratio + .5 * case.ky / ratio) * depth
         # An isolated drain can be physically grounded with no active faces.
         # Its zero row sum never increases the continuation shift.
         scale = np.median(sample[free])
@@ -829,7 +834,11 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
                 bulk = series["bulk"]
             else:
                 transfer = perf_counter()
-                bulk = plan.trajectory()
+                if (getattr(case, "_retain_live_waves", False)
+                        and getattr(plan, "supports_deferred_waves", False)):
+                    bulk = plan.trajectory(defer_wave_seed=True)
+                else:
+                    bulk = plan.trajectory()
                 download = perf_counter()-transfer
                 if series is not None:
                     series["bulk"] = bulk
@@ -838,13 +847,16 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
         head, info = _endpoint(plan, index, report, reference, order, limits, verify, bulk)
         if report.get("uzf_retry"):
             info["uzf_retry"] = report["uzf_retry"]
+            if report.get("device_retries"):
+                for field in ("device_retries", "rejected_outer", "rejected_krylov", "retry_s"):
+                    info["worker_" + field] = report[field]
         info["solution_retrieval_seconds"] += download + report.get("archive_s", 0.)
     except RuntimeError as error:
         if not directed or pair is not None or series is not None:
             raise
         retry = dict(reason=str(error), elapsed_seconds=perf_counter()-start)
         start = perf_counter()
-        plan, reused = _prepare(model, inputs, restart, lines, True, linearize=linearize)
+        plan, reused = _prepare(model, inputs, restart, lines, True, linearize=linearize, routed_flow=routed_flow)
         setup = perf_counter() - start
         report, = plan.run()
         head, info = _endpoint(plan, 0, report, reference, order, limits, True)
@@ -908,6 +920,7 @@ def solve(model, case, reference, restart, acceptance_mode, directed, pair, line
             backend="shared_rust_vulkan", npf_profile="prescribed_stage" if prescribed else "strict",
             shared_ghb_restraint=settings.get("shared_ghb_restraint"),
             shared_restraint=settings.get("shared_restraint"),
+            require_open_faces=settings.get("require_open_faces"),
             device_wave_export=settings.get("device_wave_export"),
             compact_waves=settings.get("compact_waves"), soil_stride=settings.get("soil_stride"),
             restart=restart, lines=lines, reduction=settings["reduction"],

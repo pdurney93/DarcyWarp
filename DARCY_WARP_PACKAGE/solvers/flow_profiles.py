@@ -141,6 +141,21 @@ def _archived_fixed_stage(case, cell_type, packages):
     return bool(np.any(half_step > _STRICT_RMS * np.sqrt(np.count_nonzero(free))))
 
 
+def fixed_plane_recovery(case):
+    """Check eligibility for the directed steady solve after a dry breakdown."""
+    if (case.active.shape[0] != 1 or case.geometry != "structured_dis_layered"
+            or case.sfr_packages or getattr(case, "uzf_packages", ())
+            or getattr(case, "lak_packages", ()) or case.evt_entries is not None
+            or case.reducing_wel_entries is not None or case.drn_entries is not None
+            or case.drn_conductance is not None or case.riv_entries is not None
+            or case.riv_conductance is not None or not np.any(case.fixed)):
+        return False
+    free = (case.active != 0) & (case.fixed == 0)
+    return (np.all(case.cell_types[free]) and not np.any(case.source[free] < 0.)
+            and not np.any((case.initial <= case.bottoms) & (case.source > 0.) & free)
+            and (case.ghb_conductance is None or not np.any(case.ghb_conductance[free])))
+
+
 def directed_plane(case, transient):
     """Identify a wet single layer initially on its drain switches."""
     if (

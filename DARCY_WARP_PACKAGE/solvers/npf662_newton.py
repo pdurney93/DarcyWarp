@@ -7,6 +7,7 @@ from time import perf_counter
 from warnings import warn
 import numpy as np
 from DARCY_WARP_PACKAGE.grid import cell_area
+from DARCY_WARP_PACKAGE.solver_profiles import negligible_unforced_flow
 from DARCY_WARP_PACKAGE._rust import prepare as _prepare
 import warp as wp
 from warp.optim.linear import LinearOperator
@@ -187,6 +188,7 @@ class NPF662Workspace:
         self.has_evt = case.evt_entries is not None
         self.has_sfr = bool(case.sfr_packages)
         self.has_surface = bool(getattr(case, "lak_packages", ()) or getattr(case, "uzf_packages", ()))
+        self.surface_metrics = None
         self.columns = self.surface = ()
         self.lakes = ()
         self.mover = self.stream_only = None
@@ -904,6 +906,9 @@ class NPF662Workspace:
         :param parallel: Permit parallel inlet prediction with ordered repair on eligible networks.
         :return: None.
         """
+        # Routing for activation or a rejected trial also writes the
+        # shared reach and mover ledgers. Only evaluate can certify them.
+        self.surface_metrics = None
         cells = self.trial_sfr_cells if trial else self.sfr_cells
         if self.mover is not None:
             self.mover.begin(head,trial)
@@ -1145,7 +1150,8 @@ class NPF662Workspace:
         tiled = getattr(self,'device_tiled',False)
         row_inputs=[head,self.source,self.free,self.fixed,self.left,self.right,q,c,self.scale,r,rhs,
             self.metric_partials.flatten() if tiled else self.metric_partials,storage,tangent,block_size,
-            self.source if self.source_gross is None else self.source_gross,self.physical_tolerance]
+            self.source if self.source_gross is None else self.source_gross,
+            negligible_unforced_flow(self.physical_tolerance)]
         if self.has_sfr:
             if self.has_surface or trial or ordered or not self._matches_sfr_activation(head=head):
                 self._route_sfr(head=head, trial=trial, parallel=not ordered)
@@ -1309,6 +1315,10 @@ class NPF662Workspace:
         if search_current is not None:
             start = kernels.PHYSICAL_METRIC_COUNT
             result['_search'] = tuple(map(float, m[start:start + 3]))
+        if self.has_surface:
+            # Keep the precise evaluation object. Committing an accepted
+            # trial returns this same object and swaps its cell buffers.
+            self.surface_metrics = result if not parallel_trial else None
         return result
 
     def matvec(self,x,y,z,alpha,beta):
@@ -1497,15 +1507,16 @@ class NPF662Workspace:
             physical_tolerance=physical_tolerance, relative_tolerance=relative_tolerance)
         return trial, drain or wetting
 
-    def dry_projection(self, *, head_tolerance):
+    def dry_projection(self, *, head_tolerance, fixed_plane=False):
         """Try exact dry endpoints for nearly dry, unforced free cells.
 
-        :param head_tolerance: Maximum allowed head displacement.
+        :param head_tolerance: Maximum allowed mobile depth.
+        :param fixed_plane: Also try bottom datum for disconnected rows.
         """
         _launch_kernel(kernel=kernels.project_dry_trial, dim=self.n,
                   inputs=[self.head,self.bottom,self.types,self.free,self.source,
                           self.zero if self.ghb_conductance is None else self.ghb_conductance,
-                          head_tolerance,self.trial,self.left,self.c0], device=self.device)
+                          head_tolerance,int(fixed_plane),self.trial,self.left,self.c0], device=self.device)
         return self.evaluate(trial=True)
 
     def save_candidate(self, *, trial, buffers=None):
@@ -1831,6 +1842,11 @@ def search_direction(*,workspace,current,controls,physical_tolerance=1e-12,relat
     best_flow_alpha = None
     best_flow_rms = current['physical_rms']
     flow_scale = max(best_flow_rms, physical_tolerance)
+    # The bulk RMS tolerance is an endpoint allowance. Using it as the
+    # denominator of a steady descent test can admit an increase from
+    # almost zero to that tolerance while dry rows still fail closure.
+    if continuation:
+        flow_scale = max(best_flow_rms, negligible_unforced_flow(physical_tolerance))
     rows=[];best=None;best_value=np.inf
     for attempt in range(controls.line_search_steps):
         if (attempt == 4 and not polishing and isinstance(workspace, NPF662Workspace)
@@ -1848,7 +1864,7 @@ def search_direction(*,workspace,current,controls,physical_tolerance=1e-12,relat
         value = first_merit if attempt == 0 and first_trial is not None else residual_merit(candidate=trial,current=current)
         threshold = old
         if continuation:
-            value = (trial['physical_rms']/max(current['physical_rms'],physical_tolerance))**2 if trial['finite'] else np.inf
+            value = (trial['physical_rms'] / flow_scale)**2 if trial['finite'] else np.inf
             threshold = 1. - 1e-4 * alpha
         rows.append(dict(alpha=alpha,merit=value if np.isfinite(value) else None,metrics=trial))
         if value<best_value:best=(alpha,trial);best_value=value
@@ -2304,6 +2320,10 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     elif prepared_workspace is None:
         workspace.load(model=model,case=case,reference=reference,initial_head_device=initial_head_device)
     initial_shift = controls.steady_initial_shift
+    from .flow_profiles import fixed_plane_recovery
+    fixed_plane = (initial_shift > 0. and fixed_plane_recovery(case)
+                   and np.max(case.bottoms[case.active != 0]) >= np.min(case.values[case.fixed != 0]))
+    recharge_plane = fixed_plane and np.any(case.source > 0.)
     if initial_shift and (workspace.transient or not np.any(case.cell_types[case.active != 0])):
         raise ValueError('Steady continuation requires a convertible steady model')
     workspace.damp_drying = getattr(model, '_mf6_newton_under_relaxation', False)
@@ -2349,6 +2369,11 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     graph_start=(getattr(workspace.krylov, 'graph_captures', 0), getattr(workspace.krylov, 'graph_replays', 0))
     mg_reused=False;mg_seconds=0.;linear_history=[];mg_values_refreshed=False
     from .npf662_packed import layout_reason, prepare_hierarchy
+    if recharge_plane and npf_layout == 'packed' and npf_kcycle_controls is None:
+        # A fully saturated hierarchy misses the sharp loss of lateral
+        # mobility when a thin recharge-fed plane starts to drain.
+        from .npf662_kcycle import NPF662KCycleControls
+        npf_kcycle_controls = NPF662KCycleControls(levels=9, cycle_kind='v', coefficient_state='current')
     dense_reason = layout_reason(workspace, npf_layout, npf_preconditioner, npf_kcycle_controls)
     if dense_reason is None:
         if progress_callback is not None:
@@ -2566,7 +2591,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                 and current['physical_rms'] > physical_tolerance
                 and current['relative_cell_imbalance'] > 0.9 * relative_tolerance
                 and any(np.any(pkg.reach_status > 0) for pkg in case.sfr_packages))
-            if not refine_routed and (workspace.backtracking is None or displacement <= 0.0025):
+            refine_plane = fixed_plane and head_refinements == 0 and displacement > head_tolerance
+            if not refine_plane and not refine_routed and (workspace.backtracking is None or displacement <= 0.0025):
                 reason = 'converged'
                 break
             if progress_callback is not None:
@@ -2600,6 +2626,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
                             progress_callback("Accepted dry-cell projection", head_rms=current["head_residual_rms"])
                         break
                 elif (projected['finite']
+                        and projected['physical_rms'] <= current['physical_rms']
                         and projected['acceptance_head_residual_rms'] < current['acceptance_head_residual_rms']
                         and projected['relative_cell_imbalance'] <= relative_tolerance):
                     # Remove near-zero dry rows before finishing local balance.
@@ -2617,7 +2644,7 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             small_shift = typical_scale > 0. and shift <= relative_tolerance * typical_scale
             if (not physical_balance_unscaled
                     and (current['relative_cell_imbalance'] <= relative_tolerance
-                         or (full_step and small_shift))):
+                         or (full_step and small_shift and not recharge_plane))):
                 # A full step with a negligible dimensionless shift can
                 # enter physical refinement before the bulk balance check.
                 workspace.scale.fill_(1.)
@@ -3180,6 +3207,18 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         current = workspace.accept_trial(metrics=workspace.evaluate(trial=True), record_relaxation=False)
         if workspace.relaxation is not None:
             workspace.relaxation.reset()
+    if (fixed_plane and not workspace.low.size and not ims_limits and not controls.ims_outer_dvclose
+            and device_accepted(metrics=current, physical_tolerance=physical_tolerance,
+                                relative_tolerance=relative_tolerance)):
+        # An attempted polish can finish with a rejected direction.
+        # Also test the bottom datum on this exit and check the true
+        # (unmasked) head residual as well as every physical gate.
+        projected = workspace.dry_projection(head_tolerance=head_tolerance, fixed_plane=True)
+        if (projected['head_residual_rms'] <= current['head_residual_rms']
+                and device_accepted(metrics=projected, physical_tolerance=physical_tolerance,
+                                    relative_tolerance=relative_tolerance)):
+            current = workspace.accept_trial(metrics=projected, record_relaxation=False)
+            dry_projection_used = True
     workspace.mode.fill_(1)
     workspace.set_linear_shift(value=0.)
     # No head/source/storage/scaling mutation follows the accepted evaluation.
@@ -3206,7 +3245,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         try:
             workspace.check_sfr_restraint(case=case, head=datum_input, certificate=certificate)
             if certificate['ungrounded_free_rows'] and hasattr(reference, 'apply_nullspace_datum'):
-                datum_head, nullspace_datum = reference.apply_nullspace_datum(head=datum_input)
+                datum_head, nullspace_datum = reference.apply_nullspace_datum(
+                    head=datum_input, dry_bottom=fixed_plane)
                 if nullspace_datum:
                     workspace.head.assign(datum_head.ravel())
                     if workspace.paired:
@@ -3273,18 +3313,22 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     if independent_performed and head is None:
         head = workspace.head.numpy().reshape(case.active.shape).copy()
     solution_finished = perf_counter()
+    surface_reused = workspace.has_surface and workspace.surface_metrics is current
     if workspace.has_surface and workspace.has_sfr and device_passed:
-        workspace._route_sfr(head=workspace.head)
+        if not surface_reused:
+            workspace._route_sfr(head=workspace.head)
         sfr_endpoint_ready = True
     ghb_budget = workspace.boundary_budget(sfr_endpoint_ready=sfr_endpoint_ready, include_chd=True)
     chd_budget = {key: ghb_budget.pop(key) for key in ("chd_inflow", "chd_outflow")}
     surface_info = {}
     if workspace.has_surface and device_passed:
-        # Re-evaluate the accepted head, independent of the last line-search scratch.
+        # UZF tangents use scratch fronts. Recreate the unperturbed
+        # fronts once in endpoint even when the ordered ledger is current.
+        surface_info["surface_endpoint_reused"] = surface_reused
         workspace.maximum.zero_()
         _launch_kernel(kernel=kernels.correction_max,dim=workspace.n,
                        inputs=[workspace.residual,workspace.maximum],device=workspace.device)
-        if not workspace.has_sfr:
+        if not workspace.has_sfr and not surface_reused:
             workspace.sfr_cells.zero_()
             for lake in workspace.lakes:
                 lake.evaluate(workspace.head,workspace.sfr_cells)

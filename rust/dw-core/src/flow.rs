@@ -1209,6 +1209,9 @@ impl Model {
         }
         let mut a = self.evaluate_parts(s, h, low)?;
         if continuation && !self.accepted_step(&a) {
+            if s.stresses.is_empty() {
+                self.dry_datum(s, &mut a)?;
+            }
             Continuation::open_inflow_drains(s, &mut a);
             ensure!(
                 self.ungrounded_cells(&a, &self.anchors(&a)).is_empty(),
@@ -1423,7 +1426,7 @@ impl Model {
                 if continuation.is_some() && s.source[i] == 0. && s.ghb[i] == 0. {
                     let bottom = self.grid.interfaces[self.size() + i];
                     let depth = (trial[i] - bottom) + low.get(i).copied().unwrap_or(0.);
-                    if s.initial[i] > bottom && depth < 0. {
+                    if (s.initial[i] > bottom || s.stresses.is_empty()) && depth < 0. {
                         trial[i] = bottom;
                         if !low.is_empty() {
                             low[i] = 0.;
@@ -1542,7 +1545,7 @@ impl Model {
             routed &= stress.kind == 2;
         }
         ensure!(
-            !paired || continuation.is_some() || routed,
+            !paired || (continuation.is_some() && !s.stresses.is_empty()) || routed,
             "compensated heads require a steady drain plane or stream grid with optional reducing wells"
         );
         ensure!(
@@ -1592,7 +1595,15 @@ impl Model {
             if opts.ims.is_none()
                 && done
                 && locally_balanced
-                && (!shifted || a.worst <= opts.absolute || outer == opts.max_outer)
+                // As on the directed Vulkan graph, finish a shifted
+                // correction on the unshifted operator. A loose regional
+                // RMS allowance cannot certify the last trial on a weak
+                // fixed-head path.
+                && (!shifted || a.worst <= if s.stresses.is_empty() {
+                    opts.absolute.min(Controls::default().absolute)
+                } else {
+                    opts.absolute
+                } || (outer == opts.max_outer && !s.stresses.is_empty()))
                 && (a.relative <= opts.relative * opts.polish_fraction
                     || a.worst <= opts.absolute
                     || outer == opts.max_outer)

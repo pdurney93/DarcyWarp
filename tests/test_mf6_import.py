@@ -58,6 +58,20 @@ def make_simulation(workspace, *, xt3d=False, nonuniform=False, convertible=Fals
     return sim
 
 
+def test_periodic_self_exchange_cannot_be_dropped(tmp_path):
+    """One GWF model can still have faces outside its ordinary DIS stencil."""
+    sim = make_simulation(tmp_path)
+    name, = sim.model_names
+    flopy.mf6.ModflowGwfgwf(
+        sim, exgmnamea=name, exgmnameb=name, nexg=1,
+        exchangedata=[((0, 0, 0), (0, 0, 4), 1, 5., 5., 20.)],
+    )
+    sim.write_simulation(silent=True)
+    for source in (sim, load_mf6_workspace(directory=tmp_path)):
+        with pytest.raises(UnsupportedMF6Model, match="simulation exchanges: GWF6-GWF6"):
+            import_simulation(source)
+
+
 def test_time_and_outer_iteration_controls(subtests, tmp_path_factory, solver_device):
     with subtests.test("timestep_sequence"):
         _check_timestep_sequence()

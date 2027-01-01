@@ -87,7 +87,13 @@ def physical_faces(head:wp.array(dtype=wp.float64),bottom:wp.array(dtype=wp.floa
             variable=axis!=2 and (types[i]!=0 or types[j]!=0)
             extra=wp.float64(0.)
             if variable:
-                pair=saturation_pair(head[donor],bottom[donor],thickness[donor],types[donor])
+                # Near a dry front the mobility can be more sensitive
+                # than the face jump. Retain the same compensated donor
+                # depth for both the discharge and its Newton slope.
+                depth = head[donor] - bottom[donor]
+                if low.shape[0] > 0:
+                    depth += low[donor]
+                pair=saturation_pair(depth,wp.float64(0.),thickness[donor],types[donor])
                 extra=C*pair[1]*difference
                 C=C*pair[0]
             q=C*difference
@@ -1744,13 +1750,13 @@ def shift_linear_diagonal(physical: wp.array(dtype=wp.float64),
 def project_dry_trial(head: wp.array(dtype=wp.float64), bottom: wp.array(dtype=wp.float64),
                       types: wp.array(dtype=wp.int32), free: wp.array(dtype=wp.int32),
                       source: wp.array(dtype=wp.float64), ghb: wp.array(dtype=wp.float64),
-                      head_tolerance: wp.float64, trial: wp.array(dtype=wp.float64),
+                      head_tolerance: wp.float64, fixed_plane: int, trial: wp.array(dtype=wp.float64),
                       left: wp.array2d(dtype=wp.int32), c0: wp.array2d(dtype=wp.float64)):
     i = wp.tid()
     trial[i] = head[i]
     if (free[i] != 0 and types[i] > 0 and source[i] == wp.float64(0.)
             and ghb[i] == wp.float64(0.) and not has_vertical_connection(i,left,c0)):
-        if wp.abs(head[i] - bottom[i]) <= head_tolerance:
+        if wp.abs(head[i] - bottom[i]) <= head_tolerance or (fixed_plane != 0 and head[i] < bottom[i]):
             trial[i] = bottom[i]
 
 

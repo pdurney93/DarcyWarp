@@ -52,7 +52,7 @@ def alternate():
     shape = (1, 352, 512)
     model, _, free, _, _, _, layer = build(shape, .35, 'cuda:0')
     try:
-        _, info = model.solve(npf_layout='packed', npf_preconditioner='kcycle',
+        _, info = model.solve(npf_profile='strict', npf_layout='packed',
                               npf_final_relative_tolerance=1.e-10, acceptance_mode='independent',
                               unconfined=True, npf_cell_type=(layer == 0).astype(int), krylov_restart=10)
         if not (info['converged'] and info['independent_acceptance']['independent_accepted']

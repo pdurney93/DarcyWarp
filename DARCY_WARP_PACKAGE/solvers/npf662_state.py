@@ -240,13 +240,13 @@ class NPF662TransientState:
             return
         self.independent().check_components()
 
-    def apply_nullspace_datum(self, *, head):
+    def apply_nullspace_datum(self, *, head, dry_bottom=False):
         """Use the independent transient audit to retain a physical datum.
 
         :param head: Converged heads copied from the device history state.
         :return: Datum-adjusted heads and the audit's component records.
         """
-        return self.independent().apply_nullspace_datum(head=head)
+        return self.independent().apply_nullspace_datum(head=head, dry_bottom=dry_bottom)
 
     def _activation_component_labels(self):
         """Build positive-conductance connected-component labels once."""

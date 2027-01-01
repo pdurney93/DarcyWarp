@@ -447,12 +447,13 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
             reference.preconditioner_storage = None
             reference_reused = True
         elif (transient and importer_owned and not verify and npf_vulkan_calibration is None
-                and case.sfr_packages and not np.any(case.fixed) and case.drn_entries is None
+                and (case.sfr_packages or case.uzf_packages or case.lak_packages)
+                and not np.any(case.fixed) and case.drn_entries is None
                 and case.drn_conductance is None and case.riv_entries is None
                 and case.riv_conductance is None and case.evt_entries is None):
-            # The worker proves permanent grounding even when all convertible
-            # horizontal faces close. Only channel, GHB, WEL and storage rates are
-            # needed for output. Reuse the same storage state as CUDA.
+            # The worker checks grounding and returns surface exchanges.
+            # GHB, WEL and storage budgets use local fields. No face
+            # reconstruction is required until an independent audit.
             case._resident_session = model._session
             replay = (_vulkan_series is not None and _vulkan_series["index"] > 0
                       and "storage_accumulation" in _vulkan_series["reports"][_vulkan_series["index"]])
@@ -477,6 +478,31 @@ def solve_npf662(*,model,unconfined=False,top_elevation=None,npf_cell_type=None,
             head, info = shared_diffusion.solve(model, case, reference, krylov_restart, acceptance_mode,
                                                directed, npf_compensated_head, npf_vulkan_lines, relative_tolerance,
                                                npf_vulkan_calibration, _vulkan_series, prescribed, verify, forward)
+        except RuntimeError as error:
+            shared_diffusion.release_plan(model._session)
+            from .flow_profiles import fixed_plane_recovery
+            if (transient or directed or not forward or npf_vulkan_calibration is not None
+                    or _vulkan_series is not None or npf_vulkan_lines or not fixed_plane_recovery(case)
+                    or not str(error).startswith(("solver guard", "FGMRES", "Newton", "line search"))):
+                raise
+            # Re-evaluate the original datum using the existing directed
+            # plane graph. Only the correction receives the continuation
+            # shift. Keep the same controls and a full independent audit.
+            from ..validation.npf662_matrix_free import NPF662MatrixFreeReference
+            reference = NPF662MatrixFreeReference(case=case)
+            rejected = perf_counter() - started - reference_seconds
+            try:
+                head, info = shared_diffusion.solve(
+                    model, case, reference, krylov_restart, acceptance_mode, True,
+                    npf_compensated_head, False, relative_tolerance, verify=True, forward=forward)
+            except Exception:
+                shared_diffusion.release_plan(model._session)
+                raise
+            info["numerical_setup_seconds"] += rejected
+            info["numerical_solution_seconds"] += rejected
+            info["plane_recovery"] = dict(reason=str(error), seconds=rejected)
+            info["effective_solver_settings"]["directed_plane_recovery"] = True
+            reference_reused = False
         except Exception:
             shared_diffusion.release_plan(model._session)
             raise

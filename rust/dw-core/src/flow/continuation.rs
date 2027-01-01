@@ -33,7 +33,45 @@ fn median(mut values: Field) -> f64 {
 }
 
 impl Continuation {
+    /// Single-layer steady flow with only fixed heads and nonnegative
+    /// recharge can lose a lateral face anywhere above the lowest boundary
+    /// head. Use the current directed slopes and the same correction-only
+    /// continuation. No physical term is added to a dry equation.
+    fn fixed_heads(m: &Model, s: &Step) -> bool {
+        if m.grid.shape[0] != 1
+            || s.dt != 0.
+            || !s.stresses.is_empty()
+            || !s.streams.reaches.is_empty()
+            || !s.uzf.is_empty()
+            || !s.lak.is_empty()
+            || !s.mvr.is_empty()
+        {
+            return false;
+        }
+        let mut lowest = f64::INFINITY;
+        for (i, &kind) in m.grid.status.iter().enumerate() {
+            if kind == 2 {
+                lowest = lowest.min(s.fixed[i]);
+            }
+        }
+        let mut risk = false;
+        for &i in m.ids.iter() {
+            if s.convertible[i] == 0
+                || s.ghb[i] != 0.
+                || s.source[i] < 0.
+                || m.dry_seed(s, i).is_some()
+            {
+                return false;
+            }
+            risk |= m.grid.interfaces[m.size() + i] >= lowest;
+        }
+        risk
+    }
+
     pub fn eligible(m: &Model, s: &Step) -> bool {
+        if Self::fixed_heads(m, s) {
+            return true;
+        }
         let [nz, ny, nx] = m.grid.shape;
         // Restrict the continuation to steady planes with drains as the
         // only switching package. Keep dry-start and storage seeding intact.
@@ -71,11 +109,22 @@ impl Continuation {
                 .filter(|v| *v > 0.)
                 .collect(),
         );
+        // Scale the numerical shift by the initially mobile thickness
+        // on a wet fixed-head recharge plane. Retain the geometric cap.
+        let use_wet = s.stresses.is_empty()
+            && m.ids.iter().any(|&i| s.source[i] > 0.)
+            && m.ids
+                .iter()
+                .all(|&i| s.initial[i] > m.grid.interfaces[m.size() + i]);
         let mut samples = Vec::with_capacity(m.rows());
         let mut weights = Vec::with_capacity(m.rows());
         for &i in m.ids.iter() {
             let ratio = m.grid.dy[i / nx % ny] / m.grid.dx[i % nx];
-            samples.push((0.5 * m.k[i * 3] * ratio + 0.5 * m.k[i * 3 + 1] / ratio) * m.height[i]);
+            let mut depth = m.height[i];
+            if use_wet {
+                depth = depth.min(s.initial[i] - m.grid.interfaces[m.size() + i]);
+            }
+            samples.push((0.5 * m.k[i * 3] * ratio + 0.5 * m.k[i * 3 + 1] / ratio) * depth);
             weights.push(if typical > 0. {
                 (principal[i] / typical).max(1.)
             } else {
@@ -154,7 +203,7 @@ impl Model {
         let mut possible = Vec::new();
         for &i in self.ids.iter() {
             let bottom = self.grid.interfaces[n + i];
-            if s.initial[i] > bottom
+            if (s.initial[i] > bottom || s.stresses.is_empty())
                 && (a.head[i] - bottom) + a.tail(i) <= 0.
                 && s.source[i] == 0.
                 && a.diag[i] == 0.

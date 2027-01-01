@@ -204,19 +204,20 @@ def _check_routed_restraint_resolves_weak_external_exchange(*, solver_device):
     np.testing.assert_allclose(result.component_exchange_response, [[6e-13]], rtol=1e-10, atol=0.)
 
 
-def test_sfr_resident_history_and_restart(
-    subtests, solver_device, request, tmp_path_factory
-):
-    for native_reference in [False, True]:
-        for use_graph in [True, False]:
-            with subtests.test(native_reference=native_reference, use_graph=use_graph):
-                _check_sfr_resident_history_and_restart(
-                    solver_device=solver_device,
-                    use_graph=use_graph,
-                    native_reference=native_reference,
-                    request=request,
-                    tmp_path=tmp_path_factory.mktemp("model"),
-                )
+@pytest.mark.parametrize("use_graph", [True, False])
+def test_sfr_device_resident_history(solver_device, use_graph, tmp_path):
+    """Exercise both execution modes independently of a reference installation."""
+    _check_sfr_resident_history_and_restart(
+        solver_device=solver_device, use_graph=use_graph, native_reference=False,
+        request=None, tmp_path=tmp_path)
+
+
+@pytest.mark.parametrize("use_graph", [True, False])
+def test_sfr_resident_history_and_restart(solver_device, use_graph, request, tmp_path):
+    """Also compare the same resident trajectories to the pinned reference."""
+    _check_sfr_resident_history_and_restart(
+        solver_device=solver_device, use_graph=use_graph, native_reference=True,
+        request=request, tmp_path=tmp_path)
 
 
 def _check_sfr_resident_history_and_restart(*, solver_device, use_graph, native_reference, request, tmp_path):

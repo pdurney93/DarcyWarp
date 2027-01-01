@@ -100,7 +100,15 @@ class PackedWaves:
     """
 
     def __init__(self, st, order, waves, counts, watabold, wcold, landtop, petmax):
-        if waves.shape != (int(counts.sum()) + 2 * st.n, 4) or not np.isfinite(waves).all():
+        if waves.shape != (int(counts.sum()) + 2 * st.n, 4):
+            raise RuntimeError("Invalid packed UZF wave shape")
+        # The session has validated every FP64 field of this immutable
+        # reply. Its template can only represent uniform row lengths.
+        self.deferred = hasattr(waves, "fill_component")
+        if self.deferred:
+            if waves.soils != st.n or not np.all(4 * (counts + 2) == waves.width):
+                raise RuntimeError("Incompatible uniform UZF wave counts")
+        elif not np.isfinite(waves).all():
             raise RuntimeError("Invalid packed UZF waves")
         self.wave_capacity = st.capacity
         self.residual = st.thtr
@@ -110,7 +118,8 @@ class PackedWaves:
         owner = waves
         while isinstance(owner, np.ndarray):
             owner = owner.base
-        if isinstance(owner, bytes) and len(owner) == waves.nbytes and waves.flags.c_contiguous:
+        if self.deferred or (isinstance(owner, bytes) and len(owner) == waves.nbytes
+                             and waves.flags.c_contiguous):
             self.packed = waves
         else:
             self.packed = waves.copy()
@@ -132,7 +141,8 @@ class PackedWaves:
         uniform = np.all(self.nwav == self.nwav[0])
         if uniform:
             width = int(self.nwav[0]) + 2
-            matrix = self.packed.reshape(n, width, 4)
+            if not self.deferred:
+                matrix = self.packed.reshape(n, width, 4)
         else:
             rows, local = _live_offsets(self.nwav[self.order])
             soil = self.order[rows]
@@ -142,7 +152,14 @@ class PackedWaves:
             a = np.zeros((n, columns))
             if j == 1:
                 a[:] = self.residual[:, None]
-            if identity:
+            if self.deferred:
+                if identity:
+                    self.packed.fill_component(j, a[:, :width])
+                else:
+                    plane = np.empty((n, width))
+                    self.packed.fill_component(j, plane)
+                    a[self.order, :width] = plane
+            elif identity:
                 a[:, :width] = matrix[:, :, j]
             elif uniform:
                 a[self.order, :width] = matrix[:, :, j]

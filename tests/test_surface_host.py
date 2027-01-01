@@ -241,3 +241,37 @@ def test_dedicated_wave_reply_is_immutable_and_independent():
     owned = PackedWaves(st, order, source, count, *np.ones((4, 2)))
     source[:] = -1.
     np.testing.assert_array_equal(owned.packed, direct.packed)
+
+
+def test_uniform_wave_reply_preserves_checkpoint_bytes_in_both_orders():
+    from DARCY_WARP_PACKAGE.solvers.shared_uzf import PackedWaves
+
+    st = SimpleNamespace(n=3, capacity=10, thtr=np.array([0.2, 0.3, 0.4]))
+    live = np.arange(48, dtype=float).reshape(12, 4)
+    live[3, 2] = -0.0
+
+    class Columns:
+        shape = live.shape
+        soils = 3
+        width = 16
+
+        def fill_component(self, index, out):
+            out[:] = live[:, index].reshape(3, 4)
+
+    reply = Columns()
+    args = (np.full(3, 2), *np.ones((4, 3)))
+    for order in (np.arange(3), np.array([2, 0, 1])):
+        expected = PackedWaves(st, order, live, *args)
+        state = PackedWaves(st, order, reply, *args)
+        assert state.packed is reply
+        compact, width = state.checkpoint_snapshot()
+        full = expected.snapshot()
+        for field in ("dp", "th", "fl", "sp"):
+            restored = mf6_checkpoint._restore_wave_plane(
+                getattr(compact, field), np.array([width], dtype=np.int64), 2
+            )
+            assert restored.tobytes() == getattr(full, field).tobytes()
+            assert getattr(state.snapshot(), field).tobytes() == restored.tobytes()
+
+    with np.testing.assert_raises_regex(RuntimeError, "uniform UZF wave counts"):
+        PackedWaves(st, order, reply, np.array([1, 2, 3]), *args[1:])

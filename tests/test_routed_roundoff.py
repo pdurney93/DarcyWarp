@@ -85,3 +85,59 @@ def test_cuda_routed_closure(tmp_path, monkeypatch):
     if not wp.is_cuda_available():
         pytest.skip("requires CUDA")
     _check_routed_closure(tmp_path, monkeypatch, "warp", "cuda:0")
+
+
+def test_bulk_jrel_allowance_does_not_hide_a_head_jump():
+    from types import SimpleNamespace
+    from DARCY_WARP_PACKAGE.solver_profiles import FORWARD_CONTROLS
+    from DARCY_WARP_PACKAGE.validation.npf662_metrics import acceptance_head_rms
+
+    zero = np.zeros(1)
+    case = SimpleNamespace(source=zero, source_gross=None, fixed=zero)
+    controls = FORWARD_CONTROLS["profiles"]
+    fields = dict(case=case, free=np.ones(1, bool), left=[], right=[], conductance=[],
+                  boundary_tangent=zero, boundary_throughput=zero, equivalent=np.ones(1))
+    for tolerance, flow, expected in (
+            (controls["jrel"]["absolute"], 1.e-5, 1.),
+            (controls["jrel"]["absolute"], 5.e-13, 0.),
+            (1.e-14, 5.e-13, 1.)):
+        actual = acceptance_head_rms(physical_tolerance=tolerance, residual=np.array([flow]),
+                                     diagonal=np.array([flow]), **fields)
+        assert actual == expected
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda:0"])
+def test_compensated_thin_donor_mobility(device):
+    """Resolve the quadratic saturation cap below a head ULP on a single face."""
+    import warp as wp
+    from DARCY_WARP_PACKAGE.solvers.npf662_kernels import physical_faces
+
+    if device.startswith("cuda") and not wp.is_cuda_available():
+        pytest.skip("requires CUDA")
+    high = 326.891
+    low = np.spacing(high) / 3.
+    bottom = high - 1.e-7
+    k = 3.e7
+    # Independent analytic flux and derivative in the lower cap.
+    depth = (high - bottom) + low
+    delta = (high - 326.) + low
+    denom = 1.e-6 * (1. - 1.e-6)
+    expected = k * depth**2 / (2. * denom)
+    tangent = k * depth / denom
+    right = np.full((2, 3), -1, dtype=np.int32)
+    right[0, 0] = 1
+    c0 = np.zeros((2, 3))
+    c0[0, 0] = k
+    with wp.ScopedDevice(device):
+        q, c, dl, dr = [wp.zeros((2, 3), dtype=wp.float64) for _ in range(4)]
+        wp.launch(physical_faces, dim=2, inputs=[
+            wp.array([high, 326.], dtype=wp.float64),
+            wp.array([bottom, 325.], dtype=wp.float64),
+            wp.array([1, 1], dtype=wp.int32),
+            wp.array(right, dtype=wp.int32),
+            wp.array(c0, dtype=wp.float64), q, c, dl, dr,
+            wp.array([1., 1.], dtype=wp.float64), 1, wp.empty(0, dtype=wp.int32),
+            wp.array([low, 0.], dtype=wp.float64)])
+        actual = [a.numpy()[0, 0] for a in (q, c, dl, dr)]
+    np.testing.assert_allclose(actual, [expected * delta, expected, expected + tangent * delta, -expected],
+                               rtol=1.e-14, atol=0.)

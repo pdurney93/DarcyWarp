@@ -1355,6 +1355,8 @@ def test_warp_lake_stream_mover(lake_device, native_module, tmp_path, monkeypatc
             run_mf6_model(setup, dest, **options)
     resumed = run_mf6_model(setup, dest, resume=True, **options)
     assert len(resumed["steps"]) == 8
+    if not lake_device.startswith("vulkan"):
+        assert any(step["surface_endpoint_reused"] for step in resumed["steps"])
     for x, y in zip(resumed["steps"], rust["steps"], strict=True):
         for name in ("mvr_rates", "lak_next_stage", "lak_qsto", "lak_ext_outlet"):
             np.testing.assert_allclose(x[name], y[name], atol=1e-7, rtol=1e-7)

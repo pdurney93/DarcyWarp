@@ -25,3 +25,12 @@ def load_controls(*, name):
 FORWARD_CONTROLS = load_controls(name="npf_forward.json")
 DEFAULT_FLOW_PROFILE = FORWARD_CONTROLS["default"]
 FLOW_PROFILES = tuple(FORWARD_CONTROLS["profiles"])
+
+
+def negligible_unforced_flow(absolute):
+    """Bound the unforced-row head exemption by the strict flow floor.
+
+    The bulk jrel allowance is too large to classify an individual weak
+    connection as negligible. Preserve a stricter user limit.
+    """
+    return min(absolute, FORWARD_CONTROLS["profiles"]["strict"]["absolute"])

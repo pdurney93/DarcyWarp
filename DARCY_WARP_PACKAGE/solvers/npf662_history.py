@@ -336,13 +336,13 @@ class DeviceHistoryReference:
             self._audit_index = self.index
         return self._audit
 
-    def apply_nullspace_datum(self, *, head):
+    def apply_nullspace_datum(self, *, head, dry_bottom=False):
         """Restore genuinely floating components to their previous accepted datum.
 
         :param head: Candidate groundwater head field.
         :return: Head field and records of physically invariant datum shifts.
         """
-        return self.independent().apply_nullspace_datum(head=head)
+        return self.independent().apply_nullspace_datum(head=head, dry_bottom=dry_bottom)
 
     def evaluate(self, *, head, **tolerances):
         """Evaluate the independent residual at an explicitly requested endpoint.

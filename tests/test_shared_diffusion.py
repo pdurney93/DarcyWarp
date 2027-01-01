@@ -760,10 +760,12 @@ def test_transient_distinct_initial_and_previous():
 
 
 @requires_worker
-def test_native_optimizer_conductivity():
+@pytest.mark.parametrize("optimizer_name", ["scipy", "model_optimizer"])
+def test_native_optimizer_conductivity(optimizer_name):
     """Recover a uniform K under a known source and two fixed heads."""
     from DARCY_WARP_PACKAGE.solvers.npf662_adjoint import NPFLinearization
-    optimizer = pytest.importorskip("model_optimizer.adjoint")
+    if optimizer_name == "model_optimizer":
+        optimizer = pytest.importorskip("model_optimizer.adjoint")
     shape = (1, 3, 5)
     ones = np.ones(shape)
     x = np.arange(shape[-1])
@@ -786,6 +788,22 @@ def test_native_optimizer_conductivity():
                 return head.ravel(), [gradient["conductivity"].sum()]
             finally:
                 op.close()
+
+        if optimizer_name == "scipy":
+            from scipy.optimize import minimize
+
+            def objective(parameters):
+                predictions, gradient = evaluate(parameters, truth.ravel(), ones.ravel())
+                error = predictions - truth.ravel()
+                return 0.5 * np.dot(error, error), np.asarray(gradient)
+
+            fit = minimize(objective, [1.], method="L-BFGS-B", jac=True, bounds=[(.2, 5.)],
+                           options=dict(gtol=1.e-8, ftol=1.e-14))
+            assert fit.success and fit.nfev > 1
+            assert fit.x[0] == pytest.approx(2.5, abs=1.e-6)
+            predictions, _ = evaluate(fit.x, truth.ravel(), ones.ravel())
+            np.testing.assert_allclose(predictions, truth.ravel(), atol=1.e-7, rtol=0.)
+            return
 
         result = optimizer.calibrate_adjoint(evaluate=evaluate, initial=[1.], lower=[.2], upper=[5.],
             log=[True], observed=truth.ravel(), weights=ones.ravel(), gtol=1.e-8, ftol=1.e-14)
