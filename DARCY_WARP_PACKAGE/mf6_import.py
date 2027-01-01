@@ -3558,6 +3558,7 @@ def run_mf6_model(model_directory, output_directory, *, device="cpu", backend=No
                                       saturated_preconditioner_retries=info.get("saturated_preconditioner_retries", 0),
                                       diagonal_preconditioner_retries=info.get("diagonal_preconditioner_retries", 0),
                                       budget=_numeric_summary(info.get("budget")),
+                                      storage=_numeric_summary(info.get("storage_budget")),
                                       sources=_numeric_summary(info.get("source_budgets")),
                                       reducing_wel=_numeric_summary(info.get("reducing_wel_budget")),
                                       evt=_numeric_summary(info.get("evt_budget")),

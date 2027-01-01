@@ -859,3 +859,22 @@ Use working_tests/mf6_surface_replay.py on the original and candidate
 output folders. Run tests/test_uzf_lak_rust.py with DW_LAKE_DEVICE=vulkan:0
 and select device_resident_restart to exercise loss of an unpublished batch
 with and without mover transfers.
+
+### CUDA endpoint budget checks
+
+The device path reduces positive and negative storage rates from the
+accepted free rows. It shares a 16-double readback with CHD, GHB, DRN,
+RIV, reducing wells, EVT and SFR. The step journal reports groundwater
+storage as gross inflow, gross outflow and net release. Positive
+accumulation has the opposite sign. This fixes a missing reported term
+on transient device runs. It leaves the storage equation unchanged.
+
+On GTX 1050 the external groundwater ledger matched signed imbalance
+within 4.66e-9 flow units across lak-p01, lak-p02 and both drn-p01 cases.
+The largest change in head against the preceding CUDA run was 1.43e-14 m.
+Mover rates matched exactly. The first lak-p01 step had storage inflow
+19,288.73376 and outflow 4,586,642.04407 in model volume per day.
+Test the signed net against the independent storage equation and both
+gross flows against free-cell rates with tests/test_npf_packed.py and
+the confined_cuda_product test. This also changes duration and conductivity
+and switches back to a steady solve.

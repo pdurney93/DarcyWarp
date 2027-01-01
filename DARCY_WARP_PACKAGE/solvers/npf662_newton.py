@@ -162,7 +162,16 @@ class NPF662Workspace:
         self.residual_evaluations=0;self.candidate_evaluations=0
         self.multigrid=None;self.flexible=None;self.krylov=None;self.diagonal_flexible=None
         self.commit_graph=None;self.commit_graph_failed=False;self.reuse_trial_state=False
-        self.ghb_conductance = self.ghb_head = self.ghb_totals = None
+        # All device boundary reductions share one clear and one readback.
+        self.endpoint_totals = wp.zeros(shape=16, dtype=wp.float64, device=self.device)
+        self.ghb_totals = self.endpoint_totals[0:2]
+        self.package_totals = self.endpoint_totals[2:6]
+        self.well_totals = self.endpoint_totals[6:8]
+        self.evt_totals = self.endpoint_totals[8:10]
+        self.sfr_totals = self.endpoint_totals[10:12]
+        self.chd_totals = self.endpoint_totals[12:14]
+        self.storage_totals = self.endpoint_totals[14:16]
+        self.ghb_conductance = self.ghb_head = None
         self.ghb_operator = self.trial_ghb_operator = None
         self.has_drn = case.drn_conductance is not None or case.drn_entries is not None
         self.has_riv = case.riv_conductance is not None or case.riv_entries is not None
@@ -181,7 +190,6 @@ class NPF662Workspace:
         self.trial_sfr_cells = wp.empty_like(self.sfr_cells)
         self.sfr_audit_cells = self.sfr_audit_metrics = None
         self.sfr_failed = wp.zeros(shape=1, dtype=wp.int32, device=self.device) if self.has_sfr else None
-        self.sfr_totals = wp.zeros(shape=2, dtype=wp.float64, device=self.device) if self.has_sfr else None
         self.sfr_heads_changed = wp.zeros(shape=1, dtype=wp.int32, device=self.device) if self.has_sfr else None
         self.sfr_activation_routed = False
         self.sfr_routers = ()
@@ -192,17 +200,14 @@ class NPF662Workspace:
         self.evt.parameters = wp.zeros(shape=0, dtype=wp.vec4d, device=self.device)
         self.evt.knot_offsets = wp.zeros(shape=0, dtype=wp.int32, device=self.device)
         self.evt.knots = wp.zeros(shape=0, dtype=wp.vec2d, device=self.device)
-        self.evt_cells = self.evt_entry_rate = self.evt_totals = None
-        if self.has_evt:
-            self.evt_totals = wp.zeros(shape=2, dtype=wp.float64, device=self.device)
+        self.evt_cells = self.evt_entry_rate = None
         self.well_offsets = wp.zeros(shape=0, dtype=wp.int32, device=self.device)
         self.well_entries = wp.zeros(shape=0, dtype=wp.vec3d, device=self.device)
-        self.well_cells = self.reducing_wel_entry_rate = self.well_totals = None
+        self.well_cells = self.reducing_wel_entry_rate = None
         if self.has_reducing_wel:
             self.well_offsets = wp.zeros(shape=self.n + 1, dtype=wp.int32, device=self.device)
             self.well_cells = wp.zeros(shape=0, dtype=wp.int32, device=self.device)
             self.reducing_wel_entry_rate = wp.zeros(shape=0, dtype=wp.float64, device=self.device)
-            self.well_totals = wp.zeros(shape=2, dtype=wp.float64, device=self.device)
         self.source_gross = None
         self.source_gross_correction = wp.zeros(1, dtype=wp.float64, device=self.device)
         self.gross_source_adjustment = None
@@ -214,7 +219,6 @@ class NPF662Workspace:
         # Combined previous-state restraint diagonal shared by GHB-only and
         # DRN/RIV workspaces; singular boundary-dominated rows stay nonsingular.
         self.previous_ghb_operator = None
-        self.package_totals = None
         self.boundary_operator = self.trial_boundary_operator = None
         self.boundary_throughput = self.trial_boundary_throughput = None
         self.boundary_tangent = self.trial_boundary_tangent = None
@@ -231,7 +235,6 @@ class NPF662Workspace:
                 setattr(self, name, wp.zeros(shape=self.n, dtype=wp.float64, device=self.device))
             self.drn_rate = wp.zeros(shape=self.n, dtype=wp.float64, device=self.device)
             self.riv_rate = wp.zeros(shape=self.n, dtype=wp.float64, device=self.device)
-            self.package_totals = wp.zeros(shape=4, dtype=wp.float64, device=self.device)
             # CSR entry storage; dense single-entry fields reduce to the same
             # representation with one entry per conducting cell.
             self.drn_offsets = wp.zeros(shape=self.n + 1, dtype=wp.int32, device=self.device)
@@ -436,7 +439,6 @@ class NPF662Workspace:
         if conductance is not None and self.ghb_conductance is None:
             for name in ('ghb_conductance', 'ghb_head', 'ghb_operator', 'trial_ghb_operator'):
                 setattr(self, name, wp.zeros(shape=self.n, dtype=wp.float64, device=self.device))
-            self.ghb_totals = wp.zeros(shape=2, dtype=wp.float64, device=self.device)
             # Existing captured matvec/commit graphs reference the old diagonal.
             self.krylov = None
             if self.flexible is not None:self.flexible.close()
@@ -1002,57 +1004,65 @@ class NPF662Workspace:
                     head, has_ghb, int(self.has_head_dependent_boundary),
                     self.previous_ghb_operator, self.active_rows], device=self.device)
 
-    def boundary_budget(self, *, sfr_endpoint_ready=False):
+    def boundary_budget(self, *, sfr_endpoint_ready=False, include_chd=False):
         """Reduce the accepted groundwater boundary rates.
 
         :param sfr_endpoint_ready: Whether the shared routing scratch holds the final heads.
+        :param include_chd: Include the fixed-head reservoir in the same readback.
         :return: Gross and net boundary exchange rates.
         """
-        result = dict(ghb_inflow=0.,ghb_outflow=0.,ghb_net=0.,
-                      drn_inflow=0.,drn_outflow=0.,drn_net=0.,
-                      riv_inflow=0.,riv_outflow=0.,riv_net=0.)
+        self.endpoint_totals.zero_()
+        if include_chd:
+            self._reduce_chd()
+        if self.transient:
+            lanes = min(8192, (self.n + 15) // 16)
+            _launch_kernel(kernel=kernels.groundwater_storage_budget, dim=lanes,
+                           inputs=[self.free, self.storage_rate, lanes, self.storage_totals],
+                           device=self.device)
         if self.ghb_conductance is not None:
-            self.ghb_totals.zero_()
             _launch_kernel(kernel=kernels.ghb_budget,dim=self.n,
                 inputs=[self.head,self.ghb_conductance,self.ghb_head,self.ghb_totals],device=self.device)
-            inflow,outflow=self.ghb_totals.numpy()
-            result.update(ghb_inflow=float(inflow),ghb_outflow=float(outflow),ghb_net=float(inflow-outflow))
         if self.has_drn_riv and self.boundary_budget_rows.size:
-            self.package_totals.zero_()
             _launch_kernel(kernel=kernels.drn_riv_budget,dim=self.boundary_budget_rows.size,inputs=[self.head,
                 self.drn_offsets,self.drn_entry_c,self.drn_entry_elev,
                 self.riv_offsets,self.riv_entry_c,self.riv_entry_stage,self.riv_entry_bottom,
                 self.drn_entry_rate,self.riv_entry_rate,
                 self.drn_rate,self.riv_rate,self.package_totals,self.boundary_budget_rows],device=self.device)
-            drn_in,drn_out,riv_in,riv_out=self.package_totals.numpy()
-            result.update(drn_inflow=float(drn_in),drn_outflow=float(drn_out),drn_net=float(drn_in-drn_out),
-                          riv_inflow=float(riv_in),riv_outflow=float(riv_out),riv_net=float(riv_in-riv_out))
         if self.has_reducing_wel:
-            self.well_totals.zero_()
             _launch_kernel(kernel=kernels.reducing_wel_budget, dim=len(self.well_entries),
                 inputs=[self.head, self.well_cells, self.well_entries, self.reducing_wel_entry_rate, self.well_totals],
                 device=self.device)
-            requested, realised = self.well_totals.numpy()
-            result.update(reducing_wel_requested_outflow=float(requested), reducing_wel_outflow=float(realised))
         if self.has_evt:
-            self.evt_totals.zero_()
             _launch_kernel(kernel=kernels.evt_budget, dim=len(self.evt_cells),
                 inputs=[self.head, self.evt_cells, self.evt, self.evt_entry_rate, self.evt_totals],
                 device=self.device)
-            inflow, outflow = self.evt_totals.numpy()
-            result.update(evt_inflow=float(inflow), evt_outflow=float(outflow))
         if self.has_sfr:
             from DARCY_WARP_PACKAGE.physics.sfr_kernels import sum_exchange
 
             fresh = sfr_endpoint_ready or self._matches_routed_heads(head=self.head)
-            self.sfr_totals.zero_()
             for router in self.sfr_routers:
                 if not fresh or not router.last_route_ordered:
                     router.evaluate(head=self.head)
                 _launch_kernel(kernel=sum_exchange, dim=router.count, device=self.device,
                           inputs=[router.exchange, self.sfr_totals])
-            inflow, outflow = self.sfr_totals.numpy()
-            result.update(sfr_inflow=float(inflow), sfr_outflow=float(outflow))
+        values = self.endpoint_totals.numpy()
+        result = {}
+        for package, offset in (("ghb", 0), ("drn", 2), ("riv", 4), ("evt", 8),
+                                ("sfr", 10), ("chd", 12), ("storage", 14)):
+            if ((package == "evt" and not self.has_evt) or
+                    (package == "sfr" and not self.has_sfr) or
+                    (package == "chd" and not include_chd) or
+                    (package == "storage" and not self.transient)):
+                continue
+            gain, loss = map(float, values[offset:offset+2])
+            result[package + "_inflow"] = gain
+            result[package + "_outflow"] = loss
+            if package in ("ghb", "drn", "riv"):
+                result[package + "_net"] = gain - loss
+        if self.transient:
+            result["storage_accumulation_m3_day"] = result["storage_outflow"] - result["storage_inflow"]
+        if self.has_reducing_wel:
+            result.update(reducing_wel_requested_outflow=float(values[6]), reducing_wel_outflow=float(values[7]))
         return result
 
     def _sfr_endpoint(self, *, case):
@@ -1064,11 +1074,14 @@ class NPF662Workspace:
         return tuple(router.read_result(package=package, head_shape=self.shape)
                      for router, package in zip(self.sfr_routers, case.sfr_packages, strict=True))
 
-    def chd_budget(self):
-        totals = wp.zeros(shape=2, dtype=wp.float64, device=self.device)
+    def _reduce_chd(self):
         _launch_kernel(kernel=kernels.chd_budget, dim=self.n,
-                  inputs=[self.fixed, self.source, self.left, self.right, self.q, totals], device=self.device)
-        inflow, outflow = totals.numpy()
+                  inputs=[self.fixed, self.source, self.left, self.right, self.q, self.chd_totals], device=self.device)
+
+    def chd_budget(self):
+        self.chd_totals.zero_()
+        self._reduce_chd()
+        inflow, outflow = self.chd_totals.numpy()
         return dict(chd_inflow=float(inflow), chd_outflow=float(outflow))
 
     def evaluate(self,*,trial,linearize=False,search_current=None,ordered=False):
@@ -1570,14 +1583,16 @@ class NPF662Workspace:
         self._accepted_static_fields = None
         self.device_components = None
         self.source_gross = None
-        self.well_offsets = self.well_entries = self.well_cells = self.well_totals = None
+        self.well_offsets = self.well_entries = self.well_cells = None
         self.reducing_wel_entry_rate = None
-        self.evt = self.evt_cells = self.evt_entry_rate = self.evt_totals = None
+        self.evt = self.evt_cells = self.evt_entry_rate = None
         self.sfr_cells = self.sfr_failed = self.sfr_totals = self._sfr_geometry = None
         self.sfr_slots = self.trial_sfr_cells = self.sfr_audit_cells = self.sfr_audit_metrics = None
         self._sfr_networks = self._sfr_mappings = self._sfr_audit_mappings = ()
         self.sfr_routers = ()
-        self.ghb_conductance = self.ghb_head = self.ghb_totals = None
+        self.endpoint_totals = self.package_totals = self.ghb_totals = None
+        self.chd_totals = self.storage_totals = self.well_totals = self.evt_totals = None
+        self.ghb_conductance = self.ghb_head = None
         self.ghb_operator = self.trial_ghb_operator = self.previous_ghb_operator = None
         self.drn_conductance = self.drn_elevation = None
         self.riv_conductance = self.riv_stage = self.riv_bottom = None
@@ -1589,7 +1604,6 @@ class NPF662Workspace:
         self.boundary_operator = self.trial_boundary_operator = None
         self.boundary_throughput = self.trial_boundary_throughput = None
         self.boundary_tangent = self.trial_boundary_tangent = None
-        self.package_totals = None
         self.predictor_increment = self.predictor_older_increment = self.predictor_checkpoint = None
         self.roundoff_partials = self.roundoff_zero = None
         self.linear_diagonal = None
@@ -3190,7 +3204,8 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
     if workspace.has_surface and workspace.has_sfr and device_passed:
         workspace._route_sfr(head=workspace.head)
         sfr_endpoint_ready = True
-    ghb_budget = workspace.boundary_budget(sfr_endpoint_ready=sfr_endpoint_ready)
+    ghb_budget = workspace.boundary_budget(sfr_endpoint_ready=sfr_endpoint_ready, include_chd=True)
+    chd_budget = {key: ghb_budget.pop(key) for key in ("chd_inflow", "chd_outflow")}
     surface_info = {}
     if workspace.has_surface and device_passed:
         # Re-evaluate the accepted head, independent of the last line-search scratch.
@@ -3221,7 +3236,6 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
         if workspace.mover is not None:
             ghb_budget["internal_mvr_rate"] = workspace.mover.endpoint(surface_info)
         ghb_budget["max_cell_residual"] = float(workspace.maximum.numpy()[0])
-    chd_budget = workspace.chd_budget()
     current = dict(current, **chd_budget, **ghb_budget,
                    free_boundary_inflow=current['boundary_inflow'], free_boundary_outflow=current['boundary_outflow'],
                    boundary_inflow=chd_budget['chd_inflow'] + ghb_budget['ghb_inflow'] +
@@ -3364,6 +3378,10 @@ def solve_newton_device(*,model,case,reference,max_outer,krylov_budget,restart,c
             roundoff_bound_ratio_max=current.get('roundoff_bound_ratio_max'))
     result['ghb_budget']=ghb_budget
     result['chd_budget']=chd_budget
+    if workspace.transient:
+        gain = ghb_budget["storage_inflow"]
+        loss = ghb_budget["storage_outflow"]
+        result["storage_budget"] = dict(inflow=gain, outflow=loss, net=gain-loss)
     if converged and workspace.has_drn_riv:
         result['drn_budget'] = dict(inflow=ghb_budget['drn_inflow'],
             outflow=ghb_budget['drn_outflow'], net=ghb_budget['drn_net'])

@@ -960,6 +960,15 @@ def test_confined_cuda_product_matches_physical_faces():
                 np.testing.assert_array_equal(w.storage_tangent.numpy(), 0.)
             else:
                 assert np.any(w.storage_tangent.numpy() > 0.)
+                budget = info["storage_budget"]
+                rates = w.storage_rate.numpy()[w.free.numpy() != 0]
+                np.testing.assert_allclose(
+                    [budget["inflow"], budget["outflow"], budget["net"]],
+                    [np.maximum(-rates, 0.).sum(), np.maximum(rates, 0.).sum(),
+                     -info["independent_acceptance"]["storage_accumulation_m3_day"]],
+                    rtol=1.e-10, atol=1.e-9)
+            if dt is None:
+                assert "storage_budget" not in info
             np.testing.assert_array_equal(w.zero.numpy(), 0.)
             assert mg.action_links is None and mg.rows.size % 256
             values = np.random.default_rng(584).normal(size=mg.rows.size)

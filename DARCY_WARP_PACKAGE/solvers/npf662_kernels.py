@@ -1284,6 +1284,24 @@ def add_cell_rates(rates:wp.array(dtype=wp.float64),source:wp.array(dtype=wp.flo
     source[i]=source[i]+rates[i]
 
 
+@wp.kernel(enable_backward=False)
+def groundwater_storage_budget(free: wp.array(dtype=wp.int32), storage: wp.array(dtype=wp.float64),
+                               lanes: int, totals: wp.array(dtype=wp.float64)):
+    # Read coalesced rows, accumulating in registers before the global sum.
+    # Positive SsTerms/SyTerms denote accumulation, hence a groundwater sink.
+    gained = wp.float64(0.0)
+    lost = wp.float64(0.0)
+    for i in range(wp.tid(), free.shape[0], lanes):
+        if free[i] != 0:
+            q = storage[i]
+            gained += wp.max(-q, wp.float64(0.0))
+            lost += wp.max(q, wp.float64(0.0))
+    if gained != wp.float64(0.0):
+        wp.atomic_add(totals, 0, gained)
+    if lost != wp.float64(0.0):
+        wp.atomic_add(totals, 1, lost)
+
+
 @wp.kernel
 def chd_budget(fixed: wp.array(dtype=wp.int32), source: wp.array(dtype=wp.float64),
                left: wp.array2d(dtype=wp.int32),
