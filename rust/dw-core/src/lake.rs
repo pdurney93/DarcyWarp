@@ -557,6 +557,11 @@ impl<'a> LakSolver<'a> {
             if self.c.lakein[k] != n {
                 continue;
             }
+            let dst = self.c.lakeout[k];
+            if dst >= 0 && self.f.iboundpak[dst as usize] == 0 {
+                self.simoutrate[k] = 0.;
+                continue;
+            }
             let mut rate = 0.0;
             let mut d = stage - self.f.outinvert[k];
             if self.c.outdmax > 0.0 && d > self.c.outdmax {
@@ -673,7 +678,7 @@ impl<'a> LakSolver<'a> {
         hlak - ts
     }
 
-    fn solve(&mut self, update: bool) {
+    fn solve(&mut self) -> Result<()> {
         let nl = self.c.nlakes;
         let nout = self.c.noutlets;
         let delt = self.f.dt;
@@ -715,14 +720,13 @@ impl<'a> LakSolver<'a> {
 
         let maxiter = self.c.maxlakit;
         for it in 1..=maxiter {
-            let mut ncnv = if ncncvr.iter().all(|&v| v != 0) {
+            let ncnv = if ncncvr.iter().all(|&v| v != 0) {
                 0i32
             } else {
                 1i32
             };
-            if it == maxiter {
-                ncnv = 0;
-            }
+            // Only publish a sweep evaluated at the common converged stages.
+            ncncvr.fill(0);
             let iicnvg = i32::from(ncnv == 0);
             for n in 0..nl {
                 self.evap[n] = 0.0;
@@ -821,7 +825,7 @@ impl<'a> LakSolver<'a> {
 
                 if ncnv == 1 {
                     let mut dh;
-                    if self.f.iboundpak[n] > 0 && update {
+                    if self.f.iboundpak[n] > 0 {
                         let v0 = self.vol(n, self.xoldpak[n]);
                         let mut resid = self.precip[n]
                             + self.evap[n]
@@ -855,7 +859,6 @@ impl<'a> LakSolver<'a> {
                                 resid = 0.0;
                             }
                             dh = hlak - self.vol2stage(n, resid);
-                            ncncvr[n] = 1;
                         }
                         let ts = hlak - dh;
                         if it == 1 {
@@ -894,7 +897,9 @@ impl<'a> LakSolver<'a> {
                     let area = self.sarea(n, hlak);
                     let qtolfact = if area > 0.0 { delt / area } else { 0.0 };
                     let resid = self.residual(n, hlak);
-                    if dh.abs() < self.c.delh && resid.abs() * qtolfact < self.c.dmaxchg {
+                    if self.f.iboundpak[n] < 0
+                        || (dh.abs() < self.c.delh && resid.abs() * qtolfact < self.c.dmaxchg)
+                    {
                         ncncvr[n] = 1;
                     }
                     self.xnewpak[n] = hlak;
@@ -904,12 +909,13 @@ impl<'a> LakSolver<'a> {
             }
 
             if iicnvg == 1 {
-                break;
+                return Ok(());
             }
         }
+        Err(format!("LAK failed to converge in {maxiter} iterations"))
     }
 
-    fn exchange_and_budget(&self) -> LakOutput {
+    fn exchange_and_budget(&self) -> Result<LakOutput> {
         let nl = self.c.nlakes;
         let nout = self.c.noutlets;
         let nconn = self.c.conn_lake.len();
@@ -933,46 +939,60 @@ impl<'a> LakSolver<'a> {
         let mut ext_out = vec![0.0; nl];
         let mut chterm = vec![0.0; nl];
         let mut volume = vec![0.0; nl];
+        let mut routed = vec![0.; nl];
+        for k in 0..nout {
+            let src = self.c.lakein[k];
+            let dst = self.c.lakeout[k];
+            let rate = self.simoutrate[k];
+            routed[src] += rate;
+            if dst < 0 {
+                ext_out[src] += rate;
+            } else {
+                routed[dst as usize] -= rate;
+            }
+        }
         for n in 0..nl {
-            let v1 = self.vol(n, self.xnewpak[n]);
+            let stage = self.xnewpak[n];
+            volume[n] = self.vol(n, stage);
+            ensure!(
+                stage.is_finite() && volume[n].is_finite(),
+                "nonfinite LAK state"
+            );
             if self.f.iboundpak[n] == 0 {
                 continue;
             }
-            volume[n] = v1;
-            let mut qsto_val = 0.0;
             if self.f.iboundpak[n] > 0 && self.f.gwfiss != 1 {
-                let v0 = self.vol(n, self.xoldpak[n]);
-                qsto_val = -(v1 - v0) / self.f.dt;
+                qsto[n] = (self.vol(n, self.xoldpak[n]) - volume[n]) / self.f.dt;
             }
-            qsto[n] = qsto_val;
-            let mut eo = 0.0;
-            for k in 0..nout {
-                if self.c.lakein[k] == n && self.c.lakeout[k] < 0 {
-                    eo += self.simoutrate[k];
-                }
-            }
-            ext_out[n] = eo;
+            let range = self.c.conn_offsets[n]..self.c.conn_offsets[n + 1];
+            let leak: f64 = outflow[range].iter().sum();
+            let balance = self.precip[n]
+                + self.evap[n]
+                + self.f.runoff[n]
+                + self.f.inflow[n]
+                + self.withr[n]
+                + qsto[n]
+                + routed[n]
+                + leak;
+            ensure!(balance.is_finite(), "nonfinite LAK balance");
             if self.f.iboundpak[n] < 0 {
-                let mut qleak_sum = 0.0;
-                for j in self.c.conn_offsets[n]..self.c.conn_offsets[n + 1] {
-                    qleak_sum += outflow[j];
-                }
-                let tot = self.precip[n]
-                    + self.evap[n]
-                    + self.f.runoff[n]
-                    + self.f.inflow[n]
-                    + self.withr[n]
-                    + qsto_val
-                    + eo
-                    + qleak_sum;
-                chterm[n] = -tot;
+                chterm[n] = -balance;
+            } else {
+                let tolerance = self.sarea(n, stage) * self.c.dmaxchg / self.f.dt;
+                ensure!(
+                    balance.abs() <= tolerance,
+                    format!(
+                        "LAK {} unconverged residual {balance:e} exceeds {tolerance:e}",
+                        n + 1
+                    )
+                );
             }
             precip[n] = self.precip[n];
             evap[n] = self.evap[n];
             withr[n] = self.withr[n];
         }
 
-        LakOutput {
+        Ok(LakOutput {
             stage: self.xnewpak.clone(),
             conn_cell: self.cell_eff.clone(),
             simoutrate: self.simoutrate.clone(),
@@ -988,7 +1008,7 @@ impl<'a> LakSolver<'a> {
             ext_outlet: ext_out,
             chterm,
             volume,
-        }
+        })
     }
 }
 
@@ -998,10 +1018,9 @@ fn solve_lak_once(
     stage: &[f64],
     h: &[f64],
     ibound: &[i32],
-) -> LakOutput {
+) -> Result<LakOutput> {
     let mut solver = LakSolver::new(cfg, forcing, stage, h, ibound);
-    solver.solve(true);
-    solver.solve(false);
+    solver.solve()?;
     solver.exchange_and_budget()
 }
 
@@ -1011,8 +1030,8 @@ pub fn evaluate_lak(
     stage: &[f64],
     h: &[f64],
     ibound: &[i32],
-) -> LakOutput {
-    let mut base = solve_lak_once(cfg, forcing, stage, h, ibound);
+) -> Result<LakOutput> {
+    let mut base = solve_lak_once(cfg, forcing, stage, h, ibound)?;
     let mut free_cells: Vec<usize> = base
         .conn_cell
         .iter()
@@ -1029,7 +1048,7 @@ pub fn evaluate_lak(
         for (k, &c) in free_cells.iter().enumerate() {
             let mut hp = h.to_vec();
             hp[c] += 1.0e-5;
-            let pert = solve_lak_once(cfg, forcing, stage, &hp, ibound);
+            let pert = solve_lak_once(cfg, forcing, stage, &hp, ibound)?;
             let mut d = vec![0.0; cfg.ncells];
             for j in 0..base.conn_cell.len() {
                 d[base.conn_cell[j]] += pert.outflow_gw[j] - base.outflow_gw[j];
@@ -1050,5 +1069,5 @@ pub fn evaluate_lak(
     base.tangent_cells = free_cells;
     base.tangent_diag = tangent_diag;
     base.cross_tangent = cross;
-    base
+    Ok(base)
 }

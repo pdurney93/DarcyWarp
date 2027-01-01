@@ -866,3 +866,50 @@ def test_import_simulation_uzf_lak_present(uzf_lak_ts6_ws):
     ts = {k: sorted(v.keys()) for k, v in imp.time_series.items()}
     assert ts["uzf"] == ["finf_ts", "pet_ts"]
     assert ts["lak"] == ["qin_ts", "rain_ts"]
+
+
+@pytest.mark.parametrize("kind", [0, 1, 2])
+@pytest.mark.parametrize("status", [-1, 0, 1])
+def test_internal_lake_ledger(native_module, uzf_lak_ts6_ws, kind, status):
+    imp, forcing, dt = _load_step_forcing(uzf_lak_ts6_ws)
+    pkg, = forcing["lak_packages"]
+    static = replace(pkg.static, lakeout=np.array([1]), iouttype=np.array([kind]))
+    step = replace(pkg.forcing, iboundpak=np.array([-1, status]), stage_spec=static.strt,
+                   outrate=np.array([-0.125]), dt=dt)
+    forcing["lak_packages"] = (replace(pkg, static=static, forcing=step),)
+    solver = _build_native_solver(imp, forcing)
+    h, info = solver.solve(transient=True, dt=dt, head_prev=imp.initial, ss=imp.ss,
+                           sy=imp.sy, unconfined=False, npf_cell_type=imp.cell_type,
+                           acceptance_mode="independent", return_info=True)
+    ref = evaluate_lak(static, step, initial_lak6_state(static), h.ravel(), tangent_eps=0)
+    np.testing.assert_allclose(info["lak_chterm"], ref.chterm, atol=1e-11)
+    np.testing.assert_allclose(info["lak_volume"], ref.volume, atol=1e-11)
+    np.testing.assert_array_equal(info["lak_ext_outlet"], 0.)
+    q, = info["lak_simoutrate"]
+    if status == 0:
+        assert q == 0.0
+        assert info["lak_volume"][1] > 0
+    else:
+        assert q < 0.0
+    leak = np.bincount(static.conn_lake, weights=info["lak_outflow_gw"])
+    ledger = (info["lak_chterm"] + info["lak_precip"] + info["lak_evap"]
+              + info["lak_withr"] + info["lak_qsto"] + leak
+              + (step.inflow + step.runoff) * (step.iboundpak != 0))
+    np.testing.assert_allclose(ledger, [-q, q], atol=1e-9, rtol=0)
+    assert abs(ledger.sum()) < 1e-9
+
+
+def test_lake_exhaustion_preserves_state(native_module, uzf_lak_ts6_ws):
+    imp, forcing, dt = _load_step_forcing(uzf_lak_ts6_ws)
+    pkg, = forcing["lak_packages"]
+    short = replace(pkg, static=replace(pkg.static, maxlakit=1))
+    forcing["lak_packages"] = (short,)
+    solver = _build_native_solver(imp, forcing)
+    old = solver.uzf_lak_state()
+    with pytest.raises(RuntimeError, match="LAK failed to converge"):
+        evaluate_lak(short.static, short.forcing, old[1][0], imp.initial.ravel())
+    with pytest.raises((RuntimeError, ValueError), match="LAK failed to converge"):
+        solver.solve(transient=True, dt=dt, head_prev=imp.initial, ss=imp.ss,
+                     sy=imp.sy, unconfined=False, npf_cell_type=imp.cell_type)
+    for a, b in zip(old, solver.uzf_lak_state(), strict=True):
+        assert _states_identical(a, b)

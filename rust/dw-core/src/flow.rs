@@ -844,7 +844,7 @@ impl Model {
             }
             for l in &s.lak {
                 let out =
-                    crate::lake::evaluate_lak(&l.config, &l.forcing, &l.stage, &a.head, &ibound);
+                    crate::lake::evaluate_lak(&l.config, &l.forcing, &l.stage, &a.head, &ibound)?;
                 for j in 0..out.outflow_gw.len() {
                     let c = out.conn_cell[j];
                     if self.grid.status[c] == 1 {

@@ -728,6 +728,10 @@ class _LakSolver:
         for k in range(self.nout):
             if self.lakein[k] != n:
                 continue
+            dst = self.lakeout[k]
+            if dst >= 0 and self.iboundpak[dst] == 0:
+                self.simoutrate[k] = 0.0
+                continue
             rate = 0.0
             d = stage - self.outinvert[k]
             if self.outdmax > 0.0 and d > self.outdmax:
@@ -810,7 +814,7 @@ class _LakSolver:
             ts0 = ts
         return hlak - ts
 
-    def solve(self, update=True):
+    def solve(self):
         nl, nout, delt = self.nl, self.nout, self.delt
         gwfiss = self.gwfiss
         for n in range(nl):
@@ -844,8 +848,7 @@ class _LakSolver:
         maxiter = self.maxlakit
         for it in range(1, maxiter + 1):
             ncnv = 0 if all(ncncvr[n] != 0 for n in range(nl)) else 1
-            if it == maxiter:
-                ncnv = 0
+            ncncvr = [0] * nl
             iicnvg = 1 if ncnv == 0 else 0
             for n in range(nl):
                 self.evap_out[n] = 0.0
@@ -913,7 +916,7 @@ class _LakSolver:
                 surfin[n] = self.outlet_inflow(n)
 
                 if ncnv == 1:
-                    if self.iboundpak[n] > 0 and update:
+                    if self.iboundpak[n] > 0:
                         hlak0 = self.xoldpak[n]
                         v0, v1 = self.vol(n, hlak0), self.vol(n, hlak)
                         flwin[n] = surfin[n] + self.ro[n] + self.qin[n] + max(v0, v1) / delt
@@ -931,7 +934,6 @@ class _LakSolver:
                             if resid < 0.0:
                                 resid = 0.0
                             dh = hlak - self.vol2stage(n, resid)
-                            ncncvr[n] = 1
                         ts = hlak - dh
                         if it == 1:
                             dh0[n] = dh
@@ -961,14 +963,15 @@ class _LakSolver:
                     area = self.sarea(n, hlak)
                     qtolfact = delt / area if area > 0.0 else 0.0
                     resid = self.residual(n, hlak)
-                    if abs(dh) < self.delh and abs(resid) * qtolfact < self.dmaxchg:
+                    if self.iboundpak[n] < 0 or (abs(dh) < self.delh and abs(resid) * qtolfact < self.dmaxchg):
                         ncncvr[n] = 1
                     self.xnewpak[n] = hlak
                     seep0[n] = self.seep_out[n]
                     dh0[n] = dh
 
             if iicnvg == 1:
-                break
+                return
+        raise RuntimeError(f"LAK failed to converge in {maxiter} iterations")
 
     def exchange_and_budget(self):
         nl, nout, delt = self.nl, self.nout, self.delt
@@ -1002,16 +1005,21 @@ class _LakSolver:
                 v0 = self.vol(n, self.xoldpak[n])
                 qsto_val = -(v1 - v0) / delt
             qsto[n] = qsto_val
-            eo = 0.0
+            routed = self.outlet_inflow(n)
             for k in range(nout):
-                if self.lakein[k] == n and self.lakeout[k] < 0:
-                    eo += self.simoutrate[k]
-            ext_out[n] = eo
+                if self.lakein[k] == n:
+                    routed += self.simoutrate[k]
+                    if self.lakeout[k] < 0:
+                        ext_out[n] += self.simoutrate[k]
+            leak = float(np.sum(outflow[self.conn_off[n]:self.conn_off[n + 1]]))
+            balance = (self.precip_out[n] + self.evap_out[n] + self.ro[n] + self.qin[n]
+                       + self.withr_out[n] + qsto_val + routed + leak)
+            if not math.isfinite(balance) or not math.isfinite(v1):
+                raise RuntimeError("Nonfinite LAK balance")
             if self.iboundpak[n] < 0:
-                qleak_sum = float(np.sum(outflow[self.conn_off[n]:self.conn_off[n + 1]]))
-                tot = (self.precip_out[n] + self.evap_out[n] + self.ro[n] + self.qin[n] +
-                       self.withr_out[n] + qsto_val + eo + qleak_sum)
-                chterm[n] = -tot
+                chterm[n] = -balance
+            elif abs(balance) > self.sarea(n, self.xnewpak[n]) * self.dmaxchg / delt:
+                raise RuntimeError(f"LAK {n+1} unconverged residual {balance}")
             precip[n] = self.precip_out[n]
             evap[n] = self.evap_out[n]
             withr[n] = self.withr_out[n]
@@ -1071,6 +1079,5 @@ def evaluate_lak(static, forcing, state, h, ibound=None, tangent_eps=1.0e-5, inc
 
 def _solve_lak_once(static, forcing, state, h, ib_arr):
     solver = _LakSolver(static, forcing, state, h, ib_arr)
-    solver.solve(update=True)
-    solver.solve(update=False)
+    solver.solve()
     return solver.exchange_and_budget()
