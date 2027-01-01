@@ -837,7 +837,6 @@ def test_ts6_series_change_forcing_and_heads(native_module, uzf_lak_ts6_ws, tmp_
 
 def test_run_mf6_model_and_setup_guards(native_module, uzf_lak_ts6_ws, tmp_path):
     from DARCY_WARP_PACKAGE.mf6_import import run_mf6_model
-    from DARCY_WARP_PACKAGE.mf6_setup import prepare_mf6_setup
 
     for i, kw in enumerate([
         dict(backend="warp"),

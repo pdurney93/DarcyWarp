@@ -614,6 +614,14 @@ impl Model {
                     && (p.dt == 0. || p.previous.is_some()),
                 "invalid channel columns"
             );
+            // Active reaches use NaN in mixed packages. Fully routed packages
+            // omit this column, so a supplied column needs a prescribed stage.
+            if let Some(stages) = &p.fixed_stage {
+                ensure!(
+                    stages.iter().any(|s| s.is_finite()),
+                    "fixed-stage column has no prescribed reach"
+                );
+            }
             let mut cells = vec![None; n];
             for (j, &id) in p.mapped.iter().enumerate() {
                 let c = p.coordinates.each_ref().map(|v| v[j]);

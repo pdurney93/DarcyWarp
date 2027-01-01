@@ -132,7 +132,13 @@ fn unsorted_split_network_and_cycle() {
     let (s, _) = m.channels(vec![stages]).unwrap();
     assert_eq!(s.reaches[0].fixed_stage, Some(8.4));
     assert_eq!(s.reaches[2].fixed_stage, Some(8.3));
-    for invalid in [vec![8.], vec![f64::NAN; 3]] {
+    let mut mixed = graph();
+    mixed.fixed_stage = Some(vec![8.2, f64::NAN, 8.4]);
+    let (s, _) = m.channels(vec![mixed]).unwrap();
+    assert_eq!(s.reaches[0].fixed_stage, Some(8.4));
+    assert_eq!(s.reaches[1].fixed_stage, Some(8.2));
+    assert_eq!(s.reaches[2].fixed_stage, None);
+    for invalid in [vec![8.], vec![f64::NAN; 3], vec![8., f64::INFINITY, 8.]] {
         let mut p = graph();
         p.fixed_stage = Some(invalid);
         assert!(m.channels(vec![p]).is_err());
